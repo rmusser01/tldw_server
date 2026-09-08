@@ -3637,6 +3637,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -5206,6 +5209,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -6685,6 +6691,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -8155,6 +8164,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
