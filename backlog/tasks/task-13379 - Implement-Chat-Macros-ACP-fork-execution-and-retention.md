@@ -4,7 +4,7 @@ title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
 created_date: '2026-09-27 15:14'
-updated_date: '2026-09-27 16:08'
+updated_date: '2026-09-27 19:16'
 labels:
   - chat-macros
   - follow-up
@@ -15,6 +15,8 @@ references:
   - 'https://github.com/rmusser01/tldw_server/pull/2951'
 documentation:
   - Docs/superpowers/specs/2026-07-03-chat-macros-design.md
+  - Docs/Design/2026-09-27-chat-macros-acp-retention-design.md
+  - Docs/ADR/051-chat-macros-acp-history-only-restore.md
 priority: high
 ---
 
@@ -43,6 +45,16 @@ Architectural brainstorming started 2026-09-27. Baseline origin/dev 9668e1454b. 
 2026-09-27 brainstorming decision: retained macro forks stop their agent when the macro completes and restore saved conversation context on explicit reopen, rather than keeping agents running until inactivity expiry. Restoration must be owner-authorized and respect ACP privacy/retention policy. Exact runtime, tool and sandbox state preservation is not yet agreed; current sandbox close destroys the sandbox and its runtime control record, so transcript reconstruction must not be represented as exact runtime resumption. No implementation approval yet.
 
 2026-09-27 brainstorming scope decision: reopening restores conversation history and fork lineage only. Sandbox filesystem contents, tool state and exact native agent/runtime checkpoints are explicitly out of scope. An on-demand fresh ACP runtime must rebuild permitted conversation context without claiming exact agent resumption. Clarifying lifecycle/scope choices are now established; next present architecture approaches and seek design approval.
+
+2026-09-27 design section 1 approved: extend existing macro branch records rather than add a general retained-fork registry. ACP stays the conversation storage authority. Real ACP child branches stop their agents at completion; explicitly retained history and lineage can be reopened into fresh owner-authorized sessions. Repeated reopenings include the continued conversation, not only the original macro output. Expired history is unavailable. Next review controls, failure/recovery behavior, security and tests; full written-spec and implementation-plan approval gates are not yet satisfied.
+
+2026-09-27 requester asked for a source-grounded design review before continuing. Review identified required spec safeguards: (1) closed forks cannot reopen through the existing live-runtime authorization path: runner close removes ownership, and the public fork route requires live ownership; use a separate restore flow with durable branch/session owner and current-scope checks, without weakening live-session access. (2) ACP prompt responses may contain only stopReason while assistant text arrives via session/update; persist ordered, session-scoped conversation text before stop, including interrupted turns, and reject unsupported replay content explicitly. (3) child runtime creation and transcript persistence span separate operations; reserve durable operation identity, persist child/attempt identities immediately, serialize concurrent reopen/cleanup with a DB-backed claim, and recover uncertain creation rather than blindly retry. Existing macro failure upsert omits child ID and can erase it. Keep latest continued-history pointer distinct from the original macro result. (4) sandbox close suppresses runtime-close/cancel/destroy errors and deletes control records; successful close invocation is not sufficient evidence of teardown. Require verified stop/cleanup outcomes plus recoverable pending cleanup on completion, failure, cancellation, timeout and worker restart, preserving parent isolation. (5) rebuild current effective policy and validated tool/workspace configuration; background sessions must not wait for unattached UI approvals or inherit prior approvals, and restore must not replay stale credential/config grants. (6) retention currently relies on periodic purge; enforce expiry atomically before history access/restore and prevent reopen-only activity from extending retention or racing purge. Specify retention precedence at admission and distinguish no-ACP-fork from genuinely saved history in UI. These are design gaps, not regressions introduced by this task. Application files unchanged; runtime tests and Bandit not run because this is a read-only design review plus tracking update. Controls/recovery design approval is conditional on this review; present corrections for approval before writing the spec or implementation plan.
+
+2026-09-27 requester approved incorporating all review safeguards into the written design spec. Proceed with documentation only; written-spec review and implementation-plan approval remain separate gates. ADR required: yes, because durable owner-authorized retained-conversation restore and cross-store operation recovery are new persistence/API rules; draft ADR-051 after checking current dev and active worktrees for number collisions. ADR-003, ADR-016 and ADR-018 continue to govern Jobs, ACP persistence and new endpoint authorization. Canonical new design will live in Docs/Design/ per project instructions, linked to the original Chat Macros spec.
+
+2026-09-27 written spec drafted in Docs/Design/2026-09-27-chat-macros-acp-retention-design.md, with Proposed ADR-051 indexed in Docs/ADR/README.md. Covers all approved review safeguards, source-cut consistency, explicit false retention precedence, current server retention limits, separate history/runtime/execution states, latest continued-history linkage, stream capture, fenced operation receipts, verified teardown and read-time expiry. Self-review tightened first-prompt expiry checks, receipt replay after close, Jobs-backed restore, and cleanup authority after owner deletion/revocation. Background children remain prompt-only at the adapter/policy boundary; interactive reopen uses current ACP permissions for new user turns. This is documentation-only; no application implementation, test changes or full task completion. Next gate is requester review of the written spec and Proposed ADR before implementation planning.
+
+Documentation verification: both new documents passed relative-link existence checks, placeholder scan and ASCII validation; fresh git diff --check passed for tracked edits and no-index checks passed for both new documents. Bandit, pytest and application builds are not applicable to this documentation-only change; no touched application code. Task stays In Progress and acceptance criteria remain unchecked pending written-spec approval and implementation.
 <!-- SECTION:NOTES:END -->
 
 ## Definition of Done
