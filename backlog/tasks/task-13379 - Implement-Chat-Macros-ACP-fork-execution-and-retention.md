@@ -4,6 +4,7 @@ title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
 created_date: '2026-09-27 15:14'
+updated_date: '2026-09-27 15:41'
 labels:
   - chat-macros
   - follow-up
@@ -36,6 +37,8 @@ Complete the deferred ACP-backed macro branch execution and retention workflow f
 
 <!-- SECTION:NOTES:BEGIN -->
 Architectural brainstorming started 2026-09-27. Baseline origin/dev 9668e1454b. Context inspection found acp_adapter currently selects strategy metadata only; Jobs constructs ChatMacroLLMBranchRunner even for available ACP. Models already expose retain_scratch_branches, retained and acp_child_session_id, but real fork lifecycle is not wired. Preserve the existing default scratch cleanup unless explicitly retained. ADR assessment: ADR-003 governs Jobs ownership; ADR-016 governs ACP persistence. ADR-050 governs separate native chat fork receipts, not permission to reuse unfinished public native forking. New ADR determination remains a design review item for any new durable retention/recovery rule.
+
+2026-09-27 brainstorming decision: the requester wants retained ACP macro forks to reopen and continue with the agent, not only expose saved transcripts/output. Design and implementation approval are still pending. Next clarify runtime lifetime versus persisted continuation, constrained by existing ACP inactivity and retention policy.
 <!-- SECTION:NOTES:END -->
 
 ## Definition of Done
