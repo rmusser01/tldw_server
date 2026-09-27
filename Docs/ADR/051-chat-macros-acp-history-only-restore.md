@@ -1,9 +1,9 @@
 # ADR-051: Chat Macros ACP History-Only Restore
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-09-27
 **Backfilled from:** not backfilled
-**Decision owner:** Human requester; written spec and ADR awaiting review
+**Decision owner:** Human requester; written spec and ADR approved 2026-09-27
 **Related task:** TASK-13379
 **Related spec/plan:** `Docs/Design/2026-09-27-chat-macros-acp-retention-design.md`
 
@@ -128,7 +128,9 @@ ADR-050's native chat fork receipts concern a separate subsystem.
 
 ## Follow-Up
 
-- Obtain written-spec/ADR approval before implementation planning.
+- Written-spec/ADR approval recorded 2026-09-27. Execute through the requester's
+  chosen workflow for the linked implementation plan; no runtime is certified by
+  document approval.
 - Start the approved plan with a bounded real-runtime proof: at least one exact
   configuration must demonstrate enforced restrictions, cross-process owner access,
   serialized bootstrap/capture, verified teardown and parent isolation. Zero eligible

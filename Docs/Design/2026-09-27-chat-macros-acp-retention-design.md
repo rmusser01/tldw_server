@@ -2,11 +2,11 @@
 
 Date: 2026-09-27
 Task: TASK-13379
-Status: Design drafted for written-spec review; implementation not started.
+Status: Written spec approved 2026-09-27; implementation not started.
 
 The requester approved the architecture, history-only continuation model, and
-the source-review corrections in conversation. Written-spec approval
-is still required before implementation planning. This document refines the ACP
+the source-review corrections in conversation, then explicitly approved the revised
+written spec and ADR on 2026-09-27. This document refines the ACP
 slice of the [original Chat Macros design](../superpowers/specs/2026-07-03-chat-macros-design.md).
 Where their lifecycle wording differs, this document governs this slice.
 
@@ -604,12 +604,15 @@ checks, and obtain a new human-written Change Summary for the implementation PR.
 
 ## ADR Check And Approval Gate
 
-ADR required: yes. Proposed
+ADR required: yes. Accepted
 [ADR-051](../ADR/051-chat-macros-acp-history-only-restore.md) records owner-bound,
 history-only restore with durable runtime-operation recovery. It supplements, not
 supersedes, ADR-003 (Jobs), ADR-016 (ACP persistence), ADR-018 (new ingress governance),
 ADR-041 (Scheduled Agent certification) and ADR-050 (separate native chat forks).
 
-The written spec and Proposed ADR require requester review. Approval permits the
-implementation plan, not immediate application changes. TASK-13379 remains In
-Progress until implementation, verification and finalization are complete.
+The requester approved the written spec and ADR on 2026-09-27. The
+[implementation plan](../superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md)
+must preserve the first-runtime proof gate; approval is not evidence that any
+adapter meets these contracts. Execution follows the requester's chosen plan
+workflow. TASK-13379 remains In Progress until implementation, verification and
+finalization are complete.

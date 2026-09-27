@@ -4,7 +4,7 @@ title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
 created_date: '2026-09-27 15:14'
-updated_date: '2026-09-27 20:19'
+updated_date: '2026-09-27 21:15'
 labels:
   - chat-macros
   - follow-up
@@ -17,6 +17,8 @@ documentation:
   - Docs/superpowers/specs/2026-07-03-chat-macros-design.md
   - Docs/Design/2026-09-27-chat-macros-acp-retention-design.md
   - Docs/ADR/051-chat-macros-acp-history-only-restore.md
+  - >-
+    Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md
 priority: high
 ---
 
@@ -28,12 +30,18 @@ Complete the deferred ACP-backed macro branch execution and retention workflow f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A requester-approved design defines retained-fork inspection/continuation, retention policy precedence, lifecycle states, fallback and failure behavior before implementation starts.
+- [x] #1 A requester-approved design defines retained-fork inspection/continuation, retention policy precedence, lifecycle states, fallback and failure behavior before implementation starts.
 - [ ] #2 ACP-selected branches actually execute on owner-authorized, resumable child sessions; chat-native fallback is explicit and required ACP failures do not silently run chat-native.
 - [ ] #3 Scratch child lifecycle handles completion, cancellation, timeout, retries and worker recovery without affecting the parent session or creating duplicate children.
 - [ ] #4 Keep-forks controls and run detail links reflect real server lifecycle state, obey global privacy/retention limits and handle missing or expired children.
 - [ ] #5 Regression coverage exercises execution routing, ownership denial, cleanup failures, retry/recovery, retention controls and retained-fork navigation.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Execute Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md after requester chooses Subagent-Driven or Inline execution. Five checkpoints: (1) non-vacuous pinned real-runtime proof and owner transport, stop if unavailable; (2) durable fenced receipts, branch refs, finite history/runtime reservations and safe GC; (3) shared replay-safe prompt/capture/stop and genuine macro ACP routing with frozen retention presence; (4) Jobs-backed governed restore/status, current-auth/read-time expiry and generic-fork rejection; (5) server-backed UI continuation and fault/property/security/contract/browser release verification. Ten tasks with TDD and scoped commits. Before application execution, inspect clean worktree and update dev baseline; document approval does not certify an adapter. Preserve human implementation Change Summary and required CI/merge gates.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -65,6 +73,10 @@ Documentation verification: both new documents passed relative-link existence ch
 2026-09-27 requester approved incorporating the four third-review findings into the written design and Proposed ADR-051. Documentation-only scope: caller-stable linked-session prompt idempotency and completed-receipt replay; receipt-derived globally unique Jobs keys with owner/branch/generation correlation validation; durable teardown-aware runtime-slot reservations and linked-session TTL/budget/admin closure through the fenced cleanup service; shared current-authorization/read-time-expiry guards with an independent conversation-activity anchor and typed rejection of generic forks from macro-linked ACP sessions. Existing ordinary ACP behavior remains unchanged outside this linkage. Written-spec approval remains required before implementation planning; no application edits or runtime proof in this step.
 
 2026-09-27 all four approved third-review corrections incorporated into Docs/Design/2026-09-27-chat-macros-acp-retention-design.md and Proposed ADR-051. Linked REST/WS/worker prompts now require stable caller keys, canonical input fingerprints, completed-receipt replay before admission, lost-ack status lookup, conflict rejection and closed-generation isolation. Jobs enqueue uses persisted server-unique receipt-derived keys and validates returned/active/archive Job owner, receipt, branch, generation, domain, queue and type; no generic Jobs uniqueness migration. Runtime slots are atomically reserved, survive creating/stopping/unknown states, DB closure, lease failure, history purge and restart, and release only on proven non-creation or verified stop/teardown; linked TTL/duration/budget/admin closure uses the same fenced owner cleanup. Shared guards cover linked transcript reads/replay/live streams/content-bearing admin-health loaders; a distinct conversation-activity anchor excludes metadata/policy/budget/close touches. Generic linked ACP forks are denied with linked_session_fork_unsupported before allocation, with UI disable; unlinked prompt/fork behavior stays compatible. Expanded verification matrix and self-review clarified operation-scoped receipt reuse versus different prompt operations. Fresh ASCII/placeholder/relative-link checks, four-contract/approval-gate/obsolete-wording scans and git diff --check passed. Documentation/task records only; no application code, runtime proof, implementation plan or new PR. Pytest, frontend builds and Bandit are not applicable and were not run. TASK-13379 remains In Progress with acceptance criteria unchecked; written-spec and Proposed ADR approval still required before planning.
+
+2026-09-27 requester explicitly approved the revised written spec and Proposed ADR-051 after the third review (documentation commit 3e31e2484e). Written-spec/ADR gate is satisfied and acceptance criterion 1 is complete. Proceed with implementation planning only, record ADR-051 as Accepted and retain the first-stage non-vacuous real-runtime proof gate. No application implementation or runtime certification is claimed. Plan will use five staged checkpoints, TDD, scoped security checks and repository workflows, and be presented for execution choice before code work.
+
+2026-09-27 implementation plan written and self-reviewed against approved spec: Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md. ADR-051 and ADR index now Accepted; design records written-spec approval and links plan. Planning self-review tightened shared receipt-bound create_child for macro/reopen Jobs, transport create/lookup authority, fake/real transport contract, exact parser presence signature and typed branch context. Five stages, ten tasks and fifty unchecked implementation steps; no application execution started. Fresh verification passed: quoted global constraints match approved spec, relative links exist, ASCII/placeholder/code-fence checks, expected stage/task/step counts, tracked and new-plan git diff whitespace checks. Documentation/task records only: pytest, frontend builds and Bandit are not applicable and were not run; no runtime/provider calls or adapter proof performed. Acceptance criterion 1 remains complete; all implementation criteria and DoD remain open. Next gate: requester chooses Subagent-Driven or Inline execution before application file edits.
 <!-- SECTION:NOTES:END -->
 
 ## Definition of Done
