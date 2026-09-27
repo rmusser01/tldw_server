@@ -4,7 +4,7 @@ title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
 created_date: '2026-09-27 15:14'
-updated_date: '2026-09-27 16:06'
+updated_date: '2026-09-27 16:08'
 labels:
   - chat-macros
   - follow-up
@@ -41,6 +41,8 @@ Architectural brainstorming started 2026-09-27. Baseline origin/dev 9668e1454b. 
 2026-09-27 brainstorming decision: the requester wants retained ACP macro forks to reopen and continue with the agent, not only expose saved transcripts/output. Design and implementation approval are still pending. Next clarify runtime lifetime versus persisted continuation, constrained by existing ACP inactivity and retention policy.
 
 2026-09-27 brainstorming decision: retained macro forks stop their agent when the macro completes and restore saved conversation context on explicit reopen, rather than keeping agents running until inactivity expiry. Restoration must be owner-authorized and respect ACP privacy/retention policy. Exact runtime, tool and sandbox state preservation is not yet agreed; current sandbox close destroys the sandbox and its runtime control record, so transcript reconstruction must not be represented as exact runtime resumption. No implementation approval yet.
+
+2026-09-27 brainstorming scope decision: reopening restores conversation history and fork lineage only. Sandbox filesystem contents, tool state and exact native agent/runtime checkpoints are explicitly out of scope. An on-demand fresh ACP runtime must rebuild permitted conversation context without claiming exact agent resumption. Clarifying lifecycle/scope choices are now established; next present architecture approaches and seek design approval.
 <!-- SECTION:NOTES:END -->
 
 ## Definition of Done
