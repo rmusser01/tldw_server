@@ -36,6 +36,13 @@ Jobs enqueue acknowledgement can be lost after durable admission. Full-history
 copies and operation receipts also need finite capacity bounds independent of
 age-based purge, which can be disabled.
 
+Server-assigned turn IDs alone do not identify a caller retry after a completed
+prompt loses its acknowledgement. Jobs creation deduplication excludes owner,
+so client keys cannot safely serve as shared Jobs keys. Existing ACP quota counts
+and maintenance DB status updates do not prove runtime teardown. Ordinary ACP
+transcript/fork routes and metadata activity timestamps also need explicit
+linked-session retention rules, not only a guarded restore endpoint.
+
 ADR-003 governs Jobs ownership, ADR-016 keeps ACP transcripts in shared ACP storage,
 and ADR-018 governs new restore ingress. This decision adds a retained-conversation
 lifecycle without changing those boundaries or ADR-041's scheduled-execution gates.
@@ -74,18 +81,39 @@ ADR-050's native chat fork receipts concern a separate subsystem.
   Its claim spans dispatch, terminal event drain and persistence. Close/cancel blocks
   new turns, and unknown dispatch cannot be retried just because a lease expires.
   Owner-issued event identities and barriers prevent late events crossing turns.
+- Linked REST, WebSocket and worker prompts require caller-stable idempotency keys
+  bound to owner/session/generation and canonical input fingerprint. Replay completed
+  receipts before admitting a new turn, reject conflicting input, and poll uncertain
+  acknowledgements without a fresh key. Control records hold outcome/references,
+  not copied prompt/transcript content. Unlinked prompt compatibility is unchanged;
+  closed-generation retries cannot migrate to the latest restored runtime.
 - Cross-store writes use monotonic fenced references and reconciliation, not an
   assumed shared transaction. Unknown creation/dispatch outcomes require recovery;
   adapters lacking the necessary contract remain ineligible for this path.
-- Restore receipts bind a scoped durable Jobs identity before enqueue. Lost
-  acknowledgement is reconciled using existing active/archive identity lookup;
-  only proven non-admission permits admission retry, never a fresh duplicate key.
+- Restore receipts bind a globally unique receipt-derived Jobs key and scoped
+  identity before enqueue, never a raw client key. Validate owner/receipt/branch/
+  generation/domain/queue/type correlation on returned and active/archive Jobs.
+  Lost acknowledgement reuses that identity; mismatch requires conflict/recovery.
+  Only proven non-admission permits admission retry, never a fresh duplicate key.
 - Runtime shutdown and history retention are independent. Cleanup evidence and
   non-sensitive handles survive failures until teardown is verified.
+- Linked runtime creation atomically reserves durable capacity under current ACP
+  limits, without double-counting replays or ordinary active sessions. Creating,
+  stopping and unknown generations retain slots until proven non-creation or
+  verified stop/resource teardown. Reconciliation restores accounting; linked
+  TTL/duration/budget/admin close uses the same fenced cleanup service, not DB-only
+  closure. History purge and owner deletion do not release uncertain capacity.
 - Cleanup remains authorized for recorded owned resources after user deletion or
   revocation, but that service authority cannot read history or create new runtimes.
-- Expiry is a transactional read/restore predicate; copying or opening a conversation
-  does not itself reset its retention anchor. Physical purge remains maintenance.
+- Expiry and current authorization govern all linked transcript-bearing reads,
+  stream replay/delivery and content-bearing admin/health loaders, including an
+  opened runtime's saved bootstrap before its first prompt. A distinct durable
+  conversation-activity anchor excludes metadata/policy/budget/close touches and
+  restore copies. Physical purge remains maintenance; live ownership checks remain.
+- Generic ACP forks of linked sessions return `linked_session_fork_unsupported`
+  before copy/allocation, with the UI action disabled. Unlinked forks are unchanged;
+  descendant retention/lifecycle support requires separate review, not a new general
+  registry in this slice. Reopen does not imply checkpoint/filesystem restoration.
 - Positive finite per-owner/global history-byte, copy-count and receipt limits are
   required before enabling this path, even with age purge disabled. Reserve growth
   and cleanup capacity before launch; reclaim superseded copies only after stopped,

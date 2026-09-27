@@ -5,7 +5,7 @@ Task: TASK-13379
 Status: Design drafted for written-spec review; implementation not started.
 
 The requester approved the architecture, history-only continuation model, and
-both rounds of source-review corrections in conversation. Written-spec approval
+the source-review corrections in conversation. Written-spec approval
 is still required before implementation planning. This document refines the ACP
 slice of the [original Chat Macros design](../superpowers/specs/2026-07-03-chat-macros-design.md).
 Where their lifecycle wording differs, this document governs this slice.
@@ -130,6 +130,11 @@ not session creation during restore, metadata reads, Open clicks, bootstrap-stat
 changes or cleanup retries. A real new user/assistant turn may advance activity;
 merely copying history must preserve its existing retention anchor.
 
+Persist a distinct conversation-activity anchor for macro-linked history. Existing
+ACP `last_activity` metadata touches, policy/budget updates and DB close/eviction
+timestamps are not this anchor. Advance it only for durably captured actual turns;
+restore copies inherit it. Never infer fresh conversation activity from maintenance.
+
 Evaluate expiry inside the ACP history-read/copy transaction, then recheck before
 publishing a newly created restored session. Serialize purge with these operations.
 If expiry wins after a runtime was created, stop that runtime, do not expose copied
@@ -211,10 +216,11 @@ cancelled attempts. Generic branch upsert must not clear lifecycle references wh
 an unrelated status field changes.
 
 Use a DB-backed compare-and-set claim and monotonic generation, not only an asyncio
-lock. Concurrent requests for the same generation reuse its receipt. A stale worker
-cannot overwrite a newer head or publish a second runtime. Reopen, close, expiry
+lock. Concurrent retries for the same operation/generation reuse its receipt. A
+stale worker cannot overwrite a newer head or publish a second runtime. Reopen, close, expiry
 and cleanup serialize on that branch generation. Prompt admission also participates
-in these fences. Global ACP concurrency/budget admission still applies independently.
+in these fences. Current ACP concurrency/budget gates remain additional constraints;
+linked runtime capacity follows the teardown-aware accounting below.
 
 A lease expiring is not proof that the previous agent stopped. On process loss,
 reconcile the adapter operation identity before creating or prompting again. If
@@ -246,6 +252,30 @@ scoped service authority to stop the resources identified by existing receipts.
 That authority cannot restore/read conversation content or launch replacement
 agents. Deleting a user/run must not delete outstanding cleanup receipts first.
 
+### Runtime Capacity And Maintenance
+
+Before any linked runtime creation, atomically reserve a durable runtime slot under
+the applicable owner and service-wide ACP limits. Integrate with current ACP
+admission so ordinary active sessions and linked reservations share applicable
+limits without counting a linked runtime twice. Serialize concurrent branch,
+owner, API and Jobs admissions; a status-count check followed by creation is not
+a reservation. Idempotent operation replay reuses its existing slot.
+
+Creating, active, stopping and unknown generations occupy their slot. Release it
+only after proven non-creation or confirmed runtime stop and owned-resource
+teardown. Lease expiry, local await failure, a DB closed status or a terminal
+receipt projection does not prove release. Startup/reconciliation restores this
+accounting before admitting new linked work. History expiry/purge and owner
+deletion do not free an uncertain runtime's slot or erase its cleanup evidence.
+
+For linked sessions, inactivity TTL, maximum session duration, budget exhaustion
+and admin close all record stop intent and route through the same fenced,
+owner-routed stop/cleanup service. They must not merely mark a DB row closed or
+swallow a runner failure and report teardown. Maintenance may reclaim history
+independently, but capacity remains reserved until teardown is verified. Keep this
+integration scoped to linked-session lifecycle and the shared admission boundary;
+do not overhaul unrelated ordinary ACP maintenance.
+
 ### Prompt Admission And Bootstrap Fencing
 
 There is at most one in-flight prompt per linked ACP session, across Jobs workers,
@@ -254,6 +284,32 @@ durable owner/generation claim; ordinary ACP routes cannot bypass it. The claim
 assigns a stable turn identity before recording the user turn or dispatching. A
 duplicate operation reuses its receipt; different concurrent prompt operations
 return typed `prompt_in_progress`, not an implicit queue of stale user input.
+
+Every linked-session REST, WebSocket and worker prompt supplies a bounded,
+caller-stable idempotency key, scoped to owner, session, generation and operation
+kind. Workers persist or deterministically derive it from the logical branch turn;
+browser clients retain it through acknowledgement loss and reconnect. Assign the
+receipt and turn identity before recording or dispatching. Store a fingerprint of
+canonical supported prompt input, not prompt text, secrets or tool arguments in
+the receipt. Reusing a key with different input is a typed conflict. Intentional
+identical prompts with different keys remain valid after the previous turn finishes.
+
+After current authorization, look up and replay an existing receipt before new
+prompt admission, including after its in-flight claim was released. A completed
+receipt returns its recorded outcome and turn/session references, never dispatches
+again or duplicates transcript payload in control storage. Pending or unknown
+receipts return polling/recovery state. Content referenced by a receipt still
+passes current expiry/access checks. This sequential-retry rule is separate from
+the single-in-flight concurrency fence.
+
+Expose owner-authorized prompt receipt/status lookup to all three ingress paths.
+After a lost acknowledgement, retry with the same key or poll that receipt; never
+generate a fresh key merely because the response was lost. Missing or malformed
+keys fail closed for linked sessions before any user-turn write/dispatch. Existing
+ordinary ACP sessions retain their current prompt API compatibility. Receipt GC
+follows the finite replay-window and terminal-generation/verified-teardown rules
+above. Bind every retry to its original session/generation; a closed or reclaimed
+session request cannot be retargeted to a newer restored runtime.
 
 The first prompt atomically claims bootstrap under that same fence. Never let two
 callers both send saved context or mark it consumed from a browser-side flag.
@@ -359,7 +415,8 @@ Validate agent availability, current workspace/cwd, MCP configuration and allowe
 egress again. Historical settings are identifiers/provenance, not trusted launch
 payloads. If configuration cannot be safely reconstructed, fail explicitly. Current
 quota and per-session budget gates apply to every new runtime. Normal ACP inactivity
-and session-duration limits apply after reopening; retention does not extend them.
+and session-duration limits apply after reopening through the linked cleanup
+service; retention does not extend them.
 
 This is explicit user-dispatched macro work, not Scheduled Tasks Agent execution.
 Do not route scheduled jobs through this API, change certification gates, or claim
@@ -397,10 +454,20 @@ expired old request from becoming a new creation after that window.
 
 New creation is Jobs-backed and returns its durable receipt for polling. A ready
 receipt or existing authorized active runtime may return 200 directly. Before
-enqueue, durably bind the receipt to one owner/domain/queue/job-type/idempotency-key
-identity. Reconcile lost acknowledgements with the existing scoped Jobs
+enqueue, generate a globally unique Jobs idempotency key from the stable,
+server-unique receipt ID and durably bind it to one owner/domain/queue/job-type
+identity. Never use the raw client key as the Jobs key: Jobs creation deduplication
+does not include owner.
+Persist and reuse the exact Jobs key on admission retry/reconciliation; do not
+change generic Jobs uniqueness rules for this feature. Reconcile lost
+acknowledgements with the existing scoped Jobs
 `get_job_or_archived_by_idempotency_key` lookup; finding a job resumes polling or
 recovery for that same job, never a second create.
+
+Validate the returned or looked-up active/archive Job against the expected owner,
+receipt ID, branch, generation, domain, queue and job type before using it. A
+correlation mismatch is a typed conflict/recovery condition, not permission to
+poll, cancel or run another owner's Job, or enqueue a fresh duplicate.
 
 Only proven admission rejection/rollback with no committed job is a known
 pre-launch failure. An exception, timeout or temporarily absent lookup is not
@@ -439,6 +506,30 @@ invalidates stale pending navigation. Show the history-only restoration boundary
 at the restore action, without claiming workspace/checkpoint recovery. Existing
 ACP close semantics stop the restored agent; another Open then uses its latest history.
 
+### Ordinary ACP Route Compatibility
+
+Macro-linked session detail, events, artifacts and other transcript-bearing reads
+use one shared current-authorization and expiry guard. Apply it to stream replay,
+live content delivery and admin/health loaders where they expose transcript
+content, not just the restore endpoint or first prompt. An already-open runtime
+must not expose expired saved bootstrap before its first turn. Serialize durable
+reads with purge; long-lived streams recheck before delivering content, and client
+state must discard invalidated transcript/bootstrap rather than serve stale caches.
+Sanitized lifecycle/lineage metadata may remain visible under current policy,
+but expired raw messages/events may not. Existing live-session ownership checks
+remain in force; durable-owner authorization for stopped-history restore does not
+replace them globally.
+
+Generic ACP forks of macro-linked sessions are unsupported in this slice. Reject
+them server-side with typed `linked_session_fork_unsupported` before copying
+history or allocating a runtime, and disable the corresponding UI action. Normal
+unlinked ACP forks are unchanged. Supporting descendants would require a separate
+reviewed design inheriting owner/origin, retention, capacity and cleanup rules;
+do not introduce a general descendant registry to make the ordinary fork route work.
+History-only reopen never claims checkpoint, rollback or filesystem restoration;
+other existing ACP capabilities remain governed by current policy for the new
+runtime and do not restore historical native state.
+
 ## Migration And Implementation Boundaries
 
 Migrate through existing DB_Management schema/version mechanisms. Add nullable
@@ -450,7 +541,9 @@ Changes will be limited to Chat Macros runner dispatch/admission/parser/settings
 macro DB/repository models, ACP lifecycle/capture/restore integration, governed API
 schemas/routes, and shared frontend macro/ACP navigation controls. Regenerate OpenAPI
 types/fingerprint with CI-matched dependencies if public schemas change. Reuse
-existing Jobs, ACP quota/policy, DAO and UI patterns. Targeted Go runner restrictions
+existing Jobs, ACP quota/policy, DAO and UI patterns. Include targeted shared ACP
+admission, linked-session maintenance/read guards and generic-fork denial; preserve
+ordinary unlinked API behavior. Targeted Go runner restrictions
 and one adapter's cross-process control/attach boundary are included only where
 required by the first-runtime proof; no unrelated ACP refactor or general agent
 orchestration subsystem.
@@ -487,14 +580,15 @@ supported runtimes. Every additional enabled configuration needs equivalent proo
 | Owner transport | Jobs/API in separate processes; attached prompt/cancel/close/permission routes; independent UI/recorder streams; owner loss, reconnect gaps and stale epochs |
 | Restrictions | Actual supported agent/backend negative tests for downstream Go RPCs, agent-local tools/direct process I/O and unapproved MCP/egress; unsupported configurations never launch |
 | Capture | Stream-only responses, interleaved children, polling/UI consumers, partial turns, duplicate delivery, legitimate repeated deltas, late events, overflow, persistence failure and rich-content rejection |
-| Prompt fencing | Concurrent tabs/API/worker prompts; one in-flight turn; bootstrap claimed once; close/cancel during dispatch and drain; unknown outcomes never permit lease-based replay |
-| Lifetime | Completion/failure/cancellation/timeout stop children; parent remains usable; close/destroy failures stay pending; worker restart resumes cleanup |
-| Recovery | Concurrent workers/opens, lost enqueue/create acknowledgement, scoped active/archive Job lookup, proven rollback versus unknown admission, claim expiry, stale writers, crash at every cross-store boundary; no blind prompt replay or duplicate children |
+| Prompt fencing | Concurrent tabs/API/worker prompts; cross-ingress key reuse; completed-prompt lost acknowledgement and sequential retry; same-key/different-input conflict; missing/malformed keys fail before writes; intentional identical new turns; bootstrap claimed once; close/cancel during dispatch/drain; unknown outcomes never permit lease-based replay |
+| Lifetime | Completion/failure/cancellation/timeout stop children; parent remains usable; linked TTL/duration/budget/admin close use verified teardown; close/destroy failures stay pending; worker restart resumes cleanup |
+| Runtime capacity | Atomic concurrent branch/owner/API/Jobs admission; ordinary active plus linked reserved capacity; replay does not double-count; creating/stopping/unknown slots survive lease expiry, DB closure, history purge and restart; release only on proven non-creation or verified teardown |
+| Recovery | Concurrent workers/opens, lost enqueue/create acknowledgement, same client key across owners yields distinct receipt-derived Jobs keys, exact active/archive Job correlation and mismatch rejection, proven rollback versus unknown admission, claim expiry, stale writers, crash at every cross-store boundary; no blind prompt replay or duplicate children |
 | Restore | Closed source owner authorization; no first-turn bootstrap duplication; multiple continue/close/reopen cycles preserve latest history and lineage; no checkpoint/tool-state claims |
-| Privacy | Expiry before purge, purge/open race, copy not extending retention, revoked ownership/scope/configuration, cross-user IDs, non-interactive approval denial and current quotas |
+| Privacy | Expiry before purge and before first prompt on an open runtime; detail/events/artifacts/stream/admin/health content guards; purge/open/read races; metadata/policy/budget/close touches do not change conversation anchor; genuine captured turns advance it; revoked ownership/scope/configuration, cross-user IDs, non-interactive approval denial and current quotas |
 | Storage | Finite owner/global byte/copy/receipt reservations, concurrent cap admission, bounded capture, disabled age purge, safe superseded-head GC, lowered limits, completed receipt GC/stale-request rejection and unresolved-handle preservation |
-| Compatibility | Explicit false versus omitted flags, queued settings edits, macro/user defaults, legacy retained rows, schema migration, redacted detail responses and immutable macro output |
-| UI | Run-detail lifecycle states, disabled actions, receipt polling, ACP navigation hydration, account/workspace switch, refresh and desktop/mobile layout |
+| Compatibility | Explicit false versus omitted flags, queued settings edits, macro/user defaults, legacy retained rows, schema migration, redacted detail responses, immutable macro output; linked generic forks denied without allocation and unlinked prompt/fork behavior unchanged |
+| UI | Run-detail lifecycle states, disabled actions including linked generic fork, prompt/reopen receipt polling after lost acknowledgement, ACP navigation hydration, expired cache invalidation, account/workspace switch, refresh and desktop/mobile layout |
 
 Use deterministic unit/integration tests with fake ACP adapters, clocks and real
 repository fixtures. Add property-based lifecycle tests for invariants under generated
