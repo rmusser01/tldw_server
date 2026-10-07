@@ -65,3 +65,23 @@ def test_ensure_message_metadata_table_runs_once(tmp_path: Path) -> None:
     assert first is not None and first["extra"] == {"index": 0}
     assert second is not None and second["extra"] == {"index": 1}
     assert counter.count_matching("CREATE TABLE") == 1
+
+
+def test_write_metadata_heals_dropped_table(tmp_path: Path) -> None:
+    """Write paths preserve the auto-create contract after a post-init DROP."""
+    db: Any
+    db, conversation_id, message_ids = build_chachanotes_conversation(tmp_path, 2)
+    try:
+        conn = db.get_connection()
+        conn.execute("DROP TABLE IF EXISTS message_metadata")
+        conn.commit()
+
+        assert db.add_message_metadata(message_ids[0], tool_calls=None, extra={"healed": True}) is True
+        assert db.set_message_metadata_extra(message_ids[1], {"healed": "extra"}) is True
+
+        stored = db.get_message_metadata(message_ids[0])
+        assert stored is not None and stored["extra"] == {"healed": True}
+        extra_stored = db.get_message_metadata(message_ids[1])
+        assert extra_stored is not None and extra_stored["extra"].get("healed") == "extra"
+    finally:
+        db.close_all_connections()

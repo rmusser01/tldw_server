@@ -2804,13 +2804,24 @@ class MessageStore:
         try:
             self._db._ensure_message_metadata_table()
             transaction = nullcontext(conn) if conn is not None else self._db.transaction()
-            with transaction as transaction_conn:
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    tool_calls,
-                    extra,
-                    transaction_conn,
-                )
+            try:
+                with transaction as transaction_conn:
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with transaction as transaction_conn:
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
@@ -2818,7 +2829,7 @@ class MessageStore:
             return False
 
     def _heal_message_metadata_table_if_missing(self, exc: Exception) -> bool:
-        """Recreate message_metadata once when a read finds it dropped post-init.
+        """Recreate message_metadata once when a read or write finds it dropped post-init.
 
         The once-per-instance guard in ``_ensure_message_metadata_table`` keeps
         the hot path free of per-call CREATE TABLE statements; this heal
@@ -2989,38 +3000,59 @@ class MessageStore:
         try:
             self._db._ensure_message_metadata_table()
             transaction = nullcontext(conn) if conn is not None else self._db.transaction()
-            with transaction as transaction_conn:
-                current = self._get_message_metadata_for_merge(message_id, transaction_conn)
-                if current is None:
-                    return False
-                current_extra = current.get('extra') or {}
-                if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
-                    merged = dict(current_extra)
-                    # Merge tool_results specially
-                    tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
-                    tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
-                    if tr_existing or tr_incoming:
-                        merged['tool_results'] = {**tr_existing, **tr_incoming}
-                    # Merge top-level keys (favor incoming)
-                    for k, v in extra.items():
-                        if k == 'tool_results':
-                            continue
-                        merged[k] = v
-                    new_extra = merged
-                else:
-                    new_extra = extra
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    current.get('tool_calls'),
-                    new_extra,
-                    transaction_conn,
-                    advance_history=_advance_history,
-                )
+            try:
+                with transaction as transaction_conn:
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with transaction as transaction_conn:
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
             logger.warning(f"set_message_metadata_extra failed for {message_id}: {e}")
             return False
+
+    def _set_message_metadata_extra_with_conn(
+        self,
+        message_id: str,
+        extra: dict[str, Any],
+        merge: bool,
+        transaction_conn: Any,
+        _advance_history: bool,
+    ) -> bool:
+        with nullcontext(transaction_conn):
+            current = self._get_message_metadata_for_merge(message_id, transaction_conn)
+            if current is None:
+                return False
+            current_extra = current.get('extra') or {}
+            if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
+                merged = dict(current_extra)
+                # Merge tool_results specially
+                tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
+                tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
+                if tr_existing or tr_incoming:
+                    merged['tool_results'] = {**tr_existing, **tr_incoming}
+                # Merge top-level keys (favor incoming)
+                for k, v in extra.items():
+                    if k == 'tool_results':
+                        continue
+                    merged[k] = v
+                new_extra = merged
+            else:
+                new_extra = extra
+            return self._add_message_metadata_with_conn(
+                message_id,
+                current.get('tool_calls'),
+                new_extra,
+                transaction_conn,
+                advance_history=_advance_history,
+            )
 
     def set_message_rag_context(
         self,
