@@ -2,7 +2,7 @@
 id: TASK-13513
 title: Eliminate per-request fixed costs in auth, ChaCha deps, MCP tools/list, config
   loading
-status: To Do
+status: Done
 ---
 
 ## Description
@@ -18,19 +18,21 @@ Batch 1. Plan: Docs/Plans/2026-10-06-perf-batch-1-request-fixed-costs-implementa
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Worktree codex/backend-perf-remediation-20261006. Commits: f91664282d (PBKDF2 positive-only verify cache, TTL 30s/256 entries, to_thread offload, secret-digest-bound cache key — plan amended after review caught bypass window in literal two-tuple key); f5e8de7057 (tools/list resolves RBAC permission context once per request: exactly 3 queries regardless of tool count, decision-order parity proven by 9x4 matrix, per-module checks ride same closure); e7276841cf + 283a8edaf9 (ChaCha dep: ensure-once per instance with soft-failure retry, 60s health-probe TTL with eviction preserved, INFO log demoted; config: load_and_log_configs cached snapshot with refresh invalidation, mutation audit recorded, no deepcopy needed). Tests: 7+41+9 new; no-Docker AuthNZ subset 2822 passed; Bandit 0 new findings across all touched paths. All four task reviews Approved; one fix round (soft-failure marker) scoped re-reviewed clean.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Batch 1 landed: per-request fixed costs removed from auth (28.6ms PBKDF2 now once per 30s window per key), MCP tools/list (was up to 5 queries x 300 tools per call, now 3 total), ChaCha dependency (no per-request ensure task/probe/INFO log), and config loading (full dict rebuild cached). Reviews: 4 Approved, 1 fix round verified. Batches 2-7 can proceed.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
