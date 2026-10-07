@@ -33,7 +33,8 @@
 
 **Change:**
 1. Module-level cache in `api_key_manager.py`:
-   - Key: `(key_identifier, stored_hash)` → value: `key_info` dict; entries tagged with `time.monotonic()` timestamp.
+   - Key: `(key_identifier, stored_hash, sha256(presented_secret))` → value: `key_info` dict; entries tagged with `time.monotonic()` timestamp.
+     (The secret-digest component is required — with only the two-tuple, an attacker knowing a valid key id could ride a cached success for up to the TTL. Ratified in task review 2026-10-06.)
    - TTL 30s, max 256 entries (evict oldest on insert; simple dict + FIFO deque is fine — no new deps).
    - Only insert after `verify_kdf_hash(...)` returns True (cache only the successful `_verify_new_format_key` outcome).
    - Hit path still re-reads the repo row (1 cheap indexed SELECT) but skips the KDF; if `stored_hash` differs from the cache key, treat as miss.
