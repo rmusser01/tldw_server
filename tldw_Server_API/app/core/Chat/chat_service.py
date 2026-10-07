@@ -4337,13 +4337,16 @@ async def build_context_and_messages(
                     conv_id, history_limit, 0, db_order,
                     **({"strict_images": True} if reuse_saved_turn else {})),
             )
+        metadata_map: dict[str, dict[str, Any]] = {}
+        history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
+        if history_message_ids:
+            try:
+                metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, history_message_ids)
+            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
             sender_val = str(db_msg.get("sender", "") or "")
-            metadata = None
-            try:
-                metadata = await asyncio.to_thread(chat_db.get_message_metadata, db_msg.get("id"))
-            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
-                logger.debug("Metadata lookup failed for message {}: {}", db_msg.get("id"), meta_err)
+            metadata = metadata_map.get(db_msg.get("id")) if db_msg.get("id") else None
 
             tool_calls_meta = None
             function_call_meta = None
@@ -4510,7 +4513,10 @@ async def build_context_and_messages(
                          for message_id in tail_ids]
             if any(row is None for row in tail_rows):
                 raise HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
-        tail_metadata = {row["id"]: await asyncio.to_thread(chat_db.get_message_metadata, row["id"]) for row in tail_rows}
+        tail_metadata: dict[str, dict[str, Any]] = {}
+        tail_metadata_ids = [row["id"] for row in tail_rows if row.get("id")]
+        if tail_metadata_ids:
+            tail_metadata = await asyncio.to_thread(chat_db.get_message_metadata_map, tail_metadata_ids)
         requested_user = request_messages[-1]
         if requested_user.get("role") != "user":
             raise HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")

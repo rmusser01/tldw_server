@@ -26047,6 +26047,11 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
     # ----------------------
     def _ensure_message_metadata_table(self, *, connection: Any | None = None) -> None:
         """Ensure the message_metadata table exists for the active backend."""
+        # Once-per-instance guard: this DDL used to run (and commit) on every
+        # metadata read/write call, costing a statement per message on the
+        # chat-history hot path.
+        if getattr(self, "_message_metadata_table_ready", False):
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -26060,6 +26065,7 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
                 script=False,
                 commit=True,
             )
+            self._message_metadata_table_ready = True
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
@@ -26074,6 +26080,7 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
                 """,
                 connection=connection,
             )
+            self._message_metadata_table_ready = True
             return
 
         raise NotImplementedError(

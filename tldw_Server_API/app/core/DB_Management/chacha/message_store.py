@@ -1389,6 +1389,37 @@ class MessageStore:
             logger.error(f"Failed to fetch images for message {message_id}: {e}")
             return []
 
+    def get_message_images_map(self, message_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Fetch ordered images for many messages in batched queries (non-strict).
+
+        Non-strict per-message semantics: a failed read contributes an empty
+        list rather than raising. Mirrors ``get_message_images`` row shape.
+        """
+        images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in message_ids}
+        if not message_ids:
+            return images_by_message
+        try:
+            for chunk_start in range(0, len(message_ids), 500):
+                chunk = message_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                cursor = self._db.execute_query(
+                    "SELECT message_id, position, image_data, image_mime_type FROM message_images "
+                    f"WHERE message_id IN ({placeholders}) ORDER BY message_id, position ASC",  # nosec B608 - placeholders only; values bound
+                    tuple(chunk),
+                )
+                rows = cursor.fetchall()
+                columns = [col[0] for col in cursor.description] if cursor.description else []
+                for row in rows:
+                    record = dict(row) if isinstance(row, dict) else {columns[idx]: row[idx] for idx in range(len(columns))}
+                    img_bytes = record.get("image_data")
+                    if isinstance(img_bytes, memoryview):
+                        record["image_data"] = img_bytes.tobytes()
+                    images_by_message.setdefault(str(record.get("message_id")), []).append(record)
+            return images_by_message  # noqa: TRY300
+        except CharactersRAGDBError as e:
+            logger.error(f"Failed to fetch images for message batch: {e}")
+            return images_by_message
+
     # ------------------------------------------------------------------
     # Message retrieval
     # ------------------------------------------------------------------
@@ -2100,8 +2131,10 @@ class MessageStore:
                 image_blob = record.get("image_data")
                 if isinstance(image_blob, memoryview):
                     record["image_data"] = image_blob.tobytes()
-                record["images"] = self.get_message_images(record["id"])
                 results.append(record)
+            page_images = self.get_message_images_map([str(record["id"]) for record in results])
+            for record in results:
+                record["images"] = page_images.get(str(record["id"]), [])
             return results  # noqa: TRY300
         except CharactersRAGDBError as e:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
@@ -2784,6 +2817,23 @@ class MessageStore:
             logger.warning(f"add_message_metadata failed for message {message_id}: {e}")
             return False
 
+    def _heal_message_metadata_table_if_missing(self, exc: Exception) -> bool:
+        """Recreate message_metadata once when a read finds it dropped post-init.
+
+        The once-per-instance guard in ``_ensure_message_metadata_table`` keeps
+        the hot path free of per-call CREATE TABLE statements; this heal
+        preserves the documented auto-create-on-access contract when the table
+        disappears later in the instance's lifetime.
+        """
+        message = str(exc).lower()
+        if "message_metadata" not in message:
+            return False
+        if not any(marker in message for marker in ("no such table", "does not exist", "undefined table", "doesn't exist")):
+            return False
+        self._db._message_metadata_table_ready = False
+        self._db._ensure_message_metadata_table()
+        return True
+
     def get_message_metadata(
         self,
         message_id: str,
@@ -2792,20 +2842,24 @@ class MessageStore:
         strict: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch metadata; strict reads distinguish unavailable data from legacy rows."""
+        select_sql = (
+            "SELECT tool_calls_json, extra_json, last_modified "
+            "FROM message_metadata WHERE message_id = ?"
+        )
         try:
             self._db._ensure_message_metadata_table()
-            if conn is not None:
-                cursor = conn.execute(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
-            else:
-                cursor = self._db.execute_query(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
+
+            def _fetch() -> Any:
+                if conn is not None:
+                    return conn.execute(select_sql, (message_id,))
+                return self._db.execute_query(select_sql, (message_id,))
+
+            try:
+                cursor = _fetch()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                cursor = _fetch()
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2829,22 +2883,30 @@ class MessageStore:
 
         try:
             self._db._ensure_message_metadata_table()
-            if self._db.backend_type == BackendType.SQLITE:
-                placeholders = ",".join(["?"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                cursor = self._db.execute_query(query, tuple(message_ids))
-                rows = cursor.fetchall()
-            else:
+
+            def _fetch_rows() -> list[Any]:
+                if self._db.backend_type == BackendType.SQLITE:
+                    placeholders = ",".join(["?"] * len(message_ids))
+                    query = (
+                        "SELECT message_id, tool_calls_json, extra_json, last_modified "
+                        f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
+                    )
+                    cursor = self._db.execute_query(query, tuple(message_ids))
+                    return cursor.fetchall()
                 placeholders = ",".join(["%s"] * len(message_ids))
                 query = (
                     "SELECT message_id, tool_calls_json, extra_json, last_modified "
                     f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
                 )
                 result = self._db.backend.execute(query, tuple(message_ids))
-                rows = result.fetchall()
+                return result.fetchall()
+
+            try:
+                rows = _fetch_rows()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                rows = _fetch_rows()
 
             metadata_by_message_id: dict[str, dict[str, Any]] = {}
             for row in rows:

@@ -153,20 +153,22 @@ def build_chachanotes_conversation(
 
 
 def assemble_chat_history_per_message(db: Any, conversation_id: str) -> int:
-    """Run the *current* per-message chat-history assembly loop shape.
+    """Run the chat-history assembly hot-path shape under measurement.
 
-    This is the pre-fix hot path under measurement: one
-    ``get_messages_for_conversation`` call followed by one
-    ``get_message_metadata`` call per message. Post-fix benchmark runs must
-    keep calling this exact function so statement counts stay comparable
-    across batches.
+    Mirrors ``chat_service`` history assembly: one
+    ``get_messages_for_conversation`` call plus ONE batched
+    ``get_message_metadata_map`` call (TASK-13514 Stage 1 replaced the
+    per-message ``get_message_metadata`` loop; pre-fix baseline was 602
+    statements per 100-message load incl. 100 DDL). Benchmark runs keep
+    calling this exact function so statement counts stay comparable.
 
     Returns:
         Number of messages assembled.
     """
     messages = db.get_messages_for_conversation(conversation_id, limit=1000)
-    for message in messages:
-        db.get_message_metadata(message["id"])
+    message_ids = [message["id"] for message in messages if message.get("id")]
+    if message_ids:
+        db.get_message_metadata_map(message_ids)
     return len(messages)
 
 
