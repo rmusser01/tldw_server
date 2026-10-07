@@ -34,7 +34,7 @@ from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from mcp_unified.tool_use_reporting.models import ToolUseEvent, ToolUseStatus
 
 from ..exception_types import PromptCatalogError
-from .auth.authnz_rbac import Action, Resource
+from .auth.authnz_rbac import Action, PermissionContext, Resource
 from .auth.rate_limiter import RateLimitExceeded
 from .config import get_config
 from .interfaces.runtime import (
@@ -716,24 +716,65 @@ class MCPProtocol:
             scope_matches=self._scope_matches,
         )
 
-    async def _has_module_permission(self, context: RequestContext, module_id: Optional[str]) -> bool:
+    async def _has_module_permission(
+        self,
+        context: RequestContext,
+        module_id: Optional[str],
+        *,
+        rbac_check: Optional[Callable[..., Any]] = None,
+    ) -> bool:
         return await self._tool_execution_security.has_module_permission(
             context,
             module_id,
-            rbac_check=self._rbac_check,
+            rbac_check=rbac_check or self._rbac_check,
             scope_allows=self._scope_allows,
         )
 
-    async def _has_tool_permission(self, context: RequestContext, tool_name: str, *, is_write: Optional[bool] = None) -> bool:
+    async def _has_tool_permission(
+        self,
+        context: RequestContext,
+        tool_name: str,
+        *,
+        is_write: Optional[bool] = None,
+        rbac_check: Optional[Callable[..., Any]] = None,
+    ) -> bool:
         return await self._tool_execution_security.has_tool_permission(
             context,
             tool_name,
             is_write=is_write,
-            rbac_check=self._rbac_check,
+            rbac_check=rbac_check or self._rbac_check,
             scope_allows=self._scope_allows,
             api_key_allows=self._api_key_allows,
             tool_authorization_names=self._tool_authorization_names,
         )
+
+    def _make_batched_rbac_check(self) -> Optional[Callable[..., Any]]:
+        """Build an rbac_check callback that resolves the permission context once.
+
+        The returned callback lazily resolves the caller's PermissionContext on
+        first use (so scope-only paths such as trusted compatibility claims
+        never query the RBAC backend) and then serves every subsequent check
+        from that fixed context. Returns None when the configured policy does
+        not support batched resolution, leaving the per-call path unchanged.
+        """
+        policy = self.rbac_policy
+        resolve = getattr(policy, "resolve_permission_context", None)
+        check_with_context = getattr(policy, "check_permission_with_context", None)
+        if not callable(resolve) or not callable(check_with_context):
+            return None
+        resolved: list[PermissionContext] = []
+
+        async def _batched_rbac_check(
+            user_id: Optional[str],
+            resource: Resource,
+            action: Action,
+            resource_id: Optional[str] = None,
+        ) -> bool:
+            if not resolved:
+                resolved.append(await resolve(user_id))
+            return bool(check_with_context(resolved[0], resource, action, resource_id))
+
+        return _batched_rbac_check
 
     async def _has_resource_permission(self, context: RequestContext, resource_uri: str, module_id: Optional[str]) -> bool:
         if await self._rbac_check(context.user_id, Resource.RESOURCE, Action.READ, resource_uri):
@@ -1957,6 +1998,10 @@ class MCPProtocol:
         elif isinstance(module_filter, list):
             allowed_modules = {str(m).strip() for m in module_filter if str(m).strip()}
 
+        # Resolve the caller's RBAC permission context at most once for the
+        # whole listing (module + per-tool checks) instead of per tool.
+        batched_rbac_check = self._make_batched_rbac_check()
+
         for module_id, module in modules.items():
             if module_id.lower() == "slides" and not self._slides_tools_allowed(context):
                 continue
@@ -1969,7 +2014,7 @@ class MCPProtocol:
                     module_count=len(modules),
                 )
             try:
-                if not await self._has_module_permission(context, module_id):
+                if not await self._has_module_permission(context, module_id, rbac_check=batched_rbac_check):
                     continue
                 module_tools = await module.get_tools()
 
@@ -2006,7 +2051,11 @@ class MCPProtocol:
                             is_write = module.is_write_tool_def(tool_copy)
                     except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
                         is_write = None
-                    can_execute = await self._has_tool_permission(context, name, is_write=is_write) if name else False
+                    can_execute = (
+                        await self._has_tool_permission(context, name, is_write=is_write, rbac_check=batched_rbac_check)
+                        if name
+                        else False
+                    )
                     tool_copy["canExecute"] = can_execute
                     tools.append(tool_copy)
             except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
