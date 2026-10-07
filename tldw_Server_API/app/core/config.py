@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import platform
+import threading
 from collections.abc import Mapping, MutableMapping
 from functools import lru_cache
 from pathlib import Path
@@ -195,6 +196,15 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
     "path": None,
     "loaded": False,
 }
+
+# Snapshot cache for load_and_log_configs(): the ~2000-line assembled dict is
+# rebuilt per call otherwise, which lands on every chat call and provider
+# fallback. The snapshot is shared (no deepcopy): a 2026-10 AST audit of every
+# app call site found no caller mutates the returned dict. Cleared by
+# refresh_config_cache(); an error build (None) is never cached so broken
+# configs keep retrying as before.
+_LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
+_LOAD_AND_LOG_LOCK = threading.Lock()
 
 # Guard logging during module import so Loguru does not enqueue records before
 # the import lock is released. Messages emitted before `_LOGGER_READY` flips to
@@ -3793,11 +3803,11 @@ def route_enabled(route_key: str, *, default_stable: bool = True) -> bool:
     # Fallback default behavior: stable routes are enabled unless explicitly disabled
     return bool(default_stable)
 
-def load_and_log_configs(
+def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Load configuration, optionally using one immutable environment view."""
+    """Assemble the full logged configuration dict (uncached build)."""
     _log_debug("load_and_log_configs(): Loading and logging configurations...")
     try:
         env = os.environ if environment is None else environment
@@ -5788,6 +5798,33 @@ def load_and_log_configs(
         return None
 
 
+def load_and_log_configs(
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return the assembled configuration, cached as a shared snapshot.
+
+    The default (process-environment) view is built once and shared across
+    calls; the 2026-10 mutation audit found no caller writes into the returned
+    dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
+    chat call and provider fallback. ``refresh_config_cache()`` drops the
+    snapshot. Passing an explicit ``environment`` view (BYOK snapshots) always
+    builds fresh because the snapshot is only valid for the process env. An
+    error build (``None``) is never cached, preserving retry-on-next-call
+    behavior for broken configs.
+    """
+    global _LOAD_AND_LOG_SNAPSHOT
+    if environment is not None:
+        return _build_and_log_configs(environment=environment)
+    snapshot = _LOAD_AND_LOG_SNAPSHOT
+    if snapshot is not None:
+        return snapshot
+    with _LOAD_AND_LOG_LOCK:
+        if _LOAD_AND_LOG_SNAPSHOT is None:
+            _LOAD_AND_LOG_SNAPSHOT = _build_and_log_configs()
+        return _LOAD_AND_LOG_SNAPSHOT
+
+
 # --- Lazy Configuration Proxies ---
 
 class _LazyMapping(MutableMapping[str, Any]):
@@ -5992,8 +6029,9 @@ _flush_startup_logs()
 
 def refresh_config_cache() -> None:
     """Refresh cached config.txt data (for tests or dynamic reloads)."""
-    global _CONFIG_PARSER_CACHE
+    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT
     _CONFIG_PARSER_CACHE = None
+    _LOAD_AND_LOG_SNAPSHOT = None
     _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
     load_comprehensive_config.cache_clear()
     _route_toggle_policy.cache_clear()

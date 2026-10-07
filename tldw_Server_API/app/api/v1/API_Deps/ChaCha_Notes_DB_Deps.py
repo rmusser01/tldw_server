@@ -53,6 +53,9 @@ _CHACHA_EXECUTOR_LOCK = threading.Lock()
 _CHACHA_EXECUTOR_MAX_WORKERS = max(1, int(os.getenv("CHACHA_EXECUTOR_MAX_WORKERS", "4")))
 _CHACHA_WATCHDOG_SECS = float(os.getenv("CHACHA_INIT_WATCHDOG_SECS", "5"))
 _CHACHA_INIT_TIMEOUT_SECS = float(os.getenv("CHACHA_INIT_TIMEOUT_SECS", "30"))
+# A cached instance whose last successful health probe is younger than this
+# TTL is returned without re-probing, removing a per-request thread hop.
+_CHACHA_HEALTH_PROBE_TTL_SECS = float(os.getenv("CHACHA_HEALTH_PROBE_TTL_SECS", "60"))
 _CHACHA_SHUTDOWN_INIT_ERROR_DETAIL = "ChaChaNotes shutdown in progress"
 _CHACHA_CORRUPTION_ERROR_DETAIL = "ChaChaNotes DB corruption detected; repair or restore required"
 _CHACHA_RECOVERY_DOC = "Docs/Operations/ChaChaNotes_DB_Recovery.md"
@@ -498,6 +501,35 @@ def _create_and_prepare_db(user_id: int, client_id: str) -> CharactersRAGDB:
     return db_instance
 
 
+def _set_default_character_pending(db_instance: CharactersRAGDB, pending: bool) -> None:
+    """Mark whether this instance still needs its default-character ensure run.
+
+    The marker lives on the cached instance, so a rebuilt instance (eviction,
+    shutdown, fresh open) naturally starts without it and is ensured again.
+    """
+    try:
+        db_instance._default_char_ensure_pending = pending
+    except (AttributeError, TypeError):
+        # Instances without attribute storage simply re-ensure on every access.
+        pass
+
+
+def _schedule_default_character_ensure(db_instance: CharactersRAGDB, user_id: int) -> None:
+    """Spawn the default-character ensure task once per cached instance.
+
+    The marker is set when the task is scheduled (before any await) so
+    concurrent requests for the same warm user cannot stack duplicate tasks.
+    On failure the marker is cleared and the next access retries, matching the
+    previous per-request behavior for error paths.
+    """
+    if getattr(db_instance, "_default_char_ensure_pending", False):
+        return
+    _set_default_character_pending(db_instance, True)
+    task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
+    _chacha_default_char_tasks.add(task)
+    task.add_done_callback(_chacha_default_char_tasks.discard)
+
+
 async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id: int) -> None:
     loop = asyncio.get_running_loop()
     try:
@@ -509,6 +541,7 @@ async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id:
         )
         _record_default_character(True)
     except asyncio.TimeoutError:
+        _set_default_character_pending(db_instance, False)
         _record_default_character(False)
         logger.warning(f"Timed out ensuring default character for user {user_id}; will retry on next access.")
     except (
@@ -521,6 +554,7 @@ async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id:
         RuntimeError,
         ValueError,
     ) as e:
+        _set_default_character_pending(db_instance, False)
         _record_default_character(False)
         logger.warning(
             "Error ensuring default character ({}); continuing; will retry on next access.",
@@ -601,15 +635,30 @@ def _ensure_default_character(db_instance: CharactersRAGDB) -> Optional[int]:
         return None
 
 
+def _instance_probe_within_ttl(db_instance: CharactersRAGDB) -> bool:
+    """Whether a recent successful probe makes re-probing this instance unnecessary."""
+    last_healthy = getattr(db_instance, "_last_healthy_at", None)
+    return (
+        last_healthy is not None
+        and (time.monotonic() - last_healthy) < _CHACHA_HEALTH_PROBE_TTL_SECS
+    )
+
+
 async def _is_instance_healthy(db_instance: CharactersRAGDB) -> bool:
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(_health_check_instance, db_instance),
             timeout=1.0,
         )
-        return bool(result)
     except (asyncio.TimeoutError, OSError, RuntimeError):
         return False
+    if result:
+        try:
+            db_instance._last_healthy_at = time.monotonic()
+        except (AttributeError, TypeError):
+            # Exotic proxies without attribute storage simply lose the TTL cache.
+            pass
+    return bool(result)
 
 
 def _map_chacha_init_db_error(exc: Exception) -> HTTPException:
@@ -641,7 +690,11 @@ async def _get_or_init_db_instance(user_id: int, client_id: str) -> CharactersRA
         # Re-probing could evict it mid-request (the probe has a 1s deadline)
         # and hand a nested accessor a different instance, splitting one request
         # across two connections that cannot see each other's pending writes.
-        if current_operation_holds_connection(db_instance) or await _is_instance_healthy(db_instance):
+        if (
+            current_operation_holds_connection(db_instance)
+            or _instance_probe_within_ttl(db_instance)
+            or await _is_instance_healthy(db_instance)
+        ):
             return db_instance
         logger.warning(f"ChaChaNotes cached instance unhealthy for user {user_id}; evicting and rebuilding.")
         with _chacha_db_lock:
@@ -781,9 +834,7 @@ async def warm_chacha_db_for_user(user_id: int, client_id: str | None = None) ->
         )
         with _CHACHA_HEALTH_LOCK:
             _CHACHA_HEALTH["warm_startups"] += 1
-        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
-        _chacha_default_char_tasks.add(task)
-        task.add_done_callback(_chacha_default_char_tasks.discard)
+        _schedule_default_character_ensure(db_instance, user_id)
     except (HTTPException, OSError, RuntimeError, ValueError, TypeError) as e:
         logger.warning("Warm-up for ChaChaNotes failed ({})", type(e).__name__)
 
@@ -834,9 +885,7 @@ async def get_chacha_db_for_user_id(user_id: int, client_id: str | None = None) 
         user_id, _tenant_client_id(user_id, client_id)
     )
     if not _is_chacha_shutting_down():
-        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
-        _chacha_default_char_tasks.add(task)
-        task.add_done_callback(_chacha_default_char_tasks.discard)
+        _schedule_default_character_ensure(db_instance, user_id)
     return db_instance
 
 
@@ -869,7 +918,7 @@ async def get_chacha_db_for_user(current_user: User = Depends(get_request_user))
         # If importing app or inspecting overrides fails, proceed normally
         pass
 
-    logger.info("<<<<< ACTUAL get_chacha_db_for_user CALLED >>>>>")
+    logger.debug("<<<<< ACTUAL get_chacha_db_for_user CALLED >>>>>")
     if not current_user or not isinstance(current_user.id, int):  # Ensure user_id is an int
         logger.error("get_chacha_db_for_user called without a valid User object or user.id is not int.")
         raise HTTPException(
@@ -881,9 +930,7 @@ async def get_chacha_db_for_user(current_user: User = Depends(get_request_user))
         user_id, _tenant_client_id(user_id, None)
     )
     if not _is_chacha_shutting_down():
-        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
-        _chacha_default_char_tasks.add(task)
-        task.add_done_callback(_chacha_default_char_tasks.discard)
+        _schedule_default_character_ensure(db_instance, user_id)
     return db_instance
 
 
