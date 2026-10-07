@@ -535,10 +535,17 @@ async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id:
     try:
         future = loop.run_in_executor(_get_chacha_executor(), _ensure_default_character_owned, db_instance)
         _track_default_character_future(future)
-        await asyncio.wait_for(
+        ensure_result = await asyncio.wait_for(
             asyncio.shield(future),
             timeout=5,
         )
+        if ensure_result is None:
+            # Soft failure: the executor path swallows most error paths and
+            # returns None — clear the marker so the next access retries.
+            _set_default_character_pending(db_instance, False)
+            _record_default_character(False)
+            logger.warning(f"Soft-failed ensuring default character for user {user_id}; will retry on next access.")
+            return
         _record_default_character(True)
     except asyncio.TimeoutError:
         _set_default_character_pending(db_instance, False)

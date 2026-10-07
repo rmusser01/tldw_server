@@ -29,22 +29,25 @@ class _FakeDB:
 
 @pytest.fixture(autouse=True)
 def clean_chacha_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
-    """Isolate the instance cache and path resolution per test."""
+    """Isolate the instance cache, health counters, and path resolution per test."""
     user_base = tmp_path
-    with deps._chacha_db_lock:
-        deps._chacha_db_instances.clear()
-        deps._chacha_db_init_events.clear()
-        deps._chacha_db_init_errors.clear()
-    deps.reset_chacha_shutdown_state()
+
+    def _reset_shared_state() -> None:
+        with deps._chacha_db_lock:
+            deps._chacha_db_instances.clear()
+            deps._chacha_db_init_events.clear()
+            deps._chacha_db_init_errors.clear()
+        with deps._CHACHA_HEALTH_LOCK:
+            deps._CHACHA_HEALTH["default_char_ensures"] = 0
+            deps._CHACHA_HEALTH["default_char_failures"] = 0
+        deps.reset_chacha_shutdown_state()
+
+    _reset_shared_state()
     monkeypatch.setattr(
         deps.DatabasePaths, "get_user_base_directory", lambda user_id: user_base / f"user-{user_id}"
     )
     yield user_base
-    with deps._chacha_db_lock:
-        deps._chacha_db_instances.clear()
-        deps._chacha_db_init_events.clear()
-        deps._chacha_db_init_errors.clear()
-    deps.reset_chacha_shutdown_state()
+    _reset_shared_state()
 
 
 async def _drain_default_character_tasks() -> None:
@@ -108,6 +111,39 @@ async def test_health_probe_skipped_within_ttl(monkeypatch: pytest.MonkeyPatch, 
 
     assert third is warm
     assert len(probe_calls) == 2
+
+
+async def test_soft_failed_ensure_clears_marker_and_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: ARG001
+) -> None:
+    """A soft-failed ensure (None return) clears the pending marker and retries.
+
+    `_ensure_default_character` swallows most error paths and returns None;
+    the async wrapper must treat that like the raised-exception branches and
+    clear the per-instance marker so the next access schedules a retry.
+    """
+    results: list[int | None] = [None, 7]
+    ensure_calls: list[int | None] = []
+
+    def soft_then_succeeding_ensure(db_instance):  # noqa: ARG001
+        call_result = results[len(ensure_calls)]
+        ensure_calls.append(call_result)
+        return call_result
+
+    monkeypatch.setattr(deps, "_ensure_default_character_owned", soft_then_succeeding_ensure)
+
+    db = _FakeDB("soft-failure")
+    deps._schedule_default_character_ensure(db, 42)
+    await _drain_default_character_tasks()
+
+    # First call soft-failed (returned None); the marker must have been cleared
+    # so this second schedule spawns a fresh ensure instead of being suppressed.
+    deps._schedule_default_character_ensure(db, 42)
+    await _drain_default_character_tasks()
+
+    assert ensure_calls == [None, 7]
+    # After the successful retry the marker stays set — one ensure per instance.
+    assert getattr(db, "_default_char_ensure_pending", False) is True
 
 
 async def test_unhealthy_instance_still_evicted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
