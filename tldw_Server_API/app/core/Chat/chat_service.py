@@ -4341,7 +4341,13 @@ async def build_context_and_messages(
         history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
         if history_message_ids:
             try:
-                metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, history_message_ids)
+                if hasattr(chat_db, "get_message_metadata_map"):
+                    metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, history_message_ids)
+                else:
+                    # Compatibility fallback for DB objects exposing only the
+                    # per-message API (unit-test fakes, alternative backends).
+                    for message_id in history_message_ids:
+                        metadata_map[message_id] = await asyncio.to_thread(chat_db.get_message_metadata, message_id)
             except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
                 logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
@@ -4516,7 +4522,13 @@ async def build_context_and_messages(
         tail_metadata: dict[str, dict[str, Any]] = {}
         tail_metadata_ids = [row["id"] for row in tail_rows if row.get("id")]
         if tail_metadata_ids:
-            tail_metadata = await asyncio.to_thread(chat_db.get_message_metadata_map, tail_metadata_ids)
+            if hasattr(chat_db, "get_message_metadata_map"):
+                tail_metadata = await asyncio.to_thread(chat_db.get_message_metadata_map, tail_metadata_ids)
+            else:
+                tail_metadata = {
+                    row["id"]: await asyncio.to_thread(chat_db.get_message_metadata, row["id"])
+                    for row in tail_rows
+                }
         requested_user = request_messages[-1]
         if requested_user.get("role") != "user":
             raise HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
