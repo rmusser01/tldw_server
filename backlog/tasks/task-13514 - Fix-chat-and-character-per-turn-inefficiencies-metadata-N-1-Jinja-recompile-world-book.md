@@ -18,6 +18,7 @@ Batch 2. Plan: Docs/Plans/2026-10-06-perf-batch-2-chat-turn-path-implementation-
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Progress (in progress, not done): Stage 1 complete+reviewed (69f006e + write-heal fix ce3dc50; bench 602->6 statements/100 msgs, DDL 100->0; images N+1 also fixed via new get_message_images_map; write-path self-heal preserves auto-create contract). Stages 2+7 complete+reviewed (6b50aa4: lru_cached sandbox template compile + identity short-circuit; streamed tool-args list-buffer; 14 unit-fake regressions fixed via hasattr fallback). Stages 3+4: TDD-red tests staged only (implementation pending; subagent inactivity timeouts on this loaded machine). Stages 5+6 not started. SDD ledger: .superpowers/sdd/2026-10-06-perf-batch-2-chat-turn-path-implementation-plan/progress.md
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
