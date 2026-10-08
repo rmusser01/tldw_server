@@ -7474,8 +7474,12 @@ async def list_chat_sessions(
                     conv["message_count"] = message_counts.get(conv_id, 0)
                     continue
 
-                messages = db.get_messages_for_conversation(conv["id"], limit=1000)
-                conv["message_count"] = len(messages) if messages else 0
+                # Bounded fallback: a per-conversation COUNT(*) — never
+                # materialize message rows just to count them.
+                try:
+                    conv["message_count"] = db.count_messages_for_conversation(conv_id)
+                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                    conv["message_count"] = 0
         else:
             for conv in user_conversations:
                 conv["message_count"] = None
@@ -7487,10 +7491,24 @@ async def list_chat_sessions(
         )
         chats: list[ChatSessionListItem] = []
         workspace_visibility_cache: dict[str, bool] = {}
+        settings_map: dict[str, dict[str, Any]] = {}
+        if include_settings:
+            settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
+            if settings_ids:
+                if hasattr(db, "get_conversation_settings_for_ids"):
+                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                else:
+                    # Compatibility fallback for DB objects exposing only the
+                    # per-conversation API.
+                    settings_map = {
+                        conv_id: row
+                        for conv_id in settings_ids
+                        if (row := db.get_conversation_settings(conv_id)) is not None
+                    }
         for conv in user_conversations:
             settings_payload: Optional[dict[str, Any]] = None
             if include_settings:
-                settings_row = db.get_conversation_settings(conv['id'])
+                settings_row = settings_map.get(str(conv['id']))
                 stored_settings = (settings_row or {}).get("settings")
                 settings_payload = _public_chat_settings(stored_settings)
             chats.append(

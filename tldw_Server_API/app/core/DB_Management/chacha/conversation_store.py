@@ -254,6 +254,54 @@ class ConversationStore:
             logger.warning(f"get_conversation_settings failed for {conversation_id}: {exc}")
             return None
 
+    def get_conversation_settings_for_ids(self, conversation_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Fetch wrapped settings for many conversations in batched queries.
+
+        Mirrors ``get_conversation_settings`` row shape; conversations without
+        a settings row are absent from the result. An empty id list returns
+        ``{}`` without touching the database.
+        """
+        settings_by_conversation_id: dict[str, dict[str, Any]] = {}
+        if not conversation_ids:
+            return settings_by_conversation_id
+        try:
+            self._ensure_conversation_settings_table()
+            for chunk_start in range(0, len(conversation_ids), 500):
+                chunk = conversation_ids[chunk_start:chunk_start + 500]
+                if self._db.backend_type == BackendType.SQLITE:
+                    placeholders = ",".join("?" * len(chunk))
+                    cursor = self._db.execute_query(
+                        "SELECT conversation_id, settings_json, settings_version, last_modified "
+                        f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+                        tuple(chunk),
+                    )
+                    rows = cursor.fetchall()
+                else:
+                    placeholders = ",".join("%s" * len(chunk))
+                    result = self._db.backend.execute(
+                        "SELECT conversation_id, settings_json, settings_version, last_modified "
+                        f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+                        tuple(chunk),
+                    )
+                    rows = result.fetchall()
+                for row in rows:
+                    record = row if isinstance(row, dict) else {
+                        "conversation_id": row[0],
+                        "settings_json": row[1],
+                        "settings_version": row[2],
+                        "last_modified": row[3],
+                    }
+                    settings_json = record.get("settings_json")
+                    settings_by_conversation_id[str(record.get("conversation_id"))] = {
+                        "settings": json.loads(settings_json) if settings_json else {},
+                        "settings_version": record.get("settings_version"),
+                        "last_modified": record.get("last_modified"),
+                    }
+            return settings_by_conversation_id  # noqa: TRY300
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning(f"get_conversation_settings_for_ids failed: {exc}")
+            return settings_by_conversation_id
+
     def _normalize_conversation_state(self, state: str | None) -> str:
         if state is None:
             return self._db._DEFAULT_CONVERSATION_STATE

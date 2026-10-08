@@ -26198,12 +26198,22 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
             messages = self.get_messages_for_conversation(conversation_id, limit=1000)
             citations_by_id: dict[str, dict[str, Any]] = {}
 
+            # One batched metadata query instead of a round-trip per message.
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
+
             for msg in messages:
                 msg_id = msg.get('id')
                 if not msg_id:
                     continue
 
-                rag_context = self.get_message_rag_context(msg_id)
+                metadata = metadata_map.get(msg_id)
+                if not metadata:
+                    continue
+                extra = metadata.get('extra')
+                if not isinstance(extra, dict):
+                    continue
+                rag_context = extra.get('rag_context')
                 if not rag_context:
                     continue
 
@@ -45705,6 +45715,7 @@ for _conversation_store_method in (
     "_ensure_conversation_settings_table",
     "upsert_conversation_settings",
     "get_conversation_settings",
+    "get_conversation_settings_for_ids",
     "_normalize_conversation_state",
     "_normalize_conversation_character_scope",
     "_conversation_character_scope_clause",

@@ -3140,11 +3140,22 @@ class MessageStore:
             if not include_rag_context:
                 return messages
 
-            # Attach RAG context to each message
-            for msg in messages:
-                msg_id = msg.get('id')
-                if msg_id:
-                    rag_context = self.get_message_rag_context(msg_id)
+            # Attach RAG context via one batched metadata query (was one
+            # round-trip per message).
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            if message_ids:
+                metadata_map = self.get_message_metadata_map(message_ids)
+                for msg in messages:
+                    msg_id = msg.get('id')
+                    if not msg_id:
+                        continue
+                    metadata = metadata_map.get(msg_id)
+                    if not metadata:
+                        continue
+                    extra = metadata.get('extra')
+                    if not isinstance(extra, dict):
+                        continue
+                    rag_context = extra.get('rag_context')
                     if rag_context:
                         msg['rag_context'] = rag_context
 
