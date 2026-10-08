@@ -13,6 +13,7 @@ import asyncio
 import base64
 import contextlib
 import copy
+import hashlib
 import inspect
 import json as _json
 import os
@@ -3626,6 +3627,202 @@ async def _capture_moderation_review_item_safely_async(**kwargs: Any) -> None:
     await asyncio.to_thread(partial(_capture_moderation_review_item_safely, **kwargs))
 
 
+def _hash_message_signature(payload: dict[str, Any]) -> bytes:
+    """Hash a message-signature payload into a compact 16-byte blake2b digest.
+
+    Deterministic across dict key ordering (``sort_keys=True``) so signatures
+    compare equal regardless of how the payload was assembled.
+    """
+    try:
+        encoded = _json.dumps(payload, sort_keys=True, default=str)
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
+        encoded = str(payload)
+    return hashlib.blake2b(encoded.encode("utf-8", "replace"), digest_size=16).digest()
+
+
+def _find_history_tail_overlap(
+    hist_sigs: list[Any], req_sigs: list[Any]
+) -> tuple[int | None, int]:
+    """Find the longest history-tail overlap inside the request messages.
+
+    Returns ``(start, k)`` such that ``req_sigs[start:start + k] ==
+    hist_sigs[-k:]`` for the largest possible ``k`` (smallest ``start`` on
+    ties), or ``(None, 0)`` when no overlap exists. Semantically identical to
+    the legacy O(m^2) (k, i) slice enumeration, computed with a single KMP
+    scan over the reversed digest lists: the longest suffix of ``hist_sigs``
+    occurring anywhere in ``req_sigs`` is the longest prefix of the reversed
+    history occurring in the reversed request.
+    """
+    n_hist = len(hist_sigs)
+    n_req = len(req_sigs)
+    if n_hist == 0 or n_req == 0:
+        return None, 0
+    pattern = hist_sigs[::-1]
+    text = req_sigs[::-1]
+    # KMP failure function for the reversed history.
+    fail = [0] * n_hist
+    state = 0
+    for idx in range(1, n_hist):
+        while state and pattern[idx] != pattern[state]:
+            state = fail[state - 1]
+        if pattern[idx] == pattern[state]:
+            state += 1
+        fail[idx] = state
+    # Single scan over the reversed request. The KMP state after each item is
+    # the longest prefix of `pattern` matching a suffix of the scanned text,
+    # so the largest state seen is the longest overlap length. The last
+    # position reaching that maximum is the latest start in reversed
+    # coordinates, i.e. the smallest start index in the original request.
+    best_len = 0
+    best_end = -1
+    state = 0
+    for j, item in enumerate(text):
+        while state and item != pattern[state]:
+            state = fail[state - 1]
+        if item == pattern[state]:
+            state += 1
+        if state >= best_len:
+            best_len = state
+            best_end = j
+        if state == n_hist:
+            state = fail[state - 1]
+    if best_len == 0:
+        return None, 0
+    return n_req - 1 - best_end, best_len
+
+
+def _longest_request_prefix_in_history(
+    hist_sigs: list[Any],
+    req_sigs: list[Any],
+    has_assistant_prefix: list[bool] | None = None,
+) -> int:
+    """Longest k where ``req_sigs[:k]`` occurs in ``hist_sigs``.
+
+    Only prefixes flagged in ``has_assistant_prefix`` (indexed by ``k - 1``)
+    qualify. Prefix-occurrence lengths are downward-closed (any occurrence of
+    a length-k prefix contains one of every shorter prefix), so a single KMP
+    scan for the longest occurring prefix bounds the answer; the largest
+    flagged length up to that bound is returned. Mirrors the legacy
+    per-(k, i) slice scan exactly.
+    """
+    n_req = len(req_sigs)
+    n_hist = len(hist_sigs)
+    if n_req == 0 or n_hist == 0 or not has_assistant_prefix:
+        return 0
+    fail = [0] * n_req
+    state = 0
+    for idx in range(1, n_req):
+        while state and req_sigs[idx] != req_sigs[state]:
+            state = fail[state - 1]
+        if req_sigs[idx] == req_sigs[state]:
+            state += 1
+        fail[idx] = state
+    state = 0
+    longest = 0
+    for item in hist_sigs:
+        while state and item != req_sigs[state]:
+            state = fail[state - 1]
+        if item == req_sigs[state]:
+            state += 1
+        if state > longest:
+            longest = state
+        if state == n_req:
+            state = fail[state - 1]
+    for k in range(min(longest, len(has_assistant_prefix)), 0, -1):
+        if has_assistant_prefix[k - 1]:
+            return k
+    return 0
+
+
+async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any | None) -> int:
+    """Index of the first request message that still needs input moderation.
+
+    Chat clients routinely resend the whole conversation; turns already
+    persisted in the conversation history passed moderation on their original
+    submission, so re-running moderation over them is wasted work. This
+    computes the history-tail overlap boundary (the same matching used for
+    request trimming) and returns the first index after it. Returns 0
+    (moderate everything) whenever the boundary cannot be established — the
+    safe pre-existing behavior.
+    """
+    try:
+        conv_id = getattr(request_data, "conversation_id", None)
+        messages = getattr(request_data, "messages", None)
+        if not conv_id or not messages or chat_db is None:
+            return 0
+
+        def _normalize(value: Any) -> Any:
+            if isinstance(value, str):
+                return [{"type": "text", "text": value}]
+            if isinstance(value, list):
+                return [
+                    (part.model_dump(exclude_none=True) if hasattr(part, "model_dump") else part)
+                    for part in value
+                ]
+            return value
+
+        def _payload_sig(payload: dict[str, Any]) -> bytes:
+            return _hash_message_signature({
+                "role": payload.get("role"),
+                "content": _normalize(payload.get("content")),
+                "tool_calls": payload.get("tool_calls"),
+                "function_call": payload.get("function_call"),
+                "tool_call_id": payload.get("tool_call_id"),
+            })
+
+        # The boundary only needs as many newest history rows as there are
+        # request messages to match against.
+        raw_rows = await asyncio.to_thread(
+            chat_db.get_messages_for_conversation, conv_id, max(1, len(messages)), 0, "DESC"
+        )
+        metadata_map: dict[str, dict[str, Any]] = {}
+        row_ids = [row.get("id") for row in raw_rows or [] if row.get("id")]
+        if row_ids and hasattr(chat_db, "get_message_metadata_map"):
+            try:
+                metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, row_ids)
+            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                logger.debug("Moderation boundary metadata lookup failed: {}", exception_summary(meta_err))
+        hist_sigs: list[bytes] = []
+        # Rows arrive newest-first; restore chronological order for matching.
+        for row in reversed(raw_rows or []):
+            metadata = metadata_map.get(row.get("id")) if row.get("id") else None
+            extra = (metadata or {}).get("extra") or {} if metadata else {}
+            if not isinstance(extra, dict):
+                extra = {}
+            stored_role = extra.get("sender_role")
+            role = stored_role if stored_role in {"user", "assistant", "system", "tool"} else map_sender_to_role(
+                str(row.get("sender", "") or ""), None
+            )
+            hist_sigs.append(_payload_sig({
+                "role": role,
+                "content": row.get("content"),
+                "tool_calls": (metadata or {}).get("tool_calls") if metadata else None,
+                "function_call": extra.get("function_call"),
+                "tool_call_id": extra.get("tool_call_id"),
+            }))
+        req_sigs = [
+            _payload_sig({
+                "role": getattr(msg, "role", None),
+                "content": getattr(msg, "content", None),
+                "tool_calls": getattr(msg, "tool_calls", None),
+                "function_call": getattr(msg, "function_call", None),
+                "tool_call_id": getattr(msg, "tool_call_id", None),
+            })
+            for msg in messages
+        ]
+        # The trailing ordinary user message is the new turn even when its
+        # text repeats a persisted turn; it must still be moderated.
+        if getattr(messages[-1], "role", None) == "user":
+            req_sigs = req_sigs[:-1]
+        start, k = _find_history_tail_overlap(hist_sigs, req_sigs)
+        if start is None or k == 0:
+            return 0
+        return start + k
+    except _CHAT_NONCRITICAL_EXCEPTIONS as e:
+        logger.debug("Moderation resend boundary skipped: {}", exception_summary(e))
+        return 0
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -3640,6 +3837,8 @@ async def moderate_input_messages(
     self_monitoring_service: Any | None = None,
     dependent_user_id: str | None = None,
     chat_type: str | None = None,
+    chat_db: Any | None = None,
+    loop: Any | None = None,
 ) -> None:
     """Apply input moderation and redaction to user message text parts in-place.
 
@@ -3647,6 +3846,8 @@ async def moderate_input_messages(
     - Tracks moderation metrics and audit events.
     - Optionally overlays guardian supervised policies when engine is provided.
     - Optionally runs self-monitoring checks when service is provided.
+    - Skips re-moderating resent history when ``chat_db`` is provided and the
+      conversation tail overlap boundary can be established.
     - Raises HTTPException(400) when input is blocked by policy.
     """
     # Determine user id context for policy and telemetry
@@ -3845,7 +4046,12 @@ async def moderate_input_messages(
     _should_moderate = (eff_policy.enabled and eff_policy.input_enabled) or self_monitoring_service
     try:
         if _should_moderate and request_data and request_data.messages:
-            for m in request_data.messages:
+            # Resent history was moderated on its original submission; only
+            # messages past the conversation overlap boundary are new.
+            boundary_index = (
+                await _moderation_resend_boundary(request_data, chat_db, loop) if chat_db is not None else 0
+            )
+            for m in request_data.messages[boundary_index:]:
                 if getattr(m, "role", None) not in MODERATED_ROLES:
                     continue
                 if isinstance(m.content, str):
@@ -4594,7 +4800,7 @@ async def build_context_and_messages(
                 return value
             return value
 
-        def _msg_sig(msg: dict[str, Any]) -> str:
+        def _msg_sig(msg: dict[str, Any]) -> bytes:
             payload = {
                 "role": msg.get("role"),
                 "content": (_retry_content_components(retry_history_content.get(id(msg), msg.get("content"))) if reuse_saved_turn and msg.get("role") == "user" else _normalize_content(msg.get("content"))),
@@ -4602,10 +4808,7 @@ async def build_context_and_messages(
                 "function_call": msg.get("function_call"),
                 "tool_call_id": msg.get("tool_call_id"),
             }
-            try:
-                return _json.dumps(payload, sort_keys=True, default=str)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                return str(payload)
+            return _hash_message_signature(payload)
 
         if has_non_user_role:
             # Overlap detection assumes chronological ordering for comparison.
@@ -4620,30 +4823,24 @@ async def build_context_and_messages(
             # an interrupted saved user. Only explicit Retry may reuse it.
             if request_messages[-1].get("role") == "user" and not retry_user_message_id:
                 req_sigs = req_sigs[:-1]
-            max_k = min(len(hist_sigs), len(req_sigs))
-            overlap_start = None
-            overlap_k = 0
-            for k in range(max_k, 0, -1):
-                tail = hist_sigs[-k:]
-                for i in range(0, len(req_sigs) - k + 1):
-                    if req_sigs[i:i + k] == tail:
-                        overlap_start = i
-                        overlap_k = k
-                        break
-                if overlap_k:
-                    break
+            overlap_start, overlap_k = _find_history_tail_overlap(hist_sigs, req_sigs)
             if not overlap_k:
                 # A restored client can lag behind an interrupted canonical
                 # turn. Trim only its exact historical PREFIX, including an
                 # assistant, proven within the loaded history window. Later
                 # canonical rows remain model context; do not replay them.
-                for k in range(max_k, 0, -1):
-                    if not any(message.get("role") == "assistant" for message in request_messages[:k]):
-                        continue
-                    if any(hist_sigs[i:i + k] == req_sigs[:k] for i in range(len(hist_sigs) - k + 1)):
-                        overlap_start = 0
-                        overlap_k = k
-                        break
+                prefix_has_assistant: list[bool] = []
+                seen_assistant = False
+                for message in request_messages:
+                    seen_assistant = seen_assistant or message.get("role") == "assistant"
+                    prefix_has_assistant.append(seen_assistant)
+                prefix_k = _longest_request_prefix_in_history(
+                    hist_sigs, req_sigs,
+                    has_assistant_prefix=prefix_has_assistant[:len(req_sigs)],
+                )
+                if prefix_k:
+                    overlap_start = 0
+                    overlap_k = prefix_k
             if overlap_k and overlap_start is not None:
                 overlap_cut = overlap_start + overlap_k
                 if overlap_cut > 0:

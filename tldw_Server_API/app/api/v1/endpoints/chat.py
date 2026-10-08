@@ -4440,6 +4440,8 @@ async def create_chat_completion(
                     self_monitoring_service=_self_mon_service,
                     dependent_user_id=_dep_user_id,
                     chat_type=input_moderation_chat_type,
+                    chat_db=chat_db,
+                    loop=current_loop,
                 )
             except MandatoryAuditWriteError as exc:
                 raise HTTPException(
