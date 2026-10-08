@@ -2,7 +2,7 @@
 id: TASK-13514
 title: Fix chat and character per-turn inefficiencies (metadata N+1, Jinja recompile,
   world book)
-status: To Do
+status: In Progress
 ---
 
 ## Description
@@ -20,6 +20,8 @@ Batch 2. Plan: Docs/Plans/2026-10-06-perf-batch-2-chat-turn-path-implementation-
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Progress (in progress, not done): Stage 1 complete+reviewed (69f006e + write-heal fix ce3dc50; bench 602->6 statements/100 msgs, DDL 100->0; images N+1 also fixed via new get_message_images_map; write-path self-heal preserves auto-create contract). Stages 2+7 complete+reviewed (6b50aa4: lru_cached sandbox template compile + identity short-circuit; streamed tool-args list-buffer; 14 unit-fake regressions fixed via hasattr fallback). Stages 3+4: TDD-red tests staged only (implementation pending; subagent inactivity timeouts on this loaded machine). Stages 5+6 not started. SDD ledger: .superpowers/sdd/2026-10-06-perf-batch-2-chat-turn-path-implementation-plan/progress.md
 Stage 4: _msg_sig payloads now hash to 16-byte blake2b digests (_hash_message_signature); overlap boundary computed by _find_history_tail_overlap (single KMP scan over reversed digest lists, exact parity with legacy (k,i) slice enumeration) and _longest_request_prefix_in_history for the lagging-client prefix fallback. moderate_input_messages gained chat_db/loop params and moderates only messages past the resend boundary (_moderation_resend_boundary); no boundary or no chat_db => moderate all (safe fallback). Endpoint passes chat_db+current_loop. Verified: tests/Chat/test_overlap_trim_and_moderation.py 5/5 (incl. 200-case randomized parity), tests/Chat/unit/test_chat_history_and_streaming.py 61/61; Bandit 0 findings on chat_service.py (/tmp/bandit_b2s4.json).
+Stages 5+6 complete (TASK-13514): world_book_prompt_context.py gained get_shared_world_book_service (weakref registry keyed on DB) so build_world_book_prompt_context reuses one WorldBookService/entry-cache across turns; scan text now built right-to-left bounded by window_chars (parity proven by 300-case randomized test). world_book_manager.py process_context validates _entry_cache against the book's last_modified via _entry_cache_stamps (unrecorded stamp = trust, preserving externally seeded caches); _invalidate_cache resets stamps. character_chat.py: CONTEXT_WINDOW_MESSAGES=400; _load_recent_conversation_window fetches newest rows DESC then reverses (one query, limit<=400); _cached_additional_char_aliases memoizes alias inference per (conversation, character, char name, user name, window len+last msg id) in a WeakKeyDictionary keyed on db. Verified: test_world_book_service_reuse.py + test_alias_and_history_window.py 7/7; Character_Chat -k 'world_book or alias or window or prompt_context' 57 passed/3 skipped (0 failed); adjacent prompt-context/character-chat-lib/unit suites 128 passed; Bandit 0 findings (/tmp/bandit_b2s56.json).
+ADR assessment (Stages 5+6): No new ADR required — localized per-turn performance remediation (caching, bounded windows) within the existing Character_Chat architecture; no new or changed durable architecture rule.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

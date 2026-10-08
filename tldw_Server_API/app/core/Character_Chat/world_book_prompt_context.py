@@ -6,6 +6,7 @@ injection. It does not change provider dispatch behavior.
 """
 from __future__ import annotations
 
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,21 +47,54 @@ def build_recent_world_book_scan_text(
     *,
     window_chars: int = 2000,
 ) -> str:
-    """Build the recent text scanned for world-book triggers."""
-    parts: list[str] = []
-    for message in messages:
+    """Build the recent text scanned for world-book triggers.
+
+    Scans messages right-to-left and stops once the accumulated text covers
+    ``window_chars``, so allocation is bounded by the window plus one message
+    instead of joining the whole conversation. Matches a full-join slice.
+    """
+    bounded = window_chars > 0
+    reversed_parts: list[str] = []
+    accumulated_chars = 0
+    for message in reversed(messages):
         if not isinstance(message, Mapping):
             continue
         role = str(message.get("role", "")).strip().lower()
         if role not in {"user", "assistant"}:
             continue
         content = _content_to_scan_text(message.get("content"))
-        if content:
-            parts.append(content)
-    recent = " ".join(parts)
-    if window_chars <= 0:
+        if not content:
+            continue
+        if reversed_parts:
+            # Space separating this part from the already-accumulated ones.
+            accumulated_chars += 1
+        accumulated_chars += len(content)
+        reversed_parts.append(content)
+        if bounded and accumulated_chars >= window_chars:
+            break
+    recent = " ".join(reversed(reversed_parts))
+    if not bounded:
         return recent
     return recent[-window_chars:]
+
+
+_SHARED_WORLD_BOOK_SERVICES: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+
+def get_shared_world_book_service(db: Any) -> Any:
+    """Return a per-DB shared WorldBookService, creating it on first use.
+
+    The registry is weakly keyed on the DB instance so services (and their
+    entry caches) are reused across turns for the same DB without leaking
+    when the DB connection goes away.
+    """
+    from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
+
+    service = _SHARED_WORLD_BOOK_SERVICES.get(db)
+    if service is None:
+        service = WorldBookService(db)
+        _SHARED_WORLD_BOOK_SERVICES[db] = service
+    return service
 
 
 def build_world_book_prompt_context(
@@ -82,9 +116,7 @@ def build_world_book_prompt_context(
     if world_book_service is None:
         if db is None:
             return _empty_context()
-        from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
-
-        world_book_service = WorldBookService(db)
+        world_book_service = get_shared_world_book_service(db)
 
     result = world_book_service.process_context(
         text=recent_text,
@@ -311,4 +343,5 @@ __all__ = [
     "apply_world_book_prompt_context",
     "build_recent_world_book_scan_text",
     "build_world_book_prompt_context",
+    "get_shared_world_book_service",
 ]

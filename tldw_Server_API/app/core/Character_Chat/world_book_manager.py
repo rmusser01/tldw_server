@@ -491,6 +491,9 @@ class WorldBookService:
         # These caches use BoundedDict to limit memory usage if the service
         # instance is accidentally reused across requests
         self._entry_cache: dict[int, list[WorldBookEntry]] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+        # Maps book_id -> str(last_modified) observed when entry rows were
+        # cached, so external book edits invalidate the entry cache naturally.
+        self._entry_cache_stamps: dict[int, str] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
         self._book_cache: dict[int, dict[str, Any]] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._activation_counts: dict[int, int] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._last_activated_at: dict[int, datetime] = BoundedDict(MAX_BOOK_CACHE_SIZE)
@@ -1886,14 +1889,26 @@ class WorldBookService:
         all_entries: list[WorldBookEntry] = []
         book_entry_limits: dict[int, Optional[int]] = {}
         for book in books_to_use:
-            # Ensure we have object entries for matching
-            if book['id'] in self._entry_cache:
-                book_entries = [e for e in self._entry_cache[book['id']] if e.enabled]
+            book_id = book.get('id')
+            # Ensure we have object entries for matching. Cached entries are
+            # validated against the book's last_modified so book edits
+            # invalidate the entry cache; an unrecorded stamp (cache seeded
+            # outside process_context) is trusted, preserving prior behavior.
+            book_stamp = str(book.get('last_modified') or '')
+            recorded_stamp = self._entry_cache_stamps.get(book_id)
+            cache_valid = (
+                book_id in self._entry_cache
+                and (recorded_stamp is None or recorded_stamp == book_stamp)
+            )
+            if cache_valid:
+                book_entries = [e for e in self._entry_cache[book_id] if e.enabled]
             else:
+                self._entry_cache.pop(book_id, None)
                 # Populate full per-book cache via DB. `enabled_only=True` reads are
                 # intentionally not cached to avoid partial-cache poisoning.
-                _ = self.get_entries(book['id'], enabled_only=False)
-                book_entries = [e for e in self._entry_cache.get(book['id'], []) if e.enabled]
+                _ = self.get_entries(book_id, enabled_only=False)
+                self._entry_cache_stamps[book_id] = book_stamp
+                book_entries = [e for e in self._entry_cache.get(book_id, []) if e.enabled]
             all_entries.extend(book_entries)
             # scan_depth is currently treated as a per-book match cap.
             book_depth = _normalize_depth(book.get('scan_depth'))
@@ -2265,6 +2280,7 @@ class WorldBookService:
     def _invalidate_cache(self):
         """Invalidate the request-scoped cache."""
         self._entry_cache = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+        self._entry_cache_stamps = BoundedDict(MAX_ENTRY_CACHE_SIZE)
         self._book_cache = BoundedDict(MAX_BOOK_CACHE_SIZE)
 
     def get_statistics(self, world_book_id: Optional[int] = None) -> dict[str, Any]:
