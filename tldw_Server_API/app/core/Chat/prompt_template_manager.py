@@ -1,6 +1,7 @@
 # File: /tldw_Server_API/app/core/Chat/prompt_template_manager.py
 #
 # Imports
+import functools
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from typing import Any, Optional
 
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
+from markupsafe import escape as _markup_escape
 
 #
 # Third-party Libraries
@@ -108,17 +110,33 @@ _SANDBOX = SandboxedEnvironment(
     enable_async=False,             # no await, no async callables
 )
 
+# Precompiled block patterns for syntax normalization (import-time, not per render).
+_EXPRESSION_BLOCK_RE = re.compile(re.escape("{{") + r"\s*(.*?)\s*" + re.escape("}}"), re.DOTALL)
+_STATEMENT_BLOCK_RE = re.compile(re.escape("{%") + r"\s*(.*?)\s*" + re.escape("%}"), re.DOTALL)
+
+# After normalization every `{{ ... }}` spelling collapses to `{{ inner }}`,
+# so a single literal comparison covers all whitespace variants of the identity template.
+_IDENTITY_TEMPLATE_SOURCE = "{{ message_content }}"
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_template(normalized_source: str):
+    """Compile a normalized template inside the sandbox, cached per source string.
+
+    The sandbox remains the only Template instantiation path; cached objects
+    originate from the same `_SANDBOX.from_string` call. Compilation errors
+    are not cached (lru_cache does not memoize raised exceptions).
+    """
+    return _SANDBOX.from_string(normalized_source)
+
+
 def _normalize_template_syntax(template_str: str) -> str:
     """
     Best-effort normalization to support common JS-like operators inside Jinja blocks.
     Converts logical '||' to 'or' and '&&' to 'and' within {{ ... }} or {% ... %} segments.
     Leaves content outside of Jinja blocks untouched.
     """
-    import re as _re
-
-    def _norm_block(prefix: str, suffix: str, s: str) -> str:
-        pattern = _re.compile(_re.escape(prefix) + r"\s*(.*?)\s*" + _re.escape(suffix), _re.DOTALL)
-
+    def _norm_block(prefix: str, suffix: str, pattern: re.Pattern, s: str) -> str:
         def repl(m):
             inner = m.group(1)
             inner = inner.replace("||", " or ").replace("&&", " and ")
@@ -128,8 +146,8 @@ def _normalize_template_syntax(template_str: str) -> str:
 
     # Normalize expression and statement blocks
     out = template_str
-    out = _norm_block("{{", "}}", out)
-    out = _norm_block("{%", "%}", out)
+    out = _norm_block("{{", "}}", _EXPRESSION_BLOCK_RE, out)
+    out = _norm_block("{%", "%}", _STATEMENT_BLOCK_RE, out)
     return out
 
 
@@ -137,7 +155,11 @@ def safe_render(template_str: str, data: dict[str, Any]) -> str:
     """Render with a locked-down Jinja sandbox (with light syntax normalization)."""
     try:
         normalized = _normalize_template_syntax(template_str)
-        tmpl = _SANDBOX.from_string(normalized)
+        if normalized == _IDENTITY_TEMPLATE_SOURCE:
+            # Identity passthrough short-circuit: byte-identical to the sandboxed
+            # render (which autoescapes variables), without any Jinja involvement.
+            return str(_markup_escape(data.get("message_content", "")))
+        tmpl = _compile_template(normalized)
         return tmpl.render(**data)
     except Exception as exc:
         logger.error("Template render error {}", exc, exc_info=False)
