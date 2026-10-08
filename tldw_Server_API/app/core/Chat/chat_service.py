@@ -72,6 +72,7 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
 from tldw_Server_API.app.core.Chat.chat_helpers import (
     get_or_create_character_context,
     get_or_create_conversation,
+    lookup_default_character_card_cached,
 )
 from tldw_Server_API.app.core.Chat.chat_logging import (
     exception_summary,
@@ -792,14 +793,20 @@ async def _resolve_default_character_id(
     chat_db: Any,
     loop: Any,
 ) -> int | None:
-    """Return the persisted default assistant character ID when available."""
+    """Return the persisted default assistant character ID when available.
+
+    Uses the per-db-instance card cache in chat_helpers so a single request
+    performs at most one default-character DB lookup across moderation chat
+    type resolution, assistant-context resolution, and character-context setup.
+    """
     get_character_card_by_name = getattr(chat_db, "get_character_card_by_name", None)
     if not callable(get_character_card_by_name):
         return None
 
     try:
-        default_character = await asyncio.to_thread(get_character_card_by_name,
-            DEFAULT_CHARACTER_NAME,
+        default_character = await asyncio.to_thread(
+            lookup_default_character_card_cached,
+            chat_db,
         )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return None
@@ -3924,6 +3931,10 @@ async def _resolve_tldw_continuation_history(
     chain_reversed: list[dict[str, Any]] = []
     visited_ids: set[str] = set()
     current_record = anchor_record
+    # Parent links are chronological, so the final slice keeps the most recent
+    # `history_limit` records; walking further would only fetch records the
+    # slice discards. Bound the walk to that many fetches.
+    max_chain_records = history_limit if history_limit > 0 else 0
     while current_record:
         message_id = str(current_record.get("id") or "")
         if not message_id:
@@ -3935,6 +3946,8 @@ async def _resolve_tldw_continuation_history(
             )
         visited_ids.add(message_id)
         chain_reversed.append(current_record)
+        if len(chain_reversed) >= max_chain_records:
+            break
 
         parent_id_raw = current_record.get("parent_message_id")
         parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
@@ -5119,6 +5132,7 @@ async def execute_streaming_call(
     queue_request_id: str | None = None,
     provider_factory_timeout: float | None = None,
     history_persistence_ack: bool = False,
+    estimated_request_tokens: int | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -5243,7 +5257,12 @@ async def execute_streaming_call(
             stream_channel: asyncio.Queue = QueueStreamChannel(
                 maxsize=stream_channel_maxsize
             )
-            est_tokens_for_queue = estimate_tokens_from_json(request_json)
+            # Prefer the endpoint-threaded estimate; only recompute when absent.
+            est_tokens_for_queue = (
+                estimated_request_tokens
+                if estimated_request_tokens is not None
+                else estimate_tokens_from_json(request_json)
+            )
 
             def _refresh_params_sync(target_provider: str) -> tuple[dict[str, Any], str | None]:
                 """Resolve provider params inside a sync queue processor."""
@@ -6576,6 +6595,7 @@ async def _execute_non_stream_call_impl(
     self_monitoring_service: Any | None = None,
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
+    estimated_request_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -6797,7 +6817,12 @@ async def _execute_non_stream_call_impl(
                 await _record_provider_use(selected_provider)
 
         if queue_enabled:
-            est_tokens_for_queue = estimate_tokens_from_json(request_json)
+            # Prefer the endpoint-threaded estimate; only recompute when absent.
+            est_tokens_for_queue = (
+                estimated_request_tokens
+                if estimated_request_tokens is not None
+                else estimate_tokens_from_json(request_json)
+            )
             def _queued_processor():
                 nonlocal queue_failure_recorded
                 local_start = time.time()

@@ -4022,9 +4022,19 @@ async def create_chat_completion(
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         rate_limiter = None
 
+            # Single heuristic token estimate for this request body, shared by
+            # RG admission, the legacy rate limiter, billing pre-check, usage
+            # quotas, and queue admission (threaded into the executors below).
+            try:
+                _estimated_request_tokens = (
+                    estimate_tokens_from_json(_sanitize_json_for_rate_limit(request_json)) if request_json else 1000
+                )
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                _estimated_request_tokens = 1000
+
             if rg_ready:
                 # Estimate tokens for rate limiting (heuristic).
-                estimated_tokens = estimate_tokens_from_json(_sanitize_json_for_rate_limit(request_json))
+                estimated_tokens = _estimated_request_tokens
                 try:
                     # Derive policy_id from middleware route_map when present.
                     policy_id = str(
@@ -4139,7 +4149,7 @@ async def create_chat_completion(
                 active_count = await _increment_active_request(user_id)
                 try:
                     # Estimate tokens for rate limiting (heuristic).
-                    estimated_tokens = estimate_tokens_from_json(_sanitize_json_for_rate_limit(request_json))
+                    estimated_tokens = _estimated_request_tokens
 
                     # In TEST_MODE, avoid cross-test flakiness by scoping limiter to this request
                     # when no explicit conversation_id is provided. This prevents cumulative
@@ -4245,15 +4255,6 @@ async def create_chat_completion(
                             )
                 finally:
                     await _decrement_active_request(user_id)
-
-            # Token estimate shared by the billing pre-check and the usage-quota
-            # check below: both need the same estimate for this request body.
-            try:
-                _estimated_request_tokens = (
-                    estimate_tokens_from_json(_sanitize_json_for_rate_limit(request_json)) if request_json else 1000
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _estimated_request_tokens = 1000
 
             # Billing: LLM token enforcement via context manager (tracks actual usage)
             if enforcement_enabled() and billing_org_id is not None and not _billing_enforcer_entered:
@@ -5515,6 +5516,7 @@ async def create_chat_completion(
                                 0.0,
                                 _provider_stream_prime_remaining(error_state),
                             ),
+                            estimated_request_tokens=_estimated_request_tokens,
                         )
 
                     attempted_providers: list[str] = []
@@ -5788,6 +5790,7 @@ async def create_chat_completion(
                             self_monitoring_service=_self_mon_service,
                             assistant_parent_message_id=assistant_parent_message_id,
                             continuation_metadata=continuation_meta,
+                            estimated_request_tokens=_estimated_request_tokens,
                         )
 
                     while True:

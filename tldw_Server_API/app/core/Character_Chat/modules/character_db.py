@@ -180,6 +180,21 @@ def _prepare_character_data_for_db_storage(
     return db_data
 
 
+def _invalidate_default_character_cache(db: CharactersRAGDB) -> None:
+    """Best-effort invalidation of the per-instance default character card cache.
+
+    Local import keeps module load cycle-free; failures never break the CRUD call.
+    """
+    try:
+        from tldw_Server_API.app.core.Chat.chat_helpers import (
+            invalidate_default_character_id_cache,
+        )
+
+        invalidate_default_character_id_cache(db)
+    except Exception as exc:  # noqa: BLE001 - cache invalidation is advisory
+        logger.debug("Default character cache invalidation skipped: {}", exc)
+
+
 def create_new_character_from_data(db: CharactersRAGDB, character_payload: dict[str, Any]) -> Optional[int]:
     """Create a new character in the database from a dictionary payload."""
 
@@ -197,6 +212,7 @@ def create_new_character_from_data(db: CharactersRAGDB, character_payload: dict[
         char_id = db.add_character_card(db_ready_data)
         if char_id:
             logger.info("Character '{}' created with ID: {}", db_ready_data["name"], char_id)
+            _invalidate_default_character_cache(db)
         return char_id
     except (InputError, ConflictError) as exc:
         logger.error("Error creating new character: {}", exc)
@@ -257,6 +273,7 @@ def update_existing_character_details(
         success = db.update_character_card(character_id, db_ready_data, expected_version)
         if success:
             logger.info("Character ID {} updated successfully.", character_id)
+            _invalidate_default_character_cache(db)
         return bool(success)
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         logger.error("Error updating character {}: {}", character_id, exc)
@@ -273,6 +290,7 @@ def delete_character_from_db(db: CharactersRAGDB, character_id: int, expected_ve
         success = db.soft_delete_character_card(character_id, expected_version)
         if success:
             logger.info("Character ID {} soft-deleted successfully.", character_id)
+            _invalidate_default_character_cache(db)
         return bool(success)
     except (ConflictError, CharactersRAGDBError) as exc:
         logger.error("Error soft-deleting character {}: {}", character_id, exc)
@@ -299,6 +317,7 @@ def restore_character_from_db(
         )
         if success:
             logger.info("Character ID {} restored successfully.", character_id)
+            _invalidate_default_character_cache(db)
         return bool(success)
     except (ConflictError, CharactersRAGDBError) as exc:
         logger.error("Error restoring character {}: {}", character_id, exc)

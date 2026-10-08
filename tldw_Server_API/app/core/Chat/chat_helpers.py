@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import json
 import random
+import weakref
 from typing import Any, Optional
 
 from loguru import logger
@@ -156,6 +157,66 @@ def _validate_image_size(url_val: str, max_image_bytes: Optional[int]) -> tuple[
 #
 # Character and Conversation Context Functions:
 
+# Per-DB-instance cache of the default assistant character card. Only hits are
+# cached: misses intentionally re-query so ensure-default creation flows are
+# never shadowed by a stale negative entry. Weak keys let discarded DB
+# instances (tests, per-user runtimes) drop their entries automatically.
+_DEFAULT_CHARACTER_CARD_CACHE: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def invalidate_default_character_id_cache(db: Any) -> None:
+    """Drop the per-instance cached default character card.
+
+    Call after any character-card create/update/delete so the next default
+    character resolution observes the write instead of a stale cached card.
+    """
+    try:
+        _DEFAULT_CHARACTER_CARD_CACHE.pop(db, None)
+    except TypeError:
+        # Non-weakrefable / unhashable db instance (unit-test fakes): nothing cached.
+        pass
+
+
+def lookup_default_character_card_cached(db: Any) -> Optional[dict[str, Any]]:
+    """Return the default character card for this db instance, caching hits.
+
+    Returns a copy of the cached card so callers cannot mutate the shared
+    entry. Synchronous by design: async callers wrap it in ``asyncio.to_thread``
+    so the underlying DB lookup stays off the event loop.
+    """
+    try:
+        cached = _DEFAULT_CHARACTER_CARD_CACHE.get(db)
+    except TypeError:
+        cached = None
+    if isinstance(cached, dict):
+        return dict(cached)
+
+    getter = getattr(db, "get_character_card_by_name", None)
+    if not callable(getter):
+        return None
+    card = getter(DEFAULT_CHARACTER_NAME)
+    if not isinstance(card, dict):
+        return None
+    if card.get("id") is not None:
+        try:
+            _DEFAULT_CHARACTER_CARD_CACHE[db] = card
+        except TypeError:
+            pass
+    return dict(card)
+
+
+def _store_default_character_card(db: Any, card: Optional[dict[str, Any]]) -> None:
+    """Best-effort cache population after the default card is ensured/created."""
+    if not isinstance(card, dict) or card.get("id") is None:
+        return
+    try:
+        _DEFAULT_CHARACTER_CARD_CACHE[db] = card
+    except TypeError:
+        pass
+
+
 async def get_or_create_character_context(
     db: CharactersRAGDB,
     character_id: Optional[str],
@@ -190,12 +251,13 @@ async def get_or_create_character_context(
 
     # Fall back to default character if needed
     if not character_card:
-        character_card = await asyncio.to_thread(db.get_character_card_by_name, DEFAULT_CHARACTER_NAME)
+        character_card = await asyncio.to_thread(lookup_default_character_card_cached, db)
         if character_card:
             final_character_db_id = character_card['id']
             logger.info(f"Using default character '{DEFAULT_CHARACTER_NAME}' (ID: {final_character_db_id})")
         else:
             character_card, final_character_db_id = await _ensure_default_character(db, loop)
+            _store_default_character_card(db, character_card)
 
     return character_card, final_character_db_id
 
