@@ -110,19 +110,13 @@ def test_book_edit_invalidates_entry_cache(world_book_db, entry_query_counter) -
     assert "clock tower" in first.text
     assert entry_query_counter.count == 1
 
-    # Bump the book's last_modified (external edit) so the next per-turn book
-    # query observes new book metadata.
+    # Bump the book's last_modified via a direct DB write (an external edit
+    # that never touches the shared service's caches).
     with world_book_db.transaction() as conn:
         conn.execute(
             "UPDATE world_books SET last_modified = ? WHERE id = ?",
             ("2030-01-01 00:00:00", book_id),
         )
-    from tldw_Server_API.app.core.Character_Chat.world_book_prompt_context import (
-        get_shared_world_book_service,
-    )
-
-    service = get_shared_world_book_service(world_book_db)
-    service._book_cache.pop(book_id, None)
 
     second = build_world_book_prompt_context(messages, db=world_book_db, character_id=character_id)
     assert "clock tower" in second.text

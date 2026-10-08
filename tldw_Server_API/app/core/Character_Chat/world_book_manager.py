@@ -1793,6 +1793,51 @@ class WorldBookService:
 
     # --- Content Processing ---
 
+    def _fresh_book_last_modified_stamps(self, book_ids: list[int]) -> dict[int, str]:
+        """Read current ``last_modified`` values for ``book_ids`` straight from the DB.
+
+        Deliberately bypasses ``self._book_cache`` so entry-cache stamp validation
+        observes external book edits (writes made through other service
+        instances). One batched single-column query; returns {} on failure, which
+        callers treat as an unknown stamp.
+        """
+        normalized_ids: list[int] = []
+        for raw_id in book_ids:
+            try:
+                book_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if book_id > 0:
+                normalized_ids.append(book_id)
+        if not normalized_ids:
+            return {}
+        try:
+            owner_filter, owner_params = self._owner_filter()
+            placeholders = ", ".join("?" for _ in normalized_ids)
+            last_modified_expr = (
+                "last_modified AT TIME ZONE current_setting('TimeZone')"
+                if self.db.backend_type == BackendType.POSTGRESQL
+                else "last_modified"
+            )
+            query = (
+                f"SELECT id, {last_modified_expr} AS last_modified FROM world_books "  # nosec B608 - fixed internal schema columns
+                f"WHERE id IN ({placeholders}) AND deleted = ? AND " + owner_filter
+            )
+            params: tuple[Any, ...] = (*normalized_ids, False, *owner_params)
+            cursor = self.db.execute_query(query, params, read_only=True)
+            stamps: dict[int, str] = {}
+            for row in cursor.fetchall():
+                record = dict(row)
+                try:
+                    row_id = int(record["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                stamps[row_id] = str(record.get("last_modified") or "")
+            return stamps
+        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
+            logger.warning(f"Could not read fresh world book stamps: {e}")
+            return {}
+
     def process_context(
         self,
         text: str,
@@ -1885,25 +1930,27 @@ class WorldBookService:
 
         request_depth = _normalize_depth(scan_depth)
 
-        # Gather all entries from applicable books
+        # Gather all entries from applicable books. Entry-cache stamps are
+        # validated against FRESH last_modified values read straight from the
+        # DB (not this service's _book_cache) so external book edits — writes
+        # through other service instances or direct SQL — invalidate the
+        # long-lived entry cache of a shared service.
+        fresh_stamps = self._fresh_book_last_modified_stamps(
+            [book.get('id') for book in books_to_use]
+        )
         all_entries: list[WorldBookEntry] = []
         book_entry_limits: dict[int, Optional[int]] = {}
         for book in books_to_use:
             book_id = book.get('id')
-            # Ensure we have object entries for matching. Cached entries are
-            # validated against the book's last_modified so book edits
-            # invalidate the entry cache; an unrecorded stamp (cache seeded
-            # outside process_context) is trusted, preserving prior behavior.
-            book_stamp = str(book.get('last_modified') or '')
-            recorded_stamp = self._entry_cache_stamps.get(book_id)
-            cache_valid = (
+            book_stamp = fresh_stamps.get(book_id)
+            if (
                 book_id in self._entry_cache
-                and (recorded_stamp is None or recorded_stamp == book_stamp)
-            )
-            if cache_valid:
+                and self._entry_cache_stamps.get(book_id) == book_stamp
+            ):
                 book_entries = [e for e in self._entry_cache[book_id] if e.enabled]
             else:
                 self._entry_cache.pop(book_id, None)
+                self._book_cache.pop(book_id, None)
                 # Populate full per-book cache via DB. `enabled_only=True` reads are
                 # intentionally not cached to avoid partial-cache poisoning.
                 _ = self.get_entries(book_id, enabled_only=False)
@@ -1912,7 +1959,6 @@ class WorldBookService:
             all_entries.extend(book_entries)
             # scan_depth is currently treated as a per-book match cap.
             book_depth = _normalize_depth(book.get('scan_depth'))
-            book_id = book.get('id')
             if book_id is None:
                 continue
             if request_depth is not None:
