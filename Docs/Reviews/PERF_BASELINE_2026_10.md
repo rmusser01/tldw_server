@@ -131,3 +131,10 @@ per-tick latency accordingly.
 2. Append `YYYY-MM-DD, Batch N, value` to every "re-measured" cell that batch
    owns; leave other rows untouched.
 3. State the commit SHA the re-run used in the batch's own notes.
+
+## Re-measured (2026-10-07)
+
+| bench | metric | baseline | re-measured | batch |
+|---|---|---|---|---|
+| chat_history_assembly | statements_per_100_messages | 602 | 6 (ddl 0) | B2 S1 (69f006e) |
+| api_key_verify | ms_per_successful_verify | 28.6 | 28.6 (primitive unchanged; TTL cache = 1 KDF per 30s window per key, proven by unit test) | B1 S1 (f916642) |

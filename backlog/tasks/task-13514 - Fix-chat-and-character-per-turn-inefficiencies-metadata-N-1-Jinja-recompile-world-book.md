@@ -2,7 +2,7 @@
 id: TASK-13514
 title: Fix chat and character per-turn inefficiencies (metadata N+1, Jinja recompile,
   world book)
-status: In Progress
+status: Done
 ---
 
 ## Description
@@ -23,19 +23,21 @@ Stage 4: _msg_sig payloads now hash to 16-byte blake2b digests (_hash_message_si
 Stages 5+6 complete (TASK-13514): world_book_prompt_context.py gained get_shared_world_book_service (weakref registry keyed on DB) so build_world_book_prompt_context reuses one WorldBookService/entry-cache across turns; scan text now built right-to-left bounded by window_chars (parity proven by 300-case randomized test). world_book_manager.py process_context validates _entry_cache against the book's last_modified via _entry_cache_stamps (unrecorded stamp = trust, preserving externally seeded caches); _invalidate_cache resets stamps. character_chat.py: CONTEXT_WINDOW_MESSAGES=400; _load_recent_conversation_window fetches newest rows DESC then reverses (one query, limit<=400); _cached_additional_char_aliases memoizes alias inference per (conversation, character, char name, user name, window len+last msg id) in a WeakKeyDictionary keyed on db. Verified: test_world_book_service_reuse.py + test_alias_and_history_window.py 7/7; Character_Chat -k 'world_book or alias or window or prompt_context' 57 passed/3 skipped (0 failed); adjacent prompt-context/character-chat-lib/unit suites 128 passed; Bandit 0 findings (/tmp/bandit_b2s56.json).
 ADR assessment (Stages 5+6): No new ADR required — localized per-turn performance remediation (caching, bounded windows) within the existing Character_Chat architecture; no new or changed durable architecture rule.
 Stage 5 review fix: process_context entry-cache stamps now validated against FRESH last_modified read directly from world_books (new _fresh_book_last_modified_stamps batched single-column probe bypassing _book_cache, executed via db.execute_query read_only); invalidation test no longer pops _book_cache manually (direct DB edit invalidates on its own); dead book_id reassignment removed; _book_cache row popped alongside entries on stamp mismatch. Re-verified: 7/7 new tests, selector 57 passed/3 skipped/0 failed, adjacent 128 passed, Bandit 0 (/tmp/bandit_b2s56.json).
+All 7 stages complete in worktree codex/backend-perf-remediation-20261006: S1 69f006e+ce3dc50 (bench 602->6 stmts/100 msgs, DDL 100->0; images N+1 fix; write-path self-heal), S2+S7 6b50aa4 (template cache+identity short-circuit; streamed tool-args list buffer), S3 6f313a5 (default-character cache, single token estimate, bounded continuation walk), S4 aba3432 (blake2b signature hashing + KMP single-scan boundary, post-boundary moderation with safe fallback), S5+S6 fae141c+e86e052 (shared WorldBookService per db with fresh-stamp invalidation, tail scan window, 400-message turn window, alias cache). Reviews: all Approved; 2 fix rounds (write-path heal; fresh-stamp validation) both re-reviewed all-addressed. Suites: Chat unit 61, new stage tests 30+, Character_Chat selector 57, adjacent 128, bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Batch 2 landed: every chat/character turn cost is now independent of conversation length — history assembly O(1) queries, one Jinja compile per template source, one default-character lookup per instance, one token estimate per request, O(n+m) overlap trim, shared world-book service with correct invalidation, 400-message turn window. Measured: chat history 602 -> 6 statements per 100-message load.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
