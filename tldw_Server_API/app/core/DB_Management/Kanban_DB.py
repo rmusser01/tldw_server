@@ -5330,6 +5330,32 @@ END;
             finally:
                 conn.close()
 
+    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
+        """Get non-deleted, non-archived card counts for many lists in one query.
+
+        Lists with zero cards are present with value 0. An empty id list
+        returns ``{}`` without querying.
+        """
+        counts = {list_id: 0 for list_id in list_ids}
+        if not list_ids:
+            return counts
+        with self._lock:
+            conn = self._connect()
+            try:
+                chunk = list_ids[:900]
+                placeholders = ",".join("?" * len(chunk))
+                cur = conn.execute(
+                    "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
+                    f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
+                    "GROUP BY list_id",
+                    tuple(chunk),
+                )
+                for row in cur.fetchall():
+                    counts[row["list_id"]] = row["cnt"]
+                return counts
+            finally:
+                conn.close()
+
     def get_card_count_for_board(self, board_id: int) -> int:
         """Get the count of non-deleted cards in a board."""
         with self._lock:

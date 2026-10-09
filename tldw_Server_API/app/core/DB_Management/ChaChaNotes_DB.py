@@ -45853,6 +45853,7 @@ for _message_store_method in (
 for _note_store_method in (
     "add_note",
     "get_note_by_id",
+    "get_notes_by_ids",
     "create_note_studio_document",
     "ensure_note_studio_document",
     "upsert_note_studio_document",
@@ -45973,6 +45974,8 @@ for _keyword_store_method in (
     "get_keywords_for_conversations",
     "count_conversation_keyword_links",
     "list_conversation_keyword_links",
+    "list_conversation_keyword_links_for_ids",
+    "count_conversation_keyword_links_for_ids",
     "get_conversations_for_keyword",
     "link_collection_to_keyword",
     "unlink_collection_from_keyword",

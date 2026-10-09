@@ -2821,17 +2821,19 @@ async def export_notes_post(
                                 detail="CSV export is available at /api/v1/notes/export.csv")
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            if include_keywords:
+                nd["keywords"] = []
+            results.append(nd)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -2883,17 +2885,19 @@ async def export_notes_post_csv(
         include_keywords = bool(payload.include_keywords)
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during CSV export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during CSV export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            if include_keywords:
+                nd["keywords"] = []
+            results.append(nd)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -3916,6 +3920,10 @@ async def list_conversation_keyword_links_endpoint(
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
     try:
+        # Normalize Query-default objects to ints when invoked outside FastAPI
+        # (direct/test calls receive the Query instances as defaults).
+        limit = int(getattr(limit, "default", limit))
+        offset = int(getattr(offset, "default", offset))
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
         except _NOTES_NONCRITICAL_EXCEPTIONS:
@@ -3937,20 +3945,15 @@ async def list_conversation_keyword_links_endpoint(
 
         links: list[dict[str, Any]] = []
         if conversation_ids:
-            for conversation_id in conversation_ids:
-                kw_rows = db.get_keywords_for_conversation(conversation_id=conversation_id)
-                for kw in kw_rows:
-                    kw_id = kw.get("id") if isinstance(kw, dict) else None
-                    if kw_id is None:
-                        continue
-                    links.append(
-                        {
-                            "conversation_id": conversation_id,
-                            "keyword_id": int(kw_id),
-                        }
-                    )
-            total = len(links)
-            links = links[offset: offset + limit]
+            rows = db.list_conversation_keyword_links_for_ids(conversation_ids, limit, offset)
+            links = [
+                {
+                    "conversation_id": str(row["conversation_id"]),
+                    "keyword_id": int(row["keyword_id"]),
+                }
+                for row in rows
+            ]
+            total = int(db.count_conversation_keyword_links_for_ids(conversation_ids))
         else:
             rows = db.list_conversation_keyword_links(limit, offset)
             links = [

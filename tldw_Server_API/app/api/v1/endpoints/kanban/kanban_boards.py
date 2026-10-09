@@ -177,16 +177,23 @@ async def get_board(
         if "labels" not in board:
             board["labels"] = db.list_labels(board_id)
 
-        # If we didn't get nested data, add empty lists
-        if "lists" not in board:
+        # If we didn't get nested data, add empty lists. NOTE: this was
+        # previously `if "lists" not in board:` which always won for the
+        # plain db.get_board() fetch below, making the lists-without-cards
+        # branch dead (get_board(include_lists=True, include_cards=False)
+        # returned no lists at all).
+        if not include_lists:
             board["lists"] = []
             board["total_cards"] = 0
         elif include_lists and not include_cards:
-            # Get lists without cards
+            # Get lists without cards (one grouped COUNT query)
             lists = db.list_lists(board_id, include_archived=include_archived)
+            card_counts = db.get_card_counts_for_list_ids(
+                [int(lst["id"]) for lst in lists]
+            ) if lists else {}
             for lst in lists:
                 lst["cards"] = []
-                lst["card_count"] = db.get_card_count_for_list(lst["id"])
+                lst["card_count"] = card_counts.get(int(lst["id"]), 0)
             board["lists"] = lists
             board["total_cards"] = sum(lst["card_count"] for lst in lists)
 

@@ -942,6 +942,34 @@ class KeywordStore:
         )
         return [dict(row) for row in cursor.fetchall()]
 
+    def count_conversation_keyword_links_for_ids(self, conversation_ids: list[str]) -> int:
+        """Count conversation-keyword links restricted to the given conversations."""
+        if not conversation_ids:
+            return 0
+        owner_clause, owner_params = self._db._selected_keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._db.client_id)
+        placeholders = ",".join("?" * len(conversation_ids))
+        cursor = self._db.execute_query(
+            "SELECT COUNT(1) FROM conversation_keywords ck"  # nosec B608 - fixed fragments
+            f" WHERE ck.conversation_id IN ({placeholders}){owner_clause}",
+            (*conversation_ids, *owner_params),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    def list_conversation_keyword_links_for_ids(self, conversation_ids: list[str], limit: int, offset: int) -> list[dict[str, Any]]:
+        """Conversation-keyword links for the given conversations, owner-scoped, SQL-paginated."""
+        if not conversation_ids:
+            return []
+        owner_clause, owner_params = self._db._selected_keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._db.client_id)
+        placeholders = ",".join("?" * len(conversation_ids))
+        cursor = self._db.execute_query(
+            "SELECT ck.conversation_id, ck.keyword_id FROM conversation_keywords ck"  # nosec B608 - fixed fragments
+            f" WHERE ck.conversation_id IN ({placeholders}){owner_clause}"
+            " ORDER BY ck.conversation_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
+            (*conversation_ids, *owner_params, limit, offset),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
     def get_keywords_for_conversations(self, conversation_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         """Fetch keywords for multiple conversations in a single query."""
         if not conversation_ids:
