@@ -83,6 +83,8 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+# Batch size for IN(...) lookups; 900 parameters stays below SQLite's 999 host-parameter limit.
+_SOURCE_TAG_BATCH_CHUNK = 900
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -1797,14 +1799,10 @@ class WatchlistsDatabase:
             (self.user_id, watchlist_id, limit, offset),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(row.get("id")) for row in rows])
         for row in rows:
             sid = int(row.get("id"))
-            tag_rows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tag.get("name") for tag in tag_rows if tag.get("name")]
-            out.append(SourceRow(tags=tags, **row))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **row))  # type: ignore[arg-type]
         return out, total
 
     def list_source_watchlist_ids(self, source_id: int, *, include_deleted: bool = False) -> list[int]:
@@ -2139,6 +2137,52 @@ class WatchlistsDatabase:
         tags = [r.get("name") for r in trows if r.get("name")]
         return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
 
+    def _fetch_tags_for_source_ids(self, source_ids: Iterable[int]) -> dict[int, list[str]]:
+        """Batch-fetch tag names for many sources: ``{source_id: [tag_name, ...]}``.
+
+        Replaces the per-source ``source_tags`` JOIN loop used to enrich
+        source listings, so a page of N sources issues one JOIN query (per
+        900-ID chunk) instead of N. Tag names are sorted per source (matching
+        ``get_source``) for deterministic output; IDs without tags map to an
+        empty list.
+        """
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in source_ids or []:
+            if raw is None:
+                continue
+            try:
+                sid = int(raw)
+            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
+                continue
+            if sid in seen:
+                continue
+            seen.add(sid)
+            clean_ids.append(sid)
+        if not clean_ids:
+            return {}
+        mapping: dict[int, list[str]] = {sid: [] for sid in clean_ids}
+        for start in range(0, len(clean_ids), _SOURCE_TAG_BATCH_CHUNK):
+            chunk = clean_ids[start : start + _SOURCE_TAG_BATCH_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
+            rows = self.backend.execute(
+                f"""
+                SELECT st.source_id AS source_id, t.name AS name
+                FROM source_tags st
+                JOIN tags t ON st.tag_id = t.id
+                WHERE st.source_id IN ({placeholders})
+                ORDER BY st.source_id, st.rowid
+                """,  # nosec B608
+                tuple(chunk),
+            ).rows
+            for row in rows:
+                sid = int(row.get("source_id"))
+                name = row.get("name")
+                if name is not None:
+                    mapping.setdefault(sid, []).append(str(name))
+        return mapping
+
     def get_source(self, source_id: int) -> SourceRow:
         row = self.backend.execute(
             "SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, created_at, updated_at FROM sources WHERE id = ? AND user_id = ?",
@@ -2152,6 +2196,54 @@ class WatchlistsDatabase:
         ).rows
         tags = [r.get("name") for r in tags_rows if r.get("name")]
         return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+
+    def get_sources_by_ids(self, source_ids: Iterable[int]) -> dict[int, SourceRow]:
+        """Batch-fetch sources by ID: ``{source_id: SourceRow}``.
+
+        Equivalent to calling ``get_source`` per ID (same columns, same sorted
+        tags) but with one sources SELECT plus one batched tags SELECT per
+        900-ID chunk. Missing or non-owned IDs are absent from the result.
+        """
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in source_ids or []:
+            if raw is None:
+                continue
+            try:
+                sid = int(raw)
+            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
+                continue
+            if sid in seen:
+                continue
+            seen.add(sid)
+            clean_ids.append(sid)
+        if not clean_ids:
+            return {}
+        rows_by_id: dict[int, Any] = {}
+        for start in range(0, len(clean_ids), _SOURCE_TAG_BATCH_CHUNK):
+            chunk = clean_ids[start : start + _SOURCE_TAG_BATCH_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
+            rows = self.backend.execute(
+                f"""
+                SELECT id, user_id, name, url, source_type, active, settings_json,
+                       last_scraped_at, etag, last_modified, defer_until, status,
+                       consec_not_modified, consec_errors, created_at, updated_at
+                FROM sources
+                WHERE user_id = ? AND id IN ({placeholders})
+                """,  # nosec B608
+                tuple([self.user_id, *chunk]),
+            ).rows
+            for row in rows:
+                if row.get("id") is not None:
+                    rows_by_id[int(row.get("id"))] = row
+        if not rows_by_id:
+            return {}
+        tags_map = self._fetch_tags_for_source_ids(list(rows_by_id))
+        return {
+            sid: SourceRow(tags=tags_map.get(sid, []), **row)  # type: ignore[arg-type]
+            for sid, row in rows_by_id.items()
+        }
 
     def list_sources(
         self,
@@ -2206,14 +2298,10 @@ class WatchlistsDatabase:
             tuple(params + [limit, offset]),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
         for r in rows:
             sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out, total
 
     def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
@@ -2629,8 +2717,20 @@ class WatchlistsDatabase:
 
         return self.get_source(source_id)
 
-    def list_sources_by_group_ids(self, group_ids: list[int], *, active_only: bool = True) -> list[SourceRow]:
-        """Return sources that belong to any of the provided group IDs (OR semantics)."""
+    def list_sources_by_group_ids(
+        self,
+        group_ids: list[int],
+        *,
+        active_only: bool = True,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[SourceRow]:
+        """Return sources that belong to any of the provided group IDs (OR semantics).
+
+        Results are capped by ``limit`` (default 500, newest first) so the
+        previously unbounded listing cannot fan out into an arbitrary number
+        of per-source tag queries; page with ``offset`` for larger groups.
+        """
         if not group_ids:
             return []
         placeholders = ",".join(["?"] * len(group_ids))
@@ -2647,18 +2747,15 @@ class WatchlistsDatabase:
                 WHERE sg.source_id = s.id AND sg.group_id IN ({placeholders})
               )
             ORDER BY s.created_at DESC
+            LIMIT ? OFFSET ?
             """.format_map(locals()),  # nosec B608
-            tuple([self.user_id] + group_ids),
+            tuple([self.user_id, *group_ids, int(limit), int(offset)]),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
         for r in rows:
             sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out
 
     # ------------------------

@@ -312,6 +312,9 @@ DEFAULT_OUTPUT_TTL_SECONDS = int(os.getenv("WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS
 TEMP_OUTPUT_TTL_SECONDS = int(os.getenv("WATCHLIST_OUTPUT_TEMP_TTL_SECONDS", "86400") or 86400)
 DEFAULT_TTS_BRIEF_MAX_ITEMS = int(os.getenv("WATCHLIST_OUTPUT_TTS_BRIEF_MAX_ITEMS", "10") or 10)
 REPORT_EXCLUDED_ITEMS_MAX = int(os.getenv("WATCHLIST_REPORT_EXCLUDED_ITEMS_MAX", "200") or 200)
+# Max sources pulled into a job scope / listing in one query (TASK-13515): keeps
+# source-tag enrichment to a single batched query instead of N per-source queries.
+_SOURCE_SCOPE_MAX = max(1, int(os.getenv("WATCHLISTS_SOURCE_SCOPE_MAX", "500") or 500))
 TEMPLATE_COMPOSER_FLOW_MAX_DIFF_CHARS = max(
     1024, int(os.getenv("WATCHLIST_TEMPLATE_FLOW_CHECK_MAX_DIFF_CHARS", "50000") or 50000)
 )
@@ -1523,13 +1526,12 @@ def _source_rows_for_report(db: WatchlistsDatabase, items: list[Any]) -> dict[in
     source_ids = sorted(
         {int(getattr(item, "source_id")) for item in items if getattr(item, "source_id", None) is not None}
     )
-    sources: dict[int, Any] = {}
-    for source_id in source_ids:
-        try:
-            sources[source_id] = db.get_source(source_id)
-        except KeyError:
-            continue
-    return sources
+    # One batched fetch (sources + tags) instead of one get_source per ID;
+    # missing IDs are simply absent from the map, matching the old KeyError skip.
+    try:
+        return db.get_sources_by_ids(source_ids)
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        return {}
 
 
 def _report_metadata_from_snapshot(
@@ -2223,6 +2225,12 @@ async def export_sources_opml(
     tag: list[str] | None = Query(None, description="Filter by tag(s)"),
     group: list[int] | None = Query(None, description="Filter by group id(s) (OR semantics)"),
     type: str | None = Query(None, description="Filter by source_type (rss/site/forum)"),
+    limit: int = Query(
+        10000,
+        ge=1,
+        le=10000,
+        description="Max sources to export, newest first (bulk export path; per-request listing stays capped).",
+    ),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -2252,7 +2260,8 @@ async def export_sources_opml(
 
             rows = [r for r in rows if _has_all_tags(r)]
     else:
-        rows, _ = target_db.list_sources(q=None, tag_names=tag, limit=10000, offset=0)
+        # Capped at 500 (was 10,000) so tag enrichment stays a single batched query.
+        rows, _ = target_db.list_sources(q=None, tag_names=tag, limit=limit, offset=0)
     # Build OPML items (rss sources only)
     items: list[dict[str, Any]] = []
     for r in rows:
@@ -2395,10 +2404,16 @@ async def check_sources_now(
     ordered_targets: list[tuple[int, Literal["active", "inactive", "not_found"]]] = []
     active_source_ids: list[int] = []
 
+    # One batched pre-check fetch instead of one get_source per ID;
+    # IDs missing from the map are treated as not_found, matching get_source's KeyError.
+    try:
+        precheck_map = db.get_sources_by_ids(source_ids)
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        precheck_map = {}
+
     for source_id in source_ids:
-        try:
-            src = db.get_source(source_id)
-        except KeyError:
+        src = precheck_map.get(source_id)
+        if src is None:
             ordered_targets.append((source_id, "not_found"))
             continue
 
@@ -2434,30 +2449,35 @@ async def check_sources_now(
                     detail="run_trigger_failed",
                 )
         else:
+            # One batched post-run refresh fetch instead of one get_source per ID.
+            try:
+                refreshed_map = db.get_sources_by_ids(active_source_ids)
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+                refreshed_map = {}
             for source_id in active_source_ids:
-                try:
-                    refreshed = db.get_source(source_id)
-                    status_value = str(getattr(refreshed, "status", "") or "").lower()
-                    if status_value in {"error", "deferred", "forum_disabled"}:
-                        active_results[source_id] = SourceCheckNowItem(
-                            source_id=source_id,
-                            status="error",
-                            detail=status_value or "check_failed",
-                            last_scraped_at=getattr(refreshed, "last_scraped_at", None),
-                            run_id=run_id,
-                        )
-                    else:
-                        active_results[source_id] = SourceCheckNowItem(
-                            source_id=source_id,
-                            status="ok",
-                            last_scraped_at=getattr(refreshed, "last_scraped_at", None),
-                            run_id=run_id,
-                        )
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+                refreshed = refreshed_map.get(source_id)
+                if refreshed is None:
                     active_results[source_id] = SourceCheckNowItem(
                         source_id=source_id,
                         status="error",
                         detail="check_failed",
+                        run_id=run_id,
+                    )
+                    continue
+                status_value = str(getattr(refreshed, "status", "") or "").lower()
+                if status_value in {"error", "deferred", "forum_disabled"}:
+                    active_results[source_id] = SourceCheckNowItem(
+                        source_id=source_id,
+                        status="error",
+                        detail=status_value or "check_failed",
+                        last_scraped_at=getattr(refreshed, "last_scraped_at", None),
+                        run_id=run_id,
+                    )
+                else:
+                    active_results[source_id] = SourceCheckNowItem(
+                        source_id=source_id,
+                        status="ok",
+                        last_scraped_at=getattr(refreshed, "last_scraped_at", None),
                         run_id=run_id,
                     )
 
@@ -3718,16 +3738,20 @@ async def preview_job(
         scope = {}
 
     selected: dict[int, Any] = {}
-    for sid in map(int, scope.get("sources", []) or []):
-        try:
-            r = db.get_source(sid)
-            if int(r.active or 0) == 1:
-                selected[int(r.id)] = r
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            continue
+    # One batched fetch for explicit scope source IDs instead of one get_source per ID.
+    try:
+        scope_source_rows = db.get_sources_by_ids(
+            [int(sid) for sid in scope.get("sources", []) or []]
+        ).values()
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        scope_source_rows = []
+    for r in scope_source_rows:
+        if int(r.active or 0) == 1:
+            selected[int(r.id)] = r
     tag_names = scope.get("tags") or []
     if tag_names:
-        rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=10000, offset=0)
+        # Capped at 500 (was 10,000) so tag enrichment stays a single batched query.
+        rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=_SOURCE_SCOPE_MAX, offset=0)
         for r in rows:
             if int(r.active or 0) == 1:
                 selected[int(r.id)] = r
