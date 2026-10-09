@@ -1891,71 +1891,64 @@ class WatchlistsDatabase:
 
     def _ensure_tag_ids_with_connection(self, names: list[str], connection: Any) -> list[int]:
         normalized = self._normalize_tag_names(names)
-        ids: list[int] = []
-        for nm in normalized:
-            row = self.backend.execute(
-                "SELECT id FROM tags WHERE user_id = ? AND name = ?",
-                (self.user_id, nm),
-                connection=connection,
-            ).first
-            if row and row.get("id") is not None:
-                ids.append(int(row.get("id")))
-                continue
-
-            insert_exc: Exception | None = None
+        by_name = self._select_tag_ids_by_name(normalized, connection=connection)
+        missing = [nm for nm in normalized if nm not in by_name]
+        if missing:
             try:
-                self.backend.execute(
-                    """
-                    INSERT INTO tags (user_id, name) VALUES (?, ?)
-                    ON CONFLICT(user_id, name) DO NOTHING
-                    """,
-                    (self.user_id, nm),
-                    connection=connection,
-                )
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS as exc:
-                insert_exc = exc
-
-            row = self.backend.execute(
-                "SELECT id FROM tags WHERE user_id = ? AND name = ?",
-                (self.user_id, nm),
-                connection=connection,
-            ).first
-            if row and row.get("id") is not None:
-                ids.append(int(row.get("id")))
-                continue
-            if insert_exc:
-                raise insert_exc
+                for chunk_start in range(0, len(missing), 400):
+                    chunk = missing[chunk_start:chunk_start + 400]
+                    values_sql = ",".join("(?, ?)" for _ in chunk)
+                    params: list[Any] = []
+                    for nm in chunk:
+                        params.extend((self.user_id, nm))
+                    self.backend.execute(
+                        f"INSERT INTO tags (user_id, name) VALUES {values_sql} "  # nosec B608 - placeholders only; values bound
+                        "ON CONFLICT(user_id, name) DO NOTHING",
+                        tuple(params),
+                        connection=connection,
+                    )
+            except (UniqueConstraintError, *_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                pass
+            by_name.update(self._select_tag_ids_by_name(missing, connection=connection))
+        if len(by_name) < len(set(normalized)) or any(nm not in by_name for nm in normalized):
             raise RuntimeError("failed_to_ensure_tag_id")
-        return ids
+        return [by_name[nm] for nm in normalized]
+
+    def _select_tag_ids_by_name(self, names: list[str], connection: Any = None) -> dict[str, int]:
+        """One IN SELECT resolving tag names to ids (absent names omitted)."""
+        if not names:
+            return {}
+        placeholders = ",".join("?" * len(names))
+        rows = self.backend.execute(
+            f"SELECT id, name FROM tags WHERE user_id = ? AND name IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+            (self.user_id, *names),
+            connection=connection,
+        ).rows
+        return {str(row.get("name")): int(row.get("id")) for row in rows if row.get("id") is not None}
 
     def ensure_tag_ids(self, names: list[str]) -> list[int]:
         normed = [self._normalize_tag(n) for n in names if n and n.strip()]
-        ids: list[int] = []
-        select_sql = "SELECT id FROM tags WHERE user_id = ? AND name = ?"
-        insert_sql = "INSERT INTO tags (user_id, name) VALUES (?, ?)"
-        for nm in normed:
-            params = (self.user_id, nm)
-            row = self.backend.execute(select_sql, params).first
-            if row:
-                ids.append(int(row.get("id")))
-                continue
-            insert_exc: Exception | None = None
-            tag_id: int | None = None
+        by_name = self._select_tag_ids_by_name(normed)
+        missing = [nm for nm in normed if nm not in by_name]
+        if missing:
             try:
-                res = self._execute_insert(insert_sql, params)
-                tag_id = self._extract_lastrowid(res)
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS as exc:
-                insert_exc = exc
-            if tag_id is None:
-                row = self.backend.execute(select_sql, params).first
-                if row:
-                    tag_id = int(row.get("id"))
-            if tag_id is None:
-                if insert_exc:
-                    raise insert_exc
-                raise RuntimeError("failed_to_ensure_tag_id")
-            ids.append(tag_id)
-        return ids
+                for chunk_start in range(0, len(missing), 400):
+                    chunk = missing[chunk_start:chunk_start + 400]
+                    values_sql = ",".join("(?, ?)" for _ in chunk)
+                    params: list[Any] = []
+                    for nm in chunk:
+                        params.extend((self.user_id, nm))
+                    self.backend.execute(
+                        f"INSERT INTO tags (user_id, name) VALUES {values_sql} "  # nosec B608 - placeholders only; values bound
+                        "ON CONFLICT(user_id, name) DO NOTHING",
+                        tuple(params),
+                    )
+            except (UniqueConstraintError, *_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                pass
+            by_name.update(self._select_tag_ids_by_name(missing))
+        if any(nm not in by_name for nm in normed):
+            raise RuntimeError("failed_to_ensure_tag_id")
+        return [by_name[nm] for nm in normed]
 
     def _lookup_tag_ids(self, names: Iterable[str]) -> dict[str, int]:
         normed: list[str] = []

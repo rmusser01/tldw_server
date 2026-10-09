@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
     DatabaseBackendFactory,
     is_factory_managed_backend,
@@ -2890,44 +2890,75 @@ class CollectionsDatabase:
         if not normed:
             return []
 
-        ids: list[int] = []
-        select_sql = "SELECT id FROM collection_tags WHERE user_id = ? AND name = ?"
-        insert_sql = "INSERT INTO collection_tags (user_id, name) VALUES (?, ?)"
-        for nm in normed:
-            select_params = (self.user_id, nm)
-            row = self.backend.execute(select_sql, select_params).first
-            if row:
-                ids.append(int(row.get("id")))
-                continue
-            insert_exc: Exception | None = None
-            tag_id: int | None = None
-            try:
-                res = self._execute_insert(insert_sql, (self.user_id, nm))
-                tag_id = self._extract_lastrowid(res)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                insert_exc = exc
-            if tag_id is None:
-                row = self.backend.execute(select_sql, select_params).first
-                if row:
-                    tag_id = int(row.get("id"))
-            if tag_id is None:
-                if insert_exc:
-                    raise insert_exc
-                raise DatabaseError("Failed to ensure collection tag id")
-            ids.append(tag_id)
+        ids = self._ensure_collection_tag_ids_batched(normed)
+        if len(ids) != len(normed):
+            raise DatabaseError("Failed to ensure collection tag id")
         return ids
+
+    def _ensure_collection_tag_ids_batched(self, normed: list[str]) -> list[int]:
+        """Resolve tag ids with one IN SELECT (+ one executemany INSERT + re-SELECT for misses).
+
+        A unique-violation on the batch insert (concurrent writer) is resolved
+        by the re-SELECT rather than raised, matching the old per-name retry.
+        """
+        select_sql = (
+            "SELECT id, name FROM collection_tags WHERE user_id = ? AND name IN "  # nosec B608 - placeholders only; values bound
+            f"({','.join('?' * len(normed))})"
+        )
+        rows = self.backend.execute(select_sql, (self.user_id, *normed)).rows
+        by_name = {str(row.get("name")): int(row.get("id")) for row in rows}
+        missing = [nm for nm in normed if nm not in by_name]
+        if missing:
+            # Single multi-VALUES statement (SQLite traces executemany per row;
+            # one statement keeps the write batch observable as one INSERT).
+            try:
+                for chunk_start in range(0, len(missing), 400):
+                    chunk = missing[chunk_start:chunk_start + 400]
+                    values_sql = ",".join("(?, ?)" for _ in chunk)
+                    insert_sql = (
+                        "INSERT INTO collection_tags (user_id, name) VALUES "  # nosec B608 - placeholders only; values bound
+                        f"{values_sql}"
+                    )
+                    params: list[Any] = []
+                    for nm in chunk:
+                        params.extend((self.user_id, nm))
+                    self.backend.execute(insert_sql, tuple(params))
+            except (UniqueConstraintError, *_COLLECTIONS_NONCRITICAL_EXCEPTIONS):
+                # Concurrent insert may have won the race (rows may still be
+                # partially inserted); the re-SELECT below resolves either way.
+                pass
+            reselect_sql = (
+                "SELECT id, name FROM collection_tags WHERE user_id = ? AND name IN "  # nosec B608 - placeholders only; values bound
+                f"({','.join('?' * len(missing))})"
+            )
+            for row in self.backend.execute(reselect_sql, (self.user_id, *missing)).rows:
+                by_name[str(row.get("name"))] = int(row.get("id"))
+        return [by_name.get(nm) for nm in normed if nm in by_name]
 
     def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
         self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
-        for tag_id in tag_ids or []:
-            try:
+        resolved = [tag_id for tag_id in tag_ids or []]
+        if not resolved:
+            return
+        try:
+            for chunk_start in range(0, len(resolved), 400):
+                chunk = resolved[chunk_start:chunk_start + 400]
+                values_sql = ",".join("(?, ?)" for _ in chunk)
                 self.backend.execute(
-                    "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
-                    (item_id, tag_id),
+                    f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql}",  # nosec B608 - placeholders only; values bound
+                    tuple(param for tag_id in chunk for param in (item_id, tag_id)),
                 )
-            except DatabaseError:
-                # Ignore unique violations (already linked)
-                continue
+        except (UniqueConstraintError, DatabaseError):
+            # Ignore unique violations (already linked); fall back to per-row
+            # inserts with the old skip semantics for any conflict.
+            for tag_id in resolved:
+                try:
+                    self.backend.execute(
+                        "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
+                        (item_id, tag_id),
+                    )
+                except DatabaseError:
+                    continue
 
     def _fetch_tags_for_item_ids(
         self,

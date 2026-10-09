@@ -133,6 +133,102 @@ class KeywordsRepository:
             logger.error("Keyword persistence failed unexpectedly (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Unexpected error adding/updating keyword: {exc}") from exc  # noqa: TRY003
 
+
+    def _resolve_keywords_batched(
+        self,
+        valid_keywords: list[str],
+        connection: Any,
+    ) -> dict[int, str]:
+        """Resolve keyword texts to ids with batched queries (was one add() round-trip per keyword).
+
+        Preserves add() side effects: soft-deleted keywords are restored with
+        a version bump + 'update' sync event; new keywords get uuid/version 1
+        + 'create' events; one FTS refresh covers every touched keyword.
+        """
+        if not valid_keywords:
+            return {}
+        db = self.session
+        client_id = db.client_id
+        placeholders = ",".join("?" * len(valid_keywords))
+        existing_rows = db._fetchall_with_connection(
+            connection,
+            f"SELECT id, uuid, keyword, deleted, version FROM Keywords WHERE keyword IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+            tuple(valid_keywords),
+        )
+        by_keyword = {row["keyword"]: row for row in existing_rows}
+
+        target: dict[int, str] = {}
+        touched_fts: list[tuple[int, str]] = []
+        current_time = db._get_current_utc_timestamp_str()
+        missing = [kw for kw in valid_keywords if kw not in by_keyword]
+
+        # Restore soft-deleted keywords (rare; per-row optimistic versioning).
+        for kw, row in by_keyword.items():
+            if row["deleted"]:
+                new_version = int(row["version"]) + 1
+                update_cursor = db._execute_with_connection(
+                    connection,
+                    "UPDATE Keywords SET deleted=0, last_modified=?, version=?, client_id=? WHERE id=? AND version=?",
+                    (current_time, new_version, client_id, row["id"], row["version"]),
+                )
+                if update_cursor.rowcount == 0:
+                    raise ConflictError("Keywords", row["id"])
+                payload = db._fetchone_with_connection(
+                    connection, "SELECT * FROM Keywords WHERE id=?", (row["id"],)
+                ) or {}
+                db._log_sync_event(connection, "Keywords", row["uuid"], "update", new_version, payload)
+                touched_fts.append((int(row["id"]), kw))
+
+        # Insert genuinely-new keywords: one multi-VALUES statement, then one
+        # IN SELECT resolves ids + full payload rows for the create events.
+        if missing:
+            values_sql = ",".join("(?, ?, ?, ?, ?)" for _ in missing)
+            params: list[Any] = []
+            new_uuids: dict[str, str] = {}
+            for kw in missing:
+                kw_uuid = db._generate_uuid()
+                new_uuids[kw] = kw_uuid
+                params.extend((kw, kw_uuid, current_time, 1, client_id))
+            db._execute_with_connection(
+                connection,
+                f"INSERT INTO Keywords (keyword, uuid, last_modified, version, client_id) VALUES {values_sql}",  # nosec B608 - placeholders only; values bound
+                tuple(params),
+            )
+            fresh_placeholders = ",".join("?" * len(missing))
+            fresh_rows = db._fetchall_with_connection(
+                connection,
+                f"SELECT * FROM Keywords WHERE keyword IN ({fresh_placeholders})",  # nosec B608 - placeholders only; values bound
+                tuple(missing),
+            )
+            for row in fresh_rows:
+                kw = row["keyword"]
+                db._log_sync_event(connection, "Keywords", new_uuids[kw], "create", 1, dict(row))
+                touched_fts.append((int(row["id"]), kw))
+                by_keyword[kw] = row
+
+        # Single FTS refresh for the whole batch (SQLite; PostgreSQL refreshes
+        # per keyword like _update_fts_keyword's own backend branch).
+        if touched_fts:
+            if db.backend_type == BackendType.SQLITE:
+                fts_values = ",".join("(?, ?)" for _ in touched_fts)
+                fts_params: list[Any] = []
+                for keyword_id, kw in touched_fts:
+                    fts_params.extend((keyword_id, kw))
+                connection.execute(
+                    f"INSERT OR REPLACE INTO keyword_fts (rowid, keyword) VALUES {fts_values}",  # nosec B608 - placeholders only; values bound
+                    tuple(fts_params),
+                )
+            else:
+                for keyword_id, kw in touched_fts:
+                    db._update_fts_keyword(connection, keyword_id, kw)
+
+        for kw in valid_keywords:
+            row = by_keyword.get(kw)
+            if row is None:
+                raise DatabaseError(f"Failed get/add keyword '{kw}'")  # noqa: TRY003, TRY301
+            target[int(row["id"])] = str(row["uuid"])
+        return target
+
     def replace_keywords(
         self,
         media_id: int,
@@ -167,13 +263,7 @@ class KeywordsRepository:
             current_links = {row["keyword_id"]: row["keyword_uuid"] for row in current_rows}
             current_keyword_ids = set(current_links.keys())
 
-            target_keyword_data: dict[int, str] = {}
-            for kw_text in valid_keywords:
-                kw_id, kw_uuid = self.add(kw_text, conn=connection)
-                if kw_id and kw_uuid:
-                    target_keyword_data[kw_id] = kw_uuid
-                    continue
-                raise DatabaseError(f"Failed get/add keyword '{kw_text}'")  # noqa: TRY003, TRY301
+            target_keyword_data = self._resolve_keywords_batched(valid_keywords, connection)
 
             target_keyword_ids = set(target_keyword_data.keys())
             ids_to_add = target_keyword_ids - current_keyword_ids
@@ -205,8 +295,12 @@ class KeywordsRepository:
             if ids_to_add:
                 insert_params = [(media_id, keyword_id) for keyword_id in ids_to_add]
                 insert_sql = "INSERT INTO MediaKeywords (media_id, keyword_id) VALUES (?, ?)"
-                if db.backend_type == BackendType.POSTGRESQL:
-                    insert_sql += " ON CONFLICT DO NOTHING"
+                # Conflict-tolerant on both backends: a keyword that was
+                # soft-deleted and restored keeps its (still-present) link row,
+                # which the k.deleted=0 current-links filter could not see.
+                # Bare ON CONFLICT (no target) keeps the placeholder converter
+                # happy on both SQLite (>=3.24) and PostgreSQL.
+                insert_sql += " ON CONFLICT DO NOTHING"
                 db._executemany_with_connection(connection, insert_sql, insert_params)
                 for added_id in ids_to_add:
                     keyword_uuid = target_keyword_data.get(added_id)

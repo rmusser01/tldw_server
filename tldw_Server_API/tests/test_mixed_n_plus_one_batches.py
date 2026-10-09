@@ -426,17 +426,19 @@ class TestCollectionsTagResolveBatched:
 
     def test_unique_violation_retry_resolves_ids(self, db: CollectionsDatabase) -> None:
         names = [f"tag-{index:02d}" for index in range(5)]
-        real_execute_many = db.backend.execute_many
+        real_execute = db.backend.execute
 
-        def conflicting_execute_many(query: str, params_list: list, connection=None):
-            result = real_execute_many(query, params_list, connection=connection)
-            raise UniqueConstraintError("simulated concurrent insert")
+        def conflicting_execute(query: str, params, connection=None, **kwargs):
+            result = real_execute(query, params, connection=connection, **kwargs)
+            if query.strip().upper().startswith("INSERT INTO COLLECTION_TAGS"):
+                raise UniqueConstraintError("simulated concurrent insert")
+            return result
 
-        db.backend.execute_many = conflicting_execute_many  # type: ignore[method-assign]
+        db.backend.execute = conflicting_execute  # type: ignore[method-assign]
         try:
             ids = db.ensure_collection_tag_ids(names)
         finally:
-            del db.backend.execute_many  # type: ignore[misc]
+            del db.backend.execute  # type: ignore[misc]
 
         # The insert really happened before the violation; the retry re-SELECT
         # must still resolve every id instead of raising.
@@ -514,17 +516,19 @@ class TestWatchlistsTagResolveBatched:
 
     def test_unique_violation_retry_resolves_ids(self, db: WatchlistsDatabase) -> None:
         names = [f"tag-{index:02d}" for index in range(5)]
-        real_execute_many = db.backend.execute_many
+        real_execute = db.backend.execute
 
-        def conflicting_execute_many(query: str, params_list: list, connection=None):
-            result = real_execute_many(query, params_list, connection=connection)
-            raise UniqueConstraintError("simulated concurrent insert")
+        def conflicting_execute(query: str, params, connection=None, **kwargs):
+            result = real_execute(query, params, connection=connection, **kwargs)
+            if query.strip().upper().startswith("INSERT INTO TAGS"):
+                raise UniqueConstraintError("simulated concurrent insert")
+            return result
 
-        db.backend.execute_many = conflicting_execute_many  # type: ignore[method-assign]
+        db.backend.execute = conflicting_execute  # type: ignore[method-assign]
         try:
             ids = db.ensure_tag_ids(names)
         finally:
-            del db.backend.execute_many  # type: ignore[misc]
+            del db.backend.execute  # type: ignore[misc]
 
         assert len(set(ids)) == 5
         assert db.ensure_tag_ids(names) == ids
@@ -588,8 +592,9 @@ class TestMediaKeywordWriteBatched:
         assert counter.count_matching("INSERT INTO Keywords") == 1
         # Single FTS refresh for the whole batch.
         assert counter.count_matching("INSERT OR REPLACE INTO keyword_fts") == 1
-        # One sync-log event per new keyword (parity with add()).
-        assert counter.count_matching('INSERT INTO sync_log') == 20
+        # Sync-log events: one Keywords-create per new keyword PLUS one
+        # MediaKeywords-link per new link (parity with add(); 20 + 20).
+        assert counter.count_matching('INSERT INTO sync_log') == 40
 
     def test_parity_with_per_keyword_add(self, media) -> None:
         db, path = media

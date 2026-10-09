@@ -1552,13 +1552,36 @@ async def bulk_update_prompt_keywords(
         if isinstance(k, str) and k.strip()
     }
 
-    for prompt_id in payload.prompt_ids:
+    # Batched existence check: one IN query over ids (no full prompt fetches).
+    prompt_ids = [int(pid) for pid in payload.prompt_ids]
+    existing_ids: set[int] = set()
+    try:
+        for chunk_start in range(0, len(prompt_ids), 900):
+            chunk = prompt_ids[chunk_start:chunk_start + 900]
+            placeholders = ",".join("?" * len(chunk))
+            cursor = db.execute_query(
+                f"SELECT id FROM Prompts WHERE id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+                tuple(chunk),
+            )
+            existing_ids.update(int(row["id"]) for row in cursor.fetchall())
+        keywords_map = db.fetch_keywords_for_prompts(
+            [pid for pid in prompt_ids if pid in existing_ids],
+            include_deleted=False,
+        )
+    except (InputError, DatabaseError) as e:
+        logger.warning(f"Bulk keyword update existence check failed: {e}")
+        return schemas.PromptBulkKeywordsResponse(
+            updated=0,
+            failed=len(prompt_ids),
+            failed_ids=prompt_ids
+        )
+
+    for prompt_id in prompt_ids:
         try:
-            prompt = db.fetch_prompt_details(prompt_id)
-            if not prompt:
-                failed_ids.append(int(prompt_id))
+            if prompt_id not in existing_ids:
+                failed_ids.append(prompt_id)
                 continue
-            current_keywords = db.fetch_keywords_for_prompt(int(prompt_id), include_deleted=False)
+            current_keywords = keywords_map.get(prompt_id, [])
             filtered = [
                 k for k in current_keywords
                 if _normalize_for_compare(k) not in remove_set
@@ -1572,11 +1595,11 @@ async def bulk_update_prompt_keywords(
                 if norm_key not in existing_norms:
                     filtered.append(normalized_kw)
                     existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(int(prompt_id), filtered)
+            db.update_keywords_for_prompt(prompt_id, filtered)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")
-            failed_ids.append(int(prompt_id))
+            failed_ids.append(prompt_id)
     return schemas.PromptBulkKeywordsResponse(
         updated=updated,
         failed=len(failed_ids),
