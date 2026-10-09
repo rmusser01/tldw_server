@@ -2377,10 +2377,12 @@ class PromptsDatabase:
                 # (kept outside of the above block to ensure empty lists are handled consistently)
                 if results_data:
                     try:
+                        keyword_ids = [int(item['id']) for item in results_data if item.get('id') is not None]
+                        keywords_map = self.fetch_keywords_for_prompts(keyword_ids, include_deleted=False)
                         for item in results_data:
                             pid = item.get('id')
                             if pid is not None:
-                                item['keywords'] = self.fetch_keywords_for_prompt(int(pid), include_deleted=False)
+                                item['keywords'] = keywords_map.get(int(pid), [])
                     except _PROMPTS_NONCRITICAL_EXCEPTIONS as e:
                         logging.debug(f"Could not enrich prompts with keywords: {e}")
                 # Do not mutate keywords in list results; preserve exact values for export/roundtrip
@@ -2466,6 +2468,38 @@ class PromptsDatabase:
             logger.error(f"Error fetching keywords for prompt ID {prompt_id}: {e}")
             raise DatabaseError(f"Failed to fetch keywords for prompt {prompt_id}") from e  # noqa: TRY003
 
+    def fetch_keywords_for_prompts(self, prompt_ids: list[int], include_deleted: bool = False) -> dict[int, list[str]]:
+        """Fetch keywords for many prompts in batched queries (one per 900-id chunk).
+
+        Per-prompt lists match ``fetch_keywords_for_prompt`` exactly (same
+        filter, same ``ORDER BY k.keyword COLLATE NOCASE`` order). Prompts
+        with no keywords are absent from the result. Empty input returns
+        ``{}`` without querying.
+        """
+        keywords_by_prompt_id: dict[int, list[str]] = {}
+        if not prompt_ids:
+            return keywords_by_prompt_id
+        for chunk_start in range(0, len(prompt_ids), 900):
+            chunk = prompt_ids[chunk_start:chunk_start + 900]
+            placeholders = ",".join("?" * len(chunk))
+            query = (
+                "SELECT pkl.prompt_id, k.keyword FROM PromptKeywordsTable k "
+                f"JOIN PromptKeywordLinks pkl ON k.id = pkl.keyword_id "  # nosec B608 - placeholders only; values bound
+                f"WHERE pkl.prompt_id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
+            )
+            params = list(chunk)
+            if not include_deleted:
+                query += " AND k.deleted = 0"
+            query += " ORDER BY pkl.prompt_id, k.keyword COLLATE NOCASE"
+            try:
+                cursor = self.execute_query(query, tuple(params))
+                for row in cursor.fetchall():
+                    keywords_by_prompt_id.setdefault(int(row['prompt_id']), []).append(row['keyword'])
+            except (DatabaseError, sqlite3.Error) as e:
+                logger.error(f"Error batch-fetching keywords for {len(chunk)} prompts: {e}")
+                raise DatabaseError("Failed to batch-fetch prompt keywords") from e  # noqa: TRY003
+        return keywords_by_prompt_id
+
     def search_prompts(self,
                        search_query: Optional[str],
                        search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
@@ -2525,8 +2559,14 @@ class PromptsDatabase:
                     paginated_params = tuple(params + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
-                    for res in results_list:
-                        res['keywords'] = self.fetch_keywords_for_prompt(res['id'], include_deleted=False)
+                    if results_list:
+                        keywords_map = self.fetch_keywords_for_prompts(
+                            [int(res['id']) for res in results_list if res.get('id') is not None],
+                            include_deleted=False,
+                        )
+                        for res in results_list:
+                            if res.get('id') is not None:
+                                res['keywords'] = keywords_map.get(int(res['id']), [])
                 return results_list, total_matches  # noqa: TRY300
             except (DatabaseError, sqlite3.Error) as e:
                 logging.error(f"DB error during author filter search: {e}", exc_info=True)
@@ -2576,8 +2616,14 @@ class PromptsDatabase:
                     paginated_params = tuple(prompt_ids + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
-                    for res in results_list:
-                        res['keywords'] = self.fetch_keywords_for_prompt(res['id'], include_deleted=False)
+                    if results_list:
+                        keywords_map = self.fetch_keywords_for_prompts(
+                            [int(res['id']) for res in results_list if res.get('id') is not None],
+                            include_deleted=False,
+                        )
+                        for res in results_list:
+                            if res.get('id') is not None:
+                                res['keywords'] = keywords_map.get(int(res['id']), [])
                 return results_list, total_matches  # noqa: TRY300
             except (DatabaseError, sqlite3.Error) as e:
                 logging.error(f"DB error during keyword filter search: {e}", exc_info=True)
@@ -2663,9 +2709,15 @@ class PromptsDatabase:
                 paginated_params = tuple(params + [results_per_page, offset])
                 results_cursor = self.execute_query(results_sql, paginated_params)
                 results_list = [dict(row) for row in results_cursor.fetchall()]
-                # Attach keywords to each result
-                for res_dict in results_list:
-                    res_dict['keywords'] = self.fetch_keywords_for_prompt(res_dict['id'], include_deleted=False)
+                # Attach keywords to each result (one batched query)
+                if results_list:
+                    keywords_map = self.fetch_keywords_for_prompts(
+                        [int(res_dict['id']) for res_dict in results_list if res_dict.get('id') is not None],
+                        include_deleted=False,
+                    )
+                    for res_dict in results_list:
+                        if res_dict.get('id') is not None:
+                            res_dict['keywords'] = keywords_map.get(int(res_dict['id']), [])
             # Naive fallback conditions:
             # - FTS errored
             # - Prefer naive in test mode or when no fields were specified (original_fields None)
