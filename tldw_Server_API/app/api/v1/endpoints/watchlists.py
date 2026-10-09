@@ -2260,7 +2260,8 @@ async def export_sources_opml(
 
             rows = [r for r in rows if _has_all_tags(r)]
     else:
-        # Capped at 500 (was 10,000) so tag enrichment stays a single batched query.
+        # Bulk export path: the 10000 cap is intentional; per-request listing
+        # stays capped at _SOURCE_SCOPE_MAX so tag enrichment batches cleanly.
         rows, _ = target_db.list_sources(q=None, tag_names=tag, limit=limit, offset=0)
     # Build OPML items (rss sources only)
     items: list[dict[str, Any]] = []
@@ -3750,7 +3751,8 @@ async def preview_job(
             selected[int(r.id)] = r
     tag_names = scope.get("tags") or []
     if tag_names:
-        # Capped at 500 (was 10,000) so tag enrichment stays a single batched query.
+        # Listing path: capped at _SOURCE_SCOPE_MAX (env-tunable) so tag
+        # enrichment stays a single batched query per page.
         rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=_SOURCE_SCOPE_MAX, offset=0)
         for r in rows:
             if int(r.active or 0) == 1:

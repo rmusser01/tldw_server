@@ -2142,7 +2142,7 @@ class WatchlistsDatabase:
 
         Replaces the per-source ``source_tags`` JOIN loop used to enrich
         source listings, so a page of N sources issues one JOIN query (per
-        900-ID chunk) instead of N. Tag names are sorted per source (matching
+        900-ID chunk) instead of N. Tag names keep per-source insertion order
         ``get_source``) for deterministic output; IDs without tags map to an
         empty list.
         """
