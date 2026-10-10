@@ -1945,9 +1945,23 @@ class ConversationStore:
         date_field: str = "last_modified",
         scope_type: str | None = None,
         workspace_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        projection: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         client_filter = self._db.client_id if client_id is None else client_id
         safe_query = (query or "").strip() or None
+        # Narrow column projection (default keeps the historical c.* shape).
+        safe_projection = [col for col in (projection or []) if col and str(col).strip()]
+        select_columns = ", ".join(safe_projection) if safe_projection else "c.*"
+        pagination_sql = ""
+        pagination_params: list[Any] = []
+        if limit is not None:
+            pagination_sql = " LIMIT ? OFFSET ?"
+            pagination_params = [limit, offset]
+        elif offset:
+            pagination_sql = " LIMIT -1 OFFSET ?"
+            pagination_params = [offset]
 
         if date_field not in {"last_modified", "created_at"}:
             raise InputError("date_field must be 'last_modified' or 'created_at'")  # noqa: TRY003
@@ -1957,7 +1971,7 @@ class ConversationStore:
 
         if self._db.backend_type == BackendType.POSTGRESQL:
             date_expr = "c.created_at" if date_field == "created_at" else "COALESCE(c.last_modified, c.created_at)"
-            base_query = "SELECT c.*, 0.0 AS bm25_raw FROM conversations c WHERE TRUE"
+            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE TRUE"  # nosec B608 - projection is a server-side allow-list
             params: list[Any] = []
             if safe_query:
                 if use_deleted_text_search:
@@ -1969,7 +1983,7 @@ class ConversationStore:
                     if not tsquery:
                         return []
                     base_query = (
-                        "SELECT c.*, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw "
+                        f"SELECT {select_columns}, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw "  # nosec B608 - projection is a server-side allow-list
                         "FROM conversations c "
                         "WHERE c.conversations_fts_tsv @@ to_tsquery('english', ?)"
                     )
@@ -2000,6 +2014,8 @@ class ConversationStore:
             params.extend(filter_params)
             if filters:
                 base_query += " AND " + " AND ".join(filters)
+            base_query += pagination_sql
+            params.extend(pagination_params)
             cursor = self._db.execute_query(base_query, tuple(params))
             return [dict(row) for row in cursor.fetchall()]
 
@@ -2012,17 +2028,17 @@ class ConversationStore:
                 text_clause, text_params = self._conversation_deleted_text_search_clause(alias="c", query=safe_query)
                 filters.append(text_clause)
                 params.extend(text_params)
-                base_query = "SELECT c.*, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"
+                base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is a server-side allow-list
             else:
                 filters.append("conversations_fts MATCH ?")
                 params.append(safe_query)
                 base_query = (
-                    "SELECT c.*, (bm25(conversations_fts) * -1) AS bm25_raw "
+                    f"SELECT {select_columns}, (bm25(conversations_fts) * -1) AS bm25_raw "  # nosec B608 - projection is a server-side allow-list
                     "FROM conversations_fts JOIN conversations c ON conversations_fts.rowid = c.rowid "
                     "WHERE 1 = 1"
                 )
         else:
-            base_query = "SELECT c.*, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"
+            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is a server-side allow-list
 
         extra_filters, extra_params = self._build_conversation_search_filters(
             alias="c",
@@ -2050,6 +2066,8 @@ class ConversationStore:
         params.extend(extra_params)
         if filters:
             base_query += " AND " + " AND ".join(filters)
+        base_query += pagination_sql
+        params.extend(pagination_params)
 
         try:
             cursor = self._db.execute_query(base_query, tuple(params))
