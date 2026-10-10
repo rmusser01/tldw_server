@@ -1960,7 +1960,9 @@ class ConversationStore:
             pagination_sql = " LIMIT ? OFFSET ?"
             pagination_params = [limit, offset]
         elif offset:
-            pagination_sql = " LIMIT -1 OFFSET ?"
+            # PostgreSQL rejects negative LIMIT; LIMIT ALL is standard there
+            # and SQLite accepts it too (>=3.8.6).
+            pagination_sql = " LIMIT ALL OFFSET ?"
             pagination_params = [offset]
 
         if date_field not in {"last_modified", "created_at"}:
@@ -1971,7 +1973,7 @@ class ConversationStore:
 
         if self._db.backend_type == BackendType.POSTGRESQL:
             date_expr = "c.created_at" if date_field == "created_at" else "COALESCE(c.last_modified, c.created_at)"
-            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE TRUE"  # nosec B608 - projection is a server-side allow-list
+            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE TRUE"  # nosec B608 - projection is internal-only (no user input reaches it)
             params: list[Any] = []
             if safe_query:
                 if use_deleted_text_search:
@@ -1983,7 +1985,7 @@ class ConversationStore:
                     if not tsquery:
                         return []
                     base_query = (
-                        f"SELECT {select_columns}, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw "  # nosec B608 - projection is a server-side allow-list
+                        f"SELECT {select_columns}, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw "  # nosec B608 - projection is internal-only (no user input reaches it)
                         "FROM conversations c "
                         "WHERE c.conversations_fts_tsv @@ to_tsquery('english', ?)"
                     )
@@ -2028,17 +2030,17 @@ class ConversationStore:
                 text_clause, text_params = self._conversation_deleted_text_search_clause(alias="c", query=safe_query)
                 filters.append(text_clause)
                 params.extend(text_params)
-                base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is a server-side allow-list
+                base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is internal-only (no user input reaches it)
             else:
                 filters.append("conversations_fts MATCH ?")
                 params.append(safe_query)
                 base_query = (
-                    f"SELECT {select_columns}, (bm25(conversations_fts) * -1) AS bm25_raw "  # nosec B608 - projection is a server-side allow-list
+                    f"SELECT {select_columns}, (bm25(conversations_fts) * -1) AS bm25_raw "  # nosec B608 - projection is internal-only (no user input reaches it)
                     "FROM conversations_fts JOIN conversations c ON conversations_fts.rowid = c.rowid "
                     "WHERE 1 = 1"
                 )
         else:
-            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is a server-side allow-list
+            base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is internal-only (no user input reaches it)
 
         extra_filters, extra_params = self._build_conversation_search_filters(
             alias="c",
