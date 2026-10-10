@@ -1539,11 +1539,26 @@ async def export_writing_snapshot(
     await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.snapshot.export")
     try:
         session_items: list[WritingSnapshotSessionItem] = []
-        for session_summary in _list_all_writing_sessions(db):
-            session_id = str(session_summary.get("id") or "").strip()
-            if not session_id:
-                continue
-            session = db.get_writing_session(session_id)
+        summaries = _list_all_writing_sessions(db)
+        session_ids = [
+            str(summary.get("id") or "").strip()
+            for summary in summaries
+            if str(summary.get("id") or "").strip()
+        ]
+        sessions_by_id: dict[str, dict[str, Any]] = {}
+        if session_ids:
+            if hasattr(db, "get_writing_sessions_by_ids"):
+                for session in db.get_writing_sessions_by_ids(session_ids):
+                    session_id = str(session.get("id") or "").strip()
+                    if session_id:
+                        sessions_by_id[session_id] = session
+            else:
+                for session_id in session_ids:
+                    session = db.get_writing_session(session_id)
+                    if session:
+                        sessions_by_id[session_id] = session
+        for session_id in session_ids:
+            session = sessions_by_id.get(session_id)
             if not session:
                 continue
             session_items.append(

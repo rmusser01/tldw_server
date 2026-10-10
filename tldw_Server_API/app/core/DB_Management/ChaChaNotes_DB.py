@@ -28245,6 +28245,16 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
         row = cursor.fetchone()
         return self._workspace_row_to_dict(row) if row else None
 
+    def get_workspaces_by_ids(self, workspace_ids: list[str], *, include_deleted: bool = False) -> list[dict[str, Any]]:
+        """Read many visible Workspaces in one batched query (absent ids omitted)."""
+        if not workspace_ids:
+            return []
+        query = "SELECT * FROM workspaces WHERE id IN (" + ",".join("?" * len(workspace_ids)) + ") AND system_operation_state IS NULL"  # nosec B608 - placeholders only; values bound
+        if not include_deleted:
+            query += " AND deleted = 0"
+        cursor = self.execute_query(query, tuple(workspace_ids), read_only=True)
+        return [self._workspace_row_to_dict(row) for row in cursor.fetchall() if row]
+
     def list_workspaces(self) -> list[dict[str, Any]]:
         """Return all non-deleted workspaces ordered by name."""
         query = (
@@ -44096,6 +44106,30 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
             item["payload"] = item.pop("payload_json", None)
             return item  # noqa: TRY300
         except CharactersRAGDBError:  # noqa: TRY203
+            raise
+
+    def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
+        """Fetch many writing sessions in one batched query (absent ids omitted).
+
+        Mirrors ``get_writing_session`` row handling (payload_json deserialized).
+        """
+        if not session_ids:
+            return []
+        placeholders = ",".join("?" * len(session_ids))
+        query = (
+            "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
+        )
+        try:
+            cursor = self.execute_query(query, tuple(session_ids))
+            items: list[dict[str, Any]] = []
+            for row in cursor.fetchall():
+                item = self._deserialize_row_fields(row, ["payload_json"])
+                if item:
+                    item["payload"] = item.pop("payload_json", None)
+                    items.append(item)
+            return items
+        except CharactersRAGDBError as exc:
+            logger.error(f"Database error batch-fetching writing sessions: {exc}")
             raise
 
     def list_writing_sessions(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:

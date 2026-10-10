@@ -455,16 +455,27 @@ async def list_vector_stores(
     )
     stores = []
     used_ids = set()
+    stats_semaphore = asyncio.Semaphore(8)
+
+    async def _stats_for(target_adapter, collection_id: str) -> dict | None:
+        async with stats_semaphore:
+            try:
+                return await target_adapter.get_collection_stats(collection_id)
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+                return None
+
     try:
         init_meta_db(uid)
         meta_rows = meta_list_stores(uid)
-        adapter = None
-        for row in meta_rows:
-            if adapter is None:
-                adapter = await _get_adapter_for_user(current_user, 1536)
-                await adapter.initialize()
-            try:
-                stats = await adapter.get_collection_stats(row['id'])
+        if meta_rows:
+            adapter = await _get_adapter_for_user(current_user, 1536)
+            await adapter.initialize()
+            stats_results = await asyncio.gather(
+                *[_stats_for(adapter, row['id']) for row in meta_rows]
+            )
+            for row, stats in zip(meta_rows, stats_results):
+                if stats is None:
+                    continue
                 md = stats.get('metadata', {}) or {}
                 md['name'] = row['name']
                 stores.append({
@@ -476,19 +487,23 @@ async def list_vector_stores(
                     'dimensions': stats.get('dimension', 1536)
                 })
                 used_ids.add(row['id'])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                continue
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.warning("Meta DB list failed; falling back to Chroma-only")
     # Include any collections not in meta DB
     try:
         adapter2 = await _get_adapter_for_user(current_user, 1536)
         await adapter2.initialize()
-        for col_name in await adapter2.list_collections():
-            if col_name in used_ids:
-                continue
-            try:
-                stats = await adapter2.get_collection_stats(col_name)
+        fallback_names = [
+            col_name for col_name in await adapter2.list_collections()
+            if col_name not in used_ids
+        ]
+        if fallback_names:
+            stats_results = await asyncio.gather(
+                *[_stats_for(adapter2, col_name) for col_name in fallback_names]
+            )
+            for col_name, stats in zip(fallback_names, stats_results):
+                if stats is None:
+                    continue
                 md = stats.get('metadata', {}) or {}
                 stores.append({
                     'id': md.get('openai_id', col_name),
@@ -498,8 +513,6 @@ async def list_vector_stores(
                     'metadata': md,
                     'dimensions': stats.get('dimension', 1536)
                 })
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                continue
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
     return {'data': stores}
