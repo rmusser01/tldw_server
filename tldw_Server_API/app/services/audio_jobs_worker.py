@@ -156,7 +156,7 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                                 processing_counts = {
                                     str(r[0]): int(r[1]) for r in rows_pc
                                 }
-                        except (OSError, RuntimeError, ValueError) as e:
+                        except (OSError, RuntimeError, TypeError, ValueError) as e:
                             logger.warning(f"Failed to batch-count processing jobs for owners; assuming 0: {e}")
                         finally:
                             with contextlib.suppress(OSError, RuntimeError):
