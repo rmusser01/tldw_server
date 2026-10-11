@@ -2417,12 +2417,21 @@ class PromptsDatabase:
         prompt_data_dict['keywords'] = keywords
         return prompt_data_dict
 
-    def fetch_all_keywords(self, include_deleted: bool = False) -> list[str]:
+    def fetch_all_keywords(
+        self, include_deleted: bool = False, limit: Optional[int] = None, offset: int = 0
+    ) -> list[str]:
+        """Return active keyword strings, optionally SQL-paginated (TASK-13516)."""
+        if limit is not None and limit <= 0:
+            return []
         query = "SELECT keyword FROM PromptKeywordsTable"
         if not include_deleted: query += " WHERE deleted = 0"  # noqa: E701
         query += " ORDER BY keyword COLLATE NOCASE"
+        params: list[Any] = []
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([limit, max(0, offset)])
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, tuple(params) if params else None)
             return [row['keyword'] for row in cursor.fetchall()]
         except (DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error fetching all prompt keywords: {e}")
@@ -2632,7 +2641,7 @@ class PromptsDatabase:
         # --- FTS search using subqueries, with robust fallback ---
         used_fts = False
         fts_error = False
-        # Prefer Python-side normalization only in TEST_MODE and when caller didn't specify fields
+        # Prefer the bounded SQL LIKE path only in TEST_MODE and when caller didn't specify fields
         prefer_naive = (
             is_test_mode()
             and ((original_fields is None) or (isinstance(original_fields, list) and len(original_fields) == 0))
@@ -2646,7 +2655,11 @@ class PromptsDatabase:
             selected_text_fields = [f for f in search_fields if f in text_search_fields]
             if selected_text_fields:
                 try:
-                    fts_query = " OR ".join([f"{fld}:{search_query}" for fld in selected_text_fields])
+                    # Quote user input as an FTS5 literal phrase (TASK-13516):
+                    # punctuation must not raise FTS syntax errors, and a
+                    # syntax miss must not be answered with a full-table scan.
+                    literal = search_query.replace('"', '""')
+                    fts_query = " OR ".join([f'{fld}:"{literal}"' for fld in selected_text_fields])
                     cursor = self.execute_query("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?", (fts_query,))
                     used_fts = True
                     matching_prompt_ids.update(row['rowid'] for row in cursor.fetchall())
@@ -2658,8 +2671,9 @@ class PromptsDatabase:
             # Search in keywords
             if "keywords" in search_fields:
                 try:
-                    # 1. Find keyword IDs matching the query
-                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (search_query,))
+                    # 1. Find keyword IDs matching the query (quoted literal phrase)
+                    kw_literal = search_query.replace('"', '""')
+                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (f'"{kw_literal}"',))
                     used_fts = True
                     matching_keyword_ids = {row['rowid'] for row in kw_cursor.fetchall()}
 
@@ -2678,26 +2692,83 @@ class PromptsDatabase:
             if not matching_prompt_ids and not used_fts and not fts_error:
                 return [], 0  # No FTS used and no matches requested
 
-            # Add the final ID list to the main query conditions
-            if matching_prompt_ids:
+            # Add the final ID list to the main query conditions.
+            # On FTS errors the bounded SQL LIKE fallback below replaces any
+            # partial FTS matches (LIKE is a substring superset of FTS for
+            # the same fields), so the id-IN clause is skipped there.
+            if matching_prompt_ids and not fts_error:
                 id_placeholders = ','.join('?' * len(matching_prompt_ids))
                 conditions.append(f"p.id IN ({id_placeholders})")
                 params.extend(list(matching_prompt_ids))
 
-        # If FTS was used but resulted in no matches, prevent unfiltered result set before fallback.
-        if (
+        # FTS errors (syntax/runtime) degrade to a bounded SQL LIKE query
+        # over the requested fields — never to a full-table Python scan.
+        # Zero-match FTS searches are NOT a fallback trigger: they must
+        # return the empty page.
+        if search_query and fts_error:
+            like_cond, like_params = self._build_prompt_like_conditions(search_query, search_fields)
+            if like_cond is None:
+                conditions.append("1 = 0")
+            else:
+                conditions.append(like_cond)
+                params.extend(like_params)
+        elif (
             search_query
             and search_fields
-            and (used_fts or fts_error)
+            and used_fts
+            and not fts_error
             and not matching_prompt_ids
         ):
+            # FTS was used but resulted in no matches: return the empty page.
             conditions.append("1 = 0")
 
         # --- Build and Execute Final Query ---
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         order_by_clause = "ORDER BY p.last_modified DESC, p.id DESC"
 
+        # The naive (bounded SQL LIKE) path is allowed ONLY for the explicit
+        # listing modes: TEST_MODE preference, or a caller that passed a
+        # query with no search fields. FTS errors were handled above; FTS
+        # misses return the empty page.
+        do_naive = bool(
+            search_query
+            and not used_fts
+            and not fts_error
+            and (prefer_naive or not search_fields)
+        )
+
         try:
+            if do_naive:
+                try:
+                    naive_cond, naive_params = self._build_prompt_like_conditions(search_query, search_fields)
+                    if naive_cond is None:
+                        return [], 0
+                    naive_conditions = [naive_cond]
+                    if not include_deleted:
+                        naive_conditions.insert(0, "p.deleted = 0")
+                    naive_where = f"WHERE {' AND '.join(naive_conditions)}"
+                    count_sql = f"{count_select} {from_clause} {naive_where}"
+                    total_matches = self.execute_query(count_sql, tuple(naive_params)).fetchone()[0]
+                    results_list = []
+                    if total_matches > 0:
+                        results_sql = f"{base_select} {from_clause} {naive_where} {order_by_clause} LIMIT ? OFFSET ?"
+                        results_cursor = self.execute_query(
+                            results_sql, tuple(list(naive_params) + [results_per_page, offset])
+                        )
+                        results_list = [dict(row) for row in results_cursor.fetchall()]
+                        if results_list:
+                            keywords_map = self.fetch_keywords_for_prompts(
+                                [int(res['id']) for res in results_list if res.get('id') is not None],
+                                include_deleted=False,
+                            )
+                            for res in results_list:
+                                if res.get('id') is not None:
+                                    res['keywords'] = keywords_map.get(int(res['id']), [])
+                    return results_list, total_matches  # noqa: TRY300
+                except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
+                    logging.warning(f"Bounded naive listing search failed: {fe}")
+                return [], 0  # noqa: TRY300
+
             # Get total count
             count_sql = f"{count_select} {from_clause} {where_clause}"
             total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
@@ -2718,62 +2789,53 @@ class PromptsDatabase:
                     for res_dict in results_list:
                         if res_dict.get('id') is not None:
                             res_dict['keywords'] = keywords_map.get(int(res_dict['id']), [])
-            # Naive fallback conditions:
-            # - FTS errored
-            # - Prefer naive in test mode or when no fields were specified (original_fields None)
-            # - FTS was used but returned zero matches (defensive fallback to avoid false negatives)
-            do_naive = False
-            if search_query:  # noqa: SIM102
-                if fts_error or prefer_naive or (not used_fts and (not search_fields or len(search_fields) == 0)) or used_fts and total_matches == 0:
-                    do_naive = True
-            if do_naive:
-                try:
-                    fallback_items = []
-                    base_where = "WHERE p.deleted = 0" if not include_deleted else ""
-                    all_rows_cursor = self.execute_query(
-                        f"SELECT p.* {from_clause} {base_where}"
-                    )
-                    q = self._normalize_text_for_search(search_query)
-                    # Determine which fields to scan
-                    text_fields = {"name", "author", "details", "system_prompt", "user_prompt"}
-                    fields_to_scan = set(search_fields) if search_fields else (text_fields | {"keywords"})
-                    for row in all_rows_cursor.fetchall():
-                        rowd = dict(row)
-                        kws = self.fetch_keywords_for_prompt(rowd['id'], include_deleted=False)
-                        haystack_parts = []
-                        if fields_to_scan & text_fields:
-                            haystack_parts.append(
-                                self._normalize_text_for_search(
-                                    self.build_structured_prompt_searchable_text(
-                                        rowd.get("prompt_definition_json")
-                                    )
-                                )
-                            )
-                        for f in fields_to_scan:
-                            if f == "keywords":
-                                haystack_parts.extend([self._normalize_text_for_search(k) for k in kws])
-                            elif f in text_fields:
-                                haystack_parts.append(self._normalize_text_for_search(rowd.get(f, "")))
-                        if q in ' '.join(haystack_parts):
-                            rowd['keywords'] = kws
-                            fallback_items.append(rowd)
-                    # Merge unique by id. If running in prefer_naive mode,
-                    # ignore any prior unfiltered SQL results to avoid overcounting.
-                    by_id = {} if prefer_naive else {item['id']: item for item in results_list}
-                    for item in fallback_items:
-                        by_id[item['id']] = item
-                    combined = list(by_id.values())
-                    combined.sort(key=lambda x: (x.get('last_modified', ''), x.get('id', 0)), reverse=True)
-                    total_matches = len(combined)
-                    results_list = combined[offset:offset + results_per_page]
-                    return results_list, total_matches  # noqa: TRY300
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
-                    logging.warning(f"Naive fallback search failed: {fe}")
             return results_list, total_matches  # noqa: TRY300
         except (DatabaseError, sqlite3.Error) as e:
             logging.error(f"DB error during prompt search: {e}", exc_info=True)
             # Last-resort fallback to empty set
             return [], 0
+
+    def _build_prompt_like_conditions(
+        self,
+        search_query: str,
+        search_fields: Optional[list[str]],
+    ) -> tuple[Optional[str], list[Any]]:
+        """Build one bounded SQL LIKE condition mirroring the naive scan's field semantics.
+
+        Covers the requested text columns (plus ``prompt_definition_json``
+        when any text field is scanned, as the old Python haystack did) and,
+        when ``keywords`` is requested (or no fields were given), prompt IDs
+        linked to matching active keywords. Returns ``(None, [])`` when no
+        requested field is searchable.
+        """
+        text_fields = ("name", "author", "details", "system_prompt", "user_prompt")
+        requested = set(search_fields) if search_fields else (set(text_fields) | {"keywords"})
+        literal = (
+            str(search_query)
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = f"%{literal}%"
+        like_parts: list[str] = []
+        like_params: list[Any] = []
+        selected_text = [f for f in text_fields if f in requested]
+        for fld in selected_text:
+            like_parts.append(f"p.{fld} LIKE ? ESCAPE '\\' COLLATE NOCASE")
+            like_params.append(pattern)
+        if selected_text:
+            like_parts.append("p.prompt_definition_json LIKE ? ESCAPE '\\' COLLATE NOCASE")
+            like_params.append(pattern)
+        if "keywords" in requested:
+            like_parts.append(
+                "p.id IN (SELECT pkl.prompt_id FROM PromptKeywordLinks pkl "
+                "JOIN PromptKeywordsTable k ON k.id = pkl.keyword_id "
+                "WHERE k.deleted = 0 AND k.keyword LIKE ? ESCAPE '\\' COLLATE NOCASE)"
+            )
+            like_params.append(pattern)
+        if not like_parts:
+            return None, []
+        return "(" + " OR ".join(like_parts) + ")", like_params
 
     # --- Sync Log Access Methods ---
     def get_sync_log_entries(self, since_change_id: int = 0, limit: Optional[int] = None) -> list[dict]:

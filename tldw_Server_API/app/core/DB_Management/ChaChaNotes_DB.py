@@ -45765,6 +45765,7 @@ for _conversation_store_method in (
     "get_conversations_for_character",
     "count_conversations_for_user",
     "count_conversations_for_user_by_character",
+    "count_conversations_grouped",
     "get_conversations_for_user",
     "get_conversations_for_user_and_character",
     "get_conversation_cluster",

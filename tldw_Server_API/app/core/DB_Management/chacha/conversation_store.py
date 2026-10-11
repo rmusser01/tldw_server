@@ -1137,6 +1137,81 @@ class ConversationStore:
             )
             raise
 
+    def count_conversations_grouped(
+        self,
+        client_id: str,
+        start_date: str,
+        end_date: str,
+        group_expr: str = "day",
+    ) -> list[dict[str, Any]]:
+        """Aggregate conversation counts per (bucket, topic_label, state) in SQL.
+
+        Replaces the analytics endpoint's materialize-all-rows Python
+        bucketing (TASK-13516). Mirrors that bucketing exactly:
+
+        - the effective timestamp is ``last_modified`` when parseable,
+          otherwise ``created_at``;
+        - rows outside the inclusive ``[start_date, end_date]`` window are
+          excluded (both bounds are ISO-8601 strings);
+        - ``group_expr='day'`` buckets by UTC calendar day,
+          ``group_expr='week'`` by the ISO week starting Monday;
+        - an empty state counts as ``in-progress``; a missing topic stays
+          ``None``.
+
+        Returns rows with keys ``bucket_date`` (``YYYY-MM-DD``), ``state``,
+        ``topic_label`` and ``cnt``.
+        """
+        if group_expr not in {"day", "week"}:
+            raise InputError("group_expr must be 'day' or 'week'")  # noqa: TRY003
+
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            eff_ts = "COALESCE(c.last_modified, c.created_at)"
+            bucket_expr = (
+                f"to_char(date_trunc('week', {eff_ts}), 'YYYY-MM-DD')"
+                if group_expr == "week"
+                else f"to_char({eff_ts}, 'YYYY-MM-DD')"
+            )
+            range_clause = f"{eff_ts} >= ? AND {eff_ts} <= ?"
+            deleted_false = "FALSE"
+        else:
+            # datetime() normalizes the stored timestamp to UTC; a NULL
+            # (unparseable/empty last_modified) falls back to created_at,
+            # matching the endpoint's old _coerce_datetime fallback.
+            eff_ts = (
+                "COALESCE(datetime(COALESCE(NULLIF(c.last_modified, ''), c.created_at)), c.created_at)"
+            )
+            if group_expr == "week":
+                # strftime('%w') is 0=Sunday..6=Saturday; (w+6)%7 yields
+                # Python's Monday=0 weekday offset.
+                bucket_expr = (
+                    f"strftime('%Y-%m-%d', {eff_ts}, "
+                    f"'-' || ((CAST(strftime('%w', {eff_ts}) AS INTEGER) + 6) % 7) || ' days')"
+                )
+            else:
+                bucket_expr = f"strftime('%Y-%m-%d', {eff_ts})"
+            range_clause = f"datetime({eff_ts}) >= datetime(?) AND datetime({eff_ts}) <= datetime(?)"
+            deleted_false = "0"
+
+        query = (
+            f"SELECT {bucket_expr} AS bucket_date, "  # nosec B608 - expressions are internal constants
+            "COALESCE(NULLIF(c.state, ''), 'in-progress') AS state, "
+            "c.topic_label AS topic_label, COUNT(*) AS cnt "
+            "FROM conversations c "
+            "WHERE c.client_id = ? AND c.deleted = " + deleted_false + " "
+            f"AND {range_clause} "
+            "GROUP BY 1, 2, 3 "
+            "ORDER BY bucket_date, (topic_label IS NULL), COALESCE(topic_label, ''), state"
+        )
+        params: tuple[Any, ...] = (client_id, start_date, end_date)
+        try:
+            cursor = self._db.execute_query(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+        except CharactersRAGDBError as exc:
+            logger.error(
+                "Database error grouping conversations for client_id {}: {}", client_id, exc
+            )
+            raise
+
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
         try:

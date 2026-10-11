@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_paginated_files,
     get_paginated_trash_files,
     list_trashed_media_ids,
+    search_keywords,
     search_media,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -238,6 +239,20 @@ async def list_media_keywords(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of keywords to return."),
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
+    normalized_query = str(query or "").strip()
+    if normalized_query:
+        # Bounded SQL autocomplete (TASK-13516): prefix matches first, then
+        # infix matches, always LIMITed — never a full-table Python filter.
+        try:
+            keywords = search_keywords(db, query=normalized_query, limit=limit)
+        except (DatabaseError, InputError) as exc:
+            logger.error("Failed to search media keywords")
+            raise map_db_error_to_http(
+                exc,
+                default_detail="Failed to load media keywords",
+            ) from exc
+        return {"keywords": keywords}
+
     try:
         keywords = db.fetch_all_keywords()
     except (DatabaseError, InputError) as exc:
@@ -246,10 +261,6 @@ async def list_media_keywords(
             exc,
             default_detail="Failed to load media keywords",
         ) from exc
-
-    normalized_query = str(query or "").strip().lower()
-    if normalized_query:
-        keywords = [keyword for keyword in keywords if normalized_query in str(keyword).lower()]
 
     return {"keywords": keywords[:limit]}
 

@@ -1083,16 +1083,23 @@ async def create_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def list_all_keywords(
+    limit: int = Query(500, ge=1, le=2000, description="Maximum number of keywords to return."),
+    offset: int = Query(0, ge=0, description="Number of keywords to skip."),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
     try:
-        # API contract: return lowercased normalized keyword strings
+        # API contract: return lowercased normalized keyword strings.
+        # Pagination is applied in SQL (TASK-13516).
         try:
-            kws = db.fetch_all_keywords(include_deleted=False)
+            kws = db.fetch_all_keywords(include_deleted=False, limit=limit, offset=offset)
+        except TypeError:
+            # Minimal fakes may not accept pagination kwargs.
+            kws = db.fetch_all_keywords(include_deleted=False)[offset : offset + limit]
+        try:
             return [db._normalize_keyword(k).lower() for k in kws]
         except (AttributeError, TypeError):
             # Fallback if normalization method is unavailable
-            return db.fetch_all_keywords(include_deleted=False)
+            return kws
     except DatabaseError as e:
         logger.error(f"Database error listing keywords: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Database error.") from e

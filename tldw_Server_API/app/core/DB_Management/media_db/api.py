@@ -1401,6 +1401,52 @@ def fetch_all_keywords(db: MediaDbLike | MediaDbReadLike) -> list[str]:
     return reader.fetch_all_keywords()
 
 
+def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 100) -> list[str]:
+    """Return up to ``limit`` active keywords matching ``query`` (TASK-13516).
+
+    Autocomplete contract: prefix matches (``q%``) come first, ordered by the
+    backend-aware keyword ordering; the remainder of the budget is filled
+    with infix-only matches (``%q%``). At most two ``LIMIT``-bounded keyword
+    SELECTs are issued — never a full-table fetch filtered in Python.
+    """
+    if limit is None or limit <= 0:
+        return []
+    normalized_query = str(query or "").strip()
+    db_instance = unwrap_media_database_like(db)
+    if is_media_database_like(db_instance):
+        literal = (
+            normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        order_expr = db_instance._keyword_order_expression("keyword")
+        like_clause = "keyword LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        prefix_sql = (
+            f"SELECT keyword FROM Keywords "  # nosec B608
+            f"WHERE deleted = ? AND {like_clause} "
+            f"ORDER BY {order_expr} LIMIT ?"
+        )
+        cursor = db_instance.execute_query(prefix_sql, (False, f"{literal}%", limit))
+        results = [row["keyword"] for row in cursor.fetchall()]
+        if not normalized_query or len(results) >= limit:
+            return results
+        infix_sql = (
+            f"SELECT keyword FROM Keywords "  # nosec B608
+            f"WHERE deleted = ? AND {like_clause} "
+            f"AND keyword NOT LIKE ? ESCAPE '\\' COLLATE NOCASE "
+            f"ORDER BY {order_expr} LIMIT ?"
+        )
+        cursor = db_instance.execute_query(
+            infix_sql, (False, f"%{literal}%", f"{literal}%", limit - len(results))
+        )
+        return results + [row["keyword"] for row in cursor.fetchall()]
+
+    reader = _require_read_method(
+        db,
+        "search_keywords",
+        error_message="db must expose the Media DB read contract.",
+    )
+    return reader.search_keywords(query=normalized_query, limit=limit)
+
+
 def get_media_prompts(db: MediaDbLike, media_id: int) -> list[dict[str, Any]]:
     """Return prompt rows for a media item."""
     return legacy_reads.get_media_prompts(db_instance=db, media_id=media_id)
@@ -1455,6 +1501,7 @@ __all__ = [
     "fetch_keywords_for_media",
     "fetch_keywords_for_media_batch",
     "fetch_all_keywords",
+    "search_keywords",
     "check_media_exists",
     "permanently_delete_item",
     "read_media_clone_snapshots",

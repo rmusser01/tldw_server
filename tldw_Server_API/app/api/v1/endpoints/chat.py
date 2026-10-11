@@ -7979,27 +7979,27 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        rows = db.search_conversations(
-            None,
+        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
+        # materializes every conversation row in the range; bucketing keys
+        # mirror the previous Python implementation exactly.
+        grouped_rows = db.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
-            date_field="last_modified",
+            group_expr=bucket_granularity,
         )
 
         buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in rows:
-            dt = _coerce_datetime(row.get("last_modified")) or _coerce_datetime(row.get("created_at"))
-            if not dt:
-                continue
-            if dt < start_dt or dt > end_dt:
-                continue
-            bucket_date = (dt - timedelta(days=dt.weekday())).date() if bucket_granularity == "week" else dt.date()
-            bucket_start = datetime.combine(bucket_date, datetime.min.time(), tzinfo=timezone.utc)
+        for row in grouped_rows:
+            bucket_start = datetime.combine(
+                date.fromisoformat(str(row.get("bucket_date"))),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
             state_val = row.get("state") or "in-progress"
             topic_val = row.get("topic_label")
             key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + 1
+            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
 
         sorted_keys = sorted(
             buckets.keys(),
