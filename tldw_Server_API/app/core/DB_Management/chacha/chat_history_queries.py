@@ -131,7 +131,10 @@ def search_chat_history(
             execute_query, query, owner_clause, owner_params, limit, is_postgres=is_postgres
         )
     except Exception as exc:  # noqa: BLE001 - executor may wrap driver errors
-        logger.debug("Chat-history FTS match failed ({}) falling back to LIKE", type(exc).__name__)
+        # Warning, not debug: with quoted-literal escaping, user input cannot
+        # cause FTS syntax errors — an exception here means a persistent index
+        # fault silently reverting every call to the legacy full scan.
+        logger.warning("Chat-history FTS match failed ({}) falling back to LIKE", type(exc).__name__)
         return _search_chat_history_like(execute_query, query, owner_clause, owner_params, limit)
 
 
