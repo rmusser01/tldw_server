@@ -102,26 +102,25 @@ class JobsMetricsService:
                         (cap,),
                     )
                     groups = cur.fetchall() or []
+                    # One aggregate for every group (was 3 COUNTs per group).
+                    cur.execute(
+                        "SELECT domain, queue, job_type, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= NOW()) THEN 1 ELSE 0 END) AS ready, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > NOW()) THEN 1 ELSE 0 END) AS sched, "
+                        "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
+                        "FROM jobs GROUP BY domain, queue, job_type"
+                    )
+                    aggregate_by_key = {
+                        (g["domain"], g["queue"], g["job_type"]): (
+                            int(g["ready"]), int(g["sched"]), int(g["proc"])
+                        )
+                        for g in (cur.fetchall() or [])
+                    }
                     for g in groups:
                         d = g["domain"] if isinstance(g, dict) else g[0]
                         q = g["queue"] if isinstance(g, dict) else g[1]
                         jt = g["job_type"] if isinstance(g, dict) else g[2]
-                        # Compute counts
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='queued' AND (available_at IS NULL OR available_at <= NOW())",
-                            (d, q, jt),
-                        )
-                        r_ready = int(cur.fetchone()[0])
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='queued' AND (available_at IS NOT NULL AND available_at > NOW())",
-                            (d, q, jt),
-                        )
-                        r_sched = int(cur.fetchone()[0])
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='processing'",
-                            (d, q, jt),
-                        )
-                        r_proc = int(cur.fetchone()[0])
+                        r_ready, r_sched, r_proc = aggregate_by_key.get((d, q, jt), (0, 0, 0))
                         # Upsert counters
                         cur.execute(
                             (
@@ -145,25 +144,20 @@ class JobsMetricsService:
                     ),
                     (cap,),
                 ).fetchall() or []
+                # One aggregate for every group (was 3 COUNTs per group).
+                aggregate_rows = conn.execute(
+                    "SELECT domain, queue, job_type, "
+                    "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now')) THEN 1 ELSE 0 END) AS ready, "
+                    "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now')) THEN 1 ELSE 0 END) AS sched, "
+                    "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
+                    "FROM jobs GROUP BY domain, queue, job_type"
+                ).fetchall()
+                aggregate_by_key = {
+                    (d, q, jt): (int(r), int(s), int(pc))
+                    for d, q, jt, r, s, pc in aggregate_rows
+                }
                 for d, q, jt, _ in groups:
-                    q_ready = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now'))",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
-                    q_sched = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now'))",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
-                    p = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='processing'",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
+                    q_ready, q_sched, p = aggregate_by_key.get((d, q, jt), (0, 0, 0))
                     conn.execute(
                         (
                             "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) VALUES(?,?,?,?,?,?,0, DATETIME('now')) "

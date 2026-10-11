@@ -482,7 +482,10 @@ def _collect_jobs_for_batch(
     if not batch_id:
         return []
 
-    matched = jm.list_jobs(
+    # batch_group is the authoritative indexed filter — the legacy fallback
+    # paged through ALL media_ingest jobs filtering payload.batch_id in
+    # Python (O(entire table) for old/partial batches).
+    return jm.list_jobs(
         domain="media_ingest",
         owner_user_id=owner_filter,
         batch_group=batch_id,
@@ -490,8 +493,6 @@ def _collect_jobs_for_batch(
         sort_by="created_at",
         sort_order="desc",
     )
-    if len(matched) >= limit:
-        return matched[:limit]
 
     page_limit = min(500, max(limit, 100))
     seen_ids = {int(job.get("id")) for job in matched if job.get("id") is not None}
