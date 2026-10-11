@@ -141,3 +141,22 @@ def test_moodboard_rule_uses_fts(tmp_path: Path) -> None:
         assert [row["id"] for row in rows] == [target]
     finally:
         db.close_all_connections()
+
+
+def test_conversations_client_id_composite_indexes_exist(tmp_path: Path) -> None:
+    """Stage 7 verification: the client_id composite indexes the audit asked for
+    exist on init (they were added upstream on dev after the audit was written)."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    db = CharactersRAGDB(db_path=str(tmp_path / "idx.db"), client_id="1", owner_user_id="1")
+    try:
+        conn = db.get_connection()
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name IN "
+            "('idx_conversations_client_deleted_last_modified',"
+            " 'idx_conversations_client_character_deleted_last_modified',"
+            " 'idx_conversations_client_deleted_created_at')"
+        ).fetchall()
+        assert len(rows) == 3, [tuple(r) for r in rows]
+    finally:
+        db.close_all_connections()
