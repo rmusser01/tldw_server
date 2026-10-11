@@ -66,7 +66,7 @@ def test_keywords_stored_lowercase_invariant(db) -> None:
 
 
 def test_keyword_filters_match_mixed_case_queries(db) -> None:
-    """Must-have/must-not-not filters return identical sets for lowered inputs."""
+    """Must-have/must-not-have filters return identical sets for lowered inputs."""
     ids = _seed(db)
     repo = MediaSearchRepository.from_legacy_db(db)
 
@@ -103,6 +103,26 @@ def test_keyword_subquery_uses_index_not_scan(db) -> None:
 
 def test_moodboard_rule_uses_fts(tmp_path: Path) -> None:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    # Postgres branch: builder must emit tsvector syntax (no notes_fts/rowid).
+    class _FakePgDB:
+        backend_type = __import__(
+            "tldw_Server_API.app.core.DB_Management.backends.base", fromlist=["BackendType"]
+        ).BackendType.POSTGRESQL
+        _normalize_nullable_text = staticmethod(lambda v: v)
+        _map_table_for_backend = staticmethod(lambda name: name)
+
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB as _C
+
+    fake = _FakePgDB()
+    fake._build_moodboard_smart_rule_sql_parts = (
+        _C._build_moodboard_smart_rule_sql_parts.__get__(fake)
+    )
+    pg_joins, pg_where, _params = fake._build_moodboard_smart_rule_sql_parts(
+        {"query": "quarterly review"}, owner_user_id="1", note_alias="n"
+    )
+    assert any("notes_fts_tsv @@ to_tsquery" in clause for clause in pg_where), pg_where
+    assert not any("notes_fts.rowid" in join for join in pg_joins), pg_joins
 
     db = CharactersRAGDB(db_path=str(tmp_path / "mood.db"), client_id="1", owner_user_id="1")
     try:

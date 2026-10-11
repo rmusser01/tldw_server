@@ -35027,13 +35027,21 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
         params.append(owner_user_id)
 
         if query_text:
-            # FTS match against notes_fts (title+content) instead of a
-            # LOWER(...) LIKE scan over every note row; quoted-phrase literal
-            # (exception-only LIKE fallback handled by callers' error policy).
-            safe_literal = query_text.replace('"', '""')
-            joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
-            where_clauses.append("notes_fts MATCH ?")
-            params.append(f'"{safe_literal}"')
+            # FTS match instead of a LOWER(...) LIKE scan over every note row.
+            # Backend split mirrors count_notes_matching: PostgreSQL has no
+            # notes_fts table/rowid — it matches the notes_fts_tsv column.
+            if self.backend_type == BackendType.POSTGRESQL:
+                tsquery = FTSQueryTranslator.normalize_query(query_text, 'postgresql')
+                if not tsquery:
+                    where_clauses.append("1 = 0")
+                else:
+                    where_clauses.append(f"{note_alias}.notes_fts_tsv @@ to_tsquery('english', ?)")
+                    params.append(tsquery)
+            else:
+                safe_literal = query_text.replace('"', '""')
+                joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
+                where_clauses.append("notes_fts MATCH ?")
+                params.append(f'"{safe_literal}"')
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")
