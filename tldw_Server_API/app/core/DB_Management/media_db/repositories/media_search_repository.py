@@ -318,12 +318,15 @@ class MediaSearchRepository:
         ]
         if cleaned_must_have:
             kw_mh_placeholders = ",".join("?" * len(cleaned_must_have))
+            # Keywords are stored normalized lowercase (write path lowercases)
+            # and the inputs above are pre-lowered, so the bare column compares
+            # index-usably — LOWER() here defeated the Keywords index.
             must_have_condition = (
                 "(SELECT COUNT(DISTINCT k_mh.id) "
                 "FROM MediaKeywords mk_mh "
                 "JOIN Keywords k_mh ON mk_mh.keyword_id = k_mh.id "
                 "WHERE mk_mh.media_id = m.id AND k_mh.deleted = 0 "
-                f"AND LOWER(k_mh.keyword) IN ({kw_mh_placeholders})) = ?"  # nosec B608
+                f"AND k_mh.keyword IN ({kw_mh_placeholders})) = ?"  # nosec B608
             )
             conditions.append(must_have_condition)
             params.extend(cleaned_must_have)
@@ -342,7 +345,7 @@ class MediaSearchRepository:
                 "FROM MediaKeywords mk_mnh "
                 "JOIN Keywords k_mnh ON mk_mnh.keyword_id = k_mnh.id "
                 "WHERE mk_mnh.media_id = m.id AND k_mnh.deleted = 0 "
-                f"AND LOWER(k_mnh.keyword) IN ({kw_mnh_placeholders}))"  # nosec B608
+                f"AND k_mnh.keyword IN ({kw_mnh_placeholders}))"  # nosec B608
             )
             conditions.append(must_not_have_condition)
             params.extend(cleaned_must_not_have)

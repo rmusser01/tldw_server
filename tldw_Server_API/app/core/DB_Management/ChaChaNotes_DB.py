@@ -35027,9 +35027,13 @@ ALTER TABLE messages ALTER COLUMN content DROP NOT NULL;
         params.append(owner_user_id)
 
         if query_text:
-            like_value = f"%{query_text.lower()}%"
-            where_clauses.append(f"(LOWER({note_alias}.title) LIKE ? OR LOWER({note_alias}.content) LIKE ?)")
-            params.extend([like_value, like_value])
+            # FTS match against notes_fts (title+content) instead of a
+            # LOWER(...) LIKE scan over every note row; quoted-phrase literal
+            # (exception-only LIKE fallback handled by callers' error policy).
+            safe_literal = query_text.replace('"', '""')
+            joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
+            where_clauses.append("notes_fts MATCH ?")
+            params.append(f'"{safe_literal}"')
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")
