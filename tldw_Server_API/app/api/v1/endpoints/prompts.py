@@ -17,6 +17,7 @@ from typing import Any, Optional, Union
 #
 # 3rd-party imports
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ValidationError
@@ -1165,9 +1166,12 @@ async def export_prompts_api(
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Export failed")
 
-        with open(file_path_or_content, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
+        def _read_and_encode() -> str:
+            with open(file_path_or_content, "rb") as f:
+                file_bytes = f.read()
+            return base64.b64encode(file_bytes).decode('utf-8')
+
+        file_b64 = await run_in_threadpool(_read_and_encode)
 
         # Clean up the temporary file
         try:
@@ -1203,9 +1207,12 @@ async def export_keywords_api(
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Keyword export failed")
 
-        with open(file_path, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
+        def _read_and_encode() -> str:
+            with open(file_path, "rb") as f:
+                file_bytes = f.read()
+            return base64.b64encode(file_bytes).decode('utf-8')
+
+        file_b64 = await run_in_threadpool(_read_and_encode)
         try:
             os.remove(file_path)
         except OSError as e:
