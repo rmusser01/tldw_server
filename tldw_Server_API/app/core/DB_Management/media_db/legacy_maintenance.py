@@ -119,6 +119,54 @@ def empty_trash(db_instance: MediaDbLike, days_threshold: int) -> tuple[int, int
         return processed_count, remaining_count
 
 
+def permanently_delete_items(db_instance: MediaDbLike, media_ids: list[int], *, chunk_size: int = 500) -> int:
+    """Permanently delete many media items in chunked batch transactions.
+
+    Per-item parity with ``permanently_delete_item``: existence-gated delete
+    (system_operation_id IS NULL), FTS cleanup, RAG intra-doc vector
+    invalidation. Returns the number of deleted items.
+    """
+    db_instance = require_media_database_like(
+        db_instance,
+        error_message="db_instance required.",
+    )
+    deleted_total = 0
+    for chunk_start in range(0, len(media_ids), chunk_size):
+        chunk = [int(mid) for mid in media_ids[chunk_start:chunk_start + chunk_size]]
+        if not chunk:
+            continue
+        placeholders = ",".join("?" * len(chunk))
+        try:
+            with db_instance.transaction() as conn:
+                del_cur = db_instance.execute_query(
+                    f"DELETE FROM Media WHERE id IN ({placeholders}) AND system_operation_id IS NULL",  # nosec B608 - placeholders only; values bound
+                    tuple(chunk),
+                    commit=False,
+                    connection=conn,
+                )
+                deleted_count = int(getattr(del_cur, "rowcount", 0) or 0)
+                for media_id in chunk:
+                    try:
+                        db_instance._delete_fts_media(conn, media_id)
+                    except _MAINTENANCE_NONCRITICAL_EXCEPTIONS as exc:
+                        logger.debug(f"FTS cleanup during batch permanent delete skipped/failed: {exc}")
+            deleted_total += deleted_count
+        except sqlite3.Error as exc:
+            logger.error(f"Error permanently deleting media batch: {exc}", exc_info=True)
+            raise DatabaseError(f"Failed permanently delete batch: {exc}") from exc  # noqa: TRY003
+        if deleted_count:
+            try:
+                from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
+                    invalidate_intra_doc_vectors,
+                )
+
+                for media_id in chunk:
+                    invalidate_intra_doc_vectors(str(media_id))
+            except _MAINTENANCE_NONCRITICAL_EXCEPTIONS:
+                pass
+    return deleted_total
+
+
 def permanently_delete_item(db_instance: MediaDbLike, media_id: int) -> bool:
     db_instance = require_media_database_like(
         db_instance,

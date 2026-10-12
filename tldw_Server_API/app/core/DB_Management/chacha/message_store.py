@@ -2537,6 +2537,35 @@ class MessageStore:
     # Soft delete
     # ------------------------------------------------------------------
 
+    def soft_delete_all_messages_for_conversation(self, conversation_id: str) -> int:
+        """Bulk soft-delete every active message in a conversation (one UPDATE).
+
+        Per-message optimistic locking is impossible in bulk; version is
+        incremented uniformly (all rows move to max(version)+1 semantics via
+        version = version + 1). FTS removals and sync_log entries fire via the
+        existing SQL triggers, exactly as the per-message path. Returns the
+        number of soft-deleted rows.
+        """
+        query = (
+            "UPDATE messages SET deleted = TRUE, last_modified = ?, "
+            "version = version + 1, client_id = ? "
+            "WHERE conversation_id = ? AND deleted = FALSE"
+        )
+        params = (
+            self._db._get_current_utc_timestamp_iso(),
+            self._db.client_id,
+            conversation_id,
+        )
+        try:
+            with self._db.transaction() as transaction_conn:
+                cursor = self._db.execute_query(query, params) if transaction_conn is None else transaction_conn.execute(query, params)
+                rowcount = getattr(cursor, "rowcount", 0) or 0
+                return int(rowcount)
+        except CharactersRAGDBError:
+            raise
+        except Exception as exc:
+            raise CharactersRAGDBError("Bulk message soft-delete failed.") from exc
+
     def soft_delete_message(
         self,
         message_id: str,

@@ -45877,6 +45877,7 @@ for _message_store_method in (
     "has_system_message_for_conversation",
     "update_message",
     "soft_delete_message",
+    "soft_delete_all_messages_for_conversation",
     "search_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",

@@ -100,6 +100,9 @@ class _BrokenChatSessionDb:
     def get_messages_for_conversation(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return []
 
+    def soft_delete_all_messages_for_conversation(self, *args: Any, **kwargs: Any) -> int:
+        raise self.exc
+
     def soft_delete_conversation(self, *args: Any, **kwargs: Any) -> None:
         raise self.exc
 
