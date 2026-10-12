@@ -72,7 +72,7 @@ async def run_agent_task_jobs_worker(stop_event: asyncio.Event | None = None) ->
             lease_seconds = max(
                 env_lease, int(RUN_EXECUTION_TIMEOUT_SECONDS) + 30
             )
-            job = jm.acquire_next_job(
+            job = await asyncio.to_thread(jm.acquire_next_job, 
                 domain=AUTOMATION_DOMAIN,
                 queue=queue,
                 lease_seconds=lease_seconds,

@@ -192,12 +192,12 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                             owner_candidate = cand
                             break
                     if owner_candidate is not None:
-                        job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
+                        job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
             except (OSError, RuntimeError, TypeError, ValueError) as e:
                 logger.warning(f"Owner-aware acquisition failed; falling back to default acquisition: {e}")
                 job = None
             if not job:
-                job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+                job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue

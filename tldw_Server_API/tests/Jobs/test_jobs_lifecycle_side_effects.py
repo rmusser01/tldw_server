@@ -24,7 +24,7 @@ def _manager_without_preflight(
     observed: list[str],
 ) -> JobManager:
     manager = JobManager(tmp_path / "jobs.db")
-    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args: {"paused": False, "drain": False})
+    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args, **_kwargs: {"paused": False, "drain": False})
     monkeypatch.setattr(manager, "_reconcile_terminal_dependents", lambda **_kwargs: 0)
     monkeypatch.setattr(manager, "_recover_expired_processing_jobs", lambda **_kwargs: 0)
     monkeypatch.setattr(manager, "_quota_get", lambda *_args: 0)

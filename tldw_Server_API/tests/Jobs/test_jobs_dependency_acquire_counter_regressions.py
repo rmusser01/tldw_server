@@ -579,7 +579,7 @@ def _set_completion_token(manager: JobManager, job_id: int, token: str) -> None:
 
 
 def _disable_acquire_preflight(manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args: {"paused": False, "drain": False})
+    monkeypatch.setattr(manager, "_get_queue_flags", lambda *_args, **_kwargs: {"paused": False, "drain": False})
     monkeypatch.setattr(manager, "_reconcile_terminal_dependents", lambda **_kwargs: 0)
     monkeypatch.setattr(manager, "_recover_expired_processing_jobs", lambda **_kwargs: 0)
 

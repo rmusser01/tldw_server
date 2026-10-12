@@ -41,7 +41,7 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
             return
         try:
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "120") or "120")
-            job = jm.acquire_next_job(
+            job = await asyncio.to_thread(jm.acquire_next_job, 
                 domain=REMINDERS_DOMAIN,
                 queue=queue,
                 lease_seconds=lease_seconds,

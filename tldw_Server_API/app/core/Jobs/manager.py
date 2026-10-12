@@ -2381,8 +2381,10 @@ class JobManager:
         """The queue's control flags (paused, drain)."""
         return self._get_queue_flags(domain, queue)
 
-    def _get_queue_flags(self, domain: str, queue: str) -> dict[str, bool]:
-        conn = self._connect()
+    def _get_queue_flags(self, domain: str, queue: str, *, conn: Any | None = None) -> dict[str, bool]:
+        owns_conn = conn is None
+        if owns_conn:
+            conn = self._connect()
         try:
             if self.backend == "postgres":
                 with conn, self._pg_cursor(conn) as cur:
@@ -2401,7 +2403,8 @@ class JobManager:
                     return {"paused": False, "drain": False}
                 return {"paused": bool(int(row[0] or 0)), "drain": bool(int(row[1] or 0))}
         finally:
-            conn.close()
+            if owns_conn:
+                conn.close()
 
     def set_queue_control(self, domain: str, queue: str, action: str) -> dict[str, bool]:
         action = str(action or "").lower()
@@ -4391,11 +4394,14 @@ class JobManager:
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn: Any | None = None,
     ) -> int:
         """Cancel one bounded batch of jobs blocked by terminal dependencies."""
 
         batch_size = JobManager._expired_recovery_batch_size()
-        conn = self._connect()
+        owns_conn = conn is None
+        if owns_conn:
+            conn = self._connect()
         try:
             if self.backend == "postgres":
                 where = [
@@ -4479,7 +4485,8 @@ class JobManager:
                     ).fetchall()
                 ]
         finally:
-            conn.close()
+            if owns_conn:
+                conn.close()
 
         reconciled = 0
         for candidate in candidates:
@@ -5932,6 +5939,7 @@ class JobManager:
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn: Any | None = None,
     ) -> int:
         """Recover expired processing leases with their lifecycle side effects.
 
@@ -5945,7 +5953,9 @@ class JobManager:
         outbox_enabled = JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", ""))
         batch_size = JobManager._expired_recovery_batch_size()
         recovered: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-        conn = self._connect()
+        owns_conn = conn is None
+        if owns_conn:
+            conn = self._connect()
         try:
             if self.backend == "postgres":
                 where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())"]
@@ -6260,7 +6270,8 @@ class JobManager:
                             )
                         recovered.append((event_type, job, attrs))
         finally:
-            _close_connection_nonfatal(conn, operation="expired-job recovery")
+            if owns_conn:
+                _close_connection_nonfatal(conn, operation="expired-job recovery")
 
         for event_type, job, attrs in recovered:
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
@@ -6314,29 +6325,30 @@ class JobManager:
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                 logger.debug("Jobs acquire gate enabled; declining new acquisition")
             return None
-        # Queue-specific pause/drain gate
-        flags = self._get_queue_flags(domain, queue)
-        if _test_mode:
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                logger.info(f"[JM TEST] queue flags paused={flags.get('paused')} drain={flags.get('drain')}")
-        if flags.get("paused"):
-            return None
-        reconciliation_scope = {"domain": domain, "queue": queue}
-        if owner_user_id is not None:
-            reconciliation_scope["owner_user_id"] = owner_user_id
-        self._reconcile_terminal_dependents(**reconciliation_scope)
-        # Domain/user inflight limit
-        max_inflight = 0
+        # One shared connection for the whole tick (was 5+ connections on an
+        # empty poll: flags, reconcile, quota, recover, reconcile again, acquire).
+        tick_conn = self._connect()
         try:
-            max_inflight = self._quota_get("JOBS_QUOTA_MAX_INFLIGHT", domain, owner_user_id)
+            # Queue-specific pause/drain gate
+            flags = self._get_queue_flags(domain, queue, conn=tick_conn)
             if _test_mode:
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    logger.info(f"[JM TEST] inflight quota={max_inflight} owner={owner_user_id}")
-            if max_inflight and owner_user_id:
-                conn_q = self._connect()
-                try:
+                    logger.info(f"[JM TEST] queue flags paused={flags.get('paused')} drain={flags.get('drain')}")
+            if flags.get("paused"):
+                return None
+            reconciliation_scope = {"domain": domain, "queue": queue}
+            if owner_user_id is not None:
+                reconciliation_scope["owner_user_id"] = owner_user_id
+            self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
+            # Domain/user inflight limit
+            try:
+                max_inflight = self._quota_get("JOBS_QUOTA_MAX_INFLIGHT", domain, owner_user_id)
+                if _test_mode:
+                    with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+                        logger.info(f"[JM TEST] inflight quota={max_inflight} owner={owner_user_id}")
+                if max_inflight and owner_user_id:
                     if self.backend == "postgres":
-                        with self._pg_cursor(conn_q) as curq:
+                        with self._pg_cursor(tick_conn) as curq:
                             curq.execute(
                                 "SELECT COUNT(*) AS c FROM jobs WHERE domain=%s AND owner_user_id=%s AND status='processing' AND leased_until IS NOT NULL AND leased_until > NOW()",
                                 (domain, owner_user_id),
@@ -6345,17 +6357,27 @@ class JobManager:
                             if int(_row.get("c") if isinstance(_row, dict) else 0) >= max_inflight:
                                 return None
                     else:
-                        rowc = conn_q.execute(
+                        rowc = tick_conn.execute(
                             "SELECT COUNT(*) FROM jobs WHERE domain=? AND owner_user_id=? AND status='processing' AND leased_until IS NOT NULL AND leased_until > DATETIME('now')",
                             (domain, owner_user_id),
                         ).fetchone()
                         if int(rowc[0] or 0) >= max_inflight:
                             return None
-                finally:
-                    with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                        conn_q.close()
-        except _JOB_NONCRITICAL_EXCEPTIONS:
-            pass
+            except _JOB_NONCRITICAL_EXCEPTIONS:
+                pass
+            recovered_count = self._recover_expired_processing_jobs(
+                domain=domain,
+                queue=queue,
+                owner_user_id=owner_user_id,
+                job_type=job_type,
+                conn=tick_conn,
+            )
+            # Re-run dependency reconciliation only when recovery actually
+            # requeued/failed something (the first pass already ran above).
+            if recovered_count:
+                self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
+        finally:
+            _close_connection_nonfatal(tick_conn, operation="acquire tick")
         max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
         # Adaptive default when seconds <= 0 and enabled
         try:
@@ -6368,13 +6390,6 @@ class JobManager:
             except _JOB_NONCRITICAL_EXCEPTIONS:
                 req = 30
         lease_seconds = max(1, min(max_lease, int(req)))
-        self._recover_expired_processing_jobs(
-            domain=domain,
-            queue=queue,
-            owner_user_id=owner_user_id,
-            job_type=job_type,
-        )
-        self._reconcile_terminal_dependents(**reconciliation_scope)
         conn = self._connect()
         acquired: dict[str, Any] | None = None
         try:
