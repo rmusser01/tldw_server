@@ -531,7 +531,10 @@ class WorkflowEngine:
                 return
             try:
                 if step_run_id and waited >= next_heartbeat:
-                    # Keep lease alive while paused (at TTL/5 cadence)
+                    # Keep lease alive while paused (at TTL/5 wall-clock cadence).
+                    # Re-arm BEFORE the heartbeat so the next due time is always
+                    # in the future relative to `waited`.
+                    next_heartbeat = waited + heartbeat_period
                     await asyncio.to_thread(
                         self.db.update_step_lock_and_heartbeat,
                         step_run_id=step_run_id,
@@ -544,8 +547,6 @@ class WorkflowEngine:
                 return
             await asyncio.sleep(delay)
             waited += delay
-            if waited >= next_heartbeat:
-                next_heartbeat = waited + heartbeat_period
             delay = min(max_pause_poll, delay * 2)
 
     async def start_run(

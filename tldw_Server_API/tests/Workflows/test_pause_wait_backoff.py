@@ -132,3 +132,45 @@ def test_pause_wait_cancel_detected(monkeypatch: pytest.MonkeyPatch) -> None:
 
     asyncio.run(engine._wait_if_paused("run-1"))
     assert db.polls == 2
+
+
+def test_pause_wait_heartbeats_on_seconds_cadence(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types  # noqa: F401
+    """During a long pause, heartbeats fire at ~TTL/5 wall-clock seconds —
+    not once (regression: post-sleep re-arm made the top check unreachable)."""
+    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
+
+    class _DB:
+        def __init__(self):
+            self.polls = 0
+            self.heartbeats: list[float] = []
+
+        def get_run(self, run_id):
+            self.polls += 1
+            return types.SimpleNamespace(status="paused" if self.polls < 8 else "running")
+
+        def update_step_lock_and_heartbeat(self, *, step_run_id, locked_by, lock_ttl_seconds):
+            self.heartbeats.append(_clock["waited"])
+            return None
+
+        def is_cancel_requested(self, run_id):
+            return False
+
+    _clock = {"waited": 0.0}
+
+    async def fake_sleep(seconds: float) -> None:
+        _clock["waited"] += seconds
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    engine = WorkflowEngine.__new__(WorkflowEngine)
+    db = _DB()
+    engine.db = db
+    engine.config = types.SimpleNamespace(heartbeat_interval_sec=2)  # TTL=10s, period=2s
+
+    asyncio.run(engine._wait_if_paused("run-1", "step-1"))
+
+    # Backoff sleeps: 1,2,4,5,5... heartbeats must recur roughly every 2s.
+    assert len(db.heartbeats) >= 3, db.heartbeats
+    assert db.heartbeats[0] == 0.0  # immediate at pause entry
+    gaps = [b - a for a, b in zip(db.heartbeats, db.heartbeats[1:])]
+    assert all(1.0 <= gap <= 5.0 for gap in gaps), gaps
