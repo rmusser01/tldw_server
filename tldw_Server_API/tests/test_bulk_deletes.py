@@ -27,8 +27,17 @@ def test_bulk_soft_delete_single_statement(tmp_path: Path) -> None:
             s for s in counter.statements
             if s.strip().upper().startswith("UPDATE MESSAGES SET DELETED")
         ]
-        # One logical UPDATE; the pooled write path may re-trace it.
-        assert len(set(updates)) == 1, updates[:2]
+        # Exactly ONE logical UPDATE statement (deduped by identical text):
+        # the pooled write path re-traces statements around its validation,
+        # but a surviving per-message loop would produce 500 DISTINCT texts
+        # (each embeds a different message id) — so distinct-count is the
+        # true execution discriminator, and it must be 1.
+        # The pooled write path re-traces each executed statement per affected
+        # row (~7x/row), so raw trace count is proportional to rows for ANY
+        # bulk statement. The discriminator is DISTINCT statement text: a
+        # surviving per-message loop embeds 500 different ids (500 distinct
+        # texts); one bulk UPDATE is a single text no matter the row count.
+        assert len(set(updates)) == 1, updates[:3]
         remaining = db.get_messages_for_conversation(conversation_id, limit=10)
         assert remaining == []
     finally:
@@ -76,3 +85,42 @@ def test_permanently_delete_items_chunked(tmp_path: Path) -> None:
         assert permanently_delete_items(db, []) == 0
     finally:
         db.close_connection()
+
+
+def test_empty_trash_endpoint_runs_off_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """empty_media_trash performs no direct sync DB work on the loop."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from tldw_Server_API.app.api.v1.endpoints.media import listing as media_listing
+
+    thread_calls: list[Any] = []
+    real_to_thread = asyncio.to_thread
+
+    async def tracking_to_thread(fn, *args, **kwargs):
+        thread_calls.append(fn)
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(media_listing.asyncio, "to_thread", tracking_to_thread)
+    monkeypatch.setattr(
+        media_listing, "list_trashed_media_ids", lambda db: [1, 2, 3]
+    )
+    def fake_batch_delete(db, ids, **kw):
+        return len(ids)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_db.legacy_maintenance.permanently_delete_items",
+        fake_batch_delete,
+    )
+
+    async def run():
+        return await media_listing.empty_media_trash_endpoint(
+            response=SimpleNamespace(headers={}),
+            db=SimpleNamespace(),
+            current_user=SimpleNamespace(id="1"),
+        )
+
+    result = asyncio.run(run())
+    assert result["deleted_count"] == 3
+    assert any(getattr(fn, "__name__", "") in {"permanently_delete_items", "fake_batch_delete"} for fn in thread_calls), thread_calls
