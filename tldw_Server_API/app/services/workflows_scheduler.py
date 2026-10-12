@@ -118,6 +118,8 @@ class _WFRecurringScheduler:
         self._started = False
         # Cache of per-user scheduler DB handles
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
+        # Signatures of currently-registered APScheduler jobs (rescan diffing)
+        self._job_signatures: dict[str, str] = {}
         self._rescan_task: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -275,17 +277,14 @@ class _WFRecurringScheduler:
         # Collect desired enabled schedule IDs from all users
         desired: set[str] = set()
         seen_schedule_ids: set[str] = set()
-        user_ids: set[int] = set()
+        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
         try:
             base = DatabasePaths.get_user_db_base_dir()
-            for p in base.iterdir():
-                if p.is_dir():
-                    try:
-                        user_ids.add(int(p.name))
-                    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        continue
+            user_ids = set(enumerate_user_ids_cached(base))
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Workflows scheduler: failed to enumerate user dirs: {exc}")
+            user_ids = set()
         try:
             user_ids.add(int(core_settings.get("SINGLE_USER_FIXED_ID", 1)))
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
@@ -311,6 +310,7 @@ class _WFRecurringScheduler:
         try:
             current_ids = {j.id for j in (self._aps.get_jobs() or [])}
             for jid in list(current_ids - desired):
+                self._job_signatures.pop(jid, None)
                 try:
                     self._aps.remove_job(jid)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
@@ -322,8 +322,22 @@ class _WFRecurringScheduler:
         """Register an APScheduler job for a recurring workflow schedule."""
         if not self._aps:
             return
+        from tldw_Server_API.app.services._scheduler_common import job_signature
+
+        effective_uid_early = user_id if user_id is not None else schedule.user_id
+        signature = job_signature(
+            schedule.id,
+            cron=schedule.cron,
+            tz=schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC"),
+            concurrency=schedule.concurrency_mode or "skip",
+            coalesce=schedule.coalesce,
+            grace=schedule.misfire_grace_sec,
+            inputs=schedule.inputs_json,
+            uid=effective_uid_early,
+        )
+        if self._job_signatures.get(schedule.id) == signature:
+            return  # unchanged since last rescan: skip remove/add + writes
         try:
-            # Remove existing job with same id
             try:
                 self._aps.remove_job(schedule.id)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
@@ -384,6 +398,7 @@ class _WFRecurringScheduler:
                 misfire_grace_time=misfire_grace_time,
                 jitter=jitter_sec if jitter_sec > 0 else None,
             )
+            self._job_signatures[schedule.id] = signature
 
             # Compute and persist next run time
             try:
@@ -416,6 +431,17 @@ class _WFRecurringScheduler:
         import json as _json
 
         if not self._aps:
+            return
+        from tldw_Server_API.app.services._scheduler_common import job_signature
+
+        signature = job_signature(
+            schedule.id,
+            cron=schedule.cron,
+            tz=schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC"),
+            acp=True,
+            uid=user_id if user_id is not None else schedule.user_id,
+        )
+        if self._job_signatures.get(schedule.id) == signature:
             return
         try:
             # Remove existing job with same id
@@ -451,6 +477,7 @@ class _WFRecurringScheduler:
                 coalesce=coalesce,
                 misfire_grace_time=misfire_grace_time,
             )
+            self._job_signatures[schedule.id] = signature
 
             # Compute and persist next run time
             try:

@@ -46,16 +46,11 @@ def _enumerate_sqlite_user_ids() -> list[int]:
             "claims_alerts: failed to resolve user db base dir"
         )
         return []
-    user_ids: list[int] = []
-    for entry in base.iterdir():
-        if not entry.is_dir():
-            continue
-        try:
-            user_id = int(entry.name)
-        except (TypeError, ValueError):
-            logger.debug(f"claims_alerts: skipping non-int user dir {entry.name}")
-            continue
-        db_path = entry / DatabasePaths.MEDIA_DB_NAME
+    from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
+    user_ids = []
+    for user_id in enumerate_user_ids_cached(base):
+        db_path = base / str(user_id) / DatabasePaths.MEDIA_DB_NAME
         if db_path.exists():
             user_ids.append(user_id)
     if not user_ids:
