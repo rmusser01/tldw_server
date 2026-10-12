@@ -128,6 +128,9 @@ class _WFRecurringScheduler:
                 return
             # Rebuild DB handles on each cold start to pick up env/path changes.
             self._db_cache.clear()
+            # APScheduler is rebuilt below; stale job signatures would skip
+            # re-registering unchanged schedules against the fresh scheduler.
+            self._job_signatures.clear()
             self._db = WorkflowsSchedulerDB()
             # Start or reuse the global core job scheduler (workers)
             self._core_scheduler = await get_global_scheduler()

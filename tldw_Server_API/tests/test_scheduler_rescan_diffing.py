@@ -100,3 +100,51 @@ def test_workflows_rescan_skips_unchanged_jobs(tmp_path: Path, monkeypatch: pyte
     schedule.cron = "*/7 * * * *"
     scheduler._add_job(schedule, 1)
     assert any(a.startswith("rm:") for a in adds), "changed cron must re-register"
+
+
+def test_workflows_start_clears_stale_signatures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop->start cycle rebuilds APScheduler; stale signatures must not skip
+    re-registration of unchanged schedules (review finding)."""
+    from tldw_Server_API.app.services import workflows_scheduler as ws
+
+    scheduler = ws._WFRecurringScheduler.__new__(ws._WFRecurringScheduler)
+    scheduler._job_signatures = {"stale-sched": "abc123"}
+
+    import asyncio
+    from types import SimpleNamespace
+
+    async def fake_start_flow():
+        scheduler._started = False
+        scheduler._lock = asyncio.Lock()
+        scheduler._db_cache = {}
+        scheduler._job_signatures = {"stale-sched": "abc123"}
+        # Patch the start() internals: real _db/_core_scheduler/_aps replaced.
+        async def noop():
+            return None
+
+        monkeypatch.setattr(ws, "WorkflowsSchedulerDB", lambda: SimpleNamespace())
+        monkeypatch.setattr(ws, "get_global_scheduler", lambda: _fake_global())
+        monkeypatch.setattr(ws, "AsyncIOScheduler", _FakeAPS)
+        scheduler._aps = None
+        scheduler._rescan_task = None
+        scheduler._started = False
+        await scheduler.start()
+
+    class _FakeAPS:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            return None
+
+        def add_job(self, *a, **k):
+            return None
+
+        def get_jobs(self):
+            return []
+
+    async def _fake_global():
+        return None
+
+    asyncio.run(fake_start_flow())
+    assert scheduler._job_signatures == {}, "start() must clear stale signatures"
