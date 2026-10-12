@@ -65,8 +65,9 @@ def _conn_guard(db_path: str):
     connection has a single transaction; without the lock one caller's
     commit would finalize another's partial work).
     """
-    conn = _get_connection(db_path)
-    lock = _CONNECTION_LOCKS.setdefault(_trusted_db_path(db_path), threading.Lock())
+    trusted = _trusted_db_path(db_path)
+    conn = _get_connection(trusted)
+    lock = _CONNECTION_LOCKS.setdefault(trusted, threading.Lock())
     with lock:
         try:
             yield conn
@@ -82,7 +83,7 @@ def _get_connection(db_path: str) -> sqlite3.Connection:
     occurrence during ingestion bursts. Connections use check_same_thread=False
     with a module lock guarding writes.
     """
-    key = _trusted_db_path(db_path)
+    key = db_path
     with _CONNECTION_LOCK:
         conn = _CONNECTION_CACHE.get(key)
         if conn is None:
