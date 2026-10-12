@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -50,24 +51,29 @@ def _trusted_db_path(db_path: str) -> str:
     return str(resolve_trusted_database_path(db_path, label="watchlist alert rules db"))
 
 
-from contextlib import contextmanager
+_CONNECTION_LOCK = threading.Lock()
+_CONNECTION_LOCKS: dict[str, threading.Lock] = {}
+_CONNECTION_CACHE: dict[str, sqlite3.Connection] = {}
 
 
 @contextmanager
 def _conn_guard(db_path: str):
-    """Yield the shared connection; commit on success (matches old `with sqlite3.connect` semantics)."""
+    """Yield the shared connection; commit on success (matches old `with sqlite3.connect` semantics).
+
+    The per-path lock serializes guard bodies on one connection so
+    concurrent callers cannot interleave transactions (a shared sqlite
+    connection has a single transaction; without the lock one caller's
+    commit would finalize another's partial work).
+    """
     conn = _get_connection(db_path)
-    try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-
-import threading as _threading
-_CONNECTION_LOCK = _threading.Lock()
-_CONNECTION_CACHE: dict[str, sqlite3.Connection] = {}
-
+    lock = _CONNECTION_LOCKS.setdefault(_trusted_db_path(db_path), threading.Lock())
+    with lock:
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
 def _get_connection(db_path: str) -> sqlite3.Connection:
     """Lazily created, reused connection per trusted db path (WAL, busy timeout).
