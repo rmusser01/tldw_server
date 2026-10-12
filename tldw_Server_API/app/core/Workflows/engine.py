@@ -521,15 +521,16 @@ class WorkflowEngine:
         pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0") or "1.0")
         max_pause_poll = max(pause_poll, float(os.getenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "5.0") or "5.0"))
         heartbeat_ttl = int(self.config.heartbeat_interval_sec * 5)
-        heartbeat_every = max(1, heartbeat_ttl // 5)
+        heartbeat_period = max(1.0, heartbeat_ttl / 5.0)  # seconds, not iterations
         delay = pause_poll
-        iterations = 0
+        next_heartbeat = 0.0
+        waited = 0.0
         while True:
             run = await asyncio.to_thread(self.db.get_run, run_id)
             if not run or run.status != "paused":
                 return
             try:
-                if step_run_id and iterations % heartbeat_every == 0:
+                if step_run_id and waited >= next_heartbeat:
                     # Keep lease alive while paused (at TTL/5 cadence)
                     await asyncio.to_thread(
                         self.db.update_step_lock_and_heartbeat,
@@ -542,8 +543,10 @@ class WorkflowEngine:
             if await asyncio.to_thread(self.db.is_cancel_requested, run_id):
                 return
             await asyncio.sleep(delay)
+            waited += delay
+            if waited >= next_heartbeat:
+                next_heartbeat = waited + heartbeat_period
             delay = min(max_pause_poll, delay * 2)
-            iterations += 1
 
     async def start_run(
         self,

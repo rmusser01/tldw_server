@@ -276,12 +276,12 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                         cur.execute(
                             (
                                 "SELECT owner_user_id, domain, queue, job_type, "
-                                "COUNT(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
-                                "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
-                                "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
-                                "COUNT(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))), "
-                                "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))), "
-                                "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) "
+                                "COUNT(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_n, "
+                                "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_avg, "
+                                "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_max, "
+                                "COUNT(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_n, "
+                                "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_avg, "
+                                "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_max "
                                 "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval) "
                                 "GROUP BY owner_user_id, domain, queue, job_type"
                             ),
@@ -292,26 +292,34 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                     rows = conn.execute(
                         (
                             "SELECT owner_user_id, domain, queue, job_type, "
-                            "COUNT(strftime('%s', acquired_at) - strftime('%s', created_at)), "
-                            "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)), "
-                            "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)), "
-                            "COUNT(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))), "
-                            "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))), "
-                            "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) "
+                            "COUNT(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_n, "
+                            "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_avg, "
+                            "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_max, "
+                            "COUNT(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_n, "
+                            "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_avg, "
+                            "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_max "
                             "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?) "
                             "GROUP BY owner_user_id, domain, queue, job_type"
                         ),
                         (f"-{int(window_h)} hours",),
                     ).fetchall() or []
 
+                _COLS = ("owner_user_id", "domain", "queue", "job_type",
+                         "qlat_n", "qlat_avg", "qlat_max", "dur_n", "dur_avg", "dur_max")
+
                 def _value(row: Any, index: int) -> Any:
-                    return row[index] if not isinstance(row, dict) else list(row.values())[index]
+                    if isinstance(row, dict):
+                        return row[_COLS[index]]
+                    return row[index]
 
                 def _estimate(avg: Any, mx: Any) -> tuple[float, float, float]:
+                    # p50 ~= avg; p90/p99 spread-based estimates (max-dominated
+                    # when outliers exist — acceptable for gauge trending, and
+                    # the loop is O(groups) instead of O(N log N)).
                     try:
                         avg_f = float(avg) if avg is not None else 0.0
                         max_f = float(mx) if mx is not None else 0.0
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, KeyError, IndexError):
                         return (0.0, 0.0, 0.0)
                     spread = max_f - avg_f
                     return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
