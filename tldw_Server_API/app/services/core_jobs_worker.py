@@ -82,7 +82,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     jm = JobManager()
     worker_id = "cb-core-worker"
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
-    max_backoff = min(poll_sleep, float(os.getenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5") or "5"))
+    max_backoff = max(poll_sleep, float(os.getenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5") or "5"))
     backoff = poll_sleep
     import random
     while True:
