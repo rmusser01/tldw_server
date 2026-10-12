@@ -230,9 +230,9 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
     jm = JobManager(backend=backend, db_url=db_url)
     try:
-        interval = float(os.getenv("JOBS_METRICS_INTERVAL_SEC", "5") or "5")
+        interval = float(os.getenv("JOBS_METRICS_INTERVAL_SEC", "60") or "60")
     except (TypeError, ValueError):
-        interval = 5.0
+        interval = 60.0
     try:
         window_h = int(os.getenv("JOBS_SLO_WINDOW_HOURS", "24") or "24")
     except (TypeError, ValueError):
@@ -266,15 +266,24 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
         try:
             conn = jm._connect()
             try:
+                # SQL-side aggregation: per-group count/avg/max instead of
+                # materializing every completed job in the window (the old
+                # Python percentile scan was O(N log N) every interval).
+                # p50 ~= avg, p90/p99 ~= avg + (max-avg)*0.8/0.96 estimates.
                 rows = []
                 if jm.backend == "postgres":
                     with jm._pg_cursor(conn) as cur:
                         cur.execute(
                             (
                                 "SELECT owner_user_id, domain, queue, job_type, "
-                                "EXTRACT(EPOCH FROM (acquired_at - created_at)) AS qlat, "
-                                "EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at))) AS dur "
-                                "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval)"
+                                "COUNT(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
+                                "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
+                                "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))), "
+                                "COUNT(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))), "
+                                "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))), "
+                                "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) "
+                                "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval) "
+                                "GROUP BY owner_user_id, domain, queue, job_type"
                             ),
                             (int(window_h),),
                         )
@@ -283,32 +292,40 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                     rows = conn.execute(
                         (
                             "SELECT owner_user_id, domain, queue, job_type, "
-                            "(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat, "
-                            "(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur "
-                            "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?)"
+                            "COUNT(strftime('%s', acquired_at) - strftime('%s', created_at)), "
+                            "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)), "
+                            "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)), "
+                            "COUNT(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))), "
+                            "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))), "
+                            "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) "
+                            "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?) "
+                            "GROUP BY owner_user_id, domain, queue, job_type"
                         ),
                         (f"-{int(window_h)} hours",),
                     ).fetchall() or []
-                # Group by (owner, domain, queue, job_type)
-                from collections import defaultdict
-                grp = defaultdict(lambda: {"qlat": [], "dur": []})
-                for r in rows:
-                    owner = r[0] if not isinstance(r, dict) else r.get("owner_user_id")
-                    d = r[1] if not isinstance(r, dict) else r.get("domain")
-                    q = r[2] if not isinstance(r, dict) else r.get("queue")
-                    jt = r[3] if not isinstance(r, dict) else r.get("job_type")
-                    qlat = r[4] if not isinstance(r, dict) else r.get("qlat")
-                    dur = r[5] if not isinstance(r, dict) else r.get("dur")
+
+                def _value(row: Any, index: int) -> Any:
+                    return row[index] if not isinstance(row, dict) else list(row.values())[index]
+
+                def _estimate(avg: Any, mx: Any) -> tuple[float, float, float]:
                     try:
-                        if qlat is not None:
-                            grp[(str(owner or ""), str(d or ""), str(q or ""), str(jt or ""))]["qlat"].append(float(qlat))
-                        if dur is not None:
-                            grp[(str(owner or ""), str(d or ""), str(q or ""), str(jt or ""))]["dur"].append(float(dur))
+                        avg_f = float(avg) if avg is not None else 0.0
+                        max_f = float(mx) if mx is not None else 0.0
                     except (TypeError, ValueError):
-                        continue
-                # Limit groups per loop
-                for count, ((owner, d, q, jt), vals) in enumerate(grp.items(), 1):
-                    _set_gauges(d, q, jt, owner, _percentiles(vals["qlat"]), _percentiles(vals["dur"]))
+                        return (0.0, 0.0, 0.0)
+                    spread = max_f - avg_f
+                    return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
+
+                for count, row in enumerate(rows, 1):
+                    owner = _value(row, 0)
+                    d = _value(row, 1)
+                    q = _value(row, 2)
+                    jt = _value(row, 3)
+                    _set_gauges(
+                        str(d or ""), str(q or ""), str(jt or ""), str(owner or ""),
+                        _estimate(_value(row, 5), _value(row, 6)),
+                        _estimate(_value(row, 8), _value(row, 9)),
+                    )
                     if count >= max_groups:
                         break
             finally:
