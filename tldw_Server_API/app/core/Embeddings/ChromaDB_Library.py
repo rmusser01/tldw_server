@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -77,6 +78,24 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt
 from tldw_Server_API.app.core.Utils.Utils import logger  # Assuming this is 'logging' aliased or a custom logger
+
+CONTEXTUAL_CONCURRENCY_DEFAULT = 8
+
+
+def _resolve_contextual_concurrency() -> int:
+    """Resolve bounded-concurrency worker count for contextual chunking.
+
+    Reads EMBEDDINGS_CONTEXTUAL_CONCURRENCY (positive int); defaults to 8.
+    """
+    raw = os.getenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return CONTEXTUAL_CONCURRENCY_DEFAULT
 
 
 #
@@ -675,6 +694,58 @@ class ChromaDBManager:
             logger.error(f"User '{self.user_id}': Error in situate_context with LLM '{provider}': {e}", exc_info=True)
             return ""
 
+    def _situate_contexts_concurrently(
+        self,
+        provider: Optional[str],
+        model_override: Optional[str],
+        jobs: list[tuple[str, str, Optional[float]]],
+    ) -> list[str]:
+        """Run situate_context for many chunks with bounded thread concurrency.
+
+        situate_context is a synchronous (network-bound) call, so a
+        ThreadPoolExecutor is used instead of asyncio. Results are returned in
+        the same order as ``jobs``. A failing call yields an empty-string
+        summary for that chunk only, matching situate_context's own fallback
+        for LLM errors.
+
+        Max in-flight calls default to 8, overridable via the
+        EMBEDDINGS_CONTEXTUAL_CONCURRENCY environment variable.
+        """
+        if not jobs:
+            return []
+        max_workers = _resolve_contextual_concurrency()
+        max_workers = min(max_workers, len(jobs))
+        if max_workers <= 1:
+            summaries: list[str] = []
+            for doc_content, chunk_content, temperature in jobs:
+                try:
+                    summaries.append(
+                        self.situate_context(provider, model_override, doc_content, chunk_content, temperature)
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for a chunk: {e}")
+                    summaries.append("")
+            return summaries
+
+        results: list[str] = [""] * len(jobs)
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="contextual-chunk") as pool:
+            futures = {
+                pool.submit(
+                    self.situate_context, provider, model_override, doc_content, chunk_content, temperature
+                ): index
+                for index, (doc_content, chunk_content, temperature) in enumerate(jobs)
+            }
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for chunk {index}: {e}")
+                    results[index] = ""
+        return results
+
     def _estimate_token_count(self, text: str) -> int:
         """Rough token estimate without external tokenizer.
 
@@ -1012,80 +1083,95 @@ class ChromaDBManager:
                 docs_for_chroma = []  # This will hold the text that's actually stored in Chroma
                 texts_for_embedding_generation = []  # This will hold the text used to generate embeddings
 
+                # Phase 1: prepare per-chunk inputs. Contextualization jobs are
+                # collected and executed with bounded concurrency below.
+                contextual_jobs: list[tuple[str, str, Optional[float]]] = []
+                contextual_prepared: list[dict[str, Any]] = []
                 for chunk in chunks:
                     chunk_text = chunk['text']
                     docs_for_chroma.append(chunk_text)  # Store original chunk text in Chroma document
 
-                    if create_contextualized:
-                        # Compute document context per chosen strategy
-                        meta = chunk.get('metadata', {}) or {}
-                        start_idx = meta.get('start_char', meta.get('start_index'))
-                        end_idx = meta.get('end_char', meta.get('end_index'))
-                        # Default window size if needed
-                        default_window_chars = 1200
-                        effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
-
-                        if use_full_doc_context:
-                            combined_context_doc = content
-                        else:
-                            # Build a window slice
-                            windowed_doc = content
-                            if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
-                                try:
-                                    s = max(0, int(start_idx) - int(effective_cws))
-                                    e = min(len(content), int(end_idx) + int(effective_cws))
-                                    windowed_doc = content[s:e]
-                                    meta['context_window_start'] = s
-                                    meta['context_window_end'] = e
-                                    meta['context_window_size_used'] = int(effective_cws)
-                                except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                                    windowed_doc = content
-                            # Combine outline with window when available
-                            if include_outline and doc_outline:
-                                combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
-                            else:
-                                combined_context_doc = windowed_doc
-
-                        # Resolve contextualization temperature (chunk-scope)
-                        ctx_temp = None
-                        try:
-                            tval = self.embedding_config.get("contextual_llm_temperature")
-                            if tval is not None:
-                                ctx_temp = float(tval)
-                        except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                            ctx_temp = None
-
-                        context_summary = self.situate_context(
-                            ctx_provider,
-                            effective_llm_model_for_context,
-                            combined_context_doc,
-                            chunk_text,
-                            ctx_temp,
-                        )
-
-                        # Build an AutoContext-style header for downstream reuse
-                        section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
-                        safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
-                        context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
-
-                        # Persist header and summary reference in metadata
-                        meta['context_header'] = context_header
-                        meta['contextual_summary_ref'] = context_summary
-
-                        # Build text to embed; keep the explicit Contextual Summary marker for compatibility
-                        if prepend_header_to_embedding:
-                            text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
-                        else:
-                            text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
-
-                        # Optionally store header inline with the text in Chroma documents
-                        if store_context_header_in_docs and docs_for_chroma:
-                            docs_for_chroma[-1] = f"{context_header}\n\n{chunk_text}"
-                        texts_for_embedding_generation.append(text_to_embed)
-                        # If you want to store the contextualized text in Chroma's document field:
-                        # docs_for_chroma[-1] = text_to_embed
-                    else:
+                    if not create_contextualized:
                         texts_for_embedding_generation.append(chunk_text)
+                        continue
+
+                    # Compute document context per chosen strategy
+                    meta = chunk.get('metadata', {}) or {}
+                    start_idx = meta.get('start_char', meta.get('start_index'))
+                    end_idx = meta.get('end_char', meta.get('end_index'))
+                    # Default window size if needed
+                    default_window_chars = 1200
+                    effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
+
+                    if use_full_doc_context:
+                        combined_context_doc = content
+                    else:
+                        # Build a window slice
+                        windowed_doc = content
+                        if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
+                            try:
+                                s = max(0, int(start_idx) - int(effective_cws))
+                                e = min(len(content), int(end_idx) + int(effective_cws))
+                                windowed_doc = content[s:e]
+                                meta['context_window_start'] = s
+                                meta['context_window_end'] = e
+                                meta['context_window_size_used'] = int(effective_cws)
+                            except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                                windowed_doc = content
+                        # Combine outline with window when available
+                        if include_outline and doc_outline:
+                            combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
+                        else:
+                            combined_context_doc = windowed_doc
+
+                    # Resolve contextualization temperature (chunk-scope)
+                    ctx_temp = None
+                    try:
+                        tval = self.embedding_config.get("contextual_llm_temperature")
+                        if tval is not None:
+                            ctx_temp = float(tval)
+                    except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                        ctx_temp = None
+
+                    contextual_jobs.append((combined_context_doc, chunk_text, ctx_temp))
+                    contextual_prepared.append({
+                        "meta": meta,
+                        "chunk_text": chunk_text,
+                        "doc_index": len(docs_for_chroma) - 1,
+                    })
+
+                # Phase 2: bounded-concurrency contextual summaries (order-preserving,
+                # per-chunk failures fall back to an empty summary)
+                context_summaries = self._situate_contexts_concurrently(
+                    ctx_provider,
+                    effective_llm_model_for_context,
+                    contextual_jobs,
+                )
+
+                # Phase 3: assemble embedding texts in original chunk order
+                for prepared, context_summary in zip(contextual_prepared, context_summaries):
+                    meta = prepared["meta"]
+                    chunk_text = prepared["chunk_text"]
+
+                    # Build an AutoContext-style header for downstream reuse
+                    section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
+                    safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
+                    context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
+
+                    # Persist header and summary reference in metadata
+                    meta['context_header'] = context_header
+                    meta['contextual_summary_ref'] = context_summary
+
+                    # Build text to embed; keep the explicit Contextual Summary marker for compatibility
+                    if prepend_header_to_embedding:
+                        text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
+                    else:
+                        text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
+
+                    # Optionally store header inline with the text in Chroma documents
+                    if store_context_header_in_docs and docs_for_chroma:
+                        docs_for_chroma[prepared["doc_index"]] = f"{context_header}\n\n{chunk_text}"
+                    texts_for_embedding_generation.append(text_to_embed)
 
                 if not texts_for_embedding_generation:
                     logger.warning(

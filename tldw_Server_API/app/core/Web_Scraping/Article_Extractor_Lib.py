@@ -512,6 +512,67 @@ def scrape_and_no_summarize_then_ingest(url, keywords, custom_article_title):
     raise RuntimeError("Call async_scrape_and_no_summarize_then_ingest() within async contexts")
 
 
+SITEMAP_CONCURRENCY_DEFAULT = 4
+
+
+def _sitemap_worker_count() -> int:
+    """Resolve bounded-concurrency worker count for sitemap scraping.
+
+    Reads SCRAPER_SITEMAP_CONCURRENCY (positive int); defaults to 4.
+    """
+    raw = os.getenv("SCRAPER_SITEMAP_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return SITEMAP_CONCURRENCY_DEFAULT
+
+
+def _scrape_sitemap_urls_concurrently(
+    urls: list,
+    *,
+    allow_llm_extraction: Optional[bool] = None,
+) -> list:
+    """Scrape sitemap URLs with bounded thread concurrency.
+
+    scrape_article_blocking is synchronous, so a ThreadPoolExecutor is used.
+    Results are returned in the same order as ``urls``; a URL whose scrape
+    fails maps to None so callers can filter it out without disturbing order.
+    """
+    if not urls:
+        return []
+
+    def _scrape_one(url):
+        if allow_llm_extraction is None:
+            return scrape_article_blocking(url)
+        return scrape_article_blocking(url, allow_llm_extraction=allow_llm_extraction)
+
+    workers = min(_sitemap_worker_count(), len(urls))
+    if workers <= 1:
+        results = []
+        for url in urls:
+            try:
+                results.append(_scrape_one(url))
+            except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
+                logging.error(f"Error scraping sitemap URL {url}: {e}")
+                results.append(None)
+        return results
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sitemap-scrape") as pool:
+        futures = [pool.submit(_scrape_one, url) for url in urls]
+        results = []
+        for future in futures:
+            try:
+                results.append(future.result())
+            except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
+                logging.error(f"Error scraping sitemap URL: {e}")
+                results.append(None)
+        return results
+
+
 def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
     """
     Scrape articles from a sitemap file, applying an additional filter function.
@@ -524,14 +585,12 @@ def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
         tree = xET.parse(sitemap_file)
         root = tree.getroot()
 
-        articles = []
-        for url in root.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc'):
-            if filter_function(url.text):
-                article_data = scrape_article_blocking(url.text)
-                if article_data:
-                    articles.append(article_data)
-
-        return articles
+        urls = [
+            url.text
+            for url in root.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc')
+            if filter_function(url.text)
+        ]
+        return [article for article in _scrape_sitemap_urls_concurrently(urls) if article]
     except (xET.ParseError, DefusedXmlException) as e:
         logging.error(f"Error parsing sitemap: {e}")
         return []
@@ -713,15 +772,17 @@ def scrape_from_sitemap(
             logging.error(f"Failed to parse sitemap XML from {sitemap_url}: {parse_err}")
             return []
 
-        results = []
-        for url in root.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc'):
-            article = scrape_article_blocking(
-                url.text,
-                allow_llm_extraction=allow_llm_extraction,
+        urls = [
+            url.text
+            for url in root.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc')
+        ]
+        return [
+            article
+            for article in _scrape_sitemap_urls_concurrently(
+                urls, allow_llm_extraction=allow_llm_extraction
             )
-            if article:
-                results.append(article)
-        return results
+            if article
+        ]
     except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error fetching sitemap: {e}")
         return []
