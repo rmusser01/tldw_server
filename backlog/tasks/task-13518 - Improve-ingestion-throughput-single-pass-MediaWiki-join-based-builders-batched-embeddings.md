@@ -19,6 +19,7 @@ Batch 6. Plan: Docs/Plans/2026-10-06-perf-batch-6-ingestion-throughput-implement
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Progress: S1 (single-pass MediaWiki + shared chroma manager; content-key fix in review), S3 (five += builders -> join, goldens verified), S4 (safe_read_file bounded), S6-async (array-input OpenAI batching; provider-crash/dead-gate/URL-parity fixed in review) complete. Remaining: S2 HTML single-parse, S5 contextual concurrency, S6-sync, S7 sitemap/cluster.
+S2 (HTML single-parse + regex rel-injection), S5 (contextual chunking bounded concurrency, order+fallback parity), S7 (sitemap bounded concurrency in URL order; cluster single DOM + Counter scoring; iterparse+minidom sub-items descoped as follow-up) complete and reviewed. Remaining: S6-sync only.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
