@@ -612,7 +612,16 @@ def _get_shared_chroma_manager(vector_user_id, user_embedding_config):
     Constructing a manager per page re-initialized the Chroma client and
     re-checked collection dimensions for every single wiki page.
     """
-    key = (str(vector_user_id), id(user_embedding_config))
+    # Content-derived key: the config dict is rebuilt per page, so id() would
+    # alias freed dicts and could silently serve a stale manager after a
+    # config change across imports.
+    try:
+        import json as _json
+
+        config_key = _json.dumps(user_embedding_config, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        config_key = repr(sorted(user_embedding_config.items(), key=lambda kv: str(kv[0])))
+    key = (str(vector_user_id), config_key)
     manager = _SHARED_CHROMA_MANAGER.get(key)
     if manager is None:
         manager = ChromaDBManager(
@@ -1084,6 +1093,12 @@ def import_mediawiki_dump(
 
                 # Yield detailed result for each page, including its processing status
                 yield {"type": "item_result", "data": processed_item_details, "progress_percent": current_progress_percent}
+
+        if not announced_total:
+            # Zero-page dump (empty/filtered): preserve the old contract of an
+            # integer announcement rather than no progress_total at all.
+            yield {"type": "progress_total", "total_pages": 0,
+                   "message": f"No pages matched for '{wiki_name}'."}
 
         if store_to_db and checkpoint_file.exists():
             try:
