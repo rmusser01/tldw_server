@@ -69,7 +69,7 @@ class JWTManager:
 
     def __init__(self):
         self.config = get_config()
-        self._revoked_tokens = set()  # In production, use Redis
+        self._revoked_tokens: dict[str, datetime] = {}  # jti -> expiry horizon (pruned)  # In production, use Redis
         self._refresh_tokens = {}  # In production, use database
 
         # Validate configuration
@@ -182,6 +182,7 @@ class JWTManager:
         )
 
         self._refresh_tokens[token_id] = refresh_token
+        self._prune_expired(now)
 
         logger.info(f"Refresh token created for user: {subject}", extra={"audit": True})
         return token, token_id
@@ -306,15 +307,27 @@ class JWTManager:
 
         return new_access_token, new_refresh_token, new_token_id
 
-    def revoke_token(self, jti: str):
+    def revoke_token(self, jti: str, expires_at: Optional[datetime] = None):
         """
         Revoke a token by its JWT ID.
 
         Args:
-            jti: JWT ID to revoke
+            jti: JWT ID to revoke.
+            expires_at: Optional token expiry — the revocation is pruned once
+                this time passes (the token could no longer validate anyway).
         """
-        self._revoked_tokens.add(jti)
+        now = datetime.now(timezone.utc)
+        horizon = expires_at or (now + timedelta(days=self.config.jwt_refresh_token_expire_days))
+        self._revoked_tokens[jti] = horizon
+        self._prune_expired(now)
         logger.info(f"Token revoked: {jti}", extra={"audit": True})
+
+    def _prune_expired(self, now: datetime) -> None:
+        """Drop refresh tokens and revocations whose own expiry has passed."""
+        for token_id in [tid for tid, rt in self._refresh_tokens.items() if rt.expires_at <= now]:
+            self._refresh_tokens.pop(token_id, None)
+        for jti in [j for j, exp in self._revoked_tokens.items() if exp <= now]:
+            self._revoked_tokens.pop(jti, None)
 
     def revoke_all_user_tokens(self, user_id: str):
         """
