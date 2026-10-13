@@ -133,14 +133,14 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
 
 
 def _xml_to_text_simple(element):
-    text = ''
+    parts: list[str] = []
     if element.text:
-        text += element.text.strip()
+        parts.append(element.text.strip())
     for child in element:
-        text += ' ' + _xml_to_text_simple(child)
+        parts.append(' ' + _xml_to_text_simple(child))
     if element.tail:
-        text += ' ' + element.tail.strip()
-    return text.strip()
+        parts.append(' ' + element.tail.strip())
+    return "".join(parts).strip()
 
 # ───────────────────────────  Conversion Function ───────────────────────────
 

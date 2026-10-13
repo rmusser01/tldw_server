@@ -535,9 +535,26 @@ def safe_read_file(file_path):
         logging.warning(f"File is empty: {file_path}")
         return ""
 
-    # Use chardet to detect the encoding
-    detected = chardet.detect(raw_data)
-    if detected['encoding'] is not None:
+    def _printable_ratio(sample: str) -> float:
+        # Sampled on a bounded prefix (was a per-character Python loop over
+        # the whole document, re-run per encoding attempt).
+        sample = sample[:8192]
+        if not sample:
+            return 0.0
+        return sum(c.isprintable() or c in "\n\r\t" for c in sample) / len(sample)
+
+    # Fast path: utf-8 with a clean prefix short-circuits detection entirely.
+    try:
+        decoded_content = raw_data.decode("utf-8")
+        if _printable_ratio(decoded_content) > 0.90:
+            return decoded_content
+    except UnicodeDecodeError:
+        pass
+
+    # Detection on a bounded prefix only (chardet scans everything given;
+    # 64KB is ample for encoding detection).
+    detected = chardet.detect(raw_data[:65536])
+    if detected['encoding'] is not None and detected['encoding'] not in encodings:
         encodings.insert(0, detected['encoding'])
         logging.info(f"Detected encoding: {detected['encoding']}")
 
@@ -545,11 +562,10 @@ def safe_read_file(file_path):
         logging.info(f"Trying encoding: {encoding}")
         try:
             decoded_content = raw_data.decode(encoding)
-            # Check if the content is mostly printable
             if not decoded_content:
                 logging.info(f"Decoded content empty with encoding {encoding}, trying next")
                 continue
-            if sum(c.isprintable() for c in decoded_content) / len(decoded_content) > 0.90:
+            if _printable_ratio(decoded_content) > 0.90:
                 logging.info(f"Successfully decoded file with encoding: {encoding}")
                 return decoded_content
         except UnicodeDecodeError:

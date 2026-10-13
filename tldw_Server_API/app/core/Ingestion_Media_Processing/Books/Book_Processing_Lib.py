@@ -202,7 +202,7 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
     try:
         logging.info(f"Converting EPUB to Markdown from {epub_path}")
         book = epub.read_epub(epub_path)
-        markdown_content = "# Table of Contents\n\n"
+        markdown_parts: list[str] = ["# Table of Contents\n\n"]
 
         # Extract and format the table of contents
         toc = book.toc
@@ -210,13 +210,13 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
             if isinstance(item, tuple):
                 section, children = item
                 level = 1
-                markdown_content += format_toc_item(section, level)
+                markdown_parts.append(format_toc_item(section, level))
                 for child in children:
-                    markdown_content += format_toc_item(child, level + 1)
+                    markdown_parts.append(format_toc_item(child, level + 1))
             else:
-                markdown_content += format_toc_item(item, 1)
+                markdown_parts.append(format_toc_item(item, 1))
 
-        markdown_content += "\n---\n\n"
+        markdown_parts.append("\n---\n\n")
 
         # Process each chapter
         for item in book.get_items():
@@ -228,25 +228,25 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
                 title = soup.find(['h1', 'h2', 'h3'])
                 if title:
                     chapter_title = title.get_text()
-                    markdown_content += f"# {chapter_title}\n\n"
+                    markdown_parts.append(f"# {chapter_title}\n\n")
 
                 # Process chapter content
                 for elem in soup.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol']):
                     if elem.name.startswith('h'):
                         level = int(elem.name[1])
-                        markdown_content += f"{'#' * level} {elem.get_text()}\n\n"
+                        markdown_parts.append(f"{'#' * level} {elem.get_text()}\n\n")
                     elif elem.name == 'p':
-                        markdown_content += f"{elem.get_text()}\n\n"
+                        markdown_parts.append(f"{elem.get_text()}\n\n")
                     elif elem.name in ['ul', 'ol']:
                         for li in elem.find_all('li'):
                             prefix = '-' if elem.name == 'ul' else '1.'
-                            markdown_content += f"{prefix} {li.get_text()}\n"
-                        markdown_content += "\n"
+                            markdown_parts.append(f"{prefix} {li.get_text()}\n")
+                        markdown_parts.append("\n")
 
-                markdown_content += "---\n\n"
+                markdown_parts.append("---\n\n")
 
         logging.debug("EPUB to Markdown conversion completed.")
-        return markdown_content, book # Return book object too
+        return "".join(markdown_parts), book # Return book object too
 
     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as e:
         logging.exception(f"Error converting EPUB to Markdown: {str(e)}")
@@ -511,16 +511,16 @@ def xml_to_markdown(element, level=0):
     Returns:
         str: The Markdown representation of the XML element and its descendants.
     """
-    markdown = ""
+    parts: list[str] = []
     tag = element.tag.split('}')[-1] # Clean namespace if present
 
     # Add element name as heading (maybe simplify this)
     if level > 0 and tag:
-        markdown += f"{'#' * min(level + 1, 6)} {tag}\n\n" # Start headings at level 2
+        parts.append(f"{'#' * min(level + 1, 6)} {tag}\n\n") # Start headings at level 2
 
     # Add element text if it exists
     if element.text and element.text.strip():
-        markdown += f"{element.text.strip()}\n\n"
+        parts.append(f"{element.text.strip()}\n\n")
 
     # Add attributes (optional, could be noisy)
     # if element.attrib:
@@ -531,13 +531,13 @@ def xml_to_markdown(element, level=0):
 
     # Process child elements
     for child in element:
-        markdown += xml_to_markdown(child, level + 1)
+        parts.append(xml_to_markdown(child, level + 1))
 
     # Add tail text if exists (text after a child element)
     if element.tail and element.tail.strip():
-        markdown += f"{element.tail.strip()}\n\n"
+        parts.append(f"{element.tail.strip()}\n\n")
 
-    return markdown
+    return "".join(parts)
 
 def opml_to_markdown(root):
     # ... (keep existing implementation - seems DB free) ...

@@ -927,14 +927,14 @@ def create_filtered_sitemap(base_url: str, output_file: str, filter_function):
 
 def convert_to_markdown(articles: list) -> str:
     """Convert a list of article data into a single markdown document."""
-    markdown = ""
+    parts: list[str] = []
     for article in articles:
-        markdown += f"# {article['title']}\n\n"
-        markdown += f"Author: {article['author']}\n"
-        markdown += f"Date: {article['date']}\n\n"
-        markdown += f"{article['content']}\n\n"
-        markdown += "---\n\n"  # Separator between articles
-    return markdown
+        parts.append(f"# {article['title']}\n\n")
+        parts.append(f"Author: {article['author']}\n")
+        parts.append(f"Date: {article['date']}\n\n")
+        parts.append(f"{article['content']}\n\n")
+        parts.append("---\n\n")  # Separator between articles
+    return "".join(parts)
 
 def compute_content_hash(content: str) -> str:
     return hashlib.sha256(content.encode('utf-8')).hexdigest()

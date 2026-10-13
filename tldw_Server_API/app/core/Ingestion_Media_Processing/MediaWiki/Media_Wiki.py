@@ -603,6 +603,26 @@ def _mediawiki_collection_name(wiki_name: str) -> str:
     return safe_wiki
 
 
+_SHARED_CHROMA_MANAGER: dict[tuple, "ChromaDBManager"] = {}
+
+
+def _get_shared_chroma_manager(vector_user_id, user_embedding_config):
+    """One ChromaDBManager per (user, embedding-config) for the whole import.
+
+    Constructing a manager per page re-initialized the Chroma client and
+    re-checked collection dimensions for every single wiki page.
+    """
+    key = (str(vector_user_id), id(user_embedding_config))
+    manager = _SHARED_CHROMA_MANAGER.get(key)
+    if manager is None:
+        manager = ChromaDBManager(
+            user_id=vector_user_id,
+            user_embedding_config=user_embedding_config,
+        )
+        _SHARED_CHROMA_MANAGER[key] = manager
+    return manager
+
+
 def _store_mediawiki_chunks_in_vector_db(
     *,
     chunks: list[dict[str, Any]],
@@ -640,10 +660,7 @@ def _store_mediawiki_chunks_in_vector_db(
     if not resolved_vector_user_id:
         resolved_vector_user_id = str(settings.get("SINGLE_USER_FIXED_ID", 1))
     try:
-        manager = ChromaDBManager(
-            user_id=resolved_vector_user_id,
-            user_embedding_config=user_embedding_config,
-        )
+        manager = _get_shared_chroma_manager(resolved_vector_user_id, user_embedding_config)
     except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
         return False, f"Vector store init failed: {exc}"
 
@@ -998,17 +1015,12 @@ def import_mediawiki_dump(
         if store_to_db:  # Checkpoints only make sense if we are saving progress to DB
             last_processed_id = load_checkpoint(str(checkpoint_file))
 
-        total_pages = count_pages(
-            safe_file_path,
-            namespaces,
-            skip_redirects,
-            allowed_dir=resolved_allowed_dir,
-            prevalidated_path=safe_file_path,
-        )
+        # Single-pass import: the pre-count decompressed+parsed the ENTIRE
+        # dump (up to 10GB) just to produce a progress denominator. Counting
+        # during the processing pass instead (progress starts indeterminate).
+        total_pages: int | None = None
         processed_pages_count = 0
-
-        yield {"type": "progress_total", "total_pages": total_pages,
-               "message": f"Found {total_pages} pages to process for '{wiki_name}'."}
+        announced_total = False
 
         with contextlib.ExitStack() as stack:
             shared_media_writer = media_writer
@@ -1026,10 +1038,20 @@ def import_mediawiki_dump(
                 prevalidated_path=safe_file_path,
             ):
                 current_page_id = item_dict.get('page_id', 0)
+                processed_pages_count += 1
+                # Streaming denominator: progress is bounded (never exceeds
+                # 100% once seen == total on the final page). The first page
+                # re-announces the (now known >= 1) total for consumers that
+                # require an integer denominator.
+                if not announced_total:
+                    announced_total = True
+                    yield {"type": "progress_total", "total_pages": processed_pages_count,
+                           "message": f"Streaming import started for '{wiki_name}'."}
+                if total_pages is None or processed_pages_count > total_pages:
+                    total_pages = processed_pages_count
                 current_title = item_dict.get('title', 'Unknown Title')
 
                 if store_to_db and current_page_id <= last_processed_id:
-                    processed_pages_count += 1
                     if progress_callback:
                         progress_callback(processed_pages_count / total_pages if total_pages > 0 else 0,
                                           f"Skipped (checkpoint): {current_title}")
@@ -1056,7 +1078,6 @@ def import_mediawiki_dump(
                         "media_id") is not None:
                     save_checkpoint(str(checkpoint_file), current_page_id)
 
-                processed_pages_count += 1
                 current_progress_percent = processed_pages_count / total_pages if total_pages > 0 else 0
                 if progress_callback:
                     progress_callback(current_progress_percent, f"Processed page: {current_title}")
