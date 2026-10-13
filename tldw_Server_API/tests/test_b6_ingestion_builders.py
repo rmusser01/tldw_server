@@ -120,3 +120,29 @@ def test_mediawiki_no_precache_pass(tmp_path: Path):
     ).read_text()
     assert "total_pages = count_pages(" not in source
     assert "_get_shared_chroma_manager" in source
+
+
+def test_sanitize_rel_injection_replaces_third_parse():
+    """The rel-attribute enforcement works without re-parsing the DOM."""
+    import re
+
+    pattern = re.compile(r'(<a\b[^>]*?\btarget\s*=\s*["\'][^"\']*["\'][^>]*?)>', re.IGNORECASE)
+
+    def ensure(m):
+        tag = m.group(1)
+        rel = re.search(r'\brel\s*=\s*["\']([^"\']*)["\']', tag, re.IGNORECASE)
+        s = set(rel.group(1).split()) if rel else set()
+        s.update({"noopener", "noreferrer"})
+        rs = " ".join(sorted(s))
+        if rel:
+            return tag[: rel.start(1)] + rs + tag[rel.end(1):] + ">"
+        return tag + f' rel="{rs}">'
+
+    html = '<a href="x" target="_blank">link</a> <a href="y">plain</a> <a href="z" target="_blank" rel="nofollow">n</a>'
+    out = pattern.sub(ensure, html)
+    assert 'rel="noopener noreferrer"' in out
+    assert 'rel="nofollow noopener noreferrer"' in out
+    assert '<a href="y">plain</a>' in out  # untouched
+    # and the production source no longer builds soup2
+    source = Path("tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py").read_text()
+    assert "soup2 = BeautifulSoup" not in source

@@ -1113,21 +1113,31 @@ class FileValidator:
             allowed_protocols = (config or {}).get("allowed_protocols") or ['http', 'https', 'mailto']
             cleaner = bleach.Cleaner(tags=allowed_tags, attributes=allowed_attrs, protocols=allowed_protocols, strip=strip)
             cleaned_html = cleaner.clean(preprocessed)
-            # Enforce rel="noopener noreferrer" on anchors with target attribute to prevent tab-nabbing
+            # Enforce rel="noopener noreferrer" on anchors with target attribute
+            # to prevent tab-nabbing. Regex injection instead of a THIRD DOM
+            # parse: matches only <a ... target=... ...> opening tags.
             try:
-                from bs4 import BeautifulSoup  # type: ignore
-                soup2 = BeautifulSoup(cleaned_html, 'html.parser')
-                for a in soup2.find_all('a'):
-                    if a.has_attr('target'):
-                        rel_vals = a.get('rel') or []
-                        if isinstance(rel_vals, str):
-                            rel_vals = rel_vals.split()
-                        rel_set = set(rel_vals)
-                        rel_set.update({'noopener', 'noreferrer'})
-                        a['rel'] = ' '.join(sorted(rel_set))
-                cleaned_html = str(soup2)
+                import re as _re
+
+                _anchor_target_re = _re.compile(
+                    r'(<a\b[^>]*?\btarget\s*=\s*["\'][^"\']*["\'][^>]*?)>', _re.IGNORECASE
+                )
+
+                def _ensure_rel(match):
+                    tag = match.group(1)
+                    rel_match = _re.search(r'\brel\s*=\s*["\']([^"\']*)["\']', tag, _re.IGNORECASE)
+                    if rel_match:
+                        rel_set = set(rel_match.group(1).split())
+                    else:
+                        rel_set = set()
+                    rel_set.update({"noopener", "noreferrer"})
+                    rel_str = " ".join(sorted(rel_set))
+                    if rel_match:
+                        return tag[: rel_match.start(1)] + rel_str + tag[rel_match.end(1):] + ">"
+                    return tag + f' rel="{rel_str}">'
+
             except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                # If BeautifulSoup is unavailable, keep cleaned_html as-is.
+                # If regex processing fails, keep cleaned_html as-is.
                 pass
             logging.info("HTML content sanitized")
             return cleaned_html

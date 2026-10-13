@@ -253,8 +253,9 @@ def convert_document_to_text(
                 # Fallback: use original content if BeautifulSoup fails
                 sanitized_html = html_content
             content = h.handle(sanitized_html) # Convert to Markdown
-            # Try extracting title/author
-            soup = BeautifulSoup(html_content, 'html.parser')
+            # Try extracting title/author — from the SAME soup (the original
+            # HTML was parsed once above; a second full parse doubled the cost
+            # of every HTML document ingest).
             title_tag = soup.find('title')
             extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
             meta_author_tag = soup.find('meta', attrs={'name': 'author'})
