@@ -235,9 +235,14 @@ class AsyncEmbeddingProvider:
         # per <=100 texts instead of n concurrent single-item requests (was n
         # rate-limiter charges + n round trips per document).
         results: list[list[float]] = []
+        supports_array = hasattr(self, "_create_embeddings_array_request")
         for chunk_start in range(0, len(texts), 100):
             chunk = texts[chunk_start:chunk_start + 100]
             try:
+                if not supports_array:
+                    raise EmbeddingProviderError(
+                        self.provider_name, code="provider_failure"
+                    )
                 results.extend(
                     await self._create_embeddings_array_request(
                         chunk,
@@ -306,7 +311,12 @@ class AsyncOpenAIProvider(AsyncEmbeddingProvider):
             headers["Authorization"] = f"Bearer {api_key}"
 
         payload = {"input": texts, "model": model}
-        url = self._resolve_url(base_url_override)
+        explicit_credentials = (
+            credentials_resolved is True
+            or _provider_call_credentials is not None
+            or _require_provider_call_credentials is True
+        )
+        url = self._resolve_url(base_url_override, credentials_resolved=explicit_credentials)
         pool = self.pool_manager.get_pool(self.provider_name)
         try:
             data = await pool.request(
@@ -1074,19 +1084,52 @@ class AsyncEmbeddingService:
         if (
             provider_impl is not None
             and on_provider_success is None
-            and getattr(self, "cache", None) is None
+            and effective_provider == "openai"
             and hasattr(provider_impl, "create_embeddings_batch")
         ):
-            return await provider_impl.create_embeddings_batch(
-                texts,
-                model or self.config.default_model,
-                user_id,
-                api_key_override=api_key_override,
-                base_url_override=base_url_override,
-                credentials_resolved=credentials_resolved,
-                _provider_call_credentials=_provider_call_credentials,
-                _require_provider_call_credentials=_require_provider_call_credentials,
+            # Preserve the per-text cache contract: consult for cached vectors,
+            # request only the misses in one array batch, fill the cache.
+            effective_model = model or self.config.default_model
+            cached: dict[int, list[float]] = {}
+            misses: list[tuple[int, str]] = []
+            for idx, text in enumerate(texts):
+                text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                cache_key = f"{effective_provider}:{effective_model}:{text_hash}"
+                hit = None
+                if self.cache is not None:
+                    try:
+                        hit = await self.cache.get_async(cache_key)
+                    except Exception:  # nosec B110 -- cache is advisory; degrade to miss
+                        hit = None  # noqa: BLE001
+                if hit is not None:
+                    cached[idx] = hit
+                else:
+                    misses.append((idx, text))
+            vectors = (
+                await provider_impl.create_embeddings_batch(
+                    [text for _, text in misses],
+                    effective_model,
+                    user_id,
+                    api_key_override=api_key_override,
+                    base_url_override=base_url_override,
+                    credentials_resolved=credentials_resolved,
+                    _provider_call_credentials=_provider_call_credentials,
+                    _require_provider_call_credentials=_require_provider_call_credentials,
+                )
+                if misses
+                else []
             )
+            if self.cache is not None:
+                for (idx, text), vector in zip(misses, vectors):
+                    text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    cache_key = f"{effective_provider}:{effective_model}:{text_hash}"
+                    try:
+                        await self.cache.set_async(cache_key, vector)
+                    except Exception:  # nosec B110 -- cache fill is best-effort
+                        pass  # noqa: BLE001
+            combined = dict(cached)
+            combined.update(dict(zip((idx for idx, _ in misses), vectors)))
+            return [combined[i] for i in range(len(texts))]
         if parallel:
             # Process in parallel
             tasks = [
