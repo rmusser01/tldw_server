@@ -5,6 +5,7 @@ import asyncio
 import atexit
 import contextlib
 import hashlib
+import json
 import threading
 import time
 import weakref
@@ -230,23 +231,111 @@ class AsyncEmbeddingProvider:
                 )
             if _require_provider_call_credentials:
                 runtime_kwargs["_require_provider_call_credentials"] = True
-        tasks = [
-            self.create_embedding(
-                text,
-                model,
-                user_id,
-                api_key_override=api_key_override,
-                base_url_override=base_url_override,
-                credentials_resolved=credentials_resolved,
-                **runtime_kwargs,
-            )
-            for text in texts
-        ]
-        return await asyncio.gather(*tasks)
+        # Array-input batching for the OpenAI-compatible endpoint: one request
+        # per <=100 texts instead of n concurrent single-item requests (was n
+        # rate-limiter charges + n round trips per document).
+        results: list[list[float]] = []
+        for chunk_start in range(0, len(texts), 100):
+            chunk = texts[chunk_start:chunk_start + 100]
+            try:
+                results.extend(
+                    await self._create_embeddings_array_request(
+                        chunk,
+                        model,
+                        user_id,
+                        api_key_override=api_key_override,
+                        base_url_override=base_url_override,
+                        credentials_resolved=credentials_resolved,
+                        _provider_call_credentials=_provider_call_credentials,
+                        _require_provider_call_credentials=_require_provider_call_credentials,
+                    )
+                )
+            except EmbeddingProviderError:
+                # Array input unsupported by this provider deployment: fall
+                # back to the per-text fan-out for this chunk.
+                tasks = [
+                    self.create_embedding(
+                        text,
+                        model,
+                        user_id,
+                        api_key_override=api_key_override,
+                        base_url_override=base_url_override,
+                        credentials_resolved=credentials_resolved,
+                        **runtime_kwargs,
+                    )
+                    for text in chunk
+                ]
+                results.extend(await asyncio.gather(*tasks))
+        return results
 
 
 class AsyncOpenAIProvider(AsyncEmbeddingProvider):
     """Async OpenAI embeddings provider"""
+
+    async def _create_embeddings_array_request(
+        self,
+        texts: list[str],
+        model: str,
+        user_id: Optional[str] = None,
+        api_key_override: Optional[str] = None,
+        base_url_override: Optional[str] = None,
+        credentials_resolved: bool = False,
+        _provider_call_credentials: object | None = None,
+        _require_provider_call_credentials: bool = False,
+    ) -> list[list[float]]:
+        """One array-input embeddings request for up to 100 texts (OpenAI-compatible)."""
+        from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
+            openai_credential_headers,
+        )
+
+        if _provider_call_credentials is not None or _require_provider_call_credentials:
+            from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
+                bind_openai_embedding_credentials,
+            )
+
+            api_key, base_url_override, _runtime = bind_openai_embedding_credentials(
+                provider_credentials=_provider_call_credentials,
+                credentials_resolved=credentials_resolved,
+                api_key_override=api_key_override,
+                base_url_override=base_url_override,
+            )
+        else:
+            api_key = api_key_override if credentials_resolved is True else self.api_key
+        headers = openai_credential_headers(api_key, {})
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        payload = {"input": texts, "model": model}
+        url = self._resolve_url(base_url_override)
+        pool = self.pool_manager.get_pool(self.provider_name)
+        try:
+            data = await pool.request(
+                method="POST",
+                url=url,
+                headers=headers,
+                json_data=payload,
+            )
+            if data.status != 200:
+                raise EmbeddingProviderError(
+                    self.provider_name, code="provider_failure", status_code=data.status
+                )
+            body = json.loads(data.text)
+            # OpenAI returns one object per input, in input order.
+            data_items = sorted(body.get("data", []), key=lambda d: d.get("index", 0))
+            vectors = [item["embedding"] for item in data_items]
+            if len(vectors) != len(texts):
+                raise EmbeddingProviderError(
+                    self.provider_name, code="malformed_response"
+                )
+            self.metrics.log_request(self.provider_name, model, status="success")
+            return vectors
+        except EmbeddingProviderError:
+            raise
+        except Exception as exc:
+            self.metrics.log_error(self.provider_name, type(exc).__name__)
+            raise EmbeddingProviderError(
+                self.provider_name, code="provider_failure"
+            ) from exc
 
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
         super().__init__("openai", api_key)
@@ -977,6 +1066,27 @@ class AsyncEmbeddingService:
             List of embedding vectors
         """
         effective_provider = self._resolve_provider_alias(provider or self.config.default_provider)
+        # Route through the provider's array-input batch when available (one
+        # request per <=100 texts instead of n per-text requests). Skipped when
+        # an on_provider_success callback is supplied: the callback contract is
+        # per successful per-text provider call (and per-text caching).
+        provider_impl = self.providers.get(effective_provider)
+        if (
+            provider_impl is not None
+            and on_provider_success is None
+            and getattr(self, "cache", None) is None
+            and hasattr(provider_impl, "create_embeddings_batch")
+        ):
+            return await provider_impl.create_embeddings_batch(
+                texts,
+                model or self.config.default_model,
+                user_id,
+                api_key_override=api_key_override,
+                base_url_override=base_url_override,
+                credentials_resolved=credentials_resolved,
+                _provider_call_credentials=_provider_call_credentials,
+                _require_provider_call_credentials=_require_provider_call_credentials,
+            )
         if parallel:
             # Process in parallel
             tasks = [
