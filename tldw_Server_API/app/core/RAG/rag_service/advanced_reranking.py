@@ -1840,6 +1840,44 @@ def _has_reranker_score(response: Any) -> bool:
     return math.isfinite(score) and 0.0 <= score <= 1.0
 
 
+# Process-level reranker registry: constructing a reranker deserializes its
+# model from disk (flashrank ~43ms warm, cross-encoders seconds). Rerankers are
+# keyed by the construction-relevant identity of their config; `rerank()` calls
+# are stateless with respect to cross-request state (per-call caches are keyed
+# by content and safe to share within a process).
+_RERANKER_REGISTRY: dict[tuple, BaseReranker] = {}
+_RERANKER_REGISTRY_LOCK = __import__("threading").Lock()
+
+
+def reset_reranker_registry() -> None:
+    """Test/config-change hook: drop all cached reranker instances."""
+    with _RERANKER_REGISTRY_LOCK:
+        _RERANKER_REGISTRY.clear()
+
+
+def _reranker_registry_key(strategy: RerankingStrategy, config: Optional[RerankingConfig], llm_client) -> tuple:
+    def _part(value):
+        if value is None:
+            return None
+        if isinstance(value, (str, int, float, bool)):
+            return value
+        # Config objects: stable JSON of their fields
+        try:
+            import json as _json
+
+            return _json.dumps(getattr(value, "__dict__", {}), sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            return repr(value)
+
+    return (
+        strategy,
+        _part(config.model_name if config else None),
+        _part(getattr(config, "use_gpu", None) if config else None),
+        _part(getattr(config, "flashrank_cache_dir", None) if config else None),
+        id(llm_client) if llm_client is not None else None,
+    )
+
+
 def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfig] = None, llm_client=None) -> BaseReranker:
     """
     Factory function to create a reranker.
@@ -1854,31 +1892,43 @@ def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfi
     if config is None:
         config = RerankingConfig(strategy=strategy)
 
+    registry_key = _reranker_registry_key(strategy, config, llm_client)
+    with _RERANKER_REGISTRY_LOCK:
+        cached = _RERANKER_REGISTRY.get(registry_key)
+        if cached is not None:
+            return cached
+
     if strategy == RerankingStrategy.FLASHRANK:
-        return FlashRankReranker(config)
+        instance: BaseReranker = FlashRankReranker(config)
     elif strategy == RerankingStrategy.DIVERSITY:
-        return DiversityReranker(config)
+        instance = DiversityReranker(config)
     elif strategy == RerankingStrategy.MULTI_CRITERIA:
-        return MultiCriteriaReranker(config)
+        instance = MultiCriteriaReranker(config)
     elif strategy == RerankingStrategy.HYBRID:
-        return HybridReranker(config)
+        instance = HybridReranker(config)
     elif strategy == RerankingStrategy.LLM_SCORING:
-        return LLMReranker(config, llm_client=llm_client)
+        instance = LLMReranker(config, llm_client=llm_client)
     elif strategy == RerankingStrategy.CROSS_ENCODER:
         # Auto-detect Qwen3-Reranker generative models and route to the
         # specialized CausalLM-based reranker that uses the official prompt.
         model_l = str(config.model_name or "").lower()
         if ("qwen3" in model_l and "reranker" in model_l) or model_l.startswith("qwen/qwen3-reranker"):
-            return Qwen3CausalLMReranker(config)
-        return TransformersCrossEncoderReranker(config)
+            instance = Qwen3CausalLMReranker(config)
+        else:
+            instance = TransformersCrossEncoderReranker(config)
     elif strategy == RerankingStrategy.LLAMA_CPP:
-        return LlamaCppReranker(config)
+        instance = LlamaCppReranker(config)
     elif strategy == RerankingStrategy.TWO_TIER:
         # Two-tier uses CE for fast pass and LLM for final scoring
-        return TwoTierReranker(config, llm_client=llm_client)
+        instance = TwoTierReranker(config, llm_client=llm_client)
     else:
         # Default to FlashRank
-        return FlashRankReranker(config)
+        instance = FlashRankReranker(config)
+
+    with _RERANKER_REGISTRY_LOCK:
+        # First constructor to finish wins; identical-key instances are
+        # interchangeable, so the loser is simply dropped for GC.
+        return _RERANKER_REGISTRY.setdefault(registry_key, instance)
 
 
 class TwoTierReranker(BaseReranker):
