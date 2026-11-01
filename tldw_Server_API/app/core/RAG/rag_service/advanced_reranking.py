@@ -1869,11 +1869,18 @@ def _reranker_registry_key(strategy: RerankingStrategy, config: Optional[Reranki
         except (TypeError, ValueError):
             return repr(value)
 
+    # Full-config serialization: constructors consume llama_*, transformers_*,
+    # hf_revision, use_gpu and more — a partial field list would serve a stale
+    # reranker when any of those changes under the same model name.
+    try:
+        import json as _json
+
+        config_part = _json.dumps(getattr(config, "__dict__", {}), sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        config_part = repr(sorted(getattr(config, "__dict__", {}).items(), key=lambda kv: str(kv[0])))
     return (
         strategy,
-        _part(config.model_name if config else None),
-        _part(getattr(config, "use_gpu", None) if config else None),
-        _part(getattr(config, "flashrank_cache_dir", None) if config else None),
+        config_part,
         id(llm_client) if llm_client is not None else None,
     )
 
