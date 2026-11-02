@@ -4,7 +4,7 @@
 
 **Goal:** Replace every UserProfiles single-update caller with one typed, transaction-owning pipeline that preserves caller contracts while making versioning, membership writes, required effects, rollback, and concurrency behavior explicit.
 
-**Architecture:** AuthNZ owns the durable transaction, profile-version anchor, and shared membership-write primitives. UserProfiles builds immutable plans, executes typed mutations on the supplied transaction, fences the required evaluations effect, commits once, and maps a transport-neutral result through caller-specific adapters. Delivery is split into five sequential review packages; each package must have its own Backlog child task, verification record, commit series, and review checkpoint.
+**Architecture:** AuthNZ owns the durable transaction, profile-version anchor, and shared membership-write primitives. UserProfiles builds immutable plans, executes typed mutations on the supplied transaction, dispatches applicable effects, commits once, and maps a transport-neutral result through caller-specific adapters. Profile limits remain layered overrides under ADR064; actual evaluations configuration writers are generation-fenced. Delivery is split into five sequential review packages; each package must have its own Backlog child task, verification record, commit series, and review checkpoint.
 
 **Tech Stack:** Python 3.11+, FastAPI adapters, frozen dataclasses, asyncio, aiosqlite, asyncpg, SQLite/PostgreSQL migrations, pytest/pytest-asyncio, Hypothesis for pure policy, Loguru, Bandit.
 
@@ -39,13 +39,13 @@
 
 ### Typed pipeline and effects
 
-- Rewrite `tldw_Server_API/app/core/UserProfiles/contracts.py`: discriminated immutable commands, plans, mutations, effects, rejections, and command results.
-- Create `tldw_Server_API/app/core/UserProfiles/update_policy.py`: pure catalog, role, scalar, email, and membership-payload policy.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/planner.py`: read-only planning with injected operation time, lockout configuration, and membership gateway.
-- Create `tldw_Server_API/app/core/UserProfiles/executor.py`: validated typed mutation registry and storage-bound executors.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/effects.py`: validated typed effect registry, required pre-commit dispatch, and best-effort post-commit dispatch.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/command_service.py`: transaction ownership, two version checks, one final touch, rollback signaling, commit confirmation, and post-commit effects.
-- Create `tldw_Server_API/app/core/UserProfiles/composition.py`: the only production construction root and startup readiness hook.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py`: discriminated immutable commands, plans, mutations, effects, rejections, and command results.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py`: pure catalog, role, scalar, email, and membership-payload policy.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/planner.py`: read-only planning with injected operation time, lockout configuration, and membership gateway.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/executor.py`: validated typed mutation registry and storage-bound executors.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/effects.py`: validated typed effect registry, required pre-commit dispatch, and best-effort post-commit dispatch.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/command_service.py`: transaction ownership, two version checks, one final touch, rollback signaling, commit confirmation, and post-commit effects.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/composition.py`: the typed pipeline construction root and readiness hook, activated only at WP4 cutover.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_repo.py`: generation-aware configuration repository used by every configuration writer and cache reader.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py`: cycle-free `UserTier`, `RateLimitConfig`, ordered limit changes, reservation, and applied-write contracts.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_process.py`: killable subprocess adapter with bounded terminate, kill, and reap phases.
@@ -56,8 +56,8 @@
 - Rewrite `tldw_Server_API/app/core/UserProfiles/response_mappers.py`: pure v1, v2, admin, Chatbooks, and deprecated-email mappings.
 - Modify `tldw_Server_API/app/core/UserProfiles/error_mapping.py`: domain-only taxonomy with no FastAPI import.
 - Modify `tldw_Server_API/app/api/v1/endpoints/users.py`, `tldw_Server_API/app/api/v2/endpoints/user_profiles.py`, `tldw_Server_API/app/services/admin_profiles_service.py`, and `tldw_Server_API/app/core/Chatbooks/chatbook_service.py`: call only `apply(command)`.
-- Modify `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py` and the admin bulk adapter: share pure policy and perform one caller-owned anchor touch without adopting Stage 2 all-or-nothing semantics.
-- Remove `tldw_Server_API/app/core/UserProfiles/update_service.py` only after structural tests prove no production or test import remains.
+- Modify `tldw_Server_API/app/core/UserProfiles/update_service.py` (the actual bulk facade), `bulk_command_service.py` and the admin bulk adapter: share pure policy and preserve the existing one caller-owned anchor touch without adopting Stage 2 all-or-nothing semantics.
+- Retain `tldw_Server_API/app/core/UserProfiles/update_service.py` for bulk compatibility; remove only its obsolete single-update dependencies after adapter cutover.
 - Update `tldw_Server_API/app/core/UserProfiles/README.md`: architecture, cross-system limitation, writer boundaries, and operational failure semantics.
 
 ## Delivery Rules
@@ -1156,6 +1156,77 @@ Python/executable file is touched and no new Bandit scope is introduced.
 
 ## Work Package 3: Typed Pipeline and Effects
 
+### November 2 WP3 Execution Rulings
+
+Tracking: TASK-13001.3; fresh managed worktree starts at dev
+`5937f33065c4b5b5b2d0f731d1914c0651532eb5`. The requester approved continuing
+the remaining packages and preserving ADR064 over the stale evaluation effect
+mapping. These rulings govern Tasks 9-18 where their original examples conflict.
+
+1. Tasks 9-13 create the typed modules in `UserProfiles/pipeline/`, including a
+   domain-only `pipeline/error_mapping.py`; do not rewrite live flat contracts,
+   error mapping, planner, effects or command service in WP3. New test basenames
+   use `test_stage2_` in place of `test_profile_` to coexist with legacy tests.
+   WP4 migrates all five adapters atomically, then WP5 removes unused old
+   single-update code. No runtime flag, public connection/prepared-result bridge
+   or second active production path is permitted.
+2. The real bulk compatibility owner is `UserProfileUpdateService` in
+   `update_service.py`. Task 10 makes it consume pure policy without changing
+   target ordering, partial success, transaction ownership or dry-run results.
+   Tasks 15/17 preserve its existing final touch and retain that bulk facade;
+   never add a second anchor touch or delete the facade wholesale.
+3. Every `limits.*` key remains a layered override upsert/null-delete under
+   ADR064, not tier-store DML, CUSTOM selection or users-column mutation.
+   Invalidate the effective quota resolver after confirmed commit. Keep Task 12
+   fencing for actual evaluations configuration writers and the typed required
+   effect capability; do not emit it for current profile-limit changes.
+4. Task 11 adds a narrow supplied-connection staged interface to the existing
+   AuthNZ membership writer: prepare the complete batch, acquire all sorted
+   user locks (actor and target included) before higher-order scope/member/
+   authority locks, then recheck authority before any mixed mutation. Return
+   an internal connection-bound prepared capability whose ordinal execution
+   reuses the existing writer DML. Executors consume each prepared membership
+   item at its original request position; do not pre-run the batch, reacquire
+   per key, duplicate DML, or lock the target ahead of a lower-ID actor.
+   The capability is private to AuthNZ integration, not a public profile API.
+5. Task 9 first defines the canonical frozen `EvaluationLimitChange` in
+   `Evaluations/rate_limit_config_models.py`. Task 12 moves UserTier and
+   RateLimitConfig there once, with old imports re-exported for compatibility.
+   Do not create duplicate nominal types. Preserve unrelated read contracts.
+6. Task 11 owns narrow connection-required override methods and an AuthNZ
+   account-lock repository for exact sets on failed_attempts/account_lockouts.
+   No rate-limiter increment API, nested transaction, pool fallback or request-
+   time schema creation is allowed; authentication counters stay unchanged.
+7. Use caller-owned user/membership writes, combine pre/post inherited floors,
+   and perform exactly one `max(operation_time, floor + 1 microsecond)` anchor
+   touch for every nonempty accepted apply plan, including value no-ops.
+   Dry-run/empty plans do not touch. Preserve future timestamps.
+8. Reuse `ProfileTransactionGateway.run(callback)`. Raise `_ProfileRollback`
+   inside the callback and map outside the awaited gateway. Never retry the
+   body, effects or commit. Distinguish entry/body/commit observations for
+   metrics rather than labelling every storage error a commit failure.
+9. Freeze nested containers and suppress submitted values from repr. All
+   ordered evaluation changes share one token and complete-state write;
+   duplicate keys retain last-write behavior without intermediate writes.
+10. Verification includes every new test (including account-lock executors),
+    all touched runtime Python in Bandit/compile, official isolated PostgreSQL,
+    and current quality/shard ratchets. No skipped fixture is backend proof.
+11. New domain errors contain stable codes/precedence only. Adapters own HTTP
+    and caller text; membership-not-found follows the binding compatibility
+    matrix (404), not the old 422 mapping. Preserve bulk skips and ordered
+    per-key diagnostics.
+12. Required workers have finite busy/async deadlines, terminate/kill/reap,
+    fatal unreaped-child handling, parent eviction before success and
+    applied-generation cache validation. Best-effort storage and effective
+    quota cache eviction occurs only after confirmed commit, without swallowing
+    cancellation. No `to_thread` timeout substitutes for killable writers.
+
+ADR check: required, proposed
+`Docs/ADR/086-userprofiles-typed-transaction-pipeline.md` and
+`Docs/ADR/087-evaluations-config-generation-and-worker-ownership.md` record the
+two distinct durable decisions. They do not claim unimplemented WP3 behavior
+already exists or rewrite accepted ADR064/085 rationale.
+
 ### Task 9: Replace open payload contracts with frozen discriminated types
 
 **Files:**
@@ -1585,10 +1656,10 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-### Task 17: Remove the transitional path and enforce architecture boundaries
+### Task 17: Remove transitional single-update paths and enforce architecture boundaries
 
 **Files:**
-- Delete: `tldw_Server_API/app/core/UserProfiles/update_service.py`
+- Retain and narrow: `tldw_Server_API/app/core/UserProfiles/update_service.py` as the bulk-only facade
 - Modify: `tldw_Server_API/app/core/UserProfiles/__init__.py`
 - Modify: `tldw_Server_API/app/core/UserProfiles/README.md`
 - Modify: `tldw_Server_API/tests/UserProfile/test_profile_write_boundaries.py`
@@ -1617,7 +1688,7 @@ Expected: FAIL with exact remaining transitional imports/calls, then PASS only a
 
 - [ ] **Step 3: Delete transitional implementation and update module documentation**
 
-Remove `update_service.py` and direct-behavior tests superseded by pure policy, planner, executor, and adapter tests. Document transaction order, rollback rule, profile-version algorithm, membership writer ownership, evaluations fencing, best-effort cache limitation, metrics, and five public adapter boundaries.
+Remove obsolete single-update implementations and direct-behavior tests superseded by pure policy, planner, executor, and adapter tests. Retain `update_service.py` and meaningful bulk compatibility tests. Document transaction order, rollback rule, profile-version algorithm, membership writer ownership, current layered quota authority, evaluations fencing, best-effort cache limitation, metrics, and five public adapter boundaries.
 
 - [ ] **Step 4: Run imports and compile checks**
 
