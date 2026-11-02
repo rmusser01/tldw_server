@@ -187,3 +187,62 @@ def test_two_tier_nested_configs_refreshed() -> None:
     if getattr(second, "_llm", None) is not None:
         assert second._llm.config.top_k == second.stage2_top_k
     reset_reranker_registry()
+
+
+def test_mmr_precompute_parity() -> None:
+    """DiversityReranker MMR selection matches the naive pairwise reference."""
+    import asyncio
+
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        Document,
+        DiversityReranker,
+        RerankingConfig,
+        RerankingStrategy,
+    )
+
+    rng = __import__("random").Random(42)
+    docs = [
+        Document(
+            id=f"d{i}",
+            content=" ".join(rng.choice(["alpha", "beta", "gamma", "delta", "shared"]) for _ in range(12)),
+            score=rng.random(),
+            metadata={},
+        )
+        for i in range(30)
+    ]
+    reranker = DiversityReranker(RerankingConfig(strategy=RerankingStrategy.DIVERSITY, top_k=8))
+    results = asyncio.run(reranker.rerank("query", docs))
+
+    # Naive reference: original pairwise _compute_similarity semantics.
+    def jaccard(a: str, b: str) -> float:
+        wa, wb = set(a.lower().split()), set(b.lower().split())
+        return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
+
+    scores = [d.score for d in docs]
+    lo, hi = min(scores), max(scores)
+    norm = [(s - lo) / (hi - lo) if hi > lo else 0.0 for s in scores]
+    lam = reranker.lambda_param
+    selected, remaining = [], set(range(len(docs)))
+    first = max(range(len(docs)), key=lambda i: norm[i])
+    selected.append(first); remaining.discard(first)
+    while remaining and len(selected) < 8:
+        best, best_mmr = None, None
+        for i in sorted(remaining):
+            ms = max((jaccard(docs[i].content, docs[s].content) for s in selected), default=0.0)
+            mmr = lam * norm[i] - (1 - lam) * ms
+            if best_mmr is None or mmr > best_mmr:
+                best, best_mmr = i, mmr
+        selected.append(best); remaining.discard(best)
+
+    assert [r.document.id for r in results] == [f"d{i}" for i in selected]
+
+
+def test_parse_numbered_scores() -> None:
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        _parse_numbered_scores,
+    )
+
+    assert _parse_numbered_scores("0.9\n0.5\n0.1", expected=3) == [0.9, 0.5, 0.1]
+    assert _parse_numbered_scores("0.9\n0.5", expected=3) is None  # count mismatch
+    assert _parse_numbered_scores("0.9\nabc", expected=2) is None  # non-float
+    assert _parse_numbered_scores(None, expected=1) is None

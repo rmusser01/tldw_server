@@ -1268,7 +1268,7 @@ class DiversityReranker(BaseReranker):
         # Initialize result set
         selected_indices = []
         selected_docs = []
-        remaining_indices = list(range(len(documents)))
+        remaining_indices = set(range(len(documents)))
 
         # Select first document (highest relevance)
         first_idx = int(np.argmax(norm_scores))
@@ -1282,21 +1282,32 @@ class DiversityReranker(BaseReranker):
         ))
         remaining_indices.remove(first_idx)
 
+        # Precompute word sets once (was: both documents re-tokenized on every
+        # pairwise comparison — O(top_k x n x L) redundant splits).
+        word_sets: list[set[str]] = [
+            set(doc.content.lower().split()) if getattr(doc, "content", None) else set()
+            for doc in documents
+        ]
+
         # Select remaining documents
         while remaining_indices and len(selected_docs) < self.config.top_k:
             mmr_scores = []
 
-            for idx in remaining_indices:
+            for idx in sorted(remaining_indices):
                 # Relevance score
                 relevance = norm_scores[idx]
 
-                # Maximum similarity to selected documents
+                # Maximum similarity to selected documents (Jaccard over the
+                # precomputed sets)
                 max_sim = 0.0
+                cand_set = word_sets[idx]
                 for selected_idx in selected_indices:
-                    sim = self._compute_similarity(
-                        documents[idx].content,
-                        documents[selected_idx].content
-                    )
+                    sel_set = word_sets[selected_idx]
+                    if not cand_set or not sel_set:
+                        sim = 0.0
+                    else:
+                        union = len(cand_set | sel_set)
+                        sim = (len(cand_set & sel_set) / union) if union else 0.0
                     max_sim = max(max_sim, sim)
 
                 # MMR score
@@ -1704,6 +1715,76 @@ class LLMReranker(BaseReranker):
 
         scores: list[float] = []
         start_ts = time.time()
+
+        # Multi-passage batch: one LLM call lists all passages numbered and
+        # requests a score per line. On ANY parse ambiguity the code falls
+        # back to the sequential per-passage loop below (semantics preserved).
+        batch_passages = [(getattr(doc, 'content', '') or '')[:1500] for doc in documents[:safe_limit]]
+        if len(batch_passages) > 1:
+            numbered = "\n".join(
+                f"[{i + 1}] {passage}" for i, passage in enumerate(batch_passages)
+            )
+            batch_prompt = (
+                f"Query:\n{query}\n\nPassages:\n{numbered}\n\n"
+                f"Instruction:\n{instruction}\n\n"
+                f"Output exactly {len(batch_passages)} lines; line {i + 1} is a number between 0 and 1 "
+                f"scoring passage [{i + 1}]. No other text."
+            )
+            try:
+                if self.llm_client and hasattr(self.llm_client, 'analyze'):
+                    if getattr(self.llm_client, "credentials_resolved", False):
+                        def analyze_batch(_prompt: str = batch_prompt, _client: Any = self.llm_client) -> Any:
+                            response = _client.analyze(_prompt)
+                            if _has_reranker_score(response):
+                                _client.used = True
+                            return response
+
+                        out = await await_bounded_daemon_with_timeout(
+                            analyze_batch,
+                            pool=SYNC_ADAPTER_CALL_POOL,
+                            name="rag-llm-reranker-batch",
+                            timeout_seconds=max(per_call_timeout, 5.0) * min(len(batch_passages), 4),
+                            timeout_message="LLM reranker batch timed out",
+                            drain_after_timeout=True,
+                        )
+                    else:
+                        out = await asyncio.wait_for(
+                            asyncio.to_thread(self.llm_client.analyze, batch_prompt),
+                            timeout=per_call_timeout * min(len(batch_passages), 4),
+                        )
+                elif sgl is not None:
+                    out = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            lambda: sgl.analyze(
+                                api_name='openai',
+                                input_data=numbered,
+                                prompt=batch_prompt,
+                                context=None,
+                                user_embedding_config=None,
+                            )
+                        ),
+                        timeout=per_call_timeout * min(len(batch_passages), 4),
+                    )
+                else:
+                    out = None
+
+                batch_scores = _parse_numbered_scores(out, expected=len(batch_passages))
+                if batch_scores is not None:
+                    _inc_counter("reranker.llm.docs_scored", len(batch_scores))
+                    try:
+                        mn, mx = min(batch_scores), max(batch_scores)
+                        if mx > mn:
+                            batch_scores = [(s - mn) / (mx - mn) for s in batch_scores]
+                    except (ValueError, TypeError):
+                        pass
+                    return batch_scores
+                # Parse mismatch: fall through to sequential scoring.
+            except (asyncio.TimeoutError, TimeoutError):
+                _inc_counter("reranker.llm.timeouts")
+                # Fall through to sequential (its own budget check will gate).
+            except Exception:  # noqa: BLE001 - batch attempt best-effort
+                _inc_counter("reranker.llm.exceptions")
+
         for doc in documents[:safe_limit]:
             passage = getattr(doc, 'content', '') or ''
             # Build a compact prompt for scoring
@@ -1813,6 +1894,17 @@ class LLMReranker(BaseReranker):
         except (ValueError, TypeError):
             pass
         return scores
+
+
+def _parse_numbered_scores(text: Any, *, expected: int) -> Optional[list[float]]:
+    """Parse N newline-separated float scores; None on ANY mismatch."""
+    try:
+        lines = [line.strip() for line in str(text).strip().splitlines() if line.strip()]
+        if len(lines) != expected:
+            return None
+        return [float(line) for line in lines]
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_float_score(text: Any, default: float = 0.5) -> float:
