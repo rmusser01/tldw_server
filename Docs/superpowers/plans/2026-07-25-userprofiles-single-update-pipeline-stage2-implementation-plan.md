@@ -1224,8 +1224,8 @@ mapping. These rulings govern Tasks 9-18 where their original examples conflict.
     cancellation. No `to_thread` timeout substitutes for killable writers.
 
 ADR check: required, proposed
-`Docs/ADR/086-userprofiles-typed-transaction-pipeline.md` and
-`Docs/ADR/087-evaluations-config-generation-and-worker-ownership.md` record the
+`Docs/ADR/089-userprofiles-typed-transaction-pipeline.md` and
+`Docs/ADR/090-evaluations-config-generation-and-worker-ownership.md` record the
 two distinct durable decisions. They do not claim unimplemented WP3 behavior
 already exists or rewrite accepted ADR064/085 rationale.
 
@@ -1523,16 +1523,70 @@ Task13. Preserve all upstream HTTP/AuthNZ/MCP changes, existing profile quota
 authority and per-user evaluations routing. Capture unsuppressed warning details
 during that already-required validation rather than rerunning unchanged suites.
 
+### WP3 Current-Dev Integration Checkpoint
+
+The ten-commit WP3 checkpoint was rebased onto authoritative
+b2b7d5d2b04256458fe6f33e02a36019e2c46795 with backup
+codex/userprofiles-wp3-pre-b2b7. Nine patches replay equally; only the two ADR
+index contexts differ. All source objects were unchanged by rebase. Upstream
+now owns separate proposed086/087/088 records; our unmerged records move to
+089/090, changing only identity/title and current links, with rationale after
+the title unchanged. Canonical/published copies match. Upstream records retain
+their exact status and bytes; historical checkpoint numbers remain historical.
+
+Separate fresh integrated runs:766SQLite/domain/evaluations/legacy controls
+pass with17059warnings;17official serial PG controls pass with174warnings;
+216Docs/canonical controls pass with447warnings, including the actual strict
+MkDocs build. No skips. The first PG invocation had17setup errors because the
+controller percent-escaped a fixture password that its parser does not decode;
+correcting that invocation yields the17passes, not a product or fixture edit.
+Both logs remain. There is no fresh whole-repository correctness claim.
+
+Warning summaries are retained in /private/tmp/userprofiles-wp3-devb2b7-*.log.
+They identify dependency/Python/Pydantic deprecations, existing pytest plugins
+configuration, schema-field and dependency-version warnings; none cites a new
+Task12 source location. Counts remain explicit, not pristine/harmless claims.
+Ruff/compile cover all27changed Python files. Unfiltered Bandit versus exactdev
+reports8->319B101 and unchanged2B608 contexts, plus the four independently
+assessed low-severity Task12 subprocess/import notices; scanerrors0.
+
+Fresh fulltreequality found one new collector-only signal-error test oracle.
+Fixf4f94fcd0087abeb9851908b6105f363a414fd6f adds an actual public-readiness
+assertion, preserving the original assertion, real child and cleanup. Its
+negative control fails only at the new oracle; the complete process file passes
+16tests/44warnings. Fulltreequality then passes5373 with unchanged baseline;
+shard870/5373/fourignored/baseline44/new0 passes. Single-file unfiltered Bandit
+adds one expected B101 (combined count320), no new nonassert finding/error.
+No production, scanner, baseline, timeout, skip or workflow change.
+
+Bounded integration/fix/record review is still required before Task13. Earlier
+source approvals carry only identical objects; publication/merge and final
+WP3/WP4/WP5 gates remain separate. Task13001.3 stays InProgress.
+
 ### Task 13: Implement effect dispatch and transaction-owning command orchestration
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/effects.py`
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/command_service.py`
-- Create: `tldw_Server_API/app/core/UserProfiles/composition.py`
-- Modify: `tldw_Server_API/app/services/startup_auth.py`
-- Rewrite: `tldw_Server_API/tests/UserProfile/test_profile_command_service.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_effects.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/effects.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/command_service.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/composition.py`
+- Modify: `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py` (deferred central retry-policy compatibility)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_command_service.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_effects.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_composition.py`
+
+R1 staging governs these paths: active flat modules and their existing tests
+remain compatibility controls until atomic WP4 cutover. The new composition
+root/readiness capability is passive and testable; do not wire it into active
+startup/adapters yet. Existing schema owners still provision required stores;
+runtime handlers/readiness do not ensure tables or initialize cold per-user
+evaluations databases. Startup activation moves with the WP4 cutover, not a
+feature flag or second active command path. This reconciles the old flat-path
+sketch without reducing the final startup/readiness requirement.
+
+Task13 must also close Task9 review M1: preserve the central resolved nonnegative
+integer Retry-After value, including86401, instead of clipping results at86400.
+No independent retry ceiling or transaction-body retry is introduced.
 
 - [ ] **Step 1: Write dispatcher registry and timing tests**
 
@@ -1554,9 +1608,9 @@ class _ProfileRollback(RollbackSignal):
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_effects.py tldw_Server_API/tests/UserProfile/test_profile_command_service.py tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_effects.py tldw_Server_API/tests/UserProfile/test_stage2_command_service.py tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py tldw_Server_API/tests/UserProfile/test_stage2_composition.py -q
 ```
-Expected: FAIL because the current service requires `db_conn`, returns HTTP-oriented data, and never dispatches real effects.
+Expected: FAIL because the dormant typed command/effect/composition modules are absent. Existing active facade behavior is not rewritten in this task.
 
 - [ ] **Step 4: Implement `apply(command)` with rollback outside-context mapping**
 
@@ -1564,14 +1618,14 @@ The service samples operation time once, performs optional stale read, plans, va
 
 - [ ] **Step 5: Assemble production dependencies and readiness**
 
-`composition.py` constructs gateways, registries, clock, metrics sink, and configuration exactly once. Startup verifies migrations, override tables, and handler coverage. Domain modules do not import FastAPI, Chatbooks, endpoint schemas, or audit emitters.
+`pipeline/composition.py` constructs gateways, registries, clock, metrics sink, and resolved configuration once per composition. Its explicit readiness capability verifies migrations, override tables, handler coverage and existing-store generation readiness before that composition may serve. The WP4 startup cutover invokes it; WP3 does not activate it. Domain modules do not import FastAPI, Chatbooks, endpoint schemas, or audit emitters.
 
 - [ ] **Step 6: Run package verification and commit**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_contracts.py tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_update_planner.py tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py tldw_Server_API/tests/UserProfile/test_profile_effects.py tldw_Server_API/tests/UserProfile/test_profile_command_service.py tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py tldw_Server_API/tests/Evaluations/unit -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_contracts.py tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_effects.py tldw_Server_API/tests/UserProfile/test_stage2_command_service.py tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py tldw_Server_API/tests/UserProfile/test_stage2_composition.py tldw_Server_API/tests/Evaluations/unit -q
 python -m bandit -r tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/Evaluations/rate_limit_config_repo.py tldw_Server_API/app/core/Evaluations/rate_limit_config_process.py -f json -o /tmp/bandit_userprofiles_stage2_wp3.json
 git diff --check
 ```
