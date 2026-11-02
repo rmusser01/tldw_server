@@ -1588,11 +1588,11 @@ Task13 must also close Task9 review M1: preserve the central resolved nonnegativ
 integer Retry-After value, including86401, instead of clipping results at86400.
 No independent retry ceiling or transaction-body retry is introduced.
 
-- [ ] **Step 1: Write dispatcher registry and timing tests**
+- [x] **Step 1: Write dispatcher registry and timing tests**
 
 Assert missing/duplicate handlers fail before transaction, required effects run in plan order before commit under timeout, all evaluation changes share one set operation/token, best-effort storage invalidation runs only after confirmed commit, ordinary best-effort failure is sanitized and non-fatal, and cancellation/BaseException is never swallowed.
 
-- [ ] **Step 2: Write command state-machine tests with barriers**
+- [x] **Step 2: Write command state-machine tests with barriers**
 
 Cover stale-first expected mismatch, deterministic plan rejection without write transaction, dry-run accepted/no applied keys, target lock, inner version mismatch, request-order non-touch execution, exact version floor and one final touch, required-effect rollback, commit failure, concurrency conflict, database busy, no post-commit effect after rollback, empty plan preserving version, and cancellation at every boundary. Assert counters for planner rejection, version conflict, concurrency conflict, required-effect failure, rollback code, database busy, commit failure, and best-effort effect failure use only bounded labels.
 
@@ -1611,12 +1611,13 @@ source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_effects.py tldw_Server_API/tests/UserProfile/test_stage2_command_service.py tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py tldw_Server_API/tests/UserProfile/test_stage2_composition.py -q
 ```
 Expected: FAIL because the dormant typed command/effect/composition modules are absent. Existing active facade behavior is not rewritten in this task.
+Observed RED and final GREEN evidence are recorded in the Task13 checkpoint below.
 
-- [ ] **Step 4: Implement `apply(command)` with rollback outside-context mapping**
+- [x] **Step 4: Implement `apply(command)` with rollback outside-context mapping**
 
 The service samples operation time once, performs optional stale read, plans, validates registries/lock set, opens its transaction, locks and unconditionally reads pre-version, rechecks expected version, executes non-touch mutations, computes post candidates and final touch, runs required effects, reads result version, exits/commits, constructs applied keys, then runs best-effort effects. Every known in-transaction failure raises `_ProfileRollback`; the catch that returns its domain failure is outside `async with`.
 
-- [ ] **Step 5: Assemble production dependencies and readiness**
+- [x] **Step 5: Assemble production dependencies and readiness**
 
 `pipeline/composition.py` constructs gateways, registries, clock, metrics sink, and resolved configuration once per composition. Its explicit readiness capability verifies migrations, override tables, handler coverage and existing-store generation readiness before that composition may serve. The WP4 startup cutover invokes it; WP3 does not activate it. Domain modules do not import FastAPI, Chatbooks, endpoint schemas, or audit emitters.
 
@@ -1635,6 +1636,46 @@ Expected: PASS and no new Bandit findings. Request code review, resolve valid fi
 git add tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/Evaluations tldw_Server_API/app/services/startup_auth.py tldw_Server_API/tests/UserProfile tldw_Server_API/tests/Evaluations backlog/tasks
 git commit -m "feat(userprofiles): add transaction owning update pipeline"
 ```
+
+### Task 13 Qualification Checkpoint
+
+Source5b5a302024edf8523d2950aa1a389cabb4915a43 adds the dormant typed
+transaction-owning service, effects and passive composition, plus existing-store
+evaluations routing and eleven-file test/static scope. Central Retry-After M1
+is closed: resolved86401 and larger nonnegative integers are not clipped.
+One clock, complete membership preparation before version locks, strict supplied
+connections, one final floor-based touch, rollback-inside/map-outside and
+postcommit-only invalidations remain explicit. Normal profile limits remain
+ADR064 local overrides. No active caller/startup migration, flag or bridge.
+
+Independent Chandrasekhar task review approves with zero Critical/Important
+findings; unrelated warning debt is Minor and retained. Separate overlapping
+runs, not an aggregate:180focusedpass/4048warnings;995compatibilitypass/8298warnings;
+94finalboundarypass/410warnings. Final focused/boundary results qualify the last
+metadata hardening;995compatibility was collected before that small addition.
+No skips or full-repository correctness claim. Report/review are task-13-report.md
+and task-13-review.md in this plan's ignored SDD directory; logs/private/tmp/task13-*.
+
+Coordinator official isolated-PG qualification passes4tests/171warnings,exit0
+on the exact source. Two prior invocations had4setup errors each (old5432port
+unavailable, then wrong default credentials on existing5434cluster). Only the
+final privately configured invocation is PG success; both failed logs remain.
+Fixtures own UUID databases, credentials are redacted, no container lifecycle
+or settings change. These cases qualify the real service, not a positive live
+PostgreSQL production-composition/readiness run; that boundary remains explicit
+for package review and WP4 activation.
+
+Whole-WP3 touched scope36Python files passes Ruff/compile/diff. Fresh unfiltered
+Bandit reports430B101 assertions,3B404/3B603/1B105 LOW assessed process/import/
+synthetic-fixture notices and2unchanged MEDIUM B608 contexts from exactdev;
+zero scan errors. No new actionable nonassert security defect or suppression.
+Quality5378passes unchanged baseline, shard870/5378/fourignored/baseline44/new0.
+
+Warnings remain non-pristine: in addition to retained dependency/Python/pytest
+debt, existing evaluations benchmark_cli.py:190 reports an unawaited _evaluate_batch
+coroutine and TestDatabaseHelper is not collected because it has an initializer.
+These are separate follow-up risks, not silently excluded or declared harmless.
+WP3 package review/finalization is still pending; do not start WP4 yet.
 
 ## Work Package 4: Adapter Migration
 
