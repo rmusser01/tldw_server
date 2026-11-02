@@ -1169,7 +1169,9 @@ mapping. These rulings govern Tasks 9-18 where their original examples conflict.
    use `test_stage2_` in place of `test_profile_` to coexist with legacy tests.
    WP4 migrates all five adapters atomically, then WP5 removes unused old
    single-update code. No runtime flag, public connection/prepared-result bridge
-   or second active production path is permitted.
+   or second active production path is permitted. Task 10 may share pure policy
+   with the transitional facade (also used by current single updates); this
+   behavior-preserving extraction does not activate new command orchestration.
 2. The real bulk compatibility owner is `UserProfileUpdateService` in
    `update_service.py`. Task 10 makes it consume pure policy without changing
    target ordering, partial success, transaction ownership or dry-run results.
@@ -1230,11 +1232,13 @@ already exists or rewrite accepted ADR064/085 rationale.
 ### Task 9: Replace open payload contracts with frozen discriminated types
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/contracts.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/error_mapping.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_contracts.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/__init__.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/error_mapping.py`
+- Create: `tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py` (canonical leaf only)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_contracts.py`
 
-- [ ] **Step 1: Write exhaustive immutability and discrimination tests**
+- [x] **Step 1: Write exhaustive immutability and discrimination tests**
 
 Assert recursive immutability, submitted values hidden from repr, ordered duplicates retained, no command contract mode/connection, distinct accepted/applied keys, exactly one touch marker in non-empty apply plans, and stable domain outcomes. Define and test `LockoutConfiguration`, the minimum-data `MembershipSnapshot`, immutable execution identifiers, `ExecutionState`, `ProfileOutcome`, and `ProfileFailureCode` here so later tasks do not invent incompatible shapes.
 
@@ -1248,34 +1252,45 @@ Effect = SetEvaluationLimits | InvalidateStorageQuotaCache
 PlanDecision = PlanAccepted | PlanRejected
 ```
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_contracts.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_contracts.py -q
 ```
-Expected: FAIL because existing contracts use open mappings, string operations, and `ProfileContractMode`.
+Expected: FAIL because the dormant typed package is absent; live flat contracts remain unchanged under R1.
 
-- [ ] **Step 3: Implement complete frozen contracts**
+- [x] **Step 3: Implement complete frozen contracts**
 
 Define explicit fields for every variant. Use `repr=False` for normalized email and other submitted values. `ProfileCommandResult` contains outcome, profile version, accepted keys, applied keys, ordered rejections, stable error code, and optional bounded retry seconds; it contains no HTTP status or caller text. Move taxonomy precedence and stable domain codes into `error_mapping.py` without importing FastAPI; numeric status and caller detail text remain adapter concerns.
 
-- [ ] **Step 4: Run and commit**
+- [x] **Step 4: Run and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/contracts.py tldw_Server_API/app/core/UserProfiles/error_mapping.py tldw_Server_API/tests/UserProfile/test_profile_contracts.py
+git add tldw_Server_API/app/core/UserProfiles/pipeline tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py tldw_Server_API/tests/UserProfile/test_stage2_contracts.py
 git commit -m "refactor(userprofiles): define typed stage 2 contracts"
 ```
+
+November 2 qualification: bd24a6588a plus d7ff866114 implement the dormant
+contracts. Initial review found three Important compatibility gaps; the
+correction preserves 30 closed diagnostic reasons, full active-classifier
+precedence, blank request keys and schema-admitted deep payloads. Targeted RED
+19fail/8pass becomes GREEN27pass; full contract file127pass. Ruff/compile pass;
+unfiltered Bandit82expected test assertions only, zero runtime/nonassert
+findings/errors. Boole's independent scoped re-review approves I1-I3 addressed,
+no new findings. M1 result-only retry clipping is explicitly deferred to
+Task13's central-policy integration, not declared fixed. No active pipeline or
+PostgreSQL correctness is claimed by these contract tests.
 
 ### Task 10: Extract pure policy and preserve bulk parity
 
 **Files:**
-- Create: `tldw_Server_API/app/core/UserProfiles/update_policy.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_update_policy.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py`
+- Modify: `tldw_Server_API/app/core/UserProfiles/update_service.py` (actual facade)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py`
 
 - [ ] **Step 1: Write table and property tests**

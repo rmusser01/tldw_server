@@ -43,8 +43,10 @@ record's creation, hence Proposed rather than an implementation claim.
 - Required effects precede commit; best-effort cache effects follow confirmed
   commit. Cancellation is not swallowed, and cross-store effects are not a
   distributed transaction.
-- New modules live dormant in UserProfiles/pipeline until WP4 cuts all five
-  adapters over together. WP5 removes obsolete single-update code but retains
+- Typed command orchestration stays dormant in UserProfiles/pipeline until WP4
+  cuts all five adapters over together. WP3 may share pure validation policy
+  with the existing facade without activating a second command path. WP5
+  removes obsolete single-update code but retains
   UserProfileUpdateService as the bulk-only partial-success facade.
 - ADR064 remains quota authority: profile limits are layered overrides and do
   not emit evaluations tier writes. Current requester approval explicitly
