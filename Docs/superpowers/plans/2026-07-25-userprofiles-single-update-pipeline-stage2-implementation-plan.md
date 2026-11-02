@@ -1745,16 +1745,18 @@ or accepted-rationale change is introduced by this staging clarification.
 
 ### Task 14: Implement pure caller mappers for the atomic cutover
 
+**Status**: Complete (dormant mapper preparation; live wiring remains Task16)
+
 **Files:**
 - Extend compatibly: `tldw_Server_API/app/core/UserProfiles/response_mappers.py`
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py`
 - Inspect, do not migrate yet: v1/v2 self, admin single, Chatbooks and deprecated email callers and their existing contract/audit tests.
 
-- [ ] **Step 1: Write pure mapper matrix tests**
+- [x] **Step 1: Write pure mapper matrix tests**
 
 For every domain outcome, assert exact v1 JSON response, v2 nested detail, status, error ordering, retry header metadata, dry-run legacy applied mapping, and empty applied keys for rollback. Assert mappers have no FastAPI imports and return adapter-facing dataclasses.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
@@ -1763,7 +1765,7 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py
 ```
 Expected: new mapper assertions FAIL against `LegacyProfileCommandResult` and endpoint-owned mappings.
 
-- [ ] **Step 3: Implement separate public mapper entry points**
+- [x] **Step 3: Implement separate public mapper entry points**
 
 ```python
 def map_v1_self_update(result: ProfileCommandResult) -> LegacyUpdateDecision:
@@ -1788,11 +1790,11 @@ def map_deprecated_email_update(result: ProfileCommandResult) -> DeprecatedEmail
 
 Keep HTTP numeric constants and response text in this framework-free caller-mapping adapter policy, not in domain modules. Audit remains outside mappers; keep v1 and v2 success audit after successful non-dry-run mapping only at Task16 cutover.
 
-- [ ] **Step 4: Record v1/v2 cutover obligations without activating callers**
+- [x] **Step 4: Record v1/v2 cutover obligations without activating callers**
 
 Defer live route changes to the atomic Task16 commit. There, build `ProfileUpdateCommand` without contract mode, normalize expected-version transport input to UTC, call only `await command_service.apply(command)`, and remove request-owned transaction dependencies. Leave auth/active/verified dependencies and request-level empty-update checks unchanged.
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
 Run the command from Step 2 and existing self/admin/legacy mapping and audit controls; expected PASS. Run touched-scope lint, compile and unfiltered Bandit with baseline assessment. No PostgreSQL work is needed for pure mapping.
 
@@ -1800,6 +1802,27 @@ Run the command from Step 2 and existing self/admin/legacy mapping and audit con
 git add tldw_Server_API/app/core/UserProfiles/response_mappers.py tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py
 git commit -m "refactor(userprofiles): prepare pure caller mappings"
 ```
+
+Task14 source f3e5a94c0313cfa3e6f2130a1966eafaa73c56f4 changes exactly the
+existing mapper module and one unique test file. Legacy DTO class AST is
+unchanged; all five new functions are unused by live callers. Immutable adapter
+decisions distinguish legacy JSON, v2 nested detail, plain busy503/exact retry,
+global sanitized500, Chatbooks generic rejection and deprecated-email500/header
+policy without framework/domain coupling. No redundant caller-mode selector
+is introduced for identical v1/admin policy.
+
+RED83fail/1existingDTOpass -> GREEN84pass/390warnings; separate overlapping
+compatibility234pass/2703warnings/no skips includes those84 cases. Ruff/format/
+compile/diff pass. Unfiltered Bandit with nosec ignored: baseline0, current101
+LOW B101 test assertions only, zero runtime findings/scan errors. Full quality
+5379 baseline unchanged; shard870/5379/fourignored/baseline44/new0. Goodall
+independently approves exact f3e5 source for spec and quality with zero
+Critical/Important/Minor findings. Reports/logs task-14-* in the ignored SDD
+workspace and /private/tmp retain inherited warning identities and exclusions.
+No PG/suite rerun by reviewer, no full-suite/backend/activation qualification.
+Task16 still owns UTC transport normalization, one initialized composition,
+transaction dependency removal, exact HTTP serialization/audits and all-five
+startup cutover. No WP4 completion or publication/merge claim.
 
 ### Task 15: Prepare admin compatibility and preserve the bulk anchor
 
