@@ -1353,24 +1353,24 @@ Both preparation and non-touch execution receive the service's same sampled
 operation_time for override timestamps and failed-attempt window_start; no
 executor clock or new public profile connection/prepared-result API.
 
-- [ ] **Step 1: Write planner isolation and executor tests**
+- [x] **Step 1: Write planner isolation and executor tests**
 
 Prove the planner performs no write/effect call, loads minimal membership context only for membership keys, fails closed on authorization gateway failure, validates each payload once, emits ordered typed variants, binds exact lock expiry from operation time/config, preserves duplicates, and rejects all-or-nothing. Prove registry duplicate/missing handlers fail before transaction entry.
 
-- [ ] **Step 2: Add executor transaction tests**
+- [x] **Step 2: Add executor transaction tests**
 
 Assert whitelisted user writes, override upsert/delete, `CALLER_OWNS_ANCHOR` membership delegation, volatile rechecks, account lock exact set semantics on `failed_attempts` and `account_lockouts`, repeated lock idempotence, unlock reset/removal, no rate-limiter calls, one supplied connection, and typed sanitized unique-email/execution failures.
 
-- [ ] **Step 3: Run tests and verify red**
+- [x] **Step 3: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_update_planner.py tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py tldw_Server_API/tests/UserProfile/test_profile_account_lock_executor.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py -q
 ```
-Expected: FAIL because planner still delegates to `UserProfileUpdateService` and executors do not exist.
+Expected original RED: missing dormant planner/executor modules; the transitional flat pipeline remains active by R1.
 
-- [ ] **Step 4: Implement planner and executor interfaces**
+- [x] **Step 4: Implement planner and executor interfaces**
 
 ```python
 class ProfileUpdatePlanner:
@@ -1400,21 +1400,38 @@ class MutationExecutorRegistry:
         raise NotImplementedError
 
     async def execute_touch(
-        self, conn: Any, mutation: TouchUserVersionMutation, value: datetime
+        self, conn: Any, mutation: TouchUserVersionMutation, value: datetime,
+        *, user_id: int
     ) -> None:
         raise NotImplementedError
 ```
 
 Connection-aware repositories do not call `ensure_tables()`, acquire another connection, catch-and-omit failures, or log raw exceptions.
 
-- [ ] **Step 5: Run focused tests and commit**
+- [x] **Step 5: Run focused tests and commit**
 
 Run the command from Step 3; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/planner.py tldw_Server_API/app/core/UserProfiles/executor.py tldw_Server_API/app/core/UserProfiles/overrides_repo.py tldw_Server_API/tests/UserProfile
+git add tldw_Server_API/app/core/UserProfiles/pipeline/planner.py tldw_Server_API/app/core/UserProfiles/pipeline/executor.py tldw_Server_API/app/core/UserProfiles/overrides_repo.py tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py tldw_Server_API/app/core/UserProfiles/update_service.py tldw_Server_API/app/core/AuthNZ/membership_writer.py tldw_Server_API/app/core/AuthNZ/repos/rate_limits_repo.py tldw_Server_API/tests/UserProfile/_stage2_executor_helpers.py tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_executors_postgres.py
 git commit -m "feat(userprofiles): add independent planner and mutation executors"
 ```
+
+November 2 Task11 qualification: source8448ff944cc41102e175e27246dd18b18b614176
+adds dormant planner/closed executors, strict connection storage and one reused
+staged MembershipWriter DML path. Independent Franklin spec/quality review
+approves with zero Critical/Important/Minor findings. Separate overlapping
+runs, not one aggregate:39focused pass;529bounded SQLite/policy/facade/writer
+controls pass; three new official isolated PostgreSQL controls pass;14existing
+PostgreSQL concurrency/account-lock controls pass, all without skips. PG runs
+were serial, required-PG/no-Docker with fixture-owned databases and dedicated
+basepr13001_wp3_task11_nov2. Ruff/compile/diff pass; complete unfiltered Bandit
+88test assertions only, zero runtime/nonassert findings or scan errors, versus
+zero-finding runtime baseline. Fulltreequality5355 unchanged baseline and
+shard869/5355/fourignored/baseline44/new0 pass. These are bounded qualifications,
+not a full-suite or package-release claim. Task13 still owns the transaction
+callback, same-time orchestration, rollback mapping, final-touch calculation,
+postcommit effects and deferred M1 retry-policy reconciliation.
 
 ### Task 12: Fence every evaluations configuration writer
 
