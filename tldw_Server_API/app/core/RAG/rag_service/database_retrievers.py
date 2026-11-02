@@ -23,6 +23,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
+from collections import OrderedDict
 
 from loguru import logger
 
@@ -72,6 +73,40 @@ from .vector_stores import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+# Query-embedding memoization: the same query text is embedded up to 4x per
+# pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
+# across requests. Bounded process LRU keyed (model_id, text digest).
+_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str], Any]" = OrderedDict()
+_QUERY_EMBEDDING_CACHE_MAX = 128
+
+
+def _query_embedding_cache_key(text: str, model_id) -> tuple[str, str]:
+    import hashlib
+
+    return (str(model_id or ""), hashlib.sha256(text.encode("utf-8")).hexdigest())
+
+
+def get_cached_query_embedding(text: str, model_id) -> Any | None:
+    key = _query_embedding_cache_key(text, model_id)
+    if key in _QUERY_EMBEDDING_CACHE:
+        _QUERY_EMBEDDING_CACHE.move_to_end(key)
+        return _QUERY_EMBEDDING_CACHE[key]
+    return None
+
+
+def put_cached_query_embedding(text: str, model_id, vector: Any) -> None:
+    key = _query_embedding_cache_key(text, model_id)
+    _QUERY_EMBEDDING_CACHE[key] = vector
+    _QUERY_EMBEDDING_CACHE.move_to_end(key)
+    while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+        _QUERY_EMBEDDING_CACHE.popitem(last=False)
+
+
+def clear_query_embedding_cache() -> None:
+    """Test/config-rotation hook."""
+    _QUERY_EMBEDDING_CACHE.clear()
 
 
 class DatabasePathError(ValueError):
@@ -2243,24 +2278,30 @@ class MediaDBRetriever(BaseRetriever):
                                 provider,
                                 model_id_override,
                             )
-                    embeddings = await _run_sync_embedding_call(
-                        partial(
-                            create_embeddings_batch,
-                            [query],
-                            user_app_config,
-                            model_id_override,
-                            **call_kwargs,
-                        ),
-                        on_success=(
+                    cached_vector = get_cached_query_embedding(query, model_id_override)
+                    if cached_vector is not None:
+                        embeddings = [cached_vector]
+                    else:
+                        embeddings = await _run_sync_embedding_call(
                             partial(
-                                _mark_runtime_used_for_embeddings,
-                                credential_runtime=credential_runtime,
-                                handle=handle,
-                            )
-                            if handle is not None
-                            else None
-                        ),
-                    )
+                                create_embeddings_batch,
+                                [query],
+                                user_app_config,
+                                model_id_override,
+                                **call_kwargs,
+                            ),
+                            on_success=(
+                                partial(
+                                    _mark_runtime_used_for_embeddings,
+                                    credential_runtime=credential_runtime,
+                                    handle=handle,
+                                )
+                                if handle is not None
+                                else None
+                            ),
+                        )
+                        if embeddings and embeddings[0]:
+                            put_cached_query_embedding(query, model_id_override, embeddings[0])
 
                     if not embeddings or not embeddings[0]:
                         if handle is not None:

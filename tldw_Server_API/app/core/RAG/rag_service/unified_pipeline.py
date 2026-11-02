@@ -4490,7 +4490,10 @@ async def unified_rag_pipeline(
                         try:
                             extra_queries = [q for q in expanded_queries if q != retrieval_query]
                             exp_docs: list[Document] = []
-                            for eq in extra_queries:
+                            # Variants run concurrently (mirrors the follow-up
+                            # search pattern below) — was sequential, so m
+                            # variants multiplied wall time m-fold.
+                            async def _run_expansion_variant(eq: str) -> list[Document]:
                                 try:
                                     try:
                                         expansion_top_k = max(1, int(retrieval_top_k or 1))
@@ -4504,8 +4507,7 @@ async def unified_rag_pipeline(
                                         retrieval_cfg=exp_cfg,
                                         top_k_override=expansion_top_k,
                                     )
-                                    if eq_docs:
-                                        exp_docs.extend(eq_docs)
+                                    return eq_docs or []
                                 except (
                                     AttributeError,
                                     ConnectionError,
@@ -4516,7 +4518,14 @@ async def unified_rag_pipeline(
                                     asyncio.TimeoutError,
                                 ) as _eq_err:
                                     result.errors.append(f"Query expansion retrieval failed: {eq}: {str(_eq_err)}")
-                                    continue
+                                    return []
+
+                            variant_results = await asyncio.gather(
+                                *[_run_expansion_variant(eq) for eq in extra_queries]
+                            )
+                            for eq_docs in variant_results:
+                                if eq_docs:
+                                    exp_docs.extend(eq_docs)
 
                             if exp_docs:
                                 by_id = {d.id: d for d in documents}
