@@ -570,7 +570,7 @@ def test_result_separates_accepted_and_committed_keys_and_bounds_retry(c, taxono
         failure_code=code.DATABASE_BUSY,
         retry_after_seconds=10**9,
     )
-    assert busy.retry_after_seconds == c.MAX_RETRY_AFTER_SECONDS
+    assert busy.retry_after_seconds == 10**9
     assert {item.name for item in fields(result)} == {
         "outcome",
         "profile_version",

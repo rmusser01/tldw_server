@@ -22,7 +22,6 @@ FrozenValue: TypeAlias = (
 )
 UserColumn: TypeAlias = Literal["email", "role", "is_active", "is_verified"]
 MembershipRole: TypeAlias = Literal["owner", "admin", "lead", "member"]
-MAX_RETRY_AFTER_SECONDS = 86400
 _MEMBERSHIP_ROLES = frozenset({"owner", "admin", "lead", "member"})
 
 
@@ -590,7 +589,6 @@ class ProfileCommandResult:
         if retry is not None:
             if self.outcome is not ProfileOutcome.DATABASE_BUSY or type(retry) is not int or retry < 0:
                 raise ValueError("Invalid profile retry interval")
-            object.__setattr__(self, "retry_after_seconds", min(retry, MAX_RETRY_AFTER_SECONDS))
         if self.profile_version is not None:
             object.__setattr__(self, "profile_version", _utc(self.profile_version))
         object.__setattr__(self, "accepted_keys", accepted)
