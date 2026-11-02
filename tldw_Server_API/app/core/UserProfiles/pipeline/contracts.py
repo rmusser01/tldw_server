@@ -31,36 +31,49 @@ def freeze_value(value: object) -> FrozenValue:
 
     Even frozen foreign dataclasses can contain mutable state. Only exact
     built-in scalar/container types are admitted, never arbitrary object hooks.
+    An explicit traversal stack avoids imposing a new payload depth policy.
     """
-    return _freeze_value(value, set(), 0)
-
-
-def _freeze_value(value: object, active: set[int], depth: int) -> FrozenValue:
-    if depth > 100:
-        raise ValueError("Invalid profile payload depth")
-    if value is None or type(value) in (str, int, bool):
-        return value
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise ValueError("Invalid profile payload number")
-        return value
-    if type(value) not in (dict, MappingProxyType, list, tuple, set, frozenset):
-        raise TypeError("Unsupported profile payload type")
-    identity = id(value)
-    if identity in active:
-        raise ValueError("Cyclic profile payload")
-    active.add(identity)
-    try:
-        if type(value) in (dict, MappingProxyType):
-            if any(type(key) is not str for key in value):
-                raise TypeError("Invalid profile payload key")
-            return MappingProxyType({key: _freeze_value(item, active, depth + 1) for key, item in value.items()})
-        frozen = tuple(_freeze_value(item, active, depth + 1) for item in value)
-        if type(value) in (set, frozenset):
-            return frozenset(frozen)
-        return frozen
-    finally:
-        active.remove(identity)
+    pending: list[tuple[object, int | None, tuple[str, ...]]] = [(value, None, ())]
+    completed: list[FrozenValue] = []
+    active: set[int] = set()
+    while pending:
+        item, child_count, keys = pending.pop()
+        if child_count is not None:
+            # Children finish in input order before their container is rebuilt.
+            children = completed[-child_count:] if child_count else []
+            if child_count:
+                del completed[-child_count:]
+            if type(item) in (dict, MappingProxyType):
+                frozen = MappingProxyType(dict(zip(keys, children, strict=True)))
+            elif type(item) in (set, frozenset):
+                frozen = frozenset(children)
+            else:
+                frozen = tuple(children)
+            completed.append(frozen)
+            active.remove(id(item))
+        elif item is None or type(item) in (str, int, bool):
+            completed.append(item)
+        elif type(item) is float:
+            if not math.isfinite(item):
+                raise ValueError("Invalid profile payload number")
+            completed.append(item)
+        else:
+            if type(item) not in (dict, MappingProxyType, list, tuple, set, frozenset):
+                raise TypeError("Unsupported profile payload type")
+            if id(item) in active:
+                raise ValueError("Cyclic profile payload")
+            active.add(id(item))
+            if type(item) in (dict, MappingProxyType):
+                entries = tuple(item.items())
+                keys = tuple(key for key, _ in entries)
+                if any(type(key) is not str for key in keys):
+                    raise TypeError("Invalid profile payload key")
+                children = tuple(child for _, child in entries)
+            else:
+                children = tuple(item)
+            pending.append((item, len(children), keys))
+            pending.extend((child, None, ()) for child in reversed(children))
+    return completed[0]
 
 
 def _positive_id(value: object) -> None:
@@ -76,6 +89,11 @@ def _optional_id(value: object) -> None:
 def _text(value: object) -> None:
     if type(value) is not str or not value.strip():
         raise ValueError("Invalid profile identifier text")
+
+
+def _input_key(value: object) -> None:
+    if type(value) is not str:
+        raise ValueError("Invalid profile input key")
 
 
 def _sequence(value: object) -> tuple:
@@ -200,7 +218,7 @@ class ProfileUpdateCommand:
             pair = _sequence(update)
             if len(pair) != 2:
                 raise ValueError("Invalid profile update pair")
-            _text(pair[0])
+            _input_key(pair[0])
             updates.append((pair[0], freeze_value(pair[1])))
         object.__setattr__(self, "updates", tuple(updates))
         object.__setattr__(self, "roles", _roles(self.roles))
@@ -433,13 +451,17 @@ Effect: TypeAlias = SetEvaluationLimits | InvalidateStorageQuotaCache
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ProfileRejection(_KeyedMutation):
+class ProfileRejection:
     """Request-ordered key and stable reason, without submitted value or text."""
 
+    key: str = field(repr=False)
+    ordinal: int
     code: ProfileErrorCode
 
     def __post_init__(self) -> None:
-        _KeyedMutation.__post_init__(self)
+        _input_key(self.key)
+        if type(self.ordinal) is not int or self.ordinal < 0:
+            raise ValueError("Invalid profile update ordinal")
         if type(self.code) is not ProfileErrorCode:
             raise ValueError("Invalid profile rejection code")
 

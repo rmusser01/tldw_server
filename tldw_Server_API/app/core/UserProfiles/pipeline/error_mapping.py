@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import Enum
+from types import MappingProxyType
 
 
 class _DomainCode(str, Enum):
@@ -39,6 +40,7 @@ class ProfileFailureCode(_DomainCode):
     FORBIDDEN = "profile_update_forbidden"
     NOT_FOUND = "profile_update_not_found"
     VERSION_MISMATCH = "profile_version_mismatch"
+
     CONCURRENCY_CONFLICT = "profile_update_concurrency_conflict"
     DATABASE_BUSY = "database_busy"
     REQUIRED_EFFECT_FAILED = "profile_update_dependency_unavailable"
@@ -66,19 +68,35 @@ class ProfileErrorCode(_DomainCode):
     TEAM_NOT_FOUND = "team_not_found"
     ORG_NOT_FOUND = "org_not_found"
     VERSION_MISMATCH = "profile_version_mismatch"
+    NULL_NOT_ALLOWED = "null_not_allowed"
+    INVALID_EMAIL = "invalid_email"
+    INVALID_MEMBERSHIP_PAYLOAD = "invalid_membership_payload"
+    INVALID_ORG_ID = "invalid_org_id"
+    INVALID_TEAM_ID = "invalid_team_id"
+    INVALID_TEAM_ACTION = "invalid_team_action"
+    INVALID_TEAM_MEMBERSHIP = "invalid_team_membership"
+    OWNER_REQUIRED = "owner_required"
+    ORG_MEMBERSHIP_REQUIRED = "org_membership_required"
+    UNSUPPORTED_TYPE = "unsupported_type"
+    AMBIGUOUS_ORG_MEMBERSHIP = "ambiguous_org_membership"
+    AMBIGUOUS_TEAM_MEMBERSHIP = "ambiguous_team_membership"
 
 
-# Preserve deterministic legacy domain ordering, not the legacy transport map.
+# Full active classifier order: early target, forbidden and unknown buckets,
+# then the legacy domain fallback. Owner-required is a last-owner invariant,
+# deliberately INVALID rather than part of the legacy forbidden bucket.
 PLANNER_CODE_PRECEDENCE = (
-    ProfileErrorCode.TEAM_NOT_FOUND,
-    ProfileErrorCode.ORG_NOT_FOUND,
     ProfileErrorCode.TARGET_NOT_FOUND,
-    ProfileErrorCode.VERSION_MISMATCH,
     ProfileErrorCode.FORBIDDEN_KEY,
     ProfileErrorCode.FORBIDDEN_SCOPE,
     ProfileErrorCode.FORBIDDEN_ROLE_ESCALATION,
+    ProfileErrorCode.ORG_MEMBERSHIP_REQUIRED,
     ProfileErrorCode.UNKNOWN_KEY,
     ProfileErrorCode.UNSUPPORTED_KEY,
+    ProfileErrorCode.UNSUPPORTED_TYPE,
+    ProfileErrorCode.TEAM_NOT_FOUND,
+    ProfileErrorCode.ORG_NOT_FOUND,
+    ProfileErrorCode.VERSION_MISMATCH,
     ProfileErrorCode.INVALID_PAYLOAD,
     ProfileErrorCode.INVALID_ACTION,
     ProfileErrorCode.MEMBERSHIP_NOT_FOUND,
@@ -88,6 +106,52 @@ PLANNER_CODE_PRECEDENCE = (
     ProfileErrorCode.MIN_VIOLATION,
     ProfileErrorCode.MAX_VIOLATION,
     ProfileErrorCode.INVALID_ROLE,
+    # These legacy reasons use the final INVALID fallback, not an early bucket.
+    ProfileErrorCode.NULL_NOT_ALLOWED,
+    ProfileErrorCode.INVALID_EMAIL,
+    ProfileErrorCode.INVALID_MEMBERSHIP_PAYLOAD,
+    ProfileErrorCode.INVALID_ORG_ID,
+    ProfileErrorCode.INVALID_TEAM_ID,
+    ProfileErrorCode.INVALID_TEAM_ACTION,
+    ProfileErrorCode.INVALID_TEAM_MEMBERSHIP,
+    ProfileErrorCode.OWNER_REQUIRED,
+    ProfileErrorCode.AMBIGUOUS_ORG_MEMBERSHIP,
+    ProfileErrorCode.AMBIGUOUS_TEAM_MEMBERSHIP,
+)
+
+_FAILURE_CODES = MappingProxyType(
+    {
+        ProfileErrorCode.UNKNOWN_KEY: ProfileFailureCode.UNKNOWN_KEY,
+        ProfileErrorCode.UNSUPPORTED_KEY: ProfileFailureCode.UNKNOWN_KEY,
+        ProfileErrorCode.UNSUPPORTED_TYPE: ProfileFailureCode.UNKNOWN_KEY,
+        ProfileErrorCode.INVALID_PAYLOAD: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_ACTION: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_VALUE: ProfileFailureCode.INVALID,
+        ProfileErrorCode.TYPE_MISMATCH: ProfileFailureCode.INVALID,
+        ProfileErrorCode.ENUM_VIOLATION: ProfileFailureCode.INVALID,
+        ProfileErrorCode.MIN_VIOLATION: ProfileFailureCode.INVALID,
+        ProfileErrorCode.MAX_VIOLATION: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_ROLE: ProfileFailureCode.INVALID,
+        ProfileErrorCode.NULL_NOT_ALLOWED: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_EMAIL: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_MEMBERSHIP_PAYLOAD: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_ORG_ID: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_TEAM_ID: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_TEAM_ACTION: ProfileFailureCode.INVALID,
+        ProfileErrorCode.INVALID_TEAM_MEMBERSHIP: ProfileFailureCode.INVALID,
+        ProfileErrorCode.AMBIGUOUS_ORG_MEMBERSHIP: ProfileFailureCode.INVALID,
+        ProfileErrorCode.AMBIGUOUS_TEAM_MEMBERSHIP: ProfileFailureCode.INVALID,
+        ProfileErrorCode.OWNER_REQUIRED: ProfileFailureCode.INVALID,
+        ProfileErrorCode.FORBIDDEN_KEY: ProfileFailureCode.FORBIDDEN,
+        ProfileErrorCode.FORBIDDEN_SCOPE: ProfileFailureCode.FORBIDDEN,
+        ProfileErrorCode.FORBIDDEN_ROLE_ESCALATION: ProfileFailureCode.FORBIDDEN,
+        ProfileErrorCode.ORG_MEMBERSHIP_REQUIRED: ProfileFailureCode.FORBIDDEN,
+        ProfileErrorCode.TARGET_NOT_FOUND: ProfileFailureCode.NOT_FOUND,
+        ProfileErrorCode.MEMBERSHIP_NOT_FOUND: ProfileFailureCode.NOT_FOUND,
+        ProfileErrorCode.TEAM_NOT_FOUND: ProfileFailureCode.NOT_FOUND,
+        ProfileErrorCode.ORG_NOT_FOUND: ProfileFailureCode.NOT_FOUND,
+        ProfileErrorCode.VERSION_MISMATCH: ProfileFailureCode.VERSION_MISMATCH,
+    }
 )
 
 
@@ -95,24 +159,7 @@ def failure_code_for(code: ProfileErrorCode) -> ProfileFailureCode:
     """Classify a closed domain reason, including membership-not-found (R11)."""
     if type(code) is not ProfileErrorCode:
         raise ValueError("Invalid profile rejection code")
-    if code in {
-        ProfileErrorCode.TEAM_NOT_FOUND,
-        ProfileErrorCode.ORG_NOT_FOUND,
-        ProfileErrorCode.TARGET_NOT_FOUND,
-        ProfileErrorCode.MEMBERSHIP_NOT_FOUND,
-    }:
-        return ProfileFailureCode.NOT_FOUND
-    if code is ProfileErrorCode.VERSION_MISMATCH:
-        return ProfileFailureCode.VERSION_MISMATCH
-    if code in {
-        ProfileErrorCode.FORBIDDEN_KEY,
-        ProfileErrorCode.FORBIDDEN_SCOPE,
-        ProfileErrorCode.FORBIDDEN_ROLE_ESCALATION,
-    }:
-        return ProfileFailureCode.FORBIDDEN
-    if code in {ProfileErrorCode.UNKNOWN_KEY, ProfileErrorCode.UNSUPPORTED_KEY}:
-        return ProfileFailureCode.UNKNOWN_KEY
-    return ProfileFailureCode.INVALID
+    return _FAILURE_CODES[code]
 
 
 def classify_profile_rejections(codes: Iterable[ProfileErrorCode]) -> ProfileFailureCode | None:

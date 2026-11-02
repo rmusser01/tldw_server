@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib
 import importlib.util
+import json
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,38 @@ from hypothesis import strategies as st
 ROOT = "tldw_Server_API.app.core"
 UTC_TIME = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
 SUBMITTED_VALUE = "submitted-secret@example.invalid"
+LEGACY_DIAGNOSTICS = (
+    "unknown_key",
+    "unsupported_key",
+    "invalid_payload",
+    "invalid_action",
+    "invalid_value",
+    "type_mismatch",
+    "enum_violation",
+    "min_violation",
+    "max_violation",
+    "invalid_role",
+    "forbidden",
+    "forbidden_scope",
+    "forbidden_role_escalation",
+    "user_not_found",
+    "membership_not_found",
+    "team_not_found",
+    "org_not_found",
+    "profile_version_mismatch",
+    "null_not_allowed",
+    "invalid_email",
+    "invalid_membership_payload",
+    "invalid_org_id",
+    "invalid_team_id",
+    "invalid_team_action",
+    "invalid_team_membership",
+    "owner_required",
+    "org_membership_required",
+    "unsupported_type",
+    "ambiguous_org_membership",
+    "ambiguous_team_membership",
+)
 
 
 def test_stage2_package_exists():
@@ -433,15 +466,17 @@ def test_domain_outcomes_and_codes_have_stable_values(taxonomy):
 def test_taxonomy_precedence_is_exhaustive_and_independent_of_input_order(taxonomy):
     precedence = taxonomy.PLANNER_CODE_PRECEDENCE
     assert tuple(code.value for code in precedence) == (
-        "team_not_found",
-        "org_not_found",
         "user_not_found",
-        "profile_version_mismatch",
         "forbidden",
         "forbidden_scope",
         "forbidden_role_escalation",
+        "org_membership_required",
         "unknown_key",
         "unsupported_key",
+        "unsupported_type",
+        "team_not_found",
+        "org_not_found",
+        "profile_version_mismatch",
         "invalid_payload",
         "invalid_action",
         "membership_not_found",
@@ -451,6 +486,16 @@ def test_taxonomy_precedence_is_exhaustive_and_independent_of_input_order(taxono
         "min_violation",
         "max_violation",
         "invalid_role",
+        "null_not_allowed",
+        "invalid_email",
+        "invalid_membership_payload",
+        "invalid_org_id",
+        "invalid_team_id",
+        "invalid_team_action",
+        "invalid_team_membership",
+        "owner_required",
+        "ambiguous_org_membership",
+        "ambiguous_team_membership",
     )
     assert len(precedence) == len(set(precedence)) == len(taxonomy.ProfileErrorCode)
     for index, higher in enumerate(precedence):
@@ -486,6 +531,18 @@ def test_taxonomy_precedence_is_exhaustive_and_independent_of_input_order(taxono
         ("min_violation", "profile_update_invalid"),
         ("max_violation", "profile_update_invalid"),
         ("invalid_role", "profile_update_invalid"),
+        ("null_not_allowed", "profile_update_invalid"),
+        ("invalid_email", "profile_update_invalid"),
+        ("invalid_membership_payload", "profile_update_invalid"),
+        ("invalid_org_id", "profile_update_invalid"),
+        ("invalid_team_id", "profile_update_invalid"),
+        ("invalid_team_action", "profile_update_invalid"),
+        ("invalid_team_membership", "profile_update_invalid"),
+        ("owner_required", "profile_update_invalid"),
+        ("org_membership_required", "profile_update_forbidden"),
+        ("unsupported_type", "profile_update_unknown_key"),
+        ("ambiguous_org_membership", "profile_update_invalid"),
+        ("ambiguous_team_membership", "profile_update_invalid"),
     ],
 )
 def test_each_domain_reason_maps_to_the_binding_failure_class(taxonomy, reason, expected):
@@ -566,3 +623,165 @@ def test_domain_modules_have_no_transport_or_live_pipeline_dependencies(c, taxon
             for name in imports
             for part in ("fastapi", "starlette", "UserProfiles.contracts", "update_service", "user_rate_limiter")
         )
+
+
+def test_review_i1_diagnostics_round_trip_without_raw_command_or_values(c, taxonomy):
+    rejections = tuple(
+        c.ProfileRejection(key="identity.email", ordinal=index, code=taxonomy.ProfileErrorCode(reason))
+        for index, reason in enumerate(LEGACY_DIAGNOSTICS)
+    )
+    plan = c.PlanRejected(rejections=rejections)
+    result = c.ProfileCommandResult(
+        outcome=taxonomy.ProfileOutcome.PLAN_REJECTED,
+        failure_code=plan.failure_code,
+        rejections=plan.rejections,
+    )
+    assert tuple(item.code.value for item in result.rejections) == LEGACY_DIAGNOSTICS
+    assert tuple(item.ordinal for item in result.rejections) == tuple(range(len(LEGACY_DIAGNOSTICS)))
+    assert tuple(item.key for item in result.rejections) == ("identity.email",) * len(LEGACY_DIAGNOSTICS)
+    assert {item.name for item in fields(rejections[0])} == {"key", "ordinal", "code"}
+    assert {reason.value for reason in taxonomy.ProfileErrorCode} == set(LEGACY_DIAGNOSTICS)
+    with pytest.raises(ValueError, match="Invalid profile domain code") as error:
+        taxonomy.ProfileErrorCode(SUBMITTED_VALUE)
+    assert SUBMITTED_VALUE not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "reasons,expected",
+    [
+        (("team_not_found", "forbidden_scope"), "profile_update_forbidden"),
+        (("org_not_found", "unknown_key"), "profile_update_unknown_key"),
+        (("user_not_found", "forbidden_scope", "unknown_key"), "profile_update_not_found"),
+        (("team_not_found", "org_membership_required"), "profile_update_forbidden"),
+        (("org_not_found", "unsupported_type"), "profile_update_unknown_key"),
+        (("invalid_payload", "profile_version_mismatch"), "profile_version_mismatch"),
+        (("org_not_found", "profile_version_mismatch"), "profile_update_not_found"),
+        (("invalid_email", "null_not_allowed"), "profile_update_invalid"),
+    ],
+)
+def test_review_i2_active_buckets_and_fallback_precedence(taxonomy, reasons, expected):
+    codes = [taxonomy.ProfileErrorCode(reason) for reason in reasons]
+    assert taxonomy.classify_profile_rejections(codes).value == expected
+    assert taxonomy.classify_profile_rejections(reversed(codes)).value == expected
+
+
+def test_review_i2_all_nonexception_reason_pairs_match_active_legacy_classifier(taxonomy):
+    legacy = importlib.import_module(f"{ROOT}.UserProfiles.error_mapping")
+    reasons = [reason for reason in LEGACY_DIAGNOSTICS if reason not in {"owner_required", "membership_not_found"}]
+    for first in reasons:
+        for second in reasons:
+            skipped = [{"key": "duplicate", "message": reason} for reason in (first, second)]
+            expected = legacy.classify_legacy_profile_update_skips(skipped).error_code
+            codes = [taxonomy.ProfileErrorCode(reason) for reason in (first, second)]
+            assert taxonomy.classify_profile_rejections(codes).value == expected, (first, second)
+    assert taxonomy.classify_profile_rejections([]) is None
+
+
+@pytest.mark.parametrize(
+    "reason,legacy_expected,new_expected",
+    [
+        ("membership_not_found", "profile_update_invalid", "profile_update_not_found"),
+        ("owner_required", "profile_update_forbidden", "profile_update_invalid"),
+        ("org_membership_required", "profile_update_forbidden", "profile_update_forbidden"),
+    ],
+)
+def test_review_i2_binding_parity_exceptions_are_explicit_and_bulk_is_unchanged(
+    taxonomy,
+    reason,
+    legacy_expected,
+    new_expected,
+):
+    legacy = importlib.import_module(f"{ROOT}.UserProfiles.error_mapping")
+    assert (
+        legacy.classify_legacy_profile_update_skips([{"key": "key", "message": reason}]).error_code == legacy_expected
+    )
+    assert taxonomy.failure_code_for(taxonomy.ProfileErrorCode(reason)).value == new_expected
+    assert taxonomy.classify_profile_rejections([taxonomy.ProfileErrorCode(reason)]).value == new_expected
+
+
+@pytest.mark.parametrize(
+    "reasons,expected",
+    [
+        (("owner_required", "unknown_key"), "profile_update_unknown_key"),
+        (("owner_required", "org_membership_required"), "profile_update_forbidden"),
+        (("membership_not_found", "forbidden_scope"), "profile_update_forbidden"),
+        (("membership_not_found", "unknown_key"), "profile_update_unknown_key"),
+        (("membership_not_found", "invalid_payload"), "profile_update_invalid"),
+        (("membership_not_found", "owner_required"), "profile_update_not_found"),
+    ],
+)
+def test_review_i2_parity_exceptions_keep_normal_mixed_bucket_order(taxonomy, reasons, expected):
+    codes = [taxonomy.ProfileErrorCode(reason) for reason in reasons]
+    assert taxonomy.classify_profile_rejections(codes).value == expected
+    assert taxonomy.classify_profile_rejections(reversed(codes)).value == expected
+
+
+@pytest.mark.parametrize("key", ["", "   ", "\t\r\n"])
+def test_review_i3_schema_admitted_blank_keys_reach_ordered_unknown_diagnostics(c, taxonomy, key):
+    schema = importlib.import_module("tldw_Server_API.app.api.v1.schemas.user_profile_schemas")
+    request = schema.UserProfileUpdateRequest.model_validate_json(
+        json.dumps(
+            {
+                "updates": [{"key": key, "value": SUBMITTED_VALUE}, {"key": key, "value": None}],
+            }
+        )
+    )
+    command = c.ProfileUpdateCommand(
+        actor_user_id=1,
+        target_user_id=2,
+        updates=[(entry.key, entry.value) for entry in request.updates],
+    )
+    plan = c.PlanRejected(
+        rejections=tuple(
+            c.ProfileRejection(key=entry[0], ordinal=index, code=taxonomy.ProfileErrorCode.UNKNOWN_KEY)
+            for index, entry in enumerate(command.updates)
+        )
+    )
+    assert tuple(item.key for item in plan.rejections) == (key, key)
+    assert plan.failure_code is taxonomy.ProfileFailureCode.UNKNOWN_KEY
+    assert SUBMITTED_VALUE not in repr(command)
+    with pytest.raises(ValueError):
+        c.OverrideDeleteMutation(key=key, ordinal=0)
+
+
+@pytest.mark.parametrize("depth", [101, 150, 190])
+def test_review_i3_schema_admitted_deep_json_can_reach_normal_planner_rejections(c, taxonomy, depth):
+    schema = importlib.import_module("tldw_Server_API.app.api.v1.schemas.user_profile_schemas")
+    payload = "[" * depth + json.dumps(SUBMITTED_VALUE) + "]" * depth
+    request = schema.UserProfileUpdateRequest.model_validate_json(
+        '{"updates":[{"key":"unknown","value":' + payload + "}]}"
+    )
+    command = c.ProfileUpdateCommand(
+        actor_user_id=1,
+        target_user_id=2,
+        updates=[(entry.key, entry.value) for entry in request.updates],
+    )
+    value = command.updates[0][1]
+    for _ in range(depth):
+        assert type(value) is tuple
+        value = value[0]
+    assert value == SUBMITTED_VALUE
+    codes = [taxonomy.ProfileErrorCode.UNKNOWN_KEY, taxonomy.ProfileErrorCode.FORBIDDEN_KEY]
+    assert taxonomy.classify_profile_rejections(codes) is taxonomy.ProfileFailureCode.FORBIDDEN
+
+
+def test_review_i3_freezing_has_no_replacement_recursion_ceiling(c):
+    value = SUBMITTED_VALUE
+    for _ in range(2000):
+        value = [value]
+    frozen = c.freeze_value(value)
+    for _ in range(2000):
+        assert type(frozen) is tuple
+        frozen = frozen[0]
+    assert frozen == SUBMITTED_VALUE
+
+
+def test_review_i3_shared_containers_are_detached_but_real_cycles_rejected(c):
+    shared = {"sample": [SUBMITTED_VALUE]}
+    frozen = c.freeze_value([shared, shared])
+    shared["sample"].clear()
+    assert frozen == ({"sample": (SUBMITTED_VALUE,)}, {"sample": (SUBMITTED_VALUE,)})
+    cyclic = {"child": []}
+    cyclic["child"].append(cyclic)
+    with pytest.raises(ValueError, match="Cyclic profile payload"):
+        c.freeze_value(cyclic)
