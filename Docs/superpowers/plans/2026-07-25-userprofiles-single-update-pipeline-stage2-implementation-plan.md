@@ -1824,22 +1824,36 @@ Task16 still owns UTC transport normalization, one initialized composition,
 transaction dependency removal, exact HTTP serialization/audits and all-five
 startup cutover. No WP4 completion or publication/merge claim.
 
+Task14 R17 correction is qualified at fc71dc36644284b461798854daffafe1894b4be3.
+The original controller note incorrectly assumed v2 dry-run public applied must
+be empty. Binding spec203-211/967-970 and unchanged v2 characterization253-299
+require accepted keys in order with duplicates, original version and no audit.
+One mapper projection now reuses that compatibility decision; canonical domain
+applied_keys remains empty for every uncommitted outcome. Existing v2 expected
+values and all other mappings/domain/callers/Task15 source remain unchanged.
+No public behavior/schema or architecture change is authorized by this fix.
+
+Corrected literal expectations RED2fail/83pass -> covering GREEN118pass/
+838warnings, overlapping prior compatibility235pass/2705warnings/no skips.
+Ruff/format/compile/diff and unchanged quality5380/shard870 guards pass.
+Unfiltered Bandit101->107LOW B101 test assertions, zero runtime/errors. Goodall
+scoped re-review marks V2DRY ADDRESSED with zero new Critical/Important/Minor
+findings; prior unchanged-content approvals carry, no whole-task restart.
+Reports task-14-v2-dry-run-fix-* and matching /private/tmp logs retain evidence.
+
 ### Task 15: Prepare admin compatibility and preserve the bulk anchor
 
-**Files:**
-- Modify: `tldw_Server_API/app/services/admin_profiles_service.py:764`
-- Modify: `tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_admin_profiles_service_update.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_bulk.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_admin_audit.py`
-- Modify: `tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py`
+**Status**: Complete (characterization only; admin live wiring remains Task16)
 
-- [ ] **Step 1: Add admin compatibility and bulk anchor tests**
+**Files:**
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_admin_bulk_characterization.py`
+- Inspect/preserve: existing admin service/endpoint, bulk helper/facade and four regression scopes below; live admin migration is Task16.
+
+- [x] **Step 1: Add admin compatibility and bulk anchor tests**
 
 Characterize current admin scope enforcement, successful/dry-run audit metadata, rollback audit refusal, and bulk partial-success/order/shape with exactly one touch only when a profile mutation commits. Prepare any needed pure adapter helpers without switching callers. The new admin `apply(command)`-only assertion belongs to the Task16 atomic cutover, not an intermediate broken checkpoint.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
@@ -1848,20 +1862,64 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_admin_profiles_service_u
 ```
 Expected: a new discriminating characterization may reveal a real gap; do not fabricate RED for behavior already implemented. Baseline bulk already owns its dedicated anchor. Existing tests that are green are preserved controls, not new TDD evidence.
 
-- [ ] **Step 3: Prepare admin and preserve bulk for the atomic cutover**
+- [x] **Step 3: Prepare admin and preserve bulk for the atomic cutover**
 
 Prepare the exact admin response/audit tuple contract for Task16 live migration. Bulk remains on its characterized facade, uses shared pure policy, opens one transaction per target, routes membership through caller-owned mode, computes one version floor, and performs one final explicit touch after any committed profile change. Change runtime bulk only for a validated gap, never add a second anchor.
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/services/admin_profiles_service.py tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py tldw_Server_API/app/core/UserProfiles/bulk_command_service.py tldw_Server_API/tests/UserProfile tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py
-git commit -m "refactor(userprofiles): migrate admin and bulk update paths"
+git add tldw_Server_API/tests/UserProfile/test_stage2_admin_bulk_characterization.py
+git commit -m "test(userprofiles): characterize admin compatibility and bulk anchor"
 ```
 
+Task15 source87986bef07cde3cca32e765117344a5e5b1a512a adds only one
+14-case characterization file. Runtime and existing bulk anchor are unchanged;
+no additional helper or facade redesign was needed. Real guarded SQLite owners
+prove exact admin scope/response/preview audit/no-audit failures, duplicate
+ordering, mixed bulk one-touch and current accepted value-noop semantics,
+invalid scalar-role skips, sorted per-target partial success and persisted
+rollback after a real write/touch. Five in-memory negative controls remove
+anchor/preview/audit/rollback guarantees and fail discriminating assertions,
+then final source without those controls passes.
+
+Baseline four scopes15pass/316warnings; final newfile14pass/3193warnings and
+overlapping compatibility127pass/10308warnings/no skips, not an aggregate.
+Initial sandbox permission and test-harness assumption failures are retained
+separately, not claimed product RED. Ruff/format/compile/diff pass; unfiltered
+Bandit47LOW B101 test assertions only, zero other findings/errors. Default
+quality5380 baseline unchanged and shard870/5380/fourignored/baseline44/new0.
+Carson independently approves exact87986 for spec and quality with zero
+Critical/Important/Minor findings. Reports task-15-* and /private/tmp/task15-*
+retain warning identities/limits. No PG, full-suite, postcommit audit-delivery
+or Task16 activation qualification is inferred. R17's separate v2 mapper
+correction must finish before the atomic cutover; this characterization is not
+restarted for an unrelated pure mapper projection.
+
 ### Task 16: Atomically migrate all five callers and startup readiness
+
+R16 startup ownership: bind one verified composition to its actual initialized
+AuthNZ pool after owner migrations, retaining that root on application state.
+A read-only pool-bound service accessor never constructs/ensures/opens a
+transaction; absent/mismatched/closed/unready capabilities fail closed. Both
+standalone Chatbooks Jobs entrypoints explicitly initialize/reuse before
+polling, not during restore. No unkeyed global service or six-constructor
+rewrite, feature flag, public connection bridge or request fallback. Preserve
+worker quiescence and test pool-close policy. Cost if wrong is stale lifecycle/
+worker import behavior; require pool identity/repeated startup/closed-pool and
+standalone positive/negative controls plus actual backend qualification.
+
+A temporary positive probe at the actual API AuthNZ startup-owner boundary
+verifies production composition readyFalse -> verify_ready -> readyTrue with
+the same pool; unchanged real v2 TestClient control1pass/170warnings/exit0.
+No caller switched, PG executed or permanent regression claimed. Retained
+log /private/tmp/userprofiles-wp4-actual-auth-composition-probe.log also contains
+an existing optional telemetry PrometheusMetricReader host-keyword TypeError;
+not a pristine startup/harmlessness claim. Existing missing-migration refusal
+must not be weakened. Detailed inventory is task-16-startup-preflight.md in
+the ignored SDD workspace. Proposed089/090 and accepted064/085 rationale stand.
 
 **Files:**
 - Modify: `tldw_Server_API/app/api/v2/endpoints/user_profiles.py`
