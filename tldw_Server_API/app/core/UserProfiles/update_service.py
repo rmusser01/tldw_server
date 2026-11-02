@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
-from pydantic import EmailStr, TypeAdapter, ValidationError
+from pydantic import EmailStr, TypeAdapter
 
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
@@ -35,8 +35,23 @@ from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeam
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.Usage.quota_resolver import invalidate_user
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    can_edit as _can_edit,
+)
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    is_override_delete,
+    normalize_email,
+    normalize_roles,
+    parse_scoped_role_payload,
+    validate_update,
+)
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    parse_team_membership_payload as _parse_team_membership_payload,
+)
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    validate_value as _validate_value,
+)
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import (
-    UserProfileCatalogEntry,
     load_user_profile_catalog,
 )
 
@@ -140,9 +155,7 @@ class UserProfileUpdateService:
         catalog_map = {entry.key: entry for entry in catalog.entries}
         result = UpdateResult()
         repo_holder: dict[str, UserProfileOverridesRepo | None] = {"repo": None}
-        normalized_roles = {str(role).strip().lower() for role in roles if role}
-        if "admin" in normalized_roles:
-            normalized_roles.update({"org_admin", "team_admin", "platform_admin"})
+        normalized_roles = normalize_roles(roles)
         is_platform_admin = "platform_admin" in normalized_roles
         updates_list = list(updates)
         membership_context: _MembershipContext | None = None
@@ -227,34 +240,23 @@ class UserProfileUpdateService:
 
         for update_index, (key, value) in enumerate(updates_list):
             entry = catalog_map.get(key)
-            if not entry:
-                result.skipped.append({"key": key, "message": "unknown_key"})
-                continue
-
-            if not _can_edit(entry, normalized_roles):
-                result.skipped.append({"key": key, "message": "forbidden"})
-                continue
-
-            if value is None:
-                if key.startswith("preferences.") or key.startswith("limits."):
-                    if not dry_run:
-                        repo = repo_holder.get("repo")
-                        if repo is None:
-                            repo = UserProfileOverridesRepo(self._db_pool)
-                            await repo.ensure_tables(db_conn=db_conn)
-                            repo_holder["repo"] = repo
-                        await anchor.capture()
-                        await repo.delete_override(user_id=user_id, key=key, db_conn=db_conn)
-                        anchor.mark_changed()
-                        result.needs_quota_invalidation = True
-                    result.applied.append(key)
-                    continue
-                result.skipped.append({"key": key, "message": "null_not_allowed"})
-                continue
-
-            ok, normalized, err = _validate_value(entry, value)
+            ok, normalized, err = validate_update(entry, value, normalized_roles)
             if not ok:
                 result.skipped.append({"key": key, "message": err or "invalid_value"})
+                continue
+
+            if is_override_delete(key, value):
+                if not dry_run:
+                    repo = repo_holder.get("repo")
+                    if repo is None:
+                        repo = UserProfileOverridesRepo(self._db_pool)
+                        await repo.ensure_tables(db_conn=db_conn)
+                        repo_holder["repo"] = repo
+                    await anchor.capture()
+                    await repo.delete_override(user_id=user_id, key=key, db_conn=db_conn)
+                    anchor.mark_changed()
+                    result.needs_quota_invalidation = True
+                result.applied.append(key)
                 continue
 
             if key.startswith("memberships."):
@@ -324,10 +326,10 @@ class UserProfileUpdateService:
     ) -> bool:
         if key == "identity.email":
             try:
-                email = normalize_profile_email(value)
-            except ValidationError as exc:
+                email = normalize_email(value)
+            except ValueError:
                 logger.debug("Invalid email update for user {}", user_id)
-                raise ValueError("invalid_email") from exc
+                raise
             if not dry_run:
                 if updated_by == user_id:
                     await _update_own_email(db_conn, user_id, email, anchor=anchor)
@@ -456,16 +458,7 @@ class UserProfileUpdateService:
         membership_context: _MembershipContext,
     ) -> MembershipMutation:
         if key == "memberships.orgs.role":
-            org_id_override = None
-            role_value = value
-            if isinstance(value, dict):
-                if "org_id" not in value or "role" not in value:
-                    raise ValueError("invalid_membership_payload")
-                try:
-                    org_id_override = int(value.get("org_id"))
-                except (TypeError, ValueError) as exc:
-                    raise ValueError("invalid_org_id") from exc
-                role_value = value.get("role")
+            org_id_override, role_value = parse_scoped_role_payload(value, scope="org")
             if org_id_override is not None:
                 if org_id_override not in membership_context.target_org_roles:
                     raise ValueError("membership_not_found")
@@ -493,16 +486,7 @@ class UserProfileUpdateService:
             )
 
         if key == "memberships.teams.role":
-            team_id_override = None
-            role_value = value
-            if isinstance(value, dict):
-                if "team_id" not in value or "role" not in value:
-                    raise ValueError("invalid_membership_payload")
-                try:
-                    team_id_override = int(value.get("team_id"))
-                except (TypeError, ValueError) as exc:
-                    raise ValueError("invalid_team_id") from exc
-                role_value = value.get("role")
+            team_id_override, role_value = parse_scoped_role_payload(value, scope="team")
             if team_id_override is not None:
                 if team_id_override not in membership_context.target_team_roles:
                     raise ValueError("membership_not_found")
@@ -770,61 +754,6 @@ class UserProfileUpdateService:
         return role in {"owner", "admin"}
 
 
-def _can_edit(entry: UserProfileCatalogEntry, roles: set[str]) -> bool:
-    entry_roles = {str(role).strip() for role in (entry.editable_by or []) if role}
-    return bool(entry_roles & roles)
-
-
-def _validate_value(entry: UserProfileCatalogEntry, value: Any) -> tuple[bool, Any, str | None]:
-    if entry.key in {"memberships.orgs.role", "memberships.teams.role"}:
-        if isinstance(value, dict) and "role" not in value:
-            return False, None, "invalid_membership_payload"
-        role = value.get("role") if isinstance(value, dict) else value
-        if not isinstance(role, str):
-            return False, None, "invalid_value"
-        role = role.strip().lower()
-        if role not in {"owner", "admin", "lead", "member"} or (
-            entry.enum and role not in entry.enum
-        ):
-            return False, None, "enum_violation"
-        return True, {**value, "role": role} if isinstance(value, dict) else role, None
-
-    if entry.enum and value not in entry.enum:
-        return False, None, "enum_violation"
-
-    if entry.type == "string":
-        if not isinstance(value, str):
-            return False, None, "type_mismatch"
-        return True, value, None
-    if entry.type == "integer":
-        if isinstance(value, bool) or not isinstance(value, int):
-            return False, None, "type_mismatch"
-        return _validate_numeric(entry, value)
-    if entry.type == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False, None, "type_mismatch"
-        return _validate_numeric(entry, float(value))
-    if entry.type == "boolean":
-        if not isinstance(value, bool):
-            return False, None, "type_mismatch"
-        return True, value, None
-    if entry.type == "json":
-        if not isinstance(value, (dict, list)):
-            return False, None, "type_mismatch"
-        return True, value, None
-    return False, None, "unsupported_type"
-
-
-def _validate_numeric(entry: UserProfileCatalogEntry, value: float) -> tuple[bool, Any, str | None]:
-    if entry.minimum is not None and value < entry.minimum:
-        return False, None, "min_violation"
-    if entry.maximum is not None and value > entry.maximum:
-        return False, None, "max_violation"
-    if entry.type == "integer":
-        return True, int(value), None
-    return True, value, None
-
-
 async def _update_user_field(
     db_conn: Any,
     user_id: int,
@@ -933,19 +862,3 @@ async def _fetch_username(
             exception_type=type(exc).__name__,
         ).error("Failed to fetch username")
         raise
-
-
-def _parse_team_membership_payload(value: Any) -> tuple[int, str, str | None]:
-    if not isinstance(value, dict):
-        raise ValueError("invalid_team_membership")
-    raw_team_id = value.get("team_id")
-    try:
-        team_id = int(raw_team_id)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("invalid_team_id") from exc
-    action = str(value.get("action") or "").strip().lower()
-    if action not in {"add", "remove"}:
-        raise ValueError("invalid_team_action")
-    role = value.get("role")
-    role_value = str(role).strip().lower() if role is not None else None
-    return team_id, action, role_value
