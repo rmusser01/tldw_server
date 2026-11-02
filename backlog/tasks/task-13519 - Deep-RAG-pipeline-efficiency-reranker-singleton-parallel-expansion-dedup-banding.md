@@ -18,6 +18,7 @@ Batch 7. Plan: Docs/Plans/2026-10-06-perf-batch-7-rag-pipeline-implementation-pl
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+S1-S3 implemented (reranker registry w/ call-time refresh incl. nested TwoTier/Hybrid configs — 3 review rounds; expansion gather; query-embedding LRU w/ effective-model key). S4-S8 pending: MMR precompute, LLM rerank batch, semantic cache matrix, late-chunk limits, dedup banding, rerank cap.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
