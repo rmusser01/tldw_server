@@ -453,7 +453,7 @@ class MutationExecutorRegistry:
         memberships: Any,
         ordinal: int,
         **_kwargs: Any,
-    ) -> None:
+    ) -> datetime:
         result = await self._memberships.execute_prepared_membership_mutation(
             conn=conn,
             preparation=memberships,
@@ -468,3 +468,5 @@ class MutationExecutorRegistry:
             raise ProfileExecutionError(
                 failure_code_for(code), ProfileRejection(key=mutation.key, ordinal=mutation.ordinal, code=code)
             )
+        # Retain inherited candidates before a later ordinal can remove them.
+        return await self._versions.read_in_transaction(conn, result.mutation.user_id, lock_user=False)

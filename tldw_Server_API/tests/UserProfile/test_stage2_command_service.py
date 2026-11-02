@@ -462,3 +462,51 @@ async def test_request_order_duplicates_and_deleted_inherited_floor_at_service_b
     assert result.profile_version == future + timedelta(microseconds=1)
     rows = await UserProfileOverridesRepo(pool).list_overrides_for_user(ids[1])
     assert rows[0]["value"] == "second"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", ["adjacent", "override-only", "retained"])
+async def test_service_exact_transient_inherited_floor_one_clock_one_touch(stage2_storage, sequence):
+    import sqlite3
+    from dataclasses import replace
+
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import TeamProfileOverridesRepo
+
+    pool, ids = stage2_storage
+    team = await AuthnzOrgsTeamsRepo(pool).create_team(org_id=ids[2], name="unjoined-future-team")
+    team_id = int(team["id"])
+    future = TIME + timedelta(days=3)
+    await TeamProfileOverridesRepo(pool).upsert_override(
+        team_id=team_id, key="preferences.ui.theme", value="dark", updated_by=ids[0]
+    )
+    with sqlite3.connect(pool._sqlite_fs_path) as conn:
+        conn.execute(
+            "UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id)
+        )
+    updates = [("memberships.teams.member", {"team_id": team_id, "action": "add"})]
+    if sequence == "override-only":
+        updates.extend((("preferences.ui.theme", "paper"), ("preferences.ui.theme", None)))
+    if sequence != "retained":
+        updates.append(("memberships.teams.member", {"team_id": team_id, "action": "remove"}))
+    clocks, touches = [], []
+    subject = service(pool, clock=lambda: clocks.append(TIME) or TIME)
+    original_touch = subject._executors.execute_touch
+
+    async def touch(conn, marker, value, **kwargs):
+        touches.append(value)
+        return await original_touch(conn, marker, value, **kwargs)
+
+    subject._executors.execute_touch = touch
+    assert await ProfileVersionGateway(pool).read(ids[1]) < TIME
+    result = await subject.apply(replace(command(ids, tuple(updates)), roles=("user", "org_admin", "team_admin")))
+    expected = future + timedelta(microseconds=1)
+    assert result.outcome is ProfileOutcome.SUCCESS
+    assert result.applied_keys == tuple(key for key, _ in updates)
+    assert clocks == [TIME]
+    assert any(
+        row["team_id"] == team_id for row in await AuthnzOrgsTeamsRepo(pool).list_memberships_for_user(ids[1])
+    ) == (sequence == "retained")
+    assert await UserProfileOverridesRepo(pool).list_overrides_for_user(ids[1]) == []
+    assert touches == [expected]
+    assert result.profile_version == expected
+    assert await ProfileVersionGateway(pool).read(ids[1]) == expected

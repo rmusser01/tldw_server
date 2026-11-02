@@ -1,5 +1,6 @@
 """Real SQLite transaction and dormant executor-registry controls."""
 
+import sqlite3
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -22,7 +23,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.exceptions import RollbackSignal
-from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.overrides_repo import TeamProfileOverridesRepo, UserProfileOverridesRepo
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import (
     ExecutionContext,
     LockoutConfiguration,
@@ -471,23 +472,34 @@ async def test_removed_membership_target_rechecked_before_mixed_dml(stage2_stora
 
 
 @pytest.mark.asyncio
-async def test_preparation_target_rechecks_allow_ordered_add_then_remove(stage2_storage):
+@pytest.mark.parametrize("sequence", ["adjacent", "override-only", "retained"])
+async def test_membership_ordinals_retain_exact_intermediate_inherited_floor(stage2_storage, sequence):
     pool, ids = stage2_storage
     team = await AuthnzOrgsTeamsRepo(pool).create_team(org_id=ids[2], name="unjoined-team")
-    plan = await make_plan(
-        pool,
-        ids,
-        (
-            ("memberships.teams.member", {"team_id": int(team["id"]), "action": "add"}),
-            ("preferences.ui.theme", "paper"),
-            ("memberships.teams.member", {"team_id": int(team["id"]), "action": "remove"}),
-        ),
+    team_id = int(team["id"])
+    future = TIME + timedelta(days=3)
+    await TeamProfileOverridesRepo(pool).upsert_override(
+        team_id=team_id, key="preferences.ui.theme", value="dark", updated_by=ids[0]
     )
+    with sqlite3.connect(pool._sqlite_fs_path) as conn:
+        conn.execute(
+            "UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id)
+        )
+    updates = [("memberships.teams.member", {"team_id": team_id, "action": "add"})]
+    if sequence == "override-only":
+        updates.extend((("preferences.ui.theme", "paper"), ("preferences.ui.theme", None)))
+    if sequence != "retained":
+        updates.append(("memberships.teams.member", {"team_id": team_id, "action": "remove"}))
+    plan = await make_plan(pool, ids, tuple(updates))
     registry = MutationExecutorRegistry.for_pool(pool)
+    before = await pool.fetchone("SELECT profile_version FROM users WHERE id = ?", (ids[1],))
+    assert await ProfileVersionGateway(pool).read(ids[1]) < TIME
     async with pool.transaction() as conn:
         prepared = await registry.prepare_memberships(conn, plan, operation_time=TIME)
         state = await registry.execute_non_touch(conn, plan, operation_time=TIME, memberships=prepared)
     assert state.affected_user_ids == (ids[1],)
-    assert all(
-        row["team_id"] != team["id"] for row in await AuthnzOrgsTeamsRepo(pool).list_memberships_for_user(ids[1])
-    )
+    assert await pool.fetchone("SELECT profile_version FROM users WHERE id = ?", (ids[1],)) == before
+    assert any(
+        row["team_id"] == team_id for row in await AuthnzOrgsTeamsRepo(pool).list_memberships_for_user(ids[1])
+    ) == (sequence == "retained")
+    assert state.floor_for(ids[1]) == future

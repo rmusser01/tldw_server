@@ -16,8 +16,9 @@ import pytest
 import pytest_asyncio
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
-from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.overrides_repo import TeamProfileOverridesRepo, UserProfileOverridesRepo
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import InvalidateStorageQuotaCache
 from tldw_Server_API.app.core.UserProfiles.pipeline.effects import ProfileEffectDispatcher
 from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
@@ -169,3 +170,33 @@ async def test_pg_service_deleted_future_candidate_floor(stage2_command_pg):
     )
     assert result.outcome is ProfileOutcome.SUCCESS
     assert result.profile_version == future + timedelta(microseconds=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", ["adjacent", "override-only", "retained"])
+async def test_pg_service_exact_intermediate_inherited_floor(stage2_command_pg, sequence):
+    """I1 regression; only the coordinator executes the official PG fixture."""
+    pool, ids = stage2_command_pg
+    team = await AuthnzOrgsTeamsRepo(pool).create_team(org_id=ids[2], name="unjoined-future-team")
+    team_id = int(team["id"])
+    future = TIME + timedelta(days=3)
+    await TeamProfileOverridesRepo(pool).upsert_override(
+        team_id=team_id, key="preferences.ui.theme", value="dark", updated_by=ids[0]
+    )
+    async with pool.transaction() as conn:
+        await conn.execute("UPDATE team_config_overrides SET updated_at=$1 WHERE team_id=$2", future, team_id)
+    updates = [("memberships.teams.member", {"team_id": team_id, "action": "add"})]
+    if sequence == "override-only":
+        updates.extend((("preferences.ui.theme", "paper"), ("preferences.ui.theme", None)))
+    if sequence != "retained":
+        updates.append(("memberships.teams.member", {"team_id": team_id, "action": "remove"}))
+    assert await ProfileVersionGateway(pool).read(ids[1]) < TIME
+    result = await service(pool).apply(replace(command(ids, tuple(updates)), roles=("user", "org_admin", "team_admin")))
+    assert result.outcome is ProfileOutcome.SUCCESS
+    assert result.applied_keys == tuple(key for key, _ in updates)
+    assert any(
+        row["team_id"] == team_id for row in await AuthnzOrgsTeamsRepo(pool).list_memberships_for_user(ids[1])
+    ) == (sequence == "retained")
+    assert await UserProfileOverridesRepo(pool).list_overrides_for_user(ids[1]) == []
+    assert result.profile_version == future + timedelta(microseconds=1)
+    assert await ProfileVersionGateway(pool).read(ids[1]) == future + timedelta(microseconds=1)
