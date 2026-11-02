@@ -1893,6 +1893,37 @@ def _reranker_registry_key(strategy: RerankingStrategy, config: Optional[Reranki
     )
 
 
+_CALL_TIME_CONFIG_FIELDS = ("top_k", "min_relevance_prob", "sentinel_margin", "fail_closed_on_error")
+
+
+def _refresh_call_time_config(instance: BaseReranker, config: RerankingConfig) -> None:
+    """Sync per-request call-time knobs onto a shared cached instance.
+
+    Rerankers read these fields from ``self.config`` during ``rerank()`` (and
+    TwoTierReranker bakes stage1/stage2 top-k from ``config.top_k``), while the
+    registry key deliberately excludes them so one instance serves many
+    requests — every request must see its OWN values, not the first builder's.
+    Assignments run on the event loop between awaits; no torn reads.
+    """
+    from dataclasses import replace as _replace
+
+    try:
+        instance.config = _replace(
+            instance.config,
+            **{field: getattr(config, field) for field in _CALL_TIME_CONFIG_FIELDS},
+        )
+    except TypeError:
+        for field in _CALL_TIME_CONFIG_FIELDS:
+            setattr(instance.config, field, getattr(config, field, None))
+    if isinstance(instance, TwoTierReranker):
+        try:
+            stage2 = int(max(1, instance.config.top_k))
+        except (TypeError, ValueError):
+            stage2 = 10
+        instance.stage1_top_k = min(100, max(50, stage2 * 5))
+        instance.stage2_top_k = stage2
+
+
 def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfig] = None, llm_client=None) -> BaseReranker:
     """
     Factory function to create a reranker.
@@ -1911,6 +1942,7 @@ def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfi
     with _RERANKER_REGISTRY_LOCK:
         cached = _RERANKER_REGISTRY.get(registry_key)
         if cached is not None:
+            _refresh_call_time_config(cached, config)
             return cached
 
     if strategy == RerankingStrategy.FLASHRANK:
@@ -1942,8 +1974,11 @@ def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfi
 
     with _RERANKER_REGISTRY_LOCK:
         # First constructor to finish wins; identical-key instances are
-        # interchangeable, so the loser is simply dropped for GC.
-        return _RERANKER_REGISTRY.setdefault(registry_key, instance)
+        # interchangeable, so the loser is simply dropped for GC. The winner
+        # may have been built from ANOTHER request's call-time knobs — refresh.
+        winner = _RERANKER_REGISTRY.setdefault(registry_key, instance)
+        _refresh_call_time_config(winner, config)
+        return winner
 
 
 class TwoTierReranker(BaseReranker):

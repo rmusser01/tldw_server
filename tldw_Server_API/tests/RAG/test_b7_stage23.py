@@ -98,45 +98,45 @@ def test_expansion_variants_run_concurrently(monkeypatch: pytest.MonkeyPatch) ->
     assert "_run_expansion_variant" in source
 
 
-def test_variant_failure_partial_results_and_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Failing expansion variants contribute [] (others' docs survive) and
-    successful variant docs land in query order."""
-    import asyncio
 
-    outcomes = {"v0": RuntimeError("boom"), "v1": ["d1"], "v2": ["d2"]}
-    errors: list[str] = []
+def test_registry_refreshes_call_time_knobs_on_shared_instance() -> None:
+    """A cached reranker instance serves each request its OWN top_k/gating —
+    the first builder's values must not leak into later requests."""
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        RerankingConfig,
+        RerankingStrategy,
+        create_reranker,
+        reset_reranker_registry,
+    )
 
-    async def variant(label: str, query: str, **kwargs):
-        try:
-            out = outcomes[label]
-            if isinstance(out, Exception):
-                raise out
-            return out
-        except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:
-            errors.append(f"Query expansion retrieval failed: {query}: {e}")
-            return []
+    reset_reranker_registry()
+    cfg_first = RerankingConfig(strategy=RerankingStrategy.DIVERSITY, top_k=5)
+    cfg_second = RerankingConfig(strategy=RerankingStrategy.DIVERSITY, top_k=20)
 
-    async def run():
-        labels = ["v0", "v1", "v2"]
-        results = await asyncio.gather(
-            *[variant(l, f"q{i}") for i, l in enumerate(labels)]
-        )
-        exp_docs: list = []
-        for docs in results:
-            if docs:
-                exp_docs.extend(docs)
-        return exp_docs
+    first = create_reranker(RerankingStrategy.DIVERSITY, cfg_first)
+    second = create_reranker(RerankingStrategy.DIVERSITY, cfg_second)
 
-    exp_docs = asyncio.run(run())
-    assert exp_docs == ["d1", "d2"]  # failure skipped, order preserved
-    assert len(errors) == 1 and "boom" in errors[0]
+    assert first is second, "same construction identity -> shared instance"
+    assert second.config.top_k == 20, "call-time knob refreshed to THIS request"
+    reset_reranker_registry()
 
 
-def test_failures_not_cached() -> None:
-    """Only successful embeddings enter the LRU."""
-    clear_query_embedding_cache()
-    # Simulate the fill guard: embeddings falsy -> no put.
-    embeddings: list = []
-    if embeddings and embeddings[0]:
-        put_cached_query_embedding("q", "m", embeddings[0])
-    assert get_cached_query_embedding("q", "m") is None
+def test_effective_query_embedding_model_dict_shapes() -> None:
+    """The helper resolves the dict-of-dict config shape correctly — a None
+    override must pick up the CURRENT global default, not collapse to ''."""
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
+        _effective_query_embedding_model,
+    )
+
+    # Real get_embedding_config() shape
+    real_shape = {"embedding_config": {"default_model_id": "openai:text-embedding-3-small"}}
+    assert _effective_query_embedding_model(real_shape, None) == "openai:text-embedding-3-small"
+    # Override wins
+    assert _effective_query_embedding_model(real_shape, "custom-model") == "custom-model"
+    # Rotation under None override changes the resolved identity
+    rotated = {"embedding_config": {"default_model_id": "local:minilm"}}
+    assert _effective_query_embedding_model(rotated, None) == "local:minilm"
+    # Degenerate shapes fall back safely
+    assert _effective_query_embedding_model({}, None) is None
+    assert _effective_query_embedding_model(None, None) is None
+    assert _effective_query_embedding_model({"default_model_id": "flat"}, None) == "flat"

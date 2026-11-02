@@ -104,6 +104,24 @@ def put_cached_query_embedding(text: str, model_id, vector: Any) -> None:
         _QUERY_EMBEDDING_CACHE.popitem(last=False)
 
 
+def _effective_query_embedding_model(embedding_config: Any, model_id_override: Any) -> Any:
+    """Resolve the model identity that dimensions the query-embedding cache key.
+
+    ``get_embedding_config()`` returns ``{"embedding_config": {"default_model_id": ...}}``
+    (a dict-of-dict) — attribute access is always None, and a None override must
+    not collapse the key dimension or a global provider/model rotation would
+    serve stale-dimension vectors for repeated queries.
+    """
+    if model_id_override:
+        return model_id_override
+    if isinstance(embedding_config, dict):
+        inner = embedding_config.get("embedding_config")
+        if isinstance(inner, dict):
+            return inner.get("default_model_id") or inner.get("embedding_model")
+        return embedding_config.get("default_model_id")
+    return getattr(embedding_config, "default_model_id", None)
+
+
 def clear_query_embedding_cache() -> None:
     """Test/config-rotation hook."""
     _QUERY_EMBEDDING_CACHE.clear()
@@ -2278,11 +2296,8 @@ class MediaDBRetriever(BaseRetriever):
                                 provider,
                                 model_id_override,
                             )
-                    # Effective model id (override or the CURRENT global default):
-                    # a provider/model rotation under a None override must miss,
-                    # not serve stale-dimension vectors.
-                    effective_model_id = model_id_override or getattr(
-                        user_app_config, "default_model_id", None
+                    effective_model_id = _effective_query_embedding_model(
+                        user_app_config, model_id_override
                     )
                     cached_vector = get_cached_query_embedding(query, effective_model_id)
                     if cached_vector is not None:
