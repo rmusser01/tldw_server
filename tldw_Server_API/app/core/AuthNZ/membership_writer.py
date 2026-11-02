@@ -946,6 +946,35 @@ def plan_membership_lock_statements(
     return tuple(statements)
 
 
+@dataclass(slots=True, repr=False)
+class _MembershipPreparation:
+    """Private, one-shot lock stage bound to its exact writer and connection."""
+
+    writer: Any
+    conn: Any
+    plan: MembershipLockPlan
+    ownership: AnchorOwnership
+    operation_time: datetime
+    scopes: dict[str, dict[int, dict[str, Any]]]
+    blocked_parent: set[int]
+    gateway: VersionedUserWriteGateway
+    pre_floors: dict[int, datetime]
+    results: list[MembershipMutationResult] = field(default_factory=list)
+    blocked_org_removals: set[tuple[int, int]] = field(default_factory=set)
+    next_ordinal: int = 0
+    busy: bool = False
+    finalized: bool = False
+
+
+class _MembershipScopeUnavailable(MembershipScopeNotFound):
+    """Retain the closed scope identity without changing direct error handling."""
+
+    def __init__(self, scope_type: MembershipScopeType, scope_id: int) -> None:
+        super().__init__()
+        self.scope_type = scope_type
+        self.scope_id = scope_id
+
+
 class MembershipWriter:
     """Apply ordered membership mutations on one caller-owned transaction."""
 
@@ -1014,38 +1043,60 @@ class MembershipWriter:
     ) -> MembershipWriteResult:
         """Apply mutations without acquiring or ending a database transaction."""
 
+        preparation = await self.prepare_membership_mutations(
+            conn=conn,
+            context=context,
+            mutations=mutations,
+            anchor_ownership=anchor_ownership,
+            operation_time=operation_time,
+        )
+        for ordinal in range(len(mutations)):
+            await self.execute_prepared_membership_mutation(
+                conn=conn,
+                preparation=preparation,
+                ordinal=ordinal,
+            )
+        return await self.finalize_membership_mutations(conn=conn, preparation=preparation)
+
+    async def prepare_membership_mutations(
+        self,
+        *,
+        conn: Any,
+        context: MembershipWriteContext,
+        mutations: tuple[MembershipMutation, ...],
+        anchor_ownership: AnchorOwnership,
+        operation_time: datetime,
+    ) -> _MembershipPreparation:
+        """Acquire the complete ordered locks and recheck authority before DML."""
+
         validate_membership_write_context(context, serving=True)
+        if conn is None:
+            raise MembershipWriterContractError()
         if type(anchor_ownership) is not AnchorOwnership:
             raise MembershipWriterContractError()
         _require_exact_tuple(mutations)
         if any(type(item) is not MembershipMutation for item in mutations):
             raise MembershipWriterContractError()
         operation_time = _normalize_contract_time(operation_time)
-        if not mutations:
-            return MembershipWriteResult((), (), ())
-
         preflight = await self._read_preflight(conn, mutations)
         plan = plan_membership_write(
             context=context,
             mutations=mutations,
             preflight=preflight,
         )
-        await self._execute_lock_plan(conn, plan)
-        await self._recheck_preflight(conn, plan)
-        scopes = await self._read_locked_scopes(conn, plan)
-        await self._authorize_context(conn, plan, scopes)
-        await self._require_targets_exist(conn, mutations)
-        blocked_parent_membership = await self._team_add_parent_preconditions(
-            conn,
-            plan,
-            scopes,
-        )
+        scopes: dict[str, dict[int, dict[str, Any]]] = {"organizations": {}, "teams": {}}
+        blocked_parent_membership: set[int] = set()
+        if mutations:
+            await self._execute_lock_plan(conn, plan)
+            await self._recheck_preflight(conn, plan)
+            scopes = await self._read_locked_scopes(conn, plan)
+            await self._authorize_context(conn, plan, scopes)
+            await self._require_targets_exist(conn, mutations)
+            blocked_parent_membership = await self._team_add_parent_preconditions(conn, plan, scopes)
 
         target_user_ids = tuple(sorted({item.user_id for item in mutations}))
         version_gateway = VersionedUserWriteGateway(
-            "postgres"
-            if self._backend is MembershipLockBackend.POSTGRESQL
-            else "sqlite",
+            "postgres" if self._backend is MembershipLockBackend.POSTGRESQL else "sqlite",
             clock=lambda: operation_time,
         )
         pre_floors = {
@@ -1057,62 +1108,103 @@ class MembershipWriter:
             for user_id in target_user_ids
         }
 
-        results: list[MembershipMutationResult] = []
-        blocked_org_removals: set[tuple[int, int]] = set()
-        for index, mutation in enumerate(mutations):
-            if index in blocked_parent_membership:
-                results.append(
-                    MembershipMutationResult(
-                        mutation=mutation,
-                        changed=False,
-                        found=False,
-                        organization_id=int(
-                            scopes["teams"][mutation.scope_id]["org_id"]
-                        ),
-                        error="org_membership_required",
-                    )
+        return _MembershipPreparation(
+            writer=self,
+            conn=conn,
+            plan=plan,
+            ownership=anchor_ownership,
+            operation_time=operation_time,
+            scopes=scopes,
+            blocked_parent=blocked_parent_membership,
+            gateway=version_gateway,
+            pre_floors=pre_floors,
+        )
+
+    def _require_preparation(self, conn: Any, preparation: Any) -> _MembershipPreparation:
+        if (
+            type(preparation) is not _MembershipPreparation
+            or preparation.writer is not self
+            or preparation.conn is not conn
+            or preparation.finalized
+            or preparation.busy
+        ):
+            raise MembershipWriterContractError()
+        return preparation
+
+    async def execute_prepared_membership_mutation(
+        self,
+        *,
+        conn: Any,
+        preparation: Any,
+        ordinal: int,
+    ) -> MembershipMutationResult:
+        """Consume one batch ordinal without reacquiring locks or a connection."""
+        prepared = self._require_preparation(conn, preparation)
+        if type(ordinal) is not int or ordinal != prepared.next_ordinal or ordinal >= len(prepared.plan.mutations):
+            raise MembershipWriterContractError()
+        prepared.busy = True
+        mutation = prepared.plan.mutations[ordinal]
+        try:
+            if ordinal in prepared.blocked_parent:
+                result = MembershipMutationResult(
+                    mutation=mutation,
+                    changed=False,
+                    found=False,
+                    organization_id=int(prepared.scopes["teams"][mutation.scope_id]["org_id"]),
+                    error="org_membership_required",
                 )
-                continue
-            if self._is_blocked_team_companion(
+            elif self._is_blocked_team_companion(
                 mutation,
-                scopes,
-                blocked_org_removals,
+                prepared.scopes,
+                prepared.blocked_org_removals,
             ):
-                results.append(await self._skipped_remove_result(conn, mutation, scopes))
-                continue
-            result = await self._apply_mutation(conn, mutation, scopes)
-            results.append(result)
+                result = await self._skipped_remove_result(conn, mutation, prepared.scopes)
+            else:
+                result = await self._apply_mutation(conn, mutation, prepared.scopes)
+            prepared.results.append(result)
+            prepared.next_ordinal += 1
             if (
                 mutation.scope_type is MembershipScopeType.ORGANIZATION
                 and mutation.kind is MembershipMutationKind.REMOVE
                 and result.error == "owner_required"
             ):
-                blocked_org_removals.add((mutation.scope_id, mutation.user_id))
+                prepared.blocked_org_removals.add((mutation.scope_id, mutation.user_id))
+            return result
+        except BaseException:
+            prepared.finalized = True
+            raise
+        finally:
+            prepared.busy = False
 
-        affected_user_ids = tuple(
-            sorted(
-                {
-                    result.mutation.user_id
-                    for result in results
-                    if result.changed
-                }
-            )
-        )
+    async def finalize_membership_mutations(
+        self,
+        *,
+        conn: Any,
+        preparation: Any,
+    ) -> MembershipWriteResult:
+        """Capture post-floors once; retain direct callers' anchor ownership."""
+        prepared = self._require_preparation(conn, preparation)
+        if prepared.next_ordinal != len(prepared.plan.mutations):
+            raise MembershipWriterContractError()
+        prepared.finalized = True
+        results = prepared.results
+
+        affected_user_ids = tuple(sorted({result.mutation.user_id for result in results if result.changed}))
         floors: list[MembershipUserVersionFloor] = []
         for user_id in affected_user_ids:
-            post_floor = await version_gateway.capture_floor(
+            post_floor = await prepared.gateway.capture_floor(
                 conn,
                 user_id=user_id,
                 lock_user=False,
             )
             floor = MembershipUserVersionFloor(
                 user_id=user_id,
-                pre_mutation_floor=pre_floors[user_id],
+                pre_mutation_floor=prepared.pre_floors[user_id],
                 post_mutation_floor=post_floor,
             )
             floors.append(floor)
-            if anchor_ownership is AnchorOwnership.WRITER_OWNS_ANCHOR:
-                await version_gateway.final_touch(
+            if prepared.ownership is AnchorOwnership.WRITER_OWNS_ANCHOR:
+                await prepared.gateway.final_touch(
                     conn,
                     user_id=user_id,
                     version_floor=floor.version_floor,
@@ -1682,7 +1774,7 @@ class MembershipWriter:
         ):
             row = await self._read_team(conn, team_id)
             if row is None:
-                raise MembershipScopeNotFound()
+                raise _MembershipScopeUnavailable(MembershipScopeType.TEAM, team_id)
             team_parents.append(
                 TeamParentOrganization(
                     team_id=team_id,
@@ -1762,7 +1854,7 @@ class MembershipWriter:
             if row is None or (
                 org_id in active_org_ids and not _is_active(row.get("is_active"))
             ):
-                raise MembershipScopeNotFound()
+                raise _MembershipScopeUnavailable(MembershipScopeType.ORGANIZATION, org_id)
             organizations[org_id] = row
 
         teams: dict[int, dict[str, Any]] = {}
@@ -1771,7 +1863,7 @@ class MembershipWriter:
             if row is None or (
                 team_id in active_team_ids and not _is_active(row.get("is_active"))
             ):
-                raise MembershipScopeNotFound()
+                raise _MembershipScopeUnavailable(MembershipScopeType.TEAM, team_id)
             parent_org_id = int(row["org_id"])
             if parent_org_id not in organizations:
                 raise MembershipPreflightChanged()

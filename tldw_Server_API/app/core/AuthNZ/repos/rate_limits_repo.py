@@ -567,6 +567,90 @@ class AuthnzRateLimitsRepo:
             )
             raise
 
+    async def set_profile_account_lock(
+        self,
+        conn: Any,
+        *,
+        user_id: int,
+        locked: bool,
+        failed_attempts: int,
+        locked_until: datetime | None,
+        operation_time: datetime,
+    ) -> None:
+        """Set exact login lock state on the caller's existing transaction.
+
+        This is deliberately not the authentication counter-increment API.
+        Bootstrap owns schema readiness; both records participate in rollback.
+        """
+        from tldw_Server_API.app.core.AuthNZ.profile_version import (
+            ProfileVersionNotFound,
+            normalize_profile_version,
+        )
+
+        if conn is None or type(user_id) is not int or user_id <= 0 or type(locked) is not bool:
+            raise ValueError("Invalid profile lock contract")
+        if type(failed_attempts) is not int or (locked and failed_attempts <= 0):
+            raise ValueError("Invalid profile lock contract")
+        if not locked and (failed_attempts != 0 or locked_until is not None):
+            raise ValueError("Invalid profile lock contract")
+        window = normalize_profile_version(operation_time)
+        expiry = normalize_profile_version(locked_until) if locked else None
+        postgres = self._is_postgres_backend()
+        if postgres:
+            row = await conn.fetchrow("SELECT username FROM public.users WHERE id = $1", user_id)
+        else:
+            cursor = await conn.execute("SELECT username FROM main.users WHERE id = ?", (user_id,))
+            row = await cursor.fetchone()
+        if row is None or not row[0]:
+            raise ProfileVersionNotFound()
+        identifier = row[0]
+        if postgres:
+            if locked:
+                await conn.execute(
+                    "INSERT INTO public.failed_attempts (identifier, attempt_type, attempt_count, window_start) "
+                    "VALUES ($1, 'login', $2, $3) ON CONFLICT (identifier, attempt_type) DO UPDATE SET "
+                    "attempt_count = EXCLUDED.attempt_count, window_start = EXCLUDED.window_start",
+                    identifier,
+                    failed_attempts,
+                    window,
+                )
+                await conn.execute(
+                    "INSERT INTO public.account_lockouts (identifier, attempt_type, locked_until, reason) "
+                    "VALUES ($1, 'login', $2, 'Too many failed login attempts') "
+                    "ON CONFLICT (identifier, attempt_type) DO UPDATE SET "
+                    "locked_until = EXCLUDED.locked_until, reason = EXCLUDED.reason",
+                    identifier,
+                    expiry,
+                )
+            else:
+                await conn.execute(
+                    "DELETE FROM public.failed_attempts WHERE identifier = $1 AND attempt_type = 'login'", identifier
+                )
+                await conn.execute(
+                    "DELETE FROM public.account_lockouts WHERE identifier = $1 AND attempt_type = 'login'", identifier
+                )
+        elif locked:
+            await conn.execute(
+                "INSERT INTO main.failed_attempts (identifier, attempt_type, attempt_count, window_start) "
+                "VALUES (?, 'login', ?, ?) ON CONFLICT (identifier, attempt_type) DO UPDATE SET "
+                "attempt_count = excluded.attempt_count, window_start = excluded.window_start",
+                (identifier, failed_attempts, window.isoformat()),
+            )
+            await conn.execute(
+                "INSERT INTO main.account_lockouts (identifier, attempt_type, locked_until, reason) "
+                "VALUES (?, 'login', ?, 'Too many failed login attempts') "
+                "ON CONFLICT (identifier, attempt_type) DO UPDATE SET "
+                "locked_until = excluded.locked_until, reason = excluded.reason",
+                (identifier, expiry.isoformat()),
+            )
+        else:
+            await conn.execute(
+                "DELETE FROM main.failed_attempts WHERE identifier = ? AND attempt_type = 'login'", (identifier,)
+            )
+            await conn.execute(
+                "DELETE FROM main.account_lockouts WHERE identifier = ? AND attempt_type = 'login'", (identifier,)
+            )
+
     async def record_failed_attempt_and_lockout(
         self,
         *,

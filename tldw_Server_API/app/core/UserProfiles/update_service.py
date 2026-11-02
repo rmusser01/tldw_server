@@ -36,14 +36,18 @@ from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_us
 from tldw_Server_API.app.core.Usage.quota_resolver import invalidate_user
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
-    can_edit as _can_edit,
-)
-from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    actor_can_access_org,
+    actor_can_access_team,
     is_override_delete,
     normalize_email,
     normalize_roles,
     parse_scoped_role_payload,
+    resolve_org_id,
+    resolve_team_id,
     validate_update,
+)
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
+    can_edit as _can_edit,
 )
 from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import (
     parse_team_membership_payload as _parse_team_membership_payload,
@@ -659,99 +663,10 @@ class UserProfileUpdateService:
             actor_team_roles=actor_team_roles,
         )
 
-    @staticmethod
-    def _resolve_org_id(
-        context: _MembershipContext,
-        *,
-        scope: ProfileUpdateScope | None,
-        is_platform_admin: bool,
-    ) -> int:
-        target_org_ids = set(context.target_org_roles)
-        if not target_org_ids:
-            raise ValueError("membership_not_found")
-        active_org_id = scope.active_org_id if scope else None
-        if active_org_id is not None:
-            org_id = int(active_org_id)
-            if org_id not in target_org_ids:
-                raise ValueError("membership_not_found")
-            if not is_platform_admin and not UserProfileUpdateService._actor_can_access_org(
-                context,
-                org_id=org_id,
-            ):
-                raise ValueError("forbidden_scope")
-            return org_id
-        shared_orgs = {
-            org_id
-            for org_id in target_org_ids
-            if UserProfileUpdateService._actor_can_access_org(
-                context,
-                org_id=org_id,
-            )
-        }
-        if shared_orgs:
-            if len(shared_orgs) == 1:
-                return next(iter(shared_orgs))
-            raise ValueError("ambiguous_org_membership")
-        if len(target_org_ids) == 1:
-            if not is_platform_admin:
-                raise ValueError("forbidden_scope")
-            return next(iter(target_org_ids))
-        raise ValueError("ambiguous_org_membership")
-
-    def _resolve_team_id(
-        self,
-        context: _MembershipContext,
-        *,
-        scope: ProfileUpdateScope | None,
-        is_platform_admin: bool,
-    ) -> int:
-        target_team_ids = set(context.target_team_roles)
-        if not target_team_ids:
-            raise ValueError("membership_not_found")
-        active_team_id = scope.active_team_id if scope else None
-        if active_team_id is not None:
-            team_id = int(active_team_id)
-            if team_id not in target_team_ids:
-                raise ValueError("membership_not_found")
-            if not is_platform_admin and not self._actor_can_access_team(context, team_id=team_id):
-                raise ValueError("forbidden_scope")
-            return team_id
-        shared_teams = target_team_ids & set(context.actor_team_roles)
-        if shared_teams:
-            if len(shared_teams) == 1:
-                return next(iter(shared_teams))
-            raise ValueError("ambiguous_team_membership")
-        if len(target_team_ids) == 1:
-            team_id = next(iter(target_team_ids))
-            if not is_platform_admin and not self._actor_can_access_team(context, team_id=team_id):
-                raise ValueError("forbidden_scope")
-            return team_id
-        raise ValueError("ambiguous_team_membership")
-
-    @staticmethod
-    def _actor_can_access_team(
-        context: _MembershipContext,
-        *,
-        team_id: int,
-        team_org_id: int | None = None,
-    ) -> bool:
-        team_role = context.actor_team_roles.get(team_id, "").strip().lower()
-        if team_role in {"owner", "admin", "lead"}:
-            return True
-        org_id = team_org_id if team_org_id is not None else context.target_team_orgs.get(team_id)
-        if org_id is None:
-            return False
-        org_role = context.actor_org_roles.get(org_id, "").strip().lower()
-        return org_role in {"owner", "admin"}
-
-    @staticmethod
-    def _actor_can_access_org(
-        context: _MembershipContext,
-        *,
-        org_id: int,
-    ) -> bool:
-        role = context.actor_org_roles.get(org_id, "").strip().lower()
-        return role in {"owner", "admin"}
+    _resolve_org_id = staticmethod(resolve_org_id)
+    _resolve_team_id = staticmethod(resolve_team_id)
+    _actor_can_access_team = staticmethod(actor_can_access_team)
+    _actor_can_access_org = staticmethod(actor_can_access_org)
 
 
 async def _update_user_field(

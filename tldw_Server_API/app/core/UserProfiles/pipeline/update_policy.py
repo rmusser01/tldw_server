@@ -7,7 +7,7 @@ dict/list boundary. Membership resolution and authorization stay with callers.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Set
+from collections.abc import Iterable, Mapping, Set
 from types import MappingProxyType
 from typing import Any, Literal, Protocol
 
@@ -25,6 +25,100 @@ class CatalogEntry(Protocol):
     enum: Iterable[Any] | None
     minimum: float | None
     maximum: float | None
+
+
+class MembershipContext(Protocol):
+    """Structural scope data shared by the legacy facade and frozen planner."""
+
+    target_org_roles: Mapping[int, str]
+    target_team_roles: Mapping[int, str]
+    target_team_orgs: Mapping[int, int]
+    actor_org_roles: Mapping[int, str]
+    actor_team_roles: Mapping[int, str]
+
+
+class ActiveScope(Protocol):
+    active_org_id: int | None
+    active_team_id: int | None
+
+
+def actor_can_access_org(context: MembershipContext, *, org_id: int) -> bool:
+    """Preserve existing organization owner/admin scope access."""
+    return context.actor_org_roles.get(org_id, "").strip().lower() in {"owner", "admin"}
+
+
+def actor_can_access_team(
+    context: MembershipContext,
+    *,
+    team_id: int,
+    team_org_id: int | None = None,
+) -> bool:
+    """Team authority or authority over its persisted parent grants access."""
+    if context.actor_team_roles.get(team_id, "").strip().lower() in {"owner", "admin", "lead"}:
+        return True
+    org_id = team_org_id if team_org_id is not None else context.target_team_orgs.get(team_id)
+    return org_id is not None and actor_can_access_org(context, org_id=org_id)
+
+
+def resolve_org_id(
+    context: MembershipContext,
+    *,
+    scope: ActiveScope | None,
+    is_platform_admin: bool,
+) -> int:
+    """Resolve the legacy active/shared/single organization scope precedence."""
+    target_org_ids = set(context.target_org_roles)
+    if not target_org_ids:
+        raise ValueError("membership_not_found")
+    active_org_id = scope.active_org_id if scope else None
+    if active_org_id is not None:
+        org_id = int(active_org_id)
+        if org_id not in target_org_ids:
+            raise ValueError("membership_not_found")
+        if not is_platform_admin and not actor_can_access_org(context, org_id=org_id):
+            raise ValueError("forbidden_scope")
+        return org_id
+    shared_orgs = {org_id for org_id in target_org_ids if actor_can_access_org(context, org_id=org_id)}
+    if shared_orgs:
+        if len(shared_orgs) == 1:
+            return next(iter(shared_orgs))
+        raise ValueError("ambiguous_org_membership")
+    if len(target_org_ids) == 1:
+        if not is_platform_admin:
+            raise ValueError("forbidden_scope")
+        return next(iter(target_org_ids))
+    raise ValueError("ambiguous_org_membership")
+
+
+def resolve_team_id(
+    context: MembershipContext,
+    *,
+    scope: ActiveScope | None,
+    is_platform_admin: bool,
+) -> int:
+    """Resolve the legacy active/shared/single team scope precedence."""
+    target_team_ids = set(context.target_team_roles)
+    if not target_team_ids:
+        raise ValueError("membership_not_found")
+    active_team_id = scope.active_team_id if scope else None
+    if active_team_id is not None:
+        team_id = int(active_team_id)
+        if team_id not in target_team_ids:
+            raise ValueError("membership_not_found")
+        if not is_platform_admin and not actor_can_access_team(context, team_id=team_id):
+            raise ValueError("forbidden_scope")
+        return team_id
+    shared_teams = target_team_ids & set(context.actor_team_roles)
+    if shared_teams:
+        if len(shared_teams) == 1:
+            return next(iter(shared_teams))
+        raise ValueError("ambiguous_team_membership")
+    if len(target_team_ids) == 1:
+        team_id = next(iter(target_team_ids))
+        if not is_platform_admin and not actor_can_access_team(context, team_id=team_id):
+            raise ValueError("forbidden_scope")
+        return team_id
+    raise ValueError("ambiguous_team_membership")
 
 
 def normalize_roles(roles: Iterable[str]) -> set[str]:
