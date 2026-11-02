@@ -16,9 +16,8 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolutio
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
 from tldw_Server_API.app.services import core_jobs_worker
 
 pytestmark = pytest.mark.unit
@@ -654,16 +653,15 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
 ):
     from tldw_Server_API.app.core.AuthNZ import database as database_module
     from tldw_Server_API.app.core.AuthNZ.repos import users_repo as users_repo_module
-    from tldw_Server_API.app.core.UserProfiles import command_service as command_service_module
+    from tldw_Server_API.app.core.UserProfiles.pipeline import composition
 
     captured: dict[str, object] = {}
 
     class _Pool:
         @asynccontextmanager
         async def transaction(self):
-            connection = object()
-            captured["connection"] = connection
-            yield connection
+            pytest.fail("Restore must not own an outer AuthNZ transaction")
+            yield
 
     pool = _Pool()
 
@@ -678,23 +676,17 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
             return {"id": user_id}
 
     class _CommandService:
-        def __init__(self, *, db_pool):
-            assert db_pool is pool
-
-        async def apply(self, command, *, db_conn, scope):
+        async def apply(self, command):
             captured["command"] = command
-            captured["db_conn"] = db_conn
-            captured["scope"] = scope
-            return LegacyProfileCommandResult(
-                applied=(
-                    "preferences.audio.voice",
-                    "preferences.ui.theme",
-                )
+            keys = (
+                "preferences.audio.voice",
+                "preferences.ui.theme",
             )
+            return ProfileCommandResult(outcome=ProfileOutcome.SUCCESS, accepted_keys=keys, applied_keys=keys)
 
     monkeypatch.setattr(database_module, "get_db_pool", _get_pool)
     monkeypatch.setattr(users_repo_module, "AuthnzUsersRepo", _Repo)
-    monkeypatch.setattr(command_service_module, "ProfileCommandService", _CommandService)
+    monkeypatch.setattr(composition, "get_initialized_profile_service", lambda p: _CommandService(), raising=False)
 
     service = SimpleNamespace(user_id_int=7)
     result = await ChatbookService._restore_account_state_payloads(
@@ -717,8 +709,8 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
         ("preferences.audio.voice", "alloy"),
         ("preferences.ui.theme", "paper"),
     )
-    assert captured["db_conn"] is captured["connection"]
-    assert captured["scope"] is None
+    assert command.roles == ("user",)
+    assert not hasattr(command, "contract_mode")
     assert result == {"account_profile": 1, "account_settings": 1}
 
 

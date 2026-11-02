@@ -551,6 +551,9 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def main() -> None:
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_standalone_profile_pipeline
+
+    await initialize_standalone_profile_pipeline()
     worker_id = (os.getenv("CHATBOOKS_JOBS_WORKER_ID") or f"chatbooks-jobs-{os.getpid()}").strip()
     queue = (os.getenv("CHATBOOKS_JOBS_QUEUE") or "default").strip() or "default"
 

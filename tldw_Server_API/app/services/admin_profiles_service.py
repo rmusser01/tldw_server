@@ -1,6 +1,7 @@
 """
 Admin user profile orchestration helpers.
 """
+
 from __future__ import annotations
 
 import os
@@ -37,6 +38,7 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.profile_version import normalize_profile_version
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
@@ -45,16 +47,17 @@ from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.Usage.quota_resolver import invalidate_all as invalidate_all_quotas
 from tldw_Server_API.app.core.UserProfiles.bulk_command_service import ProfileBulkCommandService
-from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
 from tldw_Server_API.app.core.UserProfiles.contracts import (
     ProfileContractMode,
     ProfileReadRequest,
-    ProfileUpdateCommand,
 )
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import OrgProfileOverridesRepo, TeamProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
 from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
+    LegacyUpdateDecision,
+    map_admin_single_update,
 )
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
 from tldw_Server_API.app.core.UserProfiles.update_service import (
@@ -155,8 +158,18 @@ def _profile_error_response(
 
 
 def _legacy_profile_command_response(
-    result: LegacyProfileCommandResult,
+    result: LegacyUpdateDecision,
 ) -> UserProfileUpdateResponse | JSONResponse:
+    if result.use_global_error_handler:
+        raise RuntimeError("Profile update failed")
+    if result.status_code != status.HTTP_200_OK and result.error_code is None:
+        raise HTTPException(
+            status_code=result.status_code,
+            detail=result.detail,
+            headers={"Retry-After": str(result.retry_after_seconds)}
+            if result.retry_after_seconds is not None
+            else None,
+        )
     if result.status_code != status.HTTP_200_OK:
         return _profile_error_response(
             status_code=result.status_code,
@@ -767,7 +780,6 @@ async def update_user_profile(
     user_id: int,
     payload: UserProfileUpdateRequest,
     principal: AuthPrincipal,
-    db,
 ) -> tuple[UserProfileUpdateResponse | JSONResponse, dict[str, Any] | None]:
     """Update a user's profile within admin scope."""
     if not payload.updates:
@@ -802,29 +814,22 @@ async def update_user_profile(
         )
 
     roles = _derive_profile_update_roles(principal)
-    scope = ProfileUpdateScope(
-        actor_user_id=principal.user_id,
-        active_org_id=principal.active_org_id,
-        active_team_id=principal.active_team_id,
-    )
     command = ProfileUpdateCommand(
         actor_user_id=principal.user_id,
         target_user_id=int(user_id),
         updates=tuple((entry.key, entry.value) for entry in payload.updates),
-        roles=frozenset(roles),
+        roles=tuple(sorted(roles)),
         dry_run=payload.dry_run,
-        expected_profile_version=payload.profile_version,
+        expected_version=(
+            normalize_profile_version(payload.profile_version, allow_naive=True)
+            if payload.profile_version is not None
+            else None
+        ),
         active_org_id=principal.active_org_id,
         active_team_id=principal.active_team_id,
-        contract_mode=ProfileContractMode.LEGACY_V1,
-        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
     )
-    result = await ProfileCommandService(db_pool=db_pool).apply(
-        command,
-        db_conn=db,
-        scope=scope,
-    )
-    response = _legacy_profile_command_response(result)
+    result = await get_initialized_profile_service(db_pool).apply(command)
+    response = _legacy_profile_command_response(map_admin_single_update(result))
     if isinstance(response, JSONResponse):
         return (
             response,

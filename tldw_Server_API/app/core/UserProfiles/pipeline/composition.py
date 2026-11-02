@@ -1,4 +1,4 @@
-"""Passive production root. WP4, not this module, owns startup activation.
+"""Production root with explicit pool-bound startup publication.
 
 Construction resolves settings and dependencies once with no store acquisition.
 Explicit readiness checks migrated schema and existing evaluations stores, never
@@ -111,7 +111,7 @@ class ProfilePipelineComposition:
         self.service: ProfileCommandService
 
     def require_ready(self) -> None:
-        if not self.ready or not workers_ready():
+        if not self.ready or not getattr(self._pool, "_initialized", False) or not workers_ready():
             raise ProfileCompositionNotReady()
 
     async def verify_ready(self) -> None:
@@ -193,3 +193,60 @@ def compose_profile_pipeline(
         require_ready=root.require_ready,
     )
     return root
+
+
+async def initialize_profile_pipeline(pool: Any) -> ProfilePipelineComposition:
+    """Verify at startup and publish exactly one capability on its owning pool."""
+    if not getattr(pool, "_initialized", False):
+        raise ProfileCompositionNotReady()
+    lock = getattr(pool, "_profile_pipeline_startup_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        pool._profile_pipeline_startup_lock = lock
+    async with lock:
+        try:
+            root = getattr(pool, "_profile_pipeline_root", None)
+            if root is None:
+                root = compose_profile_pipeline(pool)
+            elif root._pool is not pool:
+                raise ProfileCompositionNotReady()
+            if not root.ready:
+                await root.verify_ready()
+            root.require_ready()
+            pool._profile_pipeline_root = root
+            return root
+        except BaseException as error:
+            if not isinstance(error, Exception):
+                raise
+            raise ProfileCompositionNotReady() from None
+
+
+def get_initialized_profile_service(pool: Any) -> ProfileCommandService:
+    """Read only: never compose, ensure, acquire, or open a transaction."""
+    root = getattr(pool, "_profile_pipeline_root", None)
+    if root is None or getattr(root, "_pool", None) is not pool or not getattr(pool, "_initialized", False):
+        raise ProfileCompositionNotReady()
+    root.require_ready()
+    return root.service
+
+
+def invalidate_profile_pipeline(pool: Any) -> None:
+    """Revoke the capability after worker quiescence, even under test close policy."""
+    root = getattr(pool, "_profile_pipeline_root", None)
+    if root is not None and root._pool is pool:
+        root.ready = False
+
+
+async def initialize_standalone_profile_pipeline() -> ProfilePipelineComposition:
+    """Run the AuthNZ owner before either standalone Chatbooks polling loop."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.services.startup_auth import AuthStartupError, init_auth_services
+
+    try:
+        pool = await get_db_pool()
+        if getattr(pool, "_profile_pipeline_root", None) is not None:
+            return await initialize_profile_pipeline(pool)
+        pool = await init_auth_services()
+        return await initialize_profile_pipeline(pool)
+    except ProfileCompositionNotReady:
+        raise AuthStartupError("PROFILE_PIPELINE_STARTUP_FAILED") from None

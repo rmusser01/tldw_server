@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyProfileCommandResult,
 )
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -27,9 +28,9 @@ class _FakeCommandService:
         self.result = result
         self.calls: list[dict[str, Any]] = []
 
-    async def apply(self, command, *, db_conn, scope):
-        self.calls.append({"command": command, "db_conn": db_conn, "scope": scope})
-        return self.result
+    async def apply(self, command):
+        self.calls.append({"command": command})
+        return domain_fixture(self.result, dry_run=command.dry_run)
 
 
 class _LoggerStub:
@@ -88,12 +89,11 @@ async def test_v2_stale_version_precedes_invalid_value_rejection(monkeypatch) ->
             ),
             http_request=SimpleNamespace(),
             principal=object(),
-            db=object(),
             command_service=command_service,
         )
 
     command = command_service.calls[0]["command"]
-    assert command.expected_profile_version == stale_version
+    assert command.expected_version == stale_version
     assert command.updates == (("identity.email", "not-an-email"),)
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == {
@@ -133,21 +133,17 @@ async def test_v2_profile_update_uses_injected_command_service_and_structured_er
             skipped=({"key": "identity.email", "message": "invalid_email"},),
         )
     )
-    db_conn = object()
-    payload = UserProfileUpdateRequest(
-        updates=[{"key": "identity.email", "value": "not-an-email"}]
-    )
+    payload = UserProfileUpdateRequest(updates=[{"key": "identity.email", "value": "not-an-email"}])
 
     with pytest.raises(HTTPException) as exc_info:
         await user_profiles.update_current_user_profile_v2(
             payload=payload,
             http_request=SimpleNamespace(),
             principal=object(),
-            db=db_conn,
             command_service=command_service,
         )
 
-    assert command_service.calls[0]["db_conn"] is db_conn
+    assert command_service.calls[0]["command"].roles == ("user",)
     assert exc_info.value.status_code == 422
     assert exc_info.value.detail == {
         "error_code": "profile_update_invalid",
@@ -177,9 +173,7 @@ async def test_v2_forbidden_command_result_has_no_audit(monkeypatch) -> None:
             status_code=403,
             error_code="profile_update_forbidden",
             detail="Caller cannot edit one or more fields",
-            skipped=(
-                {"key": "memberships.teams.role", "message": "forbidden"},
-            ),
+            skipped=({"key": "memberships.teams.role", "message": "forbidden"},),
         )
     )
 
@@ -195,7 +189,6 @@ async def test_v2_forbidden_command_result_has_no_audit(monkeypatch) -> None:
             ),
             http_request=SimpleNamespace(),
             principal=object(),
-            db=object(),
             command_service=command_service,
         )
 
@@ -233,12 +226,9 @@ async def test_v2_profile_update_logs_audit_failure_without_failing(monkeypatch)
     )
 
     response = await user_profiles.update_current_user_profile_v2(
-        payload=UserProfileUpdateRequest(
-            updates=[{"key": "preferences.ui.theme", "value": "paper"}]
-        ),
+        payload=UserProfileUpdateRequest(updates=[{"key": "preferences.ui.theme", "value": "paper"}]),
         http_request=SimpleNamespace(),
         principal=object(),
-        db=object(),
         command_service=command_service,
     )
 
@@ -285,7 +275,6 @@ async def test_v2_dry_run_preserves_duplicate_applied_key_order_without_audit(
         ),
         http_request=SimpleNamespace(),
         principal=object(),
-        db=object(),
         command_service=command_service,
     )
 

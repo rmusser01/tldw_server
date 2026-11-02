@@ -41,13 +41,14 @@ from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.core.UserProfiles import update_service as update_service_module
 from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-from tldw_Server_API.app.core.UserProfiles.contracts import ProfileContractMode, ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyProfileCommandResult,
 )
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
 
 _BOOTSTRAP_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
     trusted_reason=TrustedMembershipReason.BOOTSTRAP,
@@ -1535,7 +1536,6 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
     version = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    write_conn = object()
     captured: dict[str, object] = {}
 
     async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
@@ -1557,16 +1557,13 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
         return object()
 
     class _CommandService:
-        def __init__(self, *, db_pool) -> None:
-            captured["db_pool"] = db_pool
-
-        async def apply(self, command, *, db_conn, scope):
+        async def apply(self, command):
             captured["command"] = command
-            captured["db_conn"] = db_conn
-            captured["scope"] = scope
-            return LegacyProfileCommandResult(
-                profile_version=version,
-                applied=("preferences.ui.theme",),
+            return domain_fixture(
+                LegacyProfileCommandResult(
+                    profile_version=version,
+                    applied=("preferences.ui.theme",),
+                )
             )
 
     class _DirectUpdateServiceTrap:
@@ -1578,7 +1575,7 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_pool)
-    monkeypatch.setattr("tldw_Server_API.app.core.UserProfiles.command_service.ProfileCommandService", _CommandService, raising=False)
+    monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _CommandService())
     monkeypatch.setattr(
         users_endpoints,
         "UserProfileUpdateService",
@@ -1608,19 +1605,16 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
         payload,
         http_request=object(),
         principal=principal,
-        db=write_conn,
     )
 
     command = captured["command"]
     assert command.actor_user_id == 7
     assert command.target_user_id == 7
     assert command.updates == (("preferences.ui.theme", "paper"),)
-    assert command.roles == frozenset({"user"})
+    assert command.roles == ("user",)
     assert command.dry_run is False
-    assert command.expected_profile_version == version
-    assert command.contract_mode == ProfileContractMode.LEGACY_V1
-    assert captured["db_conn"] is write_conn
-    assert captured["scope"] is None
+    assert command.expected_version == version
+    assert not hasattr(command, "contract_mode")
     assert response.profile_version == version
     assert response.applied == ["preferences.ui.theme"]
     assert response.skipped == []
@@ -1641,18 +1635,14 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
         return object()
 
     class _CommandService:
-        def __init__(self, *, db_pool) -> None:
-            del db_pool
-
-        async def apply(self, command, *, db_conn, scope):
-            del command, db_conn, scope
-            return LegacyProfileCommandResult(
-                status_code=403,
-                error_code="profile_update_forbidden",
-                detail="Caller cannot edit one or more fields",
-                skipped=(
-                    {"key": "memberships.orgs.role", "message": "forbidden"},
-                ),
+        async def apply(self, command):
+            return domain_fixture(
+                LegacyProfileCommandResult(
+                    status_code=403,
+                    error_code="profile_update_forbidden",
+                    detail="Caller cannot edit one or more fields",
+                    skipped=({"key": "memberships.orgs.role", "message": "forbidden"},),
+                )
             )
 
     async def _audit(*_args, **kwargs) -> None:
@@ -1660,7 +1650,7 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_pool)
-    monkeypatch.setattr("tldw_Server_API.app.core.UserProfiles.command_service.ProfileCommandService", _CommandService)
+    monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _CommandService())
     monkeypatch.setattr(users_endpoints, "_emit_user_profile_audit_event", _audit)
 
     response = await users_endpoints.update_current_user_profile(
@@ -1683,7 +1673,6 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
             org_ids=[],
             team_ids=[],
         ),
-        db=object(),
     )
 
     assert response.status_code == 403

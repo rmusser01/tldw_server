@@ -121,7 +121,6 @@ async def test_update_user_profile_sanitizes_audit_warning_log(
         payload=object(),
         http_request=object(),
         principal=object(),
-        db=object(),
     )
 
     assert result is response

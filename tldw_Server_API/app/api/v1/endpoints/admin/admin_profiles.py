@@ -7,7 +7,6 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
-    get_db_transaction,
     get_session_manager_dep,
 )
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
@@ -118,14 +117,12 @@ async def admin_update_user_profile(
     payload: UserProfileUpdateRequest,
     http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
 ) -> UserProfileUpdateResponse:
     """Update a user's profile (admin scope)."""
     response, audit_info = await admin_profiles_service.update_user_profile(
         user_id=user_id,
         payload=payload,
         principal=principal,
-        db=db,
     )
     if audit_info:
         try:

@@ -19,6 +19,9 @@ async def shutdown_auth_db_pool(
     try:
         if db_pool is None:
             return
+        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import invalidate_profile_pipeline
+
+        invalidate_profile_pipeline(db_pool)
         if in_pytest_for_db_pool_shutdown:
             logger.info("App Shutdown: Skipping DB pool close in test context")
             return

@@ -71,24 +71,26 @@ from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fe
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_READ, SYSTEM_LOGS, TASKS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
-    ProfileVersionNotFound,
+    normalize_profile_version,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
-from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.UserProfiles.contracts import (
     ProfileContractMode,
     ProfileReadRequest,
-    ProfileUpdateCommand,
 )
+from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import normalize_email
 from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
+    LegacyUpdateDecision,
+    map_deprecated_email_update,
+    map_v1_self_update,
 )
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
-from tldw_Server_API.app.core.UserProfiles.update_service import normalize_profile_email
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
 from tldw_Server_API.app.services.storage_quota_service import (
     StorageQuotaService,
@@ -101,7 +103,6 @@ import tldw_Server_API.app.core.AuthNZ.database as _database
 import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
 import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
 import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
-import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
 import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 
 _USERS_AUDIT_EXCEPTIONS = (
@@ -157,8 +158,18 @@ def _profile_error_response(
 
 
 def _legacy_profile_command_response(
-    result: LegacyProfileCommandResult,
+    result: LegacyUpdateDecision,
 ) -> UserProfileUpdateResponse | JSONResponse:
+    if result.use_global_error_handler:
+        raise RuntimeError("Profile update failed")
+    if result.status_code != status.HTTP_200_OK and result.error_code is None:
+        raise HTTPException(
+            status_code=result.status_code,
+            detail=result.detail,
+            headers={"Retry-After": str(result.retry_after_seconds)}
+            if result.retry_after_seconds is not None
+            else None,
+        )
     if result.status_code != status.HTTP_200_OK:
         return _profile_error_response(
             status_code=result.status_code,
@@ -316,8 +327,8 @@ def _requested_email(payload: UserProfileUpdateRequest) -> str | None:
     if not values or values[-1] is None:
         return None
     try:
-        return normalize_profile_email(values[-1])
-    except ValidationError:
+        return normalize_email(values[-1])
+    except ValueError:
         return None
 
 
@@ -528,7 +539,6 @@ async def update_current_user_profile(
     payload: UserProfileUpdateRequest,
     http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
 ) -> UserProfileUpdateResponse:
     """
     Update the authenticated user's profile preferences.
@@ -549,18 +559,16 @@ async def update_current_user_profile(
         actor_user_id=user_id,
         target_user_id=user_id,
         updates=tuple((entry.key, entry.value) for entry in payload.updates),
-        roles=frozenset({"user"}),
+        roles=("user",),
         dry_run=payload.dry_run,
-        expected_profile_version=payload.profile_version,
-        contract_mode=ProfileContractMode.LEGACY_V1,
-        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
+        expected_version=(
+            normalize_profile_version(payload.profile_version, allow_naive=True)
+            if payload.profile_version is not None
+            else None
+        ),
     )
-    result = await _command_service.ProfileCommandService(db_pool=db_pool).apply(
-        command,
-        db_conn=db,
-        scope=None,
-    )
-    response = _legacy_profile_command_response(result)
+    result = await get_initialized_profile_service(db_pool).apply(command)
+    response = _legacy_profile_command_response(map_v1_self_update(result))
     if isinstance(response, JSONResponse):
         return response
     if not payload.dry_run and "identity.email" in response.applied:
@@ -629,7 +637,6 @@ async def get_current_user_profile(
 async def update_user_profile(
     request: UpdateProfileRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
     response: Response = None,
     http_request: Request = None,
 ) -> DeprecatedUserResponse:
@@ -652,61 +659,39 @@ async def update_user_profile(
             content=_legacy_warning_payload(successor),
         )
     try:
-        if response is not None:
-            response.headers.update(build_deprecation_headers(successor))
-    except _USERS_HEADER_EXCEPTIONS:
-        pass
-    try:
         user_context = await _resolve_user_context(principal, allow_missing=False)
         _require_active_verified_user(user_context)
         user_id = int(user_context["id"])
-        updates_made = False
-        is_pg = await _database.is_postgres_backend()
-
-        if request.email and request.email.lower() != str(user_context.get("email") or "").lower():
-            try:
-                await _email_change.authorize_own_email_change(
-                    db_conn=db,
-                    is_postgres=is_pg,
-                    user_id=user_id,
-                    new_emails=(request.email,),
-                    current_password=(
-                        request.current_password.get_secret_value() if request.current_password else None
-                    ),
-                )
-            except _email_change.EmailChangeRefused as exc:
-                return _profile_error_response(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    error_code=exc.code,
-                    detail=exc.detail,
-                    errors=[UserProfileErrorDetail(key="email", message=exc.code)],
-                )
-            try:
-                write = await update_user_email(
-                    db,
-                    backend="postgres" if is_pg else "sqlite",
-                    user_id=user_id,
-                    email=request.email.lower(),
-                )
-            except ProfileVersionNotFound:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="User not found",
-                ) from None
-
-            if write.affected_user_ids:
-                await _notify_email_change(http_request, user_context, request.email)
-            updates_made = True
-            user_context["email"] = request.email.lower()
-            logger.info(f"Updated email for user {user_context['username']} (ID: {user_id})")
-
-        if not updates_made:
+        if not request.email or request.email.lower() == str(user_context.get("email") or "").lower():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
+
+        db_pool = await _database.get_db_pool()
+        result = await get_initialized_profile_service(db_pool).apply(
+            ProfileUpdateCommand(
+                actor_user_id=user_id,
+                target_user_id=user_id,
+                roles=("user",),
+                updates=(("identity.email", request.email.lower()),),
+            )
+        )
+        decision = map_deprecated_email_update(result)
+        if decision.status_code != status.HTTP_200_OK:
+            raise HTTPException(
+                status_code=decision.status_code,
+                detail=decision.detail,
+                headers={"Retry-After": str(decision.retry_after_seconds)}
+                if decision.retry_after_seconds is not None
+                else None,
+            )
+        if "identity.email" in result.applied_keys:
+            await _notify_email_change(http_request, user_context, request.email)
+        user_context["email"] = request.email.lower()
+        logger.info("User profile email updated")
 
         # Return updated user info
         storage_service = await _storage_quota_service.get_storage_service()
         storage_status = await storage_service.user_quota_status(user_id)
-        return DeprecatedUserResponse(
+        result_response = DeprecatedUserResponse(
             warning="deprecated_endpoint",
             successor=successor,
             id=user_context["id"],
@@ -721,6 +706,9 @@ async def update_user_profile(
             storage_quota_mb=storage_status["quota_mb"],
             storage_used_mb=storage_status["used_mb"],
         )
+        if response is not None and decision.apply_deprecation_headers:
+            response.headers.update(build_deprecation_headers(successor))
+        return result_response
 
     except HTTPException:
         raise

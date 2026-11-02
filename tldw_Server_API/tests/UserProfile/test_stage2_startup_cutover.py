@@ -1,0 +1,256 @@
+"""Pool-bound capability publication and actual startup/standalone controls."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from loguru import logger
+
+from tldw_Server_API.app.core.UserProfiles.pipeline import composition
+from tldw_Server_API.tests.UserProfile import _stage2_executor_helpers as helpers
+
+stage2_storage = helpers.stage2_storage
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_auth_owner_returns_canonical_pool_after_rbac_seed():
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.services.startup_auth import init_auth_services
+
+    returned = await init_auth_services()
+    assert returned is await get_db_pool()
+
+
+@pytest.mark.asyncio
+async def test_auth_owner_reacquire_failure_is_sanitized(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import database, initialize
+    from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+    from tldw_Server_API.app.services import startup_auth
+
+    pool, _ = stage2_storage
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(side_effect=[pool, DatabaseError("private owner failure")]))
+    monkeypatch.setattr(initialize, "ensure_authnz_schema_ready_once", AsyncMock())
+    monkeypatch.setattr(initialize, "ensure_single_user_rbac_seed_if_needed", AsyncMock())
+    monkeypatch.setattr(startup_auth, "_ensure_pg_extras", AsyncMock())
+    with pytest.raises(startup_auth.AuthStartupError, match="^AUTHNZ_DB_POOL_STARTUP_FAILED$"):
+        await startup_auth.init_auth_services()
+
+
+@pytest.mark.asyncio
+async def test_verified_root_published_once_same_pool_read_only_accessor(stage2_storage, monkeypatch):
+    pool, _ = stage2_storage
+    roots = []
+    compose = composition.compose_profile_pipeline
+
+    def observe(p):
+        root = compose(p)
+        assert not root.ready
+        assert getattr(p, "_profile_pipeline_root", None) is None
+        roots.append(root)
+        return root
+
+    monkeypatch.setattr(composition, "compose_profile_pipeline", observe)
+    initialize = composition.initialize_profile_pipeline
+    first, second = await asyncio.gather(initialize(pool), initialize(pool))
+    assert first is second is roots[0]
+    monkeypatch.setattr(pool, "acquire", lambda: pytest.fail("Accessor acquired"))
+    monkeypatch.setattr(pool, "transaction", lambda: pytest.fail("Accessor opened transaction"))
+    assert composition.get_initialized_profile_service(pool) is first.service
+    other = SimpleNamespace(_initialized=True, _profile_pipeline_root=first)
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        composition.get_initialized_profile_service(other)
+    await pool.close()
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        composition.get_initialized_profile_service(pool)
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        await first.service.apply(None)
+
+
+@pytest.mark.asyncio
+async def test_absent_unready_workers_and_failed_verification_never_publish(stage2_storage, monkeypatch):
+    pool, _ = stage2_storage
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        composition.get_initialized_profile_service(pool)
+    monkeypatch.setattr(composition, "workers_ready", lambda: False)
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        await composition.initialize_profile_pipeline(pool)
+    assert getattr(pool, "_profile_pipeline_root", None) is None
+
+
+@pytest.mark.asyncio
+async def test_construction_failure_is_sanitized_without_publication(stage2_storage, monkeypatch):
+    pool, _ = stage2_storage
+
+    def fail(_):
+        raise ValueError("private construction values")
+
+    monkeypatch.setattr(composition, "compose_profile_pipeline", fail)
+    with pytest.raises(composition.ProfileCompositionNotReady, match="^Profile pipeline is not ready$"):
+        await composition.initialize_profile_pipeline(pool)
+    assert getattr(pool, "_profile_pipeline_root", None) is None
+
+
+@pytest.mark.asyncio
+async def test_standalone_reverifies_same_root_after_test_policy_shutdown(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.services import startup_auth
+
+    pool, _ = stage2_storage
+    root = await composition.initialize_profile_pipeline(pool)
+    composition.invalidate_profile_pipeline(pool)
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
+    owner = AsyncMock(side_effect=AssertionError("Ready owner must not be reset by in-process worker"))
+    monkeypatch.setattr(startup_auth, "init_auth_services", owner)
+    assert await composition.initialize_standalone_profile_pipeline() is root
+    assert root.ready
+    owner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chatbooks_real_restore_rolls_back_and_cancellation_stays_cancellation(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+    from tldw_Server_API.app.core.Chatbooks.exceptions import ValidationError
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+    from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
+
+    pool, (_, target, _, _) = stage2_storage
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
+    root = await composition.initialize_profile_pipeline(pool)
+    before = await ProfileVersionGateway(pool).read(target)
+    service = SimpleNamespace(user_id_int=target)
+    with pytest.raises(ValidationError, match="^Destination rejected one or more account profile/settings values$"):
+        await ChatbookService._restore_account_state_payloads(
+            service,
+            {
+                "account_profile": {"profile": {"identity.email": "private-invalid"}},
+                "account_settings": {"overrides": {"preferences.ui.theme": "private-theme"}},
+            },
+        )
+    assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []
+    assert await ProfileVersionGateway(pool).read(target) == before
+    monkeypatch.setattr(root.service, "apply", AsyncMock(side_effect=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        await ChatbookService._restore_account_state_payloads(
+            service, {"account_settings": {"overrides": {"preferences.ui.theme": "paper"}}}
+        )
+
+
+@pytest.mark.asyncio
+async def test_api_startup_retains_same_verified_root_and_shutdown_invalidates(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.services import startup_auth_runtime as runtime
+    from tldw_Server_API.app.services.shutdown_auth_db_pool import shutdown_auth_db_pool
+
+    pool, _ = stage2_storage
+    monkeypatch.setattr(runtime, "_init_auth_services", AsyncMock(return_value=pool))
+    monkeypatch.setattr(runtime, "_init_resource_governor", AsyncMock())
+    monkeypatch.setattr(runtime, "_warn_if_plan_limits_unenforced", AsyncMock())
+    monkeypatch.setattr(runtime, "_warn_if_llm_quotas_defeated", lambda: None)
+    monkeypatch.setattr(runtime, "_validate_auth_rg_startup_guards", lambda _: None)
+    monkeypatch.setattr(runtime, "_get_session_manager", AsyncMock())
+    monkeypatch.setattr(
+        runtime,
+        "_get_security_alert_dispatcher",
+        lambda: SimpleNamespace(enabled=False, validate_configuration=lambda: None),
+    )
+    app = FastAPI()
+    await runtime.initialize_auth_runtime_services(app=app, logger=logger, startup_guard_exceptions=(RuntimeError,))
+    root = app.state.profile_pipeline
+    assert root.ready and root._pool is pool
+    await shutdown_auth_db_pool(db_pool=pool, in_pytest_for_db_pool_shutdown=True, guard_exceptions=(RuntimeError,))
+    assert pool._initialized and not root.ready
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        composition.get_initialized_profile_service(pool)
+    await runtime.initialize_auth_runtime_services(app=app, logger=logger, startup_guard_exceptions=(RuntimeError,))
+    assert app.state.profile_pipeline is root and root.ready
+
+
+@pytest.mark.asyncio
+async def test_api_startup_pipeline_failure_is_fatal_not_optional(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.services import startup_auth_runtime as runtime
+
+    pool, _ = stage2_storage
+    monkeypatch.setattr(runtime, "_init_auth_services", AsyncMock(return_value=pool))
+    monkeypatch.setattr(composition, "workers_ready", lambda: False)
+    app = FastAPI()
+    with pytest.raises(runtime.AuthStartupError, match="PROFILE_PIPELINE_STARTUP_FAILED"):
+        await runtime.initialize_auth_runtime_services(app=app, logger=logger, startup_guard_exceptions=(RuntimeError,))
+    assert not hasattr(app.state, "profile_pipeline")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["core", "sdk"])
+@pytest.mark.parametrize("failure", [False, True])
+async def test_standalone_workers_verify_before_polling(stage2_storage, monkeypatch, entrypoint, failure):
+    from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+    from tldw_Server_API.app.services import core_jobs_worker, startup_auth
+
+    pool, _ = stage2_storage
+    monkeypatch.setattr(startup_auth, "init_auth_services", AsyncMock(return_value=pool))
+    if failure:
+        monkeypatch.setattr(composition, "workers_ready", lambda: False)
+    polled = []
+    stop = asyncio.Event()
+
+    class Manager:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def acquire_next_job(self, **kwargs):
+            stop.set()
+            polled.append(composition.get_initialized_profile_service(pool))
+
+    async def run_sdk(self, **kwargs):
+        polled.append(composition.get_initialized_profile_service(pool))
+
+    monkeypatch.setattr(core_jobs_worker, "JobManager", Manager)
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", Manager)
+    monkeypatch.setattr(jobs_worker.WorkerSDK, "run", run_sdk)
+    monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
+    call = core_jobs_worker.run_chatbooks_core_jobs_worker(stop) if entrypoint == "core" else jobs_worker.main()
+    if failure:
+        with pytest.raises(startup_auth.AuthStartupError, match="PROFILE_PIPELINE_STARTUP_FAILED"):
+            await call
+        assert not polled
+    else:
+        await call
+        root = await composition.initialize_profile_pipeline(pool)
+        assert polled == [root.service]
+
+
+def test_actual_api_owner_publishes_verified_same_pool(auth_headers):
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        root = app.state.profile_pipeline
+        assert root.ready
+        assert composition.get_initialized_profile_service(root._pool) is root.service
+        response = client.patch(
+            "/api/v2/users/me/profile",
+            headers=auth_headers,
+            json={"updates": [{"key": "preferences.ui.theme", "value": "paper"}]},
+        )
+        assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_readiness_rejects_missing_or_mismatched_capability_without_body_drift(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.services.readiness_service import collect_readiness_snapshot
+
+    pool, _ = stage2_storage
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
+    app = FastAPI()
+    missing = await collect_readiness_snapshot(app)
+    assert not missing.ready and missing.reason == "dependency_check_failed"
+    root = await composition.initialize_profile_pipeline(pool)
+    app.state.profile_pipeline = root
+    ready = await collect_readiness_snapshot(app)
+    assert ready.ready and "profile_pipeline" not in ready.details
+    app.state.profile_pipeline = object()
+    assert not (await collect_readiness_snapshot(app)).ready

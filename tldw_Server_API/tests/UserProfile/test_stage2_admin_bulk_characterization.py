@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.core.UserProfiles import overrides_repo, update_service
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.services import admin_profiles_service
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
@@ -54,6 +55,7 @@ async def admin_storage(stage2_storage, monkeypatch):
     users = UsersDB(pool)
     await users.initialize(ensure_schema=False)
     await users.update_user(actor, role="admin")
+    await initialize_profile_pipeline(pool)
     for module in (admin_profiles_service, users_repo, orgs_teams):
         monkeypatch.setattr(module, "get_db_pool", AsyncMock(return_value=pool))
     # Keep the version floor dominant even when wall time eventually passes TIME.
@@ -84,19 +86,17 @@ async def test_admin_scope_denial_precedes_pool_and_command_construction(
     monkeypatch.setattr(admin_profiles_service, "get_db_pool", _command_construction_trap)
     monkeypatch.setattr(
         admin_profiles_service,
-        "ProfileCommandService",
+        "get_initialized_profile_service",
         _command_construction_trap,
     )
-    async with pool.transaction() as conn:
-        with pytest.raises(HTTPException) as denied:
-            await admin_profiles_service.update_user_profile(
-                user_id=principal.user_id,
-                payload=UserProfileUpdateRequest(
-                    updates=[{"key": "identity.is_verified", "value": True}],
-                ),
-                principal=member,
-                db=conn,
-            )
+    with pytest.raises(HTTPException) as denied:
+        await admin_profiles_service.update_user_profile(
+            user_id=principal.user_id,
+            payload=UserProfileUpdateRequest(
+                updates=[{"key": "identity.is_verified", "value": True}],
+            ),
+            principal=member,
+        )
     assert (denied.value.status_code, denied.value.detail) == (
         403,
         "Not authorized to update this user",
@@ -110,18 +110,16 @@ async def test_admin_missing_target_returns_exact_error_without_command_or_audit
     pool, principal, _target, _org, _team = admin_storage
     monkeypatch.setattr(
         admin_profiles_service,
-        "ProfileCommandService",
+        "get_initialized_profile_service",
         _command_construction_trap,
     )
-    async with pool.transaction() as conn:
-        response, audit = await admin_profiles_service.update_user_profile(
-            user_id=2147483647,
-            payload=UserProfileUpdateRequest(
-                updates=[{"key": "preferences.ui.theme", "value": "paper"}],
-            ),
-            principal=principal,
-            db=conn,
-        )
+    response, audit = await admin_profiles_service.update_user_profile(
+        user_id=2147483647,
+        payload=UserProfileUpdateRequest(
+            updates=[{"key": "preferences.ui.theme", "value": "paper"}],
+        ),
+        principal=principal,
+    )
     assert (response.status_code, json.loads(response.body), audit) == (
         404,
         {
@@ -138,19 +136,17 @@ async def test_admin_exact_response_and_value_free_audit_tuple(admin_storage, dr
     pool, principal, target, _org, _team = admin_storage
     versions = ProfileVersionGateway(pool)
     before = await versions.read(target)
-    async with pool.transaction() as conn:
-        response, audit = await admin_profiles_service.update_user_profile(
-            user_id=target,
-            payload=UserProfileUpdateRequest(
-                dry_run=dry_run,
-                updates=[
-                    {"key": "preferences.ui.theme", "value": "paper"},
-                    {"key": "preferences.ui.theme", "value": "midnight"},
-                ],
-            ),
-            principal=principal,
-            db=conn,
-        )
+    response, audit = await admin_profiles_service.update_user_profile(
+        user_id=target,
+        payload=UserProfileUpdateRequest(
+            dry_run=dry_run,
+            updates=[
+                {"key": "preferences.ui.theme", "value": "paper"},
+                {"key": "preferences.ui.theme", "value": "midnight"},
+            ],
+        ),
+        principal=principal,
+    )
     after = await versions.read(target)
     assert response.model_dump() == {
         "profile_version": after,
@@ -184,27 +180,25 @@ async def test_admin_command_conflict_returns_no_success_audit(admin_storage, mo
     async def conflict(*_args, **_kwargs):
         raise MembershipPreflightChanged()
 
-    monkeypatch.setattr(MembershipWriter, "apply_membership_mutations", conflict)
-    async with pool.transaction() as conn:
-        response, audit = await admin_profiles_service.update_user_profile(
-            user_id=target,
-            payload=UserProfileUpdateRequest(
-                updates=[
-                    {
-                        "key": "memberships.orgs.role",
-                        "value": {"org_id": org, "role": "admin"},
-                    }
-                ]
-            ),
-            principal=principal,
-            db=conn,
-        )
+    monkeypatch.setattr(MembershipWriter, "execute_prepared_membership_mutation", conflict)
+    response, audit = await admin_profiles_service.update_user_profile(
+        user_id=target,
+        payload=UserProfileUpdateRequest(
+            updates=[
+                {
+                    "key": "memberships.orgs.role",
+                    "value": {"org_id": org, "role": "admin"},
+                }
+            ]
+        ),
+        principal=principal,
+    )
     assert (response.status_code, json.loads(response.body), audit) == (
         409,
         {
-            "error_code": "profile_update_conflict",
-            "detail": "Membership write conflicted; retry the request",
-            "errors": [{"key": "memberships.orgs.role", "message": "membership_conflict"}],
+            "error_code": "profile_update_concurrency_conflict",
+            "detail": "Profile update conflicted",
+            "errors": [],
         },
         None,
     )
@@ -220,31 +214,29 @@ async def test_admin_rolled_back_real_write_cannot_emit_success_audit(
     before = await ProfileVersionGateway(pool).read(target)
     emit = AsyncMock()
     monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: emit)
-    original = UserProfileOverridesRepo.upsert_override
+    original = UserProfileOverridesRepo.upsert_override_on_connection
     written = []
 
-    async def fail_after_write(self, **kwargs):
-        await original(self, **kwargs)
+    async def fail_after_write(self, conn, **kwargs):
+        await original(self, conn, **kwargs)
         written.append(kwargs["user_id"])
         raise RuntimeError("injected write failure")
 
-    monkeypatch.setattr(UserProfileOverridesRepo, "upsert_override", fail_after_write)
-    with pytest.raises(TransactionError, match="^Transaction failed during: SQLite transaction$"):
-        async with pool.transaction() as conn:
-            await admin_profiles.admin_update_user_profile(
-                user_id=target,
-                payload=UserProfileUpdateRequest(
-                    updates=[
-                        {
-                            "key": "preferences.ui.theme",
-                            "value": "paper",
-                        }
-                    ]
-                ),
-                http_request=object(),
-                principal=principal,
-                db=conn,
-            )
+    monkeypatch.setattr(UserProfileOverridesRepo, "upsert_override_on_connection", fail_after_write)
+    with pytest.raises(RuntimeError, match="^Profile update failed$"):
+        await admin_profiles.admin_update_user_profile(
+            user_id=target,
+            payload=UserProfileUpdateRequest(
+                updates=[
+                    {
+                        "key": "preferences.ui.theme",
+                        "value": "paper",
+                    }
+                ]
+            ),
+            http_request=object(),
+            principal=principal,
+        )
     assert written == [target]
     assert emit.await_count == 0
     assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []

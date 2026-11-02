@@ -12,10 +12,7 @@ pytestmark = [pytest.mark.critical, pytest.mark.multi_user]
 
 
 SCRIPT_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "Helper_Scripts"
-    / "Testing-related"
-    / "chatbooks_full_account_uat_fixture.py"
+    Path(__file__).resolve().parents[3] / "Helper_Scripts" / "Testing-related" / "chatbooks_full_account_uat_fixture.py"
 )
 
 
@@ -32,9 +29,20 @@ def _load_fixture_module() -> ModuleType:
 @pytest.mark.asyncio
 async def test_full_account_archive_restores_media_bytes_vectors_and_profile_to_clean_user(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original_env = os.environ.copy()
     fixture = _load_fixture_module()
+    activate = fixture._activate_phase
+
+    async def startup_phase(*args, **kwargs):
+        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_standalone_profile_pipeline
+
+        phase = await activate(*args, **kwargs)
+        await initialize_standalone_profile_pipeline()
+        return phase
+
+    monkeypatch.setattr(fixture, "_activate_phase", startup_phase)
     try:
         prepared = await fixture.prepare(tmp_path)
         reset = await fixture.reset_destination(tmp_path)

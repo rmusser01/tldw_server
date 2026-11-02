@@ -143,6 +143,15 @@ async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
         from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsSchemaError
 
         db_pool = await get_db_pool()
+        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import (
+            ProfileCompositionNotReady,
+            get_initialized_profile_service,
+        )
+
+        root = getattr(app.state, "profile_pipeline", None)
+        if root is None or root is not getattr(db_pool, "_profile_pipeline_root", None):
+            raise ProfileCompositionNotReady()
+        get_initialized_profile_service(db_pool)
         db_health = _public_database_health(await db_pool.health_check())
 
         workflow_backend_is_pg = False

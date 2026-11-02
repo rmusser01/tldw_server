@@ -164,6 +164,9 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     Processes jobs for all users by acquiring next job from the global Jobs table.
     """
     logger.info("Starting Core Jobs worker for Chatbooks domain")
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_standalone_profile_pipeline
+
+    await initialize_standalone_profile_pipeline()
     jm = JobManager()
     worker_id = "cb-core-worker"
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
