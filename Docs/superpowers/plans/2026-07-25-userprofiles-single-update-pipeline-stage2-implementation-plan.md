@@ -1293,48 +1293,65 @@ PostgreSQL correctness is claimed by these contract tests.
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py`
 
-- [ ] **Step 1: Write table and property tests**
+- [x] **Step 1: Write table and property tests**
 
 Cover every catalog type/boundary, admin implied roles, editable-by rules, email normalization, null preference delete, membership payload parsing, duplicate/order preservation, deterministic rejection precedence, numeric limits, and equality with characterized bulk policy results. Keep Hypothesis tests database-free.
 
-```python
-@given(st.lists(profile_update_pairs(), max_size=25))
-def test_policy_preserves_input_order_and_duplicates(updates):
-    decision = policy.evaluate(updates, roles=frozenset({"user"}))
-    assert [item.request_index for item in decision.items] == list(range(len(updates)))
-```
+Use independent pre-extraction expected tables and actual facade write-sequence
+controls. Alias identity and repeated per-item properties establish sharing or
+purity, not legacy facade ordering/partial-success parity by themselves.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py -q
 ```
 Expected: FAIL because pure policy does not exist.
 
-- [ ] **Step 3: Implement pure functions only**
+- [x] **Step 3: Implement pure functions only**
 
 No database, cache, limiter, logger, clock, FastAPI, or service imports are allowed in `update_policy.py`. The bulk facade consumes the policy decisions but preserves current target ordering, partial success, result shape, dry-run behavior, and transaction ownership.
 
-- [ ] **Step 4: Run and commit**
+- [x] **Step 4: Run and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/update_policy.py tldw_Server_API/app/core/UserProfiles/bulk_command_service.py tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py
+git add tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py tldw_Server_API/app/core/UserProfiles/update_service.py tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py
 git commit -m "refactor(userprofiles): extract shared pure update policy"
 ```
+
+November 2 qualification: c7a29f84d6 extracts one pure implementation and keeps
+legacy aliases, with no typed command activation. Focused79pass and complete
+nine-file policy/SQLite/facade controls229pass/no skips; independent Nietzsche
+spec+quality review approves with no findings. Expected tables are independent
+of aliases, and actual facade/SQLite controls preserve partial success, null
+limits, permissions, duplicates, connection and final-anchor behavior. Ruff and
+compile pass. Unfiltered Bandit56B101 assertions only, zero runtime/nonassert
+findings/errors (baseline8assertions). Full-tree quality baseline unchanged;
+shard guard869/5351/fourignored/baseline44/new0. PostgreSQL/package release gates
+remain pending, not inferred from these bounded controls.
 
 ### Task 11: Build the independent planner and typed executor registry
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/planner.py`
-- Create: `tldw_Server_API/app/core/UserProfiles/executor.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/planner.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/executor.py`
 - Modify: `tldw_Server_API/app/core/UserProfiles/overrides_repo.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_update_planner.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_account_lock_executor.py`
+- Modify: `tldw_Server_API/app/core/AuthNZ/membership_writer.py`
+- Modify: `tldw_Server_API/app/core/AuthNZ/repos/rate_limits_repo.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py`
+- Extend existing AuthNZ writer controls and add official-fixture backend controls as needed.
+
+The staged writer/storage handoff is R4/R6 above and is recorded in the task's
+execution brief. Preserve old caller signatures/DML through shared internals.
+Both preparation and non-touch execution receive the service's same sampled
+operation_time for override timestamps and failed-attempt window_start; no
+executor clock or new public profile connection/prepared-result API.
 
 - [ ] **Step 1: Write planner isolation and executor tests**
 
@@ -1371,8 +1388,14 @@ class MutationExecutorRegistry:
     def validate_plan(self, plan: PlanAccepted) -> None:
         raise NotImplementedError
 
+    async def prepare_memberships(
+        self, conn: Any, plan: PlanAccepted, *, operation_time: datetime
+    ) -> Any | None:
+        raise NotImplementedError
+
     async def execute_non_touch(
-        self, conn: Any, plan: PlanAccepted
+        self, conn: Any, plan: PlanAccepted, *,
+        operation_time: datetime, memberships: Any | None
     ) -> ExecutionState:
         raise NotImplementedError
 
