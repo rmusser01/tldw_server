@@ -23,20 +23,27 @@ import sqlite3
 import threading
 import time
 import warnings
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from enum import Enum
 from collections.abc import Callable
+from dataclasses import fields, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import provision_config_generations
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
-from tldw_Server_API.app.core.Evaluations.config_manager import (
-    get_rate_limit_config,
-)
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
+from tldw_Server_API.app.core.Evaluations.rate_limit_config_models import (
+    AppliedConfigWrite,
+    ConfigStoreError,
+    EvaluationLimitChange,
+    RateLimitConfig,
+    StaleConfigWriteError,
+    UserTier,
+    config_expired,
+)
+from tldw_Server_API.app.core.Evaluations.rate_limit_config_process import ConfigWriteGateway
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Usage.quota_checks import as_quota_user_id
 from tldw_Server_API.app.core.Usage.quota_resolver import user_quota
@@ -108,89 +115,6 @@ def _emit_evals_legacy_deprecation(context: str) -> None:
     logger.warning(msg)
 
 
-class UserTier(Enum):
-    """User subscription tiers."""
-    FREE = "free"
-    BASIC = "basic"
-    PREMIUM = "premium"
-    ENTERPRISE = "enterprise"
-    CUSTOM = "custom"
-
-
-@dataclass
-class RateLimitConfig:
-    """Rate limit configuration for a user tier."""
-    tier: UserTier
-    evaluations_per_minute: int
-    batch_evaluations_per_minute: int
-    evaluations_per_day: int
-    total_tokens_per_day: int
-    burst_size: int
-
-    @classmethod
-    def for_tier(cls, tier: UserTier) -> "RateLimitConfig":
-        """Get configuration for a tier from external config."""
-        # Try to get configuration from external config first
-        tier_config = get_rate_limit_config(tier.value)
-
-        if tier_config:
-            return cls(
-                tier=tier,
-                evaluations_per_minute=tier_config.evaluations_per_minute,
-                batch_evaluations_per_minute=tier_config.batch_evaluations_per_minute,
-                evaluations_per_day=tier_config.evaluations_per_day,
-                total_tokens_per_day=tier_config.total_tokens_per_day,
-                burst_size=tier_config.burst_size,
-            )
-
-        # Fallback to hardcoded defaults if external config not available
-        fallback_configs = {
-            UserTier.FREE: cls(
-                tier=UserTier.FREE,
-                evaluations_per_minute=10,
-                batch_evaluations_per_minute=2,
-                evaluations_per_day=100,
-                total_tokens_per_day=100_000,
-                burst_size=5,
-            ),
-            UserTier.BASIC: cls(
-                tier=UserTier.BASIC,
-                evaluations_per_minute=30,
-                batch_evaluations_per_minute=5,
-                evaluations_per_day=1000,
-                total_tokens_per_day=1_000_000,
-                burst_size=10,
-            ),
-            UserTier.PREMIUM: cls(
-                tier=UserTier.PREMIUM,
-                evaluations_per_minute=100,
-                batch_evaluations_per_minute=20,
-                evaluations_per_day=10000,
-                total_tokens_per_day=10_000_000,
-                burst_size=25,
-            ),
-            UserTier.ENTERPRISE: cls(
-                tier=UserTier.ENTERPRISE,
-                evaluations_per_minute=500,
-                batch_evaluations_per_minute=100,
-                evaluations_per_day=100000,
-                total_tokens_per_day=100_000_000,
-                burst_size=100,
-            ),
-            UserTier.CUSTOM: cls(
-                tier=UserTier.CUSTOM,
-                evaluations_per_minute=10,
-                batch_evaluations_per_minute=2,
-                evaluations_per_day=100,
-                total_tokens_per_day=100_000,
-                burst_size=5,
-            )
-        }
-
-        logger.warning(f"Using fallback configuration for tier {tier.value}")
-        return fallback_configs.get(tier, fallback_configs[UserTier.FREE])
-
-
 # Evaluations SQLite connections wait this long for a lock before failing.
 _SQLITE_BUSY_TIMEOUT_MS = 10_000
 
@@ -215,6 +139,7 @@ class UserRateLimiter:
         # In-memory cache for rate limit data (with TTL)
         self._cache: dict[str, dict[str, Any]] = {}
         self._cache_ttl = 60  # seconds
+        self._config_gateway = ConfigWriteGateway(self.db_path, evict=self._evict_config)
 
     def _connect(
         self,
@@ -294,6 +219,7 @@ class UserRateLimiter:
                     notes TEXT
                 )
             """)
+            provision_config_generations(conn)
 
             # Rate limit tracking table
             conn.execute("""
@@ -433,113 +359,53 @@ class UserRateLimiter:
         }
 
     async def _get_user_config(self, user_id: str) -> RateLimitConfig:
-        """Get user's rate limit configuration."""
-        # Check cache first
+        """Validate cached limits against a bounded committed generation read."""
         cache_key = f"config_{user_id}"
-        if cache_key in self._cache:
-            cached = self._cache[cache_key]
-            if time.time() - cached["timestamp"] < self._cache_ttl:
-                return cached["config"]
-
-        # Query database
-        def _load(conn: sqlite3.Connection) -> RateLimitConfig:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                       evaluations_per_day, total_tokens_per_day, burst_size,
-                       expires_at
-                FROM user_rate_limits
-                WHERE user_id = ?
-            """, (user_id,))
-
-            row = cursor.fetchone()
-
-            if row:
-                # Check if custom limits have expired (tolerate naive or aware timestamps)
-                expired = False
-                if row[6]:
-                    try:
-                        _exp_raw = row[6]
-                        exp_dt = datetime.fromisoformat(_exp_raw)
-                        if exp_dt.tzinfo is None:
-                            # Compare naive timestamps in UTC
-                            expired = exp_dt < datetime.utcnow()
-                        else:
-                            expired = exp_dt < datetime.now(timezone.utc)
-                    except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-                        expired = False
-                if expired:
-                    # Reset to default tier
-                    tier = UserTier.FREE
-                    config = RateLimitConfig.for_tier(tier)
-
-                    # Update database
-                    cursor.execute("""
-                        UPDATE user_rate_limits
-                        SET tier = ?, expires_at = NULL
-                        WHERE user_id = ?
-                    """, (tier.value, user_id))
-                    conn.commit()
-                else:
-                    # Use stored configuration
-                    config = RateLimitConfig(
-                        tier=UserTier(row[0]),
-                        evaluations_per_minute=row[1],
-                        batch_evaluations_per_minute=row[2],
-                        evaluations_per_day=row[3],
-                        total_tokens_per_day=row[4],
-                        burst_size=row[5],
+        try:
+            state = await self._config_gateway.read(user_id)
+            free_config = None
+            # A superseding automatic writer may not have applied yet. Retry
+            # boundedly rather than treating a still-missing row as persisted.
+            for _attempt in range(3):
+                if state.config is not None and not config_expired(state.expires_at):
+                    break
+                intent = "default" if state.config is None else "expiry"
+                if free_config is None:
+                    free_config = RateLimitConfig.for_tier(UserTier.FREE)
+                try:
+                    await self._config_gateway.write(
+                        user_id, intent=intent, config=free_config,
                     )
-            else:
-                # Create default configuration for new user.
-                #
-                # The insert is idempotent because this runs in a worker thread:
-                # two first-time requests for the same user can both observe no
-                # row and both reach here, and user_id is the primary key. DO
-                # NOTHING plus a re-read makes both callers converge on whichever
-                # row actually persisted instead of one raising IntegrityError.
-                config = RateLimitConfig.for_tier(UserTier.FREE)
-
-                cursor.execute("""
-                    INSERT INTO user_rate_limits (
-                        user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                        evaluations_per_day, total_tokens_per_day, burst_size
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(user_id) DO NOTHING
-                """, (
-                    user_id, config.tier.value, config.evaluations_per_minute,
-                    config.batch_evaluations_per_minute, config.evaluations_per_day,
-                    config.total_tokens_per_day, config.burst_size,
-                ))
-                conn.commit()
-
-                cursor.execute("""
-                    SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                           evaluations_per_day, total_tokens_per_day, burst_size
-                    FROM user_rate_limits
-                    WHERE user_id = ?
-                """, (user_id,))
-                persisted = cursor.fetchone()
-                if persisted:
-                    config = RateLimitConfig(
-                        tier=UserTier(persisted[0]),
-                        evaluations_per_minute=persisted[1],
-                        batch_evaluations_per_minute=persisted[2],
-                        evaluations_per_day=persisted[3],
-                        total_tokens_per_day=persisted[4],
-                        burst_size=persisted[5],
-                    )
-            return config
-
-        config = await self._run_db(_load)
-
-        # Cache the configuration
+                except StaleConfigWriteError:
+                    # A concurrent automatic writer/upgrade won. Re-read its state.
+                    pass
+                state = await self._config_gateway.read(user_id)
+            if state.config is None or config_expired(state.expires_at):
+                raise ConfigStoreError("Evaluations configuration unavailable")
+        except ConfigStoreError:
+            self._evict_config(user_id)
+            raise
+        cached = self._cache.get(cache_key)
+        if cached and cached["generation"] == state.applied_generation and time.time() - cached["timestamp"] < self._cache_ttl:
+            return cached["config"]
         self._cache[cache_key] = {
-            "config": config,
-            "timestamp": time.time()
+            "config": state.config,
+            "generation": state.applied_generation,
+            "timestamp": time.time(),
         }
+        return state.config
 
-        return config
+    def _evict_config(self, user_id: str) -> None:
+        """Remove the local entry before reporting a configuration write success."""
+        self._cache.pop(f"config_{user_id}", None)
+
+    async def set_evaluation_limits(
+        self, user_id: str, changes: tuple[EvaluationLimitChange, ...],
+    ) -> AppliedConfigWrite:
+        """Dormant typed capability; profile overrides do not invoke this API."""
+        return await self._config_gateway.write(
+            user_id, intent="limits", changes=changes, config=RateLimitConfig.for_tier(UserTier.FREE),
+        )
 
     async def _get_daily_ledger(self, user_id: str) -> Optional["ResourceDailyLedger"]:
         """
@@ -900,57 +766,29 @@ class UserRateLimiter:
             if custom_limits:
                 # If moving to CUSTOM with partial overrides, default to no burst unless specified
                 if new_tier == UserTier.CUSTOM and 'burst_size' not in custom_limits:
-                    config.burst_size = 0
+                    config = replace(config, burst_size=0)
+                owned_limits = {item.name for item in fields(config)} - {"tier"}
                 for key, value in custom_limits.items():
-                    if hasattr(config, key):
-                        setattr(config, key, value)
+                    if key == "tier":
+                        # Historically SQL always used the explicit tier argument.
+                        continue
+                    if key in owned_limits:
+                        config = replace(config, **{key: value})
                     else:
                         # e.g. the removed max_cost_per_day / max_cost_per_month
-                        logger.warning(f"Ignoring unknown custom limit {key!r} for user {user_id}")
+                        if key in {"max_cost_per_day", "max_cost_per_month"}:
+                            logger.warning("Ignoring removed evaluations cost limit {}", key)
+                        else:
+                            logger.warning("Ignoring unknown evaluations custom limit field")
 
-            def _apply(conn: sqlite3.Connection) -> None:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    UPDATE user_rate_limits
-                    SET tier = ?, evaluations_per_minute = ?, batch_evaluations_per_minute = ?,
-                        evaluations_per_day = ?, total_tokens_per_day = ?, burst_size = ?,
-                        expires_at = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE user_id = ?
-                """, (
-                    new_tier.value, config.evaluations_per_minute, config.batch_evaluations_per_minute,
-                    config.evaluations_per_day, config.total_tokens_per_day, config.burst_size,
-                    expires_at, user_id
-                ))
-
-                if cursor.rowcount == 0:
-                    # User doesn't exist, create new entry
-                    cursor.execute("""
-                        INSERT INTO user_rate_limits (
-                            user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                            evaluations_per_day, total_tokens_per_day, burst_size,
-                            expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        user_id, new_tier.value, config.evaluations_per_minute,
-                        config.batch_evaluations_per_minute, config.evaluations_per_day,
-                        config.total_tokens_per_day, config.burst_size,
-                        expires_at
-                    ))
-
-                conn.commit()
-
-            await self._run_db(_apply)
-
-            # Clear cache
-            cache_key = f"config_{user_id}"
-            if cache_key in self._cache:
-                del self._cache[cache_key]
-
-            logger.info(f"Upgraded user {user_id} to tier {new_tier.value}")
+            await self._config_gateway.write(
+                user_id, intent="tier", config=config,
+                expires_at=expires_at.isoformat(sep=" ") if expires_at else None,
+            )
             return True
 
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to upgrade user tier: {e}")
+        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
+            logger.error("Evaluations tier upgrade failed")
             return False
 
     async def get_usage_summary(self, user_id: str) -> dict[str, Any]:

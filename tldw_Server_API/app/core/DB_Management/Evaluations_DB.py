@@ -8,8 +8,8 @@ Provides CRUD operations and query methods for:
 - Datasets
 """
 
-import json
 import importlib.util
+import json
 import os
 import sqlite3
 import threading
@@ -20,13 +20,6 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
-    ConfidenceSummary,
-    RecommendationSlot,
-    RecipeRunRecord,
-    ReviewState,
-)
-from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.config import load_comprehensive_config
 
 # Backend abstraction (optional) for PostgreSQL support
@@ -44,6 +37,13 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    ConfidenceSummary,
+    RecipeRunRecord,
+    RecommendationSlot,
+    ReviewState,
+)
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     ImportError,
@@ -1033,6 +1033,11 @@ class EvaluationsDatabase:
                 logger.info("Applied synthetic eval workflow migration successfully")
             else:
                 logger.warning("Synthetic eval workflow migration already applied or failed")
+            from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+                migrate_config_generations,
+            )
+
+            migrate_config_generations(self.db_path)
         except ImportError:
             logger.warning("Migration module not found, skipping")
         except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
