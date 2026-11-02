@@ -277,6 +277,7 @@ async def test_signal_errors_still_require_fatal_handling_if_child_is_not_reaped
         with pytest.raises(workers.ConfigWorkerUnreaped):
             await runner.run("reserve", {})
         assert calls == [False]
+        assert workers.workers_ready() is False
     finally:
         for child in children:
             child.kill()
