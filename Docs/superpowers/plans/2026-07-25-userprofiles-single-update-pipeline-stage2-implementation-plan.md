@@ -1677,6 +1677,40 @@ coroutine and TestDatabaseHelper is not collected because it has an initializer.
 These are separate follow-up risks, not silently excluded or declared harmless.
 WP3 package review/finalization is still pending; do not start WP4 yet.
 
+### Work Package 3 Completion
+
+**Status: Complete (implementation qualified; not published or merged).**
+Tasks9-13 are implemented and individually reviewed. Combined review of f93ec9
+found I1: a future override inherited only between membership ordinals was lost.
+One fix wave280ba2daad123e10bf8d2edfdf91b551875e6480 returns the existing
+same-connection aggregate after each successful membership ordinal, retaining
+its maximum before a later removal. Sorted locks, reused DML, request order,
+one clock and exactly one final touch remain; shared legacy/bulk writer code
+is unchanged. Cost: one aggregate read per typed membership ordinal.
+
+Permanent adjacent add/remove, override-only interleaving and retained-positive
+controls require the exact future+1microsecond touch. RED4fail/2pass becomes
+GREEN6pass; covering313pass/11225warnings and official serial PG7pass/330warnings
+qualify the fix without skips. These overlap earlier runs and are not additive.
+Ruff/compile/diff, quality5378 unchanged-baseline and shard870/5378/4ignored/
+baseline44/new0 pass. Unfiltered fix Bandit102->121B101 plus identical synthetic
+B105/0runtime/errors; no new nonassert findings. Whole-package430B101 plus this
+19assertion delta yields449 by preservation, not a newly rerun whole scan.
+
+Lovelace combined review and scoped re-review approve I1 as addressed with no
+new Critical/Important finding. Reports wp3-package-review.md and
+wp3-fix-wave-review.md in the ignored SDD directory; logs/private/tmp/wp3-fix-wave-*
+and/private/tmp/userprofiles-wp3-floor-postgres.log. The positive production-PG
+composition gap also has a real official-fixture control:1pass/12warnings,
+readyFalse->verify_ready->readyTrue and accepted service dry-run, with no source
+change. Initial harness/setup failures remain retained, not green evidence.
+
+Existing warning debt and cross-system limits remain explicit. ProposedADR089/
+090 and canonical/published copies retain their rationale; accepted064/085 are
+unchanged. No WP4 caller/startup activation, new flag or connection bridge is
+introduced. Complete official TASK13001.3 with this evidence before WP4 begins.
+Remote CI, human summary, final publication/merge and WP4/WP5 gates remain.
+
 ## Work Package 4: Adapter Migration
 
 ### Task 14: Implement pure caller mappers and migrate v1/v2 self updates
