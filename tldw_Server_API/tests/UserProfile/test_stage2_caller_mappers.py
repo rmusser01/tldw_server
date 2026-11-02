@@ -131,7 +131,7 @@ def test_success_and_dry_run_use_only_the_correct_keys(keys, outcome):
     v2 = mappers.map_v2_self_update(result)
     assert v2.status_code == 200
     assert v2.profile_version == VERSION
-    assert v2.applied == (keys if outcome is Outcome.SUCCESS else ())
+    assert v2.applied == keys
     assert v2.detail is None
     assert v2.use_global_error_handler is False
     assert v2.retry_after_seconds is None
@@ -144,6 +144,21 @@ def test_success_and_dry_run_use_only_the_correct_keys(keys, outcome):
     assert deprecated.detail == (None if outcome is Outcome.SUCCESS else "Failed to update profile")
     assert deprecated.apply_deprecation_headers is (outcome is Outcome.SUCCESS)
     assert deprecated.retry_after_seconds is None
+
+
+def test_v2_dry_run_exposes_accepted_duplicates_without_marking_domain_applied():
+    result = ProfileCommandResult(
+        outcome=Outcome.DRY_RUN_ACCEPTED,
+        profile_version=VERSION,
+        accepted_keys=("preferences.ui.theme", "preferences.ui.theme"),
+    )
+    decision = mappers.map_v2_self_update(result)
+    assert decision.status_code == 200
+    assert decision.profile_version == VERSION
+    assert decision.applied == ("preferences.ui.theme", "preferences.ui.theme")
+    assert result.applied_keys == ()
+    assert result.accepted_keys == ("preferences.ui.theme", "preferences.ui.theme")
+    assert result.outcome is Outcome.DRY_RUN_ACCEPTED
 
 
 @pytest.mark.parametrize(

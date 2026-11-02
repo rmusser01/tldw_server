@@ -155,7 +155,7 @@ def map_v2_self_update(result: ProfileCommandResult) -> V2UpdateDecision:
     return V2UpdateDecision(
         status_code=legacy.status_code,
         profile_version=result.profile_version,
-        applied=result.applied_keys,
+        applied=legacy.applied,
         detail=detail,
         retry_after_seconds=legacy.retry_after_seconds,
         use_global_error_handler=legacy.use_global_error_handler,
