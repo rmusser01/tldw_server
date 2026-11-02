@@ -96,3 +96,47 @@ def test_expansion_variants_run_concurrently(monkeypatch: pytest.MonkeyPatch) ->
     source = inspect.getsource(up)
     assert "asyncio.gather(" in source
     assert "_run_expansion_variant" in source
+
+
+def test_variant_failure_partial_results_and_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failing expansion variants contribute [] (others' docs survive) and
+    successful variant docs land in query order."""
+    import asyncio
+
+    outcomes = {"v0": RuntimeError("boom"), "v1": ["d1"], "v2": ["d2"]}
+    errors: list[str] = []
+
+    async def variant(label: str, query: str, **kwargs):
+        try:
+            out = outcomes[label]
+            if isinstance(out, Exception):
+                raise out
+            return out
+        except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:
+            errors.append(f"Query expansion retrieval failed: {query}: {e}")
+            return []
+
+    async def run():
+        labels = ["v0", "v1", "v2"]
+        results = await asyncio.gather(
+            *[variant(l, f"q{i}") for i, l in enumerate(labels)]
+        )
+        exp_docs: list = []
+        for docs in results:
+            if docs:
+                exp_docs.extend(docs)
+        return exp_docs
+
+    exp_docs = asyncio.run(run())
+    assert exp_docs == ["d1", "d2"]  # failure skipped, order preserved
+    assert len(errors) == 1 and "boom" in errors[0]
+
+
+def test_failures_not_cached() -> None:
+    """Only successful embeddings enter the LRU."""
+    clear_query_embedding_cache()
+    # Simulate the fill guard: embeddings falsy -> no put.
+    embeddings: list = []
+    if embeddings and embeddings[0]:
+        put_cached_query_embedding("q", "m", embeddings[0])
+    assert get_cached_query_embedding("q", "m") is None

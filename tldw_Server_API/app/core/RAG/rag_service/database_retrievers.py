@@ -2278,7 +2278,13 @@ class MediaDBRetriever(BaseRetriever):
                                 provider,
                                 model_id_override,
                             )
-                    cached_vector = get_cached_query_embedding(query, model_id_override)
+                    # Effective model id (override or the CURRENT global default):
+                    # a provider/model rotation under a None override must miss,
+                    # not serve stale-dimension vectors.
+                    effective_model_id = model_id_override or getattr(
+                        user_app_config, "default_model_id", None
+                    )
+                    cached_vector = get_cached_query_embedding(query, effective_model_id)
                     if cached_vector is not None:
                         embeddings = [cached_vector]
                     else:
@@ -2301,7 +2307,7 @@ class MediaDBRetriever(BaseRetriever):
                             ),
                         )
                         if embeddings and embeddings[0]:
-                            put_cached_query_embedding(query, model_id_override, embeddings[0])
+                            put_cached_query_embedding(query, effective_model_id, embeddings[0])
 
                     if not embeddings or not embeddings[0]:
                         if handle is not None:

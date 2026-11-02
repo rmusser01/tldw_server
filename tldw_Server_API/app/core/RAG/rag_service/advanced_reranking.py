@@ -1869,15 +1869,23 @@ def _reranker_registry_key(strategy: RerankingStrategy, config: Optional[Reranki
         except (TypeError, ValueError):
             return repr(value)
 
-    # Full-config serialization: constructors consume llama_*, transformers_*,
-    # hf_revision, use_gpu and more — a partial field list would serve a stale
-    # reranker when any of those changes under the same model name.
+    # Config serialization EXCLUDING per-request call-time knobs (top_k,
+    # min_relevance_prob, sentinel_margin, original-score weights): constructors
+    # consume llama_*, transformers_*, hf_revision, use_gpu etc. (a partial list
+    # would serve a stale reranker), but call-time fields vary per REQUEST at the
+    # unified_pipeline call site — including them would re-trigger a model load
+    # for every distinct top_k.
+    construction_fields = {
+        key: value
+        for key, value in getattr(config, "__dict__", {}).items()
+        if key not in {"top_k", "min_relevance_prob", "sentinel_margin", "fail_closed_on_error"}
+    }
     try:
         import json as _json
 
-        config_part = _json.dumps(getattr(config, "__dict__", {}), sort_keys=True, default=str)
+        config_part = _json.dumps(construction_fields, sort_keys=True, default=str)
     except (TypeError, ValueError):
-        config_part = repr(sorted(getattr(config, "__dict__", {}).items(), key=lambda kv: str(kv[0])))
+        config_part = repr(sorted(construction_fields.items(), key=lambda kv: str(kv[0])))
     return (
         strategy,
         config_part,
