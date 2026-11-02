@@ -140,3 +140,50 @@ def test_effective_query_embedding_model_dict_shapes() -> None:
     assert _effective_query_embedding_model({}, None) is None
     assert _effective_query_embedding_model(None, None) is None
     assert _effective_query_embedding_model({"default_model_id": "flat"}, None) == "flat"
+
+
+def test_two_tier_nested_configs_refreshed() -> None:
+    """TwoTier sub-rerankers (_cross/_llm) must not keep the first builder's
+    stage top_k — the outer slices only shrink, never expand."""
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        RerankingConfig,
+        RerankingStrategy,
+        create_reranker,
+        reset_reranker_registry,
+    )
+
+    from tldw_Server_API.app.core.RAG.rag_service import advanced_reranking as ar
+
+    reset_reranker_registry()
+
+    class _StubReranker(ar.BaseReranker):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+
+        async def rerank(self, query, documents, original_scores=None):
+            return []
+
+    # Build with stub sub-rerankers (no model downloads), publish through the
+    # real registry, then exercise the real create_reranker refresh path.
+    first = ar.TwoTierReranker(
+        RerankingConfig(strategy=RerankingStrategy.TWO_TIER, top_k=5),
+        llm_client=None,
+        cross_reranker=_StubReranker(RerankingConfig(top_k=25)),
+        llm_reranker=_StubReranker(RerankingConfig(top_k=5)),
+    )
+    key = ar._reranker_registry_key(RerankingStrategy.TWO_TIER, first.config, None)
+    ar._RERANKER_REGISTRY[key] = first
+
+    second = create_reranker(
+        RerankingStrategy.TWO_TIER,
+        RerankingConfig(strategy=RerankingStrategy.TWO_TIER, top_k=20),
+    )
+    assert first is second
+    assert second.config.top_k == 20
+    assert second.stage2_top_k == 20
+    assert second.stage1_top_k == min(100, max(50, 20 * 5))
+    if getattr(second, "_cross", None) is not None:
+        assert second._cross.config.top_k == second.stage1_top_k
+    if getattr(second, "_llm", None) is not None:
+        assert second._llm.config.top_k == second.stage2_top_k
+    reset_reranker_registry()

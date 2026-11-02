@@ -1922,6 +1922,23 @@ def _refresh_call_time_config(instance: BaseReranker, config: RerankingConfig) -
             stage2 = 10
         instance.stage1_top_k = min(100, max(50, stage2 * 5))
         instance.stage2_top_k = stage2
+        # Nested sub-rerankers truncate to their OWN config.top_k inside
+        # rerank(); the outer stage slices only shrink, never expand — a stale
+        # sub-config would silently cap results at the first builder's values.
+        if getattr(instance, "_cross", None) is not None:
+            instance._cross.config.top_k = instance.stage1_top_k
+        if getattr(instance, "_llm", None) is not None:
+            instance._llm.config.top_k = instance.stage2_top_k
+    # HybridReranker's default sub-strategies were built sharing the
+    # construction-time config OBJECT; _replace above orphaned them on the
+    # first builder's knobs — propagate the call-time fields into each.
+    nested = getattr(instance, "strategies", None)
+    if nested:
+        for sub in nested:
+            sub_config = getattr(sub, "config", None)
+            if sub_config is not None:
+                for field in _CALL_TIME_CONFIG_FIELDS:
+                    setattr(sub_config, field, getattr(instance.config, field, getattr(sub_config, field, None)))
 
 
 def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfig] = None, llm_client=None) -> BaseReranker:
