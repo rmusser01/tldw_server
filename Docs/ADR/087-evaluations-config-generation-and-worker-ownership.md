@@ -36,6 +36,12 @@ actual configuration writers even though profile limits no longer invoke them.
 - One canonical frozen leaf model module is shared by repository, worker,
   limiter and typed effect. Ordered changes share one reservation and one
   complete-state write; duplicates fold in request order.
+- A single per-user generation metadata ledger owns both counters, so a
+  reservation for an absent user does not create visible default configuration.
+  Existing configurations backfill at generation zero. Config/generation reads
+  share a snapshot; configuration and applied-generation writes share a fenced
+  transaction. Expiry persists the complete resolved FREE configuration and
+  clears expiry, rather than retaining obsolete numeric values.
 - Reservation commits a new token in a bounded child. A separate bounded child
   reads/merges/writes only if the token remains current, atomically advancing
   applied_generation with configuration. Stale tokens are no-ops, not success.

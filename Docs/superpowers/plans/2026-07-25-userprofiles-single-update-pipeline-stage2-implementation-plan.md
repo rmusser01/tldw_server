@@ -1497,6 +1497,32 @@ git add tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py tldw_Se
 git commit -m "feat(evaluations): fence rate limit configuration writes"
 ```
 
+### Task 12 Qualification Checkpoint
+
+Source3b259878d9838228a112de8bb80d2d2b8014daae is independently approved by
+Kepler for its frozen4199 base: zero Critical/Important findings and one Minor
+warning-evidence limitation. The ledger/expiry details were controller rulings,
+not additional requester answers. Separate metadata owns reserved/applied
+generations without phantom config; automatic writers recheck current intent;
+complete FREE expiry resets and independent generation-validated caches remain
+within ADR064's unchanged profile-override authority.
+
+The nine-file source runs110bounded tests without skips,367warnings. Ruff,
+compile and diff pass. Unfiltered Bandit reports93B101 assertions plus2B404 and
+2B603 low-severity process/import notices, all independently assessed with no
+actionable security defect; baseline0, scanerrors0. No zero-findings or pristine-
+output claim. Real child timeout/cancellation/ignored-terminate/reap/fatal,
+stale-token, atomic snapshot and default/expiry-upgrade race controls are covered.
+Full report and review are task-12-report.md and task-12-review.md in the plan's
+ignored SDD directory; logs /tmp/task12-final-*.
+
+This checkpoint does not activate the new command pipeline, finishWP3, qualify
+newdevb2b7, or claim a broad suite. After source handoff, the controller owns a
+qualified current-dev rebase and identity-only ADR number reconciliation before
+Task13. Preserve all upstream HTTP/AuthNZ/MCP changes, existing profile quota
+authority and per-user evaluations routing. Capture unsuppressed warning details
+during that already-required validation rather than rerunning unchanged suites.
+
 ### Task 13: Implement effect dispatch and transaction-owning command orchestration
 
 **Files:**
