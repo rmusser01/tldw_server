@@ -1713,16 +1713,42 @@ Remote CI, human summary, final publication/merge and WP4/WP5 gates remain.
 
 ## Work Package 4: Adapter Migration
 
-### Task 14: Implement pure caller mappers and migrate v1/v2 self updates
+### WP4 Staging Reconciliation
+
+WP3 is implementation-qualified and officially finalized in TASK-13001.3 at
+9dbe68784ae82009ed5e60878f4209f300881bc2; it is not published or merged.
+TASK-13001.4 now owns this package. R1's one-active-path constraint governs
+the older per-caller migration sequence: Tasks14-15 prepare pure mappings and
+compatibility controls without changing live callers. Task16 performs one
+atomic five-single-caller plus startup/readiness cutover. There is no flag,
+public connection bridge or second active production single-update path.
+
+The existing flat response_mappers.LegacyProfileCommandResult remains unchanged
+while old callers and the characterized bulk facade consume it. Task14 extends
+that module with separate framework-free adapter-policy decisions/functions;
+numeric HTTP presentation and text stay there, never in pipeline domain code.
+New tests use unique Stage2 filenames and literal compatibility expectations,
+not comparisons that derive expected output from the new mapper itself.
+
+Task15 preserves the actual already-existing bulk caller-owned single anchor;
+the old statement that bulk has no anchor is stale, not a reason to add a touch.
+It adds only needed characterization/preparation, deferring admin live wiring
+to Task16. At that cutover, normalize schema-valid naive profile_version via
+normalize_profile_version(..., allow_naive=True) before constructing the
+aware-only domain command. Preserve read/query modes and unrelated write routes.
+
+Tasks14-16 and WP5 remain sequential review gates in this isolated branch;
+package-qualified commits do not imply a separate published PR per package.
+Publication occurs only after actual cutover/removal/release qualification.
+Proposed ADR089/090 and accepted ADR064/085 govern; no new architecture decision
+or accepted-rationale change is introduced by this staging clarification.
+
+### Task 14: Implement pure caller mappers for the atomic cutover
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/response_mappers.py`
-- Modify: `tldw_Server_API/app/api/v1/endpoints/users.py:450`
-- Modify: `tldw_Server_API/app/api/v2/endpoints/user_profiles.py:35`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_error_mapping.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_updates.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_v2_contract.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_user_audit.py`
+- Extend compatibly: `tldw_Server_API/app/core/UserProfiles/response_mappers.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py`
+- Inspect, do not migrate yet: v1/v2 self, admin single, Chatbooks and deprecated email callers and their existing contract/audit tests.
 
 - [ ] **Step 1: Write pure mapper matrix tests**
 
@@ -1733,7 +1759,7 @@ For every domain outcome, assert exact v1 JSON response, v2 nested detail, statu
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_error_mapping.py tldw_Server_API/tests/UserProfile/test_user_profile_updates.py tldw_Server_API/tests/UserProfile/test_user_profile_v2_contract.py tldw_Server_API/tests/UserProfile/test_user_profile_user_audit.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py -q
 ```
 Expected: new mapper assertions FAIL against `LegacyProfileCommandResult` and endpoint-owned mappings.
 
@@ -1760,22 +1786,22 @@ def map_deprecated_email_update(result: ProfileCommandResult) -> DeprecatedEmail
     return _map_deprecated_email(result)
 ```
 
-Move HTTP numeric constants and response text to adapters. Keep v1 and v2 success audit after successful non-dry-run mapping only.
+Keep HTTP numeric constants and response text in this framework-free caller-mapping adapter policy, not in domain modules. Audit remains outside mappers; keep v1 and v2 success audit after successful non-dry-run mapping only at Task16 cutover.
 
-- [ ] **Step 4: Remove request transaction dependencies from v1/v2 update routes**
+- [ ] **Step 4: Record v1/v2 cutover obligations without activating callers**
 
-Build `ProfileUpdateCommand` without contract mode and call `await command_service.apply(command)`. Leave auth/active/verified dependencies and request-level empty-update checks unchanged.
+Defer live route changes to the atomic Task16 commit. There, build `ProfileUpdateCommand` without contract mode, normalize expected-version transport input to UTC, call only `await command_service.apply(command)`, and remove request-owned transaction dependencies. Leave auth/active/verified dependencies and request-level empty-update checks unchanged.
 
 - [ ] **Step 5: Run tests and commit**
 
-Run the command from Step 2; expected PASS.
+Run the command from Step 2 and existing self/admin/legacy mapping and audit controls; expected PASS. Run touched-scope lint, compile and unfiltered Bandit with baseline assessment. No PostgreSQL work is needed for pure mapping.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/response_mappers.py tldw_Server_API/app/api/v1/endpoints/users.py tldw_Server_API/app/api/v2/endpoints/user_profiles.py tldw_Server_API/tests/UserProfile
-git commit -m "refactor(userprofiles): migrate self update adapters"
+git add tldw_Server_API/app/core/UserProfiles/response_mappers.py tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py
+git commit -m "refactor(userprofiles): prepare pure caller mappings"
 ```
 
-### Task 15: Migrate admin single and give bulk one caller-owned touch
+### Task 15: Prepare admin compatibility and preserve the bulk anchor
 
 **Files:**
 - Modify: `tldw_Server_API/app/services/admin_profiles_service.py:764`
@@ -1788,7 +1814,7 @@ git commit -m "refactor(userprofiles): migrate self update adapters"
 
 - [ ] **Step 1: Add admin compatibility and bulk anchor tests**
 
-Assert admin scope enforcement precedes command construction, admin single calls only `apply(command)`, successful/dry-run audit metadata remains exact, rollback emits no success audit, and bulk preserves partial-success/order/shape while touching exactly once only when at least one profile mutation commits.
+Characterize current admin scope enforcement, successful/dry-run audit metadata, rollback audit refusal, and bulk partial-success/order/shape with exactly one touch only when a profile mutation commits. Prepare any needed pure adapter helpers without switching callers. The new admin `apply(command)`-only assertion belongs to the Task16 atomic cutover, not an intermediate broken checkpoint.
 
 - [ ] **Step 2: Run tests and verify red**
 
@@ -1797,11 +1823,11 @@ Run:
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/UserProfile/test_admin_profiles_service_update.py tldw_Server_API/tests/UserProfile/test_user_profile_bulk.py tldw_Server_API/tests/UserProfile/test_user_profile_admin_audit.py tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py -q
 ```
-Expected: FAIL because admin passes a request transaction and bulk does not own the dedicated anchor.
+Expected: a new discriminating characterization may reveal a real gap; do not fabricate RED for behavior already implemented. Baseline bulk already owns its dedicated anchor. Existing tests that are green are preserved controls, not new TDD evidence.
 
-- [ ] **Step 3: Migrate admin single and bulk**
+- [ ] **Step 3: Prepare admin and preserve bulk for the atomic cutover**
 
-Admin single maps the transport-neutral result and returns its existing response/audit tuple. Bulk remains on its characterized facade, uses shared pure policy, opens one transaction per target, routes membership through caller-owned mode, computes one version floor, and performs one final explicit touch after any committed profile change.
+Prepare the exact admin response/audit tuple contract for Task16 live migration. Bulk remains on its characterized facade, uses shared pure policy, opens one transaction per target, routes membership through caller-owned mode, computes one version floor, and performs one final explicit touch after any committed profile change. Change runtime bulk only for a validated gap, never add a second anchor.
 
 - [ ] **Step 4: Run tests and commit**
 
@@ -1812,9 +1838,13 @@ git add tldw_Server_API/app/services/admin_profiles_service.py tldw_Server_API/a
 git commit -m "refactor(userprofiles): migrate admin and bulk update paths"
 ```
 
-### Task 16: Migrate Chatbooks and the deprecated email endpoint
+### Task 16: Atomically migrate all five callers and startup readiness
 
 **Files:**
+- Modify: `tldw_Server_API/app/api/v2/endpoints/user_profiles.py`
+- Modify: `tldw_Server_API/app/services/admin_profiles_service.py`
+- Modify: `tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py`
+- Modify: application startup/composition dependency wiring and its readiness tests, after inspecting the established startup owner.
 - Modify: `tldw_Server_API/app/core/Chatbooks/chatbook_service.py:3485`
 - Modify: `tldw_Server_API/app/api/v1/endpoints/users.py:549`
 - Modify: `tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_import_restore.py`
@@ -1835,9 +1865,9 @@ python -m pytest tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_imp
 ```
 Expected: new assertions FAIL because Chatbooks owns an outer transaction and deprecated email writes SQL directly.
 
-- [ ] **Step 3: Migrate both adapters**
+- [ ] **Step 3: Migrate all five adapters and startup composition atomically**
 
-Chatbooks calls `ProfileCommandService.apply(command)` directly and maps failure after the service transaction exits. Deprecated email performs the existing no-change check, submits only `identity.email`, has no `Depends(get_db_transaction)`, never issues users SQL, and adds deprecation headers only to a successful response.
+Activate the already-qualified composition/readiness at the established startup owner and inject its initialized service into v1 self, v2 self, admin single, Chatbooks and deprecated email together. No direct per-request service/composition construction, request-owned transaction, contract mode or public connection bridge remains on these five callers. Apply Task14/15 exact mappings/audit obligations and UTC transport normalization; leave read/query and unrelated routes intact. Chatbooks calls `ProfileCommandService.apply(command)` directly and maps failure after the service transaction exits. Deprecated email performs the existing no-change check, submits only `identity.email`, has no `Depends(get_db_transaction)`, never issues users SQL, and adds deprecation headers only to a successful response.
 
 - [ ] **Step 4: Run adapter and end-to-end tests**
 
