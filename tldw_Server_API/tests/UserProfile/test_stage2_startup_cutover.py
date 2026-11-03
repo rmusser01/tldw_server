@@ -27,6 +27,26 @@ async def test_auth_owner_returns_canonical_pool_after_rbac_seed():
 
 
 @pytest.mark.asyncio
+async def test_auth_owner_ensures_real_lockout_schema_before_readonly_verification(monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
+    from tldw_Server_API.app.services.startup_auth import init_auth_services
+
+    ensured = []
+    original = AuthnzRateLimitsRepo.ensure_schema
+
+    async def observe(repo):
+        await original(repo)
+        ensured.append(repo.db_pool)
+
+    monkeypatch.setattr(AuthnzRateLimitsRepo, "ensure_schema", observe)
+    for _ in range(2):
+        pool = await init_auth_services()
+        assert ensured and ensured[-1] is pool
+        root = await composition.initialize_profile_pipeline(pool)
+        assert root.ready and root._pool is pool
+
+
+@pytest.mark.asyncio
 async def test_auth_owner_reacquire_failure_is_sanitized(stage2_storage, monkeypatch):
     from tldw_Server_API.app.core.AuthNZ import database, initialize
     from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError

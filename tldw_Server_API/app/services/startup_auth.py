@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.exceptions import raise_detached_error
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -91,6 +92,13 @@ async def init_auth_services() -> object:
 
     # Seeding may replace the registered pool; keep refresh and teardown on its owner.
     db_pool = await _get_startup_db_pool()
+
+    try:
+        from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
+
+        await AuthnzRateLimitsRepo(db_pool).ensure_schema()
+    except Exception:  # noqa: BLE001 - every required schema-owner failure is fatal
+        raise_detached_error(AuthStartupError("AUTHNZ_RATE_LIMIT_SCHEMA_NOT_READY"))
 
     override_store = await refresh_provider_override_snapshot(db_pool)
     if override_store is not None:

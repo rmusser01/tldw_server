@@ -233,7 +233,7 @@ class AuthnzRateLimitsRepo:
                             "Rate limits repo explicit commit failed; transaction manager likely committed"
                         )
         except Exception as exc:
-            logger.error(f"AuthnzRateLimitsRepo.ensure_schema failed: {exc}")
+            logger.bind(exception_type=type(exc).__name__).error("AuthnzRateLimitsRepo schema initialization failed")
             raise
 
     async def cleanup_rate_limits_older_than(
