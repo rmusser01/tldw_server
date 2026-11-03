@@ -75,6 +75,30 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
+# Late-chunking: one shared lazy Chunker (strategy registration is
+# construction work) and an env-capped document budget — re-chunking is CPU
+# work on the event loop otherwise.
+_LATE_CHUNKER: Any = None
+_LATE_CHUNKER_LOCK = __import__("threading").Lock()
+
+
+def _get_late_chunker():
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        if _LATE_CHUNKER is None:
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+
+            _LATE_CHUNKER = Chunker()
+        return _LATE_CHUNKER
+
+
+def reset_late_chunker() -> None:
+    """Test hook."""
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        _LATE_CHUNKER = None
+
+
 # Query-embedding memoization: the same query text is embedded up to 4x per
 # pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
 # across requests. Bounded process LRU keyed (model_id, text digest).
@@ -1343,7 +1367,7 @@ class MediaDBRetriever(BaseRetriever):
                             apply_min_score=False,
                             **kwargs,
                         )
-                        late_chunk_documents = self._late_chunk_media_documents(
+                        late_chunk_documents = await self._late_chunk_media_documents(
                             query,
                             media_documents,
                             **kwargs,
@@ -1360,7 +1384,7 @@ class MediaDBRetriever(BaseRetriever):
                         apply_min_score=False,
                         **kwargs,
                     )
-                    late_chunk_documents = self._late_chunk_media_documents(
+                    late_chunk_documents = await self._late_chunk_media_documents(
                         query,
                         media_documents,
                         **kwargs,
@@ -1491,7 +1515,7 @@ class MediaDBRetriever(BaseRetriever):
         documents, _raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
         return documents
 
-    def _late_chunk_media_documents(
+    async     def _late_chunk_media_documents(
         self,
         query: str,
         media_documents: list[Document],
@@ -1519,19 +1543,28 @@ class MediaDBRetriever(BaseRetriever):
         query_terms = _extract_media_query_terms(query)
 
         try:
-            chunker = Chunker()
+            chunker = _get_late_chunker()
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
 
+        try:
+            import os as _os
+
+            late_chunk_doc_cap = max(1, int(_os.getenv("RAG_LATE_CHUNK_MAX_DOCS", "5") or 5))
+        except (TypeError, ValueError):
+            late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(media_documents[: max(1, self.config.max_results)]):
+        for parent_rank, media_doc in enumerate(
+            media_documents[: max(1, min(self.config.max_results, late_chunk_doc_cap))]
+        ):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
 
             try:
-                flat_chunks = chunker.chunk_text_hierarchical_flat(
+                flat_chunks = await asyncio.to_thread(
+                    chunker.chunk_text_hierarchical_flat,
                     parent_text,
                     method=chunk_method,
                     max_size=chunk_size,

@@ -6300,12 +6300,18 @@ async def unified_rag_pipeline(
                                 limit=rerank_debug_limit,
                             )
                         reranker = create_reranker(selected_strategy, rerank_config, llm_client=llm_client)
+                        # Never hand the reranker more candidates than it can
+                        # return: the cap rule is max(rerank_top_k, top_k) so
+                        # selection reranking (pick top-k from a wider pool)
+                        # keeps its pool while pure ordering is bounded.
+                        rerank_input_cap = max(int(rerank_top_k or 0), int(top_k or 0)) or len(result.documents)
+                        rerank_candidates = result.documents[:rerank_input_cap]
                         try:
                             reranked = await _resilient_call(
                                 "reranking",
                                 reranker.rerank,
                                 query,
-                                result.documents,
+                                rerank_candidates,
                             )
                         finally:
                             if (
