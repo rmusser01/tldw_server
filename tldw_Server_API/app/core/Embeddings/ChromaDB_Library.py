@@ -1781,6 +1781,22 @@ class ChromaDBManager:
             use_simhash = bool(_settings.get("INGEST_DEDUP_USE_SIMHASH", True))
             simhash_hamming_thresh = int(_settings.get("INGEST_SIMHASH_HAMMING_THRESHOLD", 3))
 
+            # Band index: SimHash-bucketed candidates make the O(n^2) Jaccard
+            # scan near-linear — canonical chunks are compared only within
+            # collision buckets (4 x 16-bit bands). Chunks with simhash 0
+            # (featureless or simhash disabled) keep the full-scan bucket so
+            # behavior for those matches the original loop.
+            _BAND_WIDTH = 16
+            _BAND_MASK = (1 << _BAND_WIDTH) - 1
+            band_buckets: dict[tuple[int, int], list[tuple[str, set[str], int]]] = {}
+            zero_bucket: list[tuple[str, set[str], int]] = []
+
+            def _bands(value: int) -> list[tuple[int, int]]:
+                return [
+                    (band, (value >> (band * _BAND_WIDTH)) & _BAND_MASK)
+                    for band in range(64 // _BAND_WIDTH)
+                ]
+
             for ch in chunks:
                 txt = ch.get('text') or ''
                 md = ch.get('metadata') or {}
@@ -1788,7 +1804,23 @@ class ChromaDBManager:
                 sh = shingles(txt)
                 sh_val = _simhash64(txt) if use_simhash else 0
                 is_dup = False
-                for (cuid, cset, csim) in canon:
+                if sh_val:
+                    bucket_keys = _bands(sh_val)
+                    # Union of collision-bucket members, in canon insertion order.
+                    seen_ids: set[str] = set()
+                    candidates: list[tuple[str, set[str], int]] = []
+                    for bkey in bucket_keys:
+                        for entry in band_buckets.get(bkey, ()):
+                            if entry[0] not in seen_ids:
+                                seen_ids.add(entry[0])
+                                candidates.append(entry)
+                    # preserve canon order across buckets
+                    order = {entry[0]: i for i, entry in enumerate(canon)}
+                    candidates.sort(key=lambda e: order.get(e[0], 1 << 30))
+                    candidates.extend(zero_bucket)
+                else:
+                    candidates = canon
+                for (cuid, cset, csim) in candidates:
                     inter = len(sh & cset)
                     union = max(1, len(sh | cset))
                     jac = inter / union
@@ -1803,8 +1835,14 @@ class ChromaDBManager:
                             is_dup = True
                             break
                 if not is_dup:
-                    canon.append((uid, sh, sh_val))
+                    entry = (uid, sh, sh_val)
+                    canon.append(entry)
                     filtered.append(ch)
+                    if sh_val:
+                        for bkey in _bands(sh_val):
+                            band_buckets.setdefault(bkey, []).append(entry)
+                    else:
+                        zero_bucket.append(entry)
             # Annotate duplicates in metadata for traceability
             if duplicate_map:
                 for ch in chunks:
