@@ -19,6 +19,7 @@ Batch 7. Plan: Docs/Plans/2026-10-06-perf-batch-7-rag-pipeline-implementation-pl
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 S1-S3 implemented (reranker registry w/ call-time refresh incl. nested TwoTier/Hybrid configs — 3 review rounds; expansion gather; query-embedding LRU w/ effective-model key). S4-S8 pending: MMR precompute, LLM rerank batch, semantic cache matrix, late-chunk limits, dedup banding, rerank cap.
+All 8 stages implemented: S1 reranker registry (3 review rounds: call-time refresh incl. nested TwoTier/Hybrid configs; overlap last-writer-wins accepted); S2 expansion gather; S3 query-embedding LRU (effective-model key, dict-of-dict shape); S4 MMR precompute + multi-passage LLM batch w/ strict parser fallback; S5 vectorized semantic-cache scan; S6 late-chunk shared Chunker + cap 5 + to_thread; S7 SimHash band-bucketed dedup (sanctioned semantics); S8 rerank input cap. Reviews: S1-S3 round-3 fix committed, re-review timed out; S4-S8 review pending. Tests: 4+3+2+1+2+2 new; RAG 36+27, Embeddings 686; bandit 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
