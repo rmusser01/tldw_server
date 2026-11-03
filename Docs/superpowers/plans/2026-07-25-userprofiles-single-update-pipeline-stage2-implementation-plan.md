@@ -1900,6 +1900,65 @@ restarted for an unrelated pure mapper projection.
 
 ### Task 16: Atomically migrate all five callers and startup readiness
 
+**Status**: In Progress (source implemented; independent integration review outstanding)
+
+Atomic source5c76ee821f5373d0ad22c15c9f9b750f2a1dbed7 switches all five
+callers and explicit API/standalone Chatbooks worker startup to the same verified
+pool-bound service. Ordered updates, UTC input normalization, real rollback,
+R17 dry-run compatibility, audit/refusal/header boundaries and bulk behavior
+remain qualified by separate local controls. Existing startup owner now returns
+the actual post-seed canonical pool, not its stale pre-seed local reference.
+No runtime flag, request constructor, public connection bridge or request DDL.
+
+The first actual official PostgreSQL adapter control failed during API fixture
+startup before its body: readonly readiness queried absent failed_attempts.
+A private type/stack-only diagnostic identifies UndefinedTableError at
+composition.py130. Earlier service-only fixtures ensured lockout schema after
+API startup, masking that missing owner step. R18 requires the existing
+AuthnzRateLimitsRepo schema owner at canonical post-seed AuthNZ startup before
+composition verification; it does not weaken readiness or invent another DDL
+implementation. Follow-up8b8a8e4eba75e980617a0e0c4559c7c61fe9951d adds that
+owner call, fixed detached fatal failure/cancellation controls and a sanitized
+existing repository failure log. Accepted ADR064/085 and proposed089/090 stand.
+
+Separate overlapping runs, not one aggregate: original full bounded982pass/
+23832warnings and lifecycle/e2e99pass/567warnings; R18RED6fail -> focused57pass/
+2959warnings, final expanded bounded1098pass/24498warnings/no skips. Actual
+original PostgreSQL adapter rerun1pass/13warnings; combined command+adapter
+official PostgreSQL controls8pass/384warnings/no skips on exact8b8a source.
+Configured existing cluster and official UUID databases only, no lifecycle or
+server-setting changes. Logs /private/tmp/userprofiles-wp4-r18-* and task16-*
+retain earlier setup/harness failures and warning identities.
+
+Compile/diff/quality5384/shard870 guards pass unchanged baselines. New R18
+touched Ruff passes; full Task16 Ruff retains18 existing diagnostics against
+19 at base, formatting11 legacy files against16 at base, and the R18 full
+format check retains three pre-existing files. These are not clean lint/format
+claims. The checked-in OpenAPI fingerprint check is also non-green locally:
+checked hash f76f17d0... versus byte-identical base/current actual49028ea1...
+(2140paths/3316schemas); generated path check passes. No artifact regeneration
+or unrelated formatting cleanup hides this baseline/toolchain limit.
+
+Final whole-WP4 touched-scope security comparison, WP3 record checkpoint
+9dbe68784ae82009ed5e60878f4209f300881bc2 through source8b8a, scans all32
+changed Python files (25 existed at base). Unfiltered Bandit ignoring nosec
+reports base394B101/2B105/1B106/1B311/2B608 and current601B101/2B105/1B106/
+1B311, zero scan errors. The sole runtime finding is the unchanged LOW B311
+worker lease jitter; no new runtime finding. Both scans exit1 for reported
+findings, not clean security scans. Full touched Python compilation exits0.
+Evidence: /private/tmp/userprofiles-wp4-final-static.log and matching Bandit
+JSON reports. This supplements, not replaces, the per-task security evidence.
+
+Independent Task16/combined WP4 review is not complete. The reviewer hit an
+account usage limit before writing any report; no approval is inferred and
+author self-review does not substitute. Exact review package and reports remain
+in the ignored SDD workspace, ready for an available independent reviewer.
+TASK13001.4 remains In Progress; WP5 must not start. This local branch is not
+published/merged and has not been rebased onto later authoritative dev576feef,
+whose app-scoped service-container/fixture/credential changes need a separate
+qualified integration at publication time. Runtime human Change summary is
+still outstanding; the verification-only PR3404 waiver does not transfer.
+
 R16 startup ownership: bind one verified composition to its actual initialized
 AuthNZ pool after owner migrations, retaining that root on application state.
 A read-only pool-bound service accessor never constructs/ensures/opens a
