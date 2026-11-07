@@ -2104,8 +2104,11 @@ and a matched-task trace identify cold standalone startup creating a periodic
 provider task later drained after its loop stops. Current-dev ADR021 container
 and canonical Provider_Credentials lifetime integration must resolve that
 producer/owner boundary; no global-stop or fixture-cleanup weakening is allowed.
-The focused outer-owned lifetime design reconciliation was requested once and
-is pending; no new runtime implementation or Task18 release claim is made.
+The requester approved the focused outer-owned lifetime reconciliation on
+November7; the bounded spec is
+`Docs/superpowers/specs/2026-11-07-userprofiles-standalone-owner-reconciliation.md`.
+Tasks17.1-17.3 below implement and qualify that approval. No lifetime source or
+Task18 release claim is made at this checkpoint.
 PR3404 separately published exact reviewedba74 oncb70 with220integratedUIpass;
 fresh required CI is pending, no merge, no runtime-summary waiver transfer.
 The extracted brief, R19 and the post-cutover dependency inventory govern
@@ -2165,12 +2168,110 @@ git commit -m "refactor(userprofiles): remove transitional update pipeline"
 - [ ] **Step 6: Resolve retained integrated-lifetime qualification blocker**
 
 I5 remains a release-blocking failure, not waived by observed BASE provenance
-or passing test bodies. Reconcile current-dev owner interfaces and the pending
-focused lifetime design before implementation; preserve borrowed/shared app
+or passing test bodies. Reconcile current-dev owner interfaces and the approved
+focused lifetime design through Tasks17.1-17.3; preserve borrowed/shared app
 resources, canonical module identity and live-loop cleanup. Require the actual
 worker collection-context discriminator and original complete affected
 selection to pass after the remedy, with independent review. Do not stop shared
 globals, clear task tracking or weaken fixture drain guarantees to hide it.
+
+### Task 17.1: Integrate Current-Dev Owner Interfaces
+
+**Status**: Not Started. **Stage goal**: bring the unpublished runtime branch
+onto verified devcb70f0c5d134ac585c70fc30b5a99bf0ced98562 without losing either
+side's reviewed behavior. No ownership remedy is mixed into this stage.
+
+**Files**: resolve `tldw_Server_API/app/services/startup_auth_runtime.py` and
+`tests/Services/test_startup_auth_runtime.py`; reconcile canonical provider
+imports/stubs and the physical repository inventory; port only the upstream
+single-lock rollback fault in `tests/UserProfile/test_user_profile_updates.py`
+to the real typed final-touch owner. All test paths are under tldw_Server_API.
+Read `/private/tmp/userprofiles-wp5-currentdev-owner-preflight.md` first.
+
+**Interfaces**: preserve current-dev `initialize_auth_runtime_services(...) ->
+None` and `app.state.services`, then publish the verified profile capability
+from the canonical post-seed pool. Do not restore AuthRuntimeHandles, captured
+pool handles or deleted test reset helpers. Existing provider aliases must
+resolve to the canonical Provider_Credentials implementation. Preserve exact
+set-state account locks, existing bulk behavior and both upstream lock tests.
+
+- [ ] Record clean pre-integration HEAD and replay only this branch's commits
+  from b2b7d5d2b04256458fe6f33e02a36019e2c46795 onto the supplied dev object.
+  No remote push, shared tracking-ref mutation or unrelated worktree change.
+- [ ] Resolve the two predicted textual conflicts by retaining the current-dev
+  no-handles API and adding only verified capability publication. Inspect any
+  unexpected conflict before widening scope. Preserve all ADR index entries
+  and Proposed089/090 status; no collision exists at the supplied dev object.
+- [ ] Run the specific startup/container/structural/account-lock controls.
+  First demonstrate the stale upstream fault-injection failure, then port its
+  target while keeping the exact non-200/persisted-unlocked assertions.
+- [ ] Record range-diff/context differences and whole-tree object/type/mode
+  preservation, complete touched Python Ruff/compile/Bandit and unchanged
+  quality/shard ratchets. Current-dev text merge is not lifetime qualification.
+- [ ] Commit only necessary compatibility source/tests; hand off exact source
+  and preservation evidence for bounded independent integration review.
+
+### Task 17.2: Implement The Approved Outer Owned Lifetime
+
+**Status**: Not Started. **Stage goal**: make actual standalone startup and
+cleanup share one explicit owner while polling functions only borrow readiness.
+
+**Files**: create focused
+`tldw_Server_API/app/services/standalone_profile_runtime.py`; modify
+`core/UserProfiles/pipeline/composition.py`, `services/startup_auth.py`, both
+`services/core_jobs_worker.py` and `core/Chatbooks/services/jobs_worker.py`,
+and narrowly necessary creation/cleanup plumbing in `core/AuthNZ/database.py`
+and canonical `core/Provider_Credentials/llm_provider_overrides.py`. Those
+abbreviated paths are under tldw_Server_API/app. Tests belong at existing
+startup/composition/Chatbooks/provider ownership boundaries plus a focused
+`tests/Services/test_standalone_profile_runtime.py` under tldw_Server_API.
+
+**Interfaces**: `standalone_profile_runtime()` is a Services async context
+manager yielding the verified ProfilePipelineComposition. Add a read-only
+`require_initialized_profile_pipeline(pool)` composition lookup returning that
+root, and reuse it in the existing service lookup. Pollers read the canonical
+container pool and require its published root; no getter-driven cold startup.
+Both standalone process entrypoints wrap their polling lifetime in the context.
+Existing zero-argument getters and legacy provider APIs retain their contract;
+internal typed ownership handles/identity checks may bridge actual creation to
+its matching cleanup. Internal fields are implementation choices within this
+one review unit, not new public APIs or another service registry.
+
+- [ ] Write failing success/failure/cancellation and borrowed-owner controls,
+  including a real periodic provider task, partial startup, a replaced pool/
+  task/container, and no-job-acquisition-before-readiness for both pollers.
+- [ ] Implement the focused context and actual creation/ownership plumbing.
+  Never infer cleanup authority just from missing profile state, stop shared
+  globals, change fixture drain semantics or silently clear a failed task.
+- [ ] Keep cold startup schema work with the AuthNZ owner and verified profile
+  publication after post-seed reacquisition; requests/pollers do not repair DDL.
+  Preserve actual ASGI lifecycle ordering and canonical provider alias identity.
+- [ ] Run owner-focused and adjacent provider/startup/container/worker controls
+  within normal bounds. Compare complete touched-scope Bandit contexts and
+  unchanged lint/quality/shard policy; no unapproved test skips or timeouts.
+- [ ] Commit owned source/tests and request independent spec/quality review.
+  No Task17/I5 closure or release claim until Task17.3's actual gates pass.
+
+### Task 17.3: Qualify The Integrated Lifetime And Close I5
+
+**Status**: Not Started. **Stage goal**: prove the actual failing lifecycle is
+resolved without weakening ownership or losing public behavior.
+
+- [ ] Run the exact original affected path-list collection with only the
+  live-worker item selected, using a fresh supported native lock directory.
+  Then run the same complete selection without -k; preserve all prior failed
+  logs and report actual skips/warnings/exit codes. Isolated passes are not a
+  substitute, and observed baseline inheritance is not a waiver.
+- [ ] Qualify startup/body failure, cancellation, real live-loop task drain,
+  both CLI entrypoints, borrowed/shared-owner survival and stale-owner cleanup.
+  Preserve current-dev lock regressions, root/container identity and no-request
+  DDL boundaries. Coordinator owns official isolated PostgreSQL execution;
+  workers do not provision/run PG or duplicate broad suites.
+- [ ] Have the independent reviewer assess I5 on exact integrated source and
+  this evidence. Complete Task17 only with no unresolved Important finding.
+  Task18 privacy/full backend/OpenAPI/security and final whole-branch review,
+  human runtime summary, publication/current required CI and verified merge
+  remain mandatory and are not inferred from this local qualification.
 
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
 
