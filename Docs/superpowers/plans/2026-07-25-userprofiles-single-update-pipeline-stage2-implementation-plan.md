@@ -2063,7 +2063,7 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-**Status**: In Progress (TASK-13001.5 preparation only; source not started)
+**Status**: In Progress (TASK-13001.5 Task17 implementation; Task18 not started)
 
 R19 resolves the Task17 self-conflict against the binding bulk-preservation
 spec: reject UserProfileUpdateService from single-update callers, not the
@@ -2077,11 +2077,41 @@ security scope; the older example command is not an exclusion list. No new
 architecture decision: accepted ADR064/085 and proposed089/090 still govern.
 WP4 local completion is bbf442c3c7629d0297c42b7a934205b13dbdc3c4 with scoped
 independent approval; latest-dev integration and runtime publication/release
-gates remain outstanding. Separate TASK15413 currently owns the sole active
-source implementer, so Task17 must await that handoff before structural RED
-or source deletion. No WP5 implementation, release or merge claim is made.
+gates remain outstanding. Task17 removal and four architecture-gate repairs
+are implemented and independently assessed below. Its retained lifetime
+qualification blocker is not resolved; Task18 has not started. Separate
+TASK15413's reviewed verification candidate is published and awaiting fresh
+required CI. No WP5 completion, release, runtime publication or merge claim.
 
 ### Task 17: Remove transitional single-update paths and enforce architecture boundaries
+
+**Status**: In Progress, source handed off for independent review. Source-only
+commit8eb7a92dd2f473743eca0fb465461d940dc7d5ee is based on
+a8417eebd0fc76736e61e0ec5bf57502d244ea2f and changes exactly28 approved paths.
+The original-path affected selection has1434 passing bodies and one unresolved
+Chatbooks provider-loop teardown error (exit1,65576 warnings), not a green gate.
+Hume completed scoped round2 review; Jason is idle and no source author is
+active. Overall Task17 qualification remains incomplete because I5 is open.
+Subsequent scanner-only fixes2c95 and134e8db3acce10c138d1a1c47ba935387a2693b3
+retain every removal/consumer oracle. Round1 independently closes facade-owner
+and execute-alias gaps; scoped round2 accepts captured enclosing import/metric
+alias repairs, with no new findings. I1-I4 are addressed, I5 Important and M1
+warning/format debt remain. Final two-file control210pass/642warnings;
+full affected selection remains non-green from the retained lifetime error.
+Official two-file PostgreSQL supplement at8eb has5pass/28warnings/no skips,
+not the final release matrix. Read-only paired BASE/current collection controls
+and a matched-task trace identify cold standalone startup creating a periodic
+provider task later drained after its loop stops. Current-dev ADR021 container
+and canonical Provider_Credentials lifetime integration must resolve that
+producer/owner boundary; no global-stop or fixture-cleanup weakening is allowed.
+The focused outer-owned lifetime design reconciliation was requested once and
+is pending; no new runtime implementation or Task18 release claim is made.
+PR3404 separately published exact reviewedba74 oncb70 with220integratedUIpass;
+fresh required CI is pending, no merge, no runtime-summary waiver transfer.
+The extracted brief, R19 and the post-cutover dependency inventory govern
+structural RED before removal, behavior replacement and complete affected
+qualification. Controller owns independent review, records and later official
+serial PostgreSQL/release gates. No Task18 source or runtime publication yet.
 
 **Files:**
 - Retain and narrow: `tldw_Server_API/app/core/UserProfiles/update_service.py` as the bulk-only facade
@@ -2091,7 +2121,7 @@ or source deletion. No WP5 implementation, release or merge claim is made.
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries.py`
 - Remove or rewrite: tests whose only purpose is direct `UserProfileUpdateService` behavior
 
-- [ ] **Step 1: Write structural gates before deletion**
+- [x] **Step 1: Write structural gates before deletion**
 
 Use AST/import inspection to reject FastAPI in UserProfiles domain modules, `UserProfileUpdateService` in single-update callers (R19's exact bulk-only exception remains), `apply_with_connection`, prepared-result contracts, caller direct profile SQL, unapproved users/membership/evaluations config DML, pool acquisition from connection-aware methods, and unbounded/high-cardinality metric labels.
 
@@ -2102,7 +2132,7 @@ FORBIDDEN_SINGLE_UPDATE_NAMES = frozenset({
 DOMAIN_FORBIDDEN_IMPORT_PREFIXES = ("fastapi", "tldw_Server_API.app.api")
 ```
 
-- [ ] **Step 2: Run structural tests and enumerate every remaining dependency**
+- [x] **Step 2: Run structural tests and enumerate every remaining dependency**
 
 Run:
 ```bash
@@ -2111,11 +2141,11 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries
 ```
 Expected: FAIL with exact remaining transitional imports/calls, then PASS only after all are migrated or deleted.
 
-- [ ] **Step 3: Delete transitional implementation and update module documentation**
+- [x] **Step 3: Delete transitional implementation and update module documentation**
 
 Remove obsolete single-update implementations and direct-behavior tests superseded by pure policy, planner, executor, and adapter tests. Retain `update_service.py` and meaningful bulk compatibility tests. Document transaction order, rollback rule, profile-version algorithm, membership writer ownership, current layered quota authority, evaluations fencing, best-effort cache limitation, metrics, and five public adapter boundaries.
 
-- [ ] **Step 4: Run imports and compile checks**
+- [x] **Step 4: Run imports and compile checks**
 
 Run:
 ```bash
@@ -2125,12 +2155,22 @@ python -m compileall -q tldw_Server_API/app/core/UserProfiles tldw_Server_API/ap
 ```
 Expected: PASS with no transitional single-update name or import remaining; the exact R19 bulk-only boundary is intentional.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A tldw_Server_API/app/core/UserProfiles tldw_Server_API/tests/UserProfile
 git commit -m "refactor(userprofiles): remove transitional update pipeline"
 ```
+
+- [ ] **Step 6: Resolve retained integrated-lifetime qualification blocker**
+
+I5 remains a release-blocking failure, not waived by observed BASE provenance
+or passing test bodies. Reconcile current-dev owner interfaces and the pending
+focused lifetime design before implementation; preserve borrowed/shared app
+resources, canonical module identity and live-loop cleanup. Require the actual
+worker collection-context discriminator and original complete affected
+selection to pass after the remedy, with independent review. Do not stop shared
+globals, clear task tracking or weaken fixture drain guarantees to hide it.
 
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
 
