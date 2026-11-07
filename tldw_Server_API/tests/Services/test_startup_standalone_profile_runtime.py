@@ -237,6 +237,7 @@ async def test_borrowed_ready_owner_does_no_startup_or_cleanup(fresh_services, m
             patch.setattr(overrides, "_drain_owned_provider_tasks", forbidden)
             patch.setattr(pool, "close", forbidden)
             patch.setattr(runtime(), "_close_owned_db_pool", forbidden)
+
             async def borrow():
                 async with runtime().standalone_profile_runtime() as borrowed:
                     assert borrowed is root
@@ -420,3 +421,224 @@ async def test_ambiguous_existing_provider_is_not_adopted_or_stopped(fresh_servi
         assert app_services().db_pool is None
     finally:
         await overrides.shutdown_llm_provider_override_recovery()
+
+
+@pytest.mark.parametrize("failure", ["error", "cancel", "cancel_during_error_cleanup"])
+@pytest.mark.parametrize("termination_fails", [False, True])
+async def test_actual_partial_native_initialize_reaches_bounded_owner_cleanup(
+    fresh_services, monkeypatch, failure, termination_fails
+):
+    from tldw_Server_API.tests.AuthNZ.unit.test_database_openai_credential_lock_pool import _postgres_settings
+
+    second_create = asyncio.Event()
+    close_started = asyncio.Event()
+    release_close = asyncio.Event()
+    receipts = []
+    close_calls = []
+    terminations = []
+
+    class NativePool:
+        async def close(self):
+            close_calls.append(self)
+            close_started.set()
+            await release_close.wait()
+
+        def terminate(self):
+            terminations.append(self)
+            if termination_fails:
+                raise RuntimeError("injected native termination failure")
+
+    native = NativePool()
+
+    async def create_pool(*args, **kwargs):
+        if not receipts:
+            receipts.append(database._DB_POOL_OWNERSHIP.get())
+            return native
+        second_create.set()
+        if failure == "cancel":
+            await asyncio.Event().wait()
+        raise RuntimeError("injected second-driver creation failure")
+
+    async def start():
+        async with runtime().standalone_profile_runtime():
+            pytest.fail("Partial native initialization published readiness")
+
+    monkeypatch.setattr(database, "get_settings", _postgres_settings)
+    monkeypatch.setattr(database.asyncpg, "create_pool", create_pool)
+    monkeypatch.setattr(overrides, "_OVERRIDE_REFRESH_TIMEOUT_SECONDS", 0.02)
+    task = asyncio.create_task(start())
+    try:
+        await asyncio.wait_for(second_create.wait(), timeout=1)
+        if failure == "cancel":
+            task.cancel()
+        await asyncio.wait_for(close_started.wait(), timeout=1)
+        if failure != "error":
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+        done, _ = await asyncio.wait((task,), timeout=0.2)
+        assert task in done, "Actual initialize must reach bounded owned cleanup"
+        expected = RuntimeError if termination_fails else TimeoutError
+        if failure == "error":
+            with pytest.raises(expected) as caught:
+                await task
+            cleanup_failure = caught.value
+        else:
+            with pytest.raises(asyncio.CancelledError) as caught:
+                await task
+            cleanup_failure = caught.value.__cause__
+            assert isinstance(cleanup_failure, expected)
+        owner = receipts[0]
+        pool = owner.pools[0]
+        assert close_calls == [native] and terminations == [native]
+        assert owner.close_failures[pool] is cleanup_failure
+        assert pool.pool is native and not pool._initialized
+        assert app_services().db_pool is None
+    finally:
+        release_close.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("operation", ["reset", "configuration"])
+async def test_actual_owned_reset_and_getter_do_not_swallow_failed_driver_close(fresh_services, monkeypatch, operation):
+    close_started, release_close = asyncio.Event(), asyncio.Event()
+    close_calls, terminations = [], []
+    task = None
+    pool = None
+
+    class NativePool:
+        async def close(self):
+            close_calls.append(self)
+            close_started.set()
+            await release_close.wait()
+
+        def terminate(self):
+            terminations.append(self)
+
+    native = NativePool()
+    try:
+        with pytest.raises(TimeoutError):
+            async with runtime().standalone_profile_runtime() as root:
+                pool = root._pool
+                owner = database._DB_POOL_OWNERSHIP.get()
+                # Fault the driver's close, not the owner/getter/close/reset route.
+                pool.pool = native
+                pool._loop = asyncio.get_running_loop()
+                monkeypatch.setattr(overrides, "_OVERRIDE_REFRESH_TIMEOUT_SECONDS", 0.02)
+                if operation == "configuration":
+                    changed = pool.settings.model_copy(update={"DATABASE_URL": "sqlite:///:memory:"})
+                    monkeypatch.setattr(database, "get_settings", lambda: changed)
+                call = database.reset_db_pool() if operation == "reset" else database.get_db_pool()
+                task = asyncio.create_task(call)
+                await asyncio.wait_for(close_started.wait(), timeout=1)
+                done, _ = await asyncio.wait((task,), timeout=0.2)
+                assert task in done, "Owned lifecycle close must use the existing bound"
+                with pytest.raises(TimeoutError) as caught:
+                    await task
+                assert owner.close_failures[pool] is caught.value
+                assert app_services().db_pool is pool and pool.pool is native
+                with pytest.raises(database.DatabaseError, match="cleanup failed"):
+                    await database.get_db_pool()
+        assert close_calls == [native] and terminations == [native]
+        assert pool.pool is native and app_services().db_pool is pool
+        assert not root.ready
+    finally:
+        release_close.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        if pool is not None:
+            await pool.close()
+            if app_services().db_pool is pool:
+                app_services().db_pool = None
+
+
+async def test_foreign_periodic_start_interleaved_with_real_startup_fails_before_yield(fresh_services, monkeypatch):
+    original_refresh = overrides.refresh_llm_provider_overrides
+    foreign_context = contextvars.Context()
+    foreign_tasks, pools, states = [], [], []
+
+    def state():
+        return (
+            overrides._OVERRIDE_TASK_EPOCH,
+            overrides._OVERRIDE_REFRESH_GENERATION,
+            overrides._OVERRIDE_COMPLETED_GENERATION,
+            overrides._OVERRIDE_CACHE_HEALTHY,
+            overrides._OVERRIDE_CACHE_REFRESHED_AT,
+            overrides._OVERRIDE_RECOVERY_FAILURES,
+            overrides._OVERRIDE_RECOVERY_NEXT_RETRY_AT,
+        )
+
+    async def refresh(*args, **kwargs):
+        result = await original_refresh(*args, **kwargs)
+        foreign_context.run(overrides.start_llm_provider_override_refresh_service)
+        foreign_tasks.append(overrides._OVERRIDE_REFRESH_SERVICE_TASK)
+        pools.extend(database._DB_POOL_OWNERSHIP.get().pools)
+        states.append(state())
+        return result
+
+    monkeypatch.setattr(overrides, "refresh_llm_provider_overrides", refresh)
+    try:
+        with pytest.raises(RuntimeError, match="Provider override work.*owner"):
+            async with runtime().standalone_profile_runtime():
+                pytest.fail("Startup adopted the interleaved foreign periodic task")
+        assert pools and all(not pool._initialized for pool in pools)
+        assert app_services().db_pool is None
+        assert len(foreign_tasks) == 1 and not foreign_tasks[0].done()
+        assert overrides._OVERRIDE_REFRESH_SERVICE_TASK is foreign_tasks[0]
+        assert states == [state()]
+    finally:
+        for task in foreign_tasks:
+            task.cancel()
+        await asyncio.gather(*foreign_tasks, return_exceptions=True)
+
+
+async def test_real_seed_reset_cannot_hide_owned_native_close_failure(fresh_services, monkeypatch):
+    close_started, release_close = asyncio.Event(), asyncio.Event()
+    close_calls, terminations, pools, receipts = [], [], [], []
+    original_seed = initialize.ensure_single_user_rbac_seed_if_needed
+
+    class NativePool:
+        async def close(self):
+            close_calls.append(self)
+            close_started.set()
+            await release_close.wait()
+
+        def terminate(self):
+            terminations.append(self)
+
+    native = NativePool()
+
+    async def seed():
+        pool = app_services().db_pool
+        pools.append(pool)
+        receipts.append(database._DB_POOL_OWNERSHIP.get())
+        pool.pool = native
+        pool._loop = asyncio.get_running_loop()
+        # The actual seed catches reset errors; the receipt must stay failed.
+        await original_seed()
+
+    async def start():
+        async with runtime().standalone_profile_runtime():
+            pytest.fail("Seed swallowed failed cleanup and published readiness")
+
+    monkeypatch.setattr(initialize, "ensure_single_user_rbac_seed_if_needed", seed)
+    monkeypatch.setattr(overrides, "_OVERRIDE_REFRESH_TIMEOUT_SECONDS", 0.02)
+    task = asyncio.create_task(start())
+    try:
+        await asyncio.wait_for(close_started.wait(), timeout=1)
+        done, _ = await asyncio.wait((task,), timeout=0.2)
+        assert task in done, "Seed-time close must reach bounded owned termination"
+        with pytest.raises(TimeoutError) as caught:
+            await task
+        pool = pools[0]
+        assert receipts[0].close_failures[pool] is caught.value
+        assert close_calls == [native] and terminations == [native]
+        assert pool.pool is native and app_services().db_pool is pool
+        assert getattr(pool, "_profile_pipeline_root", None) is None
+    finally:
+        release_close.set()
+        await asyncio.gather(task, return_exceptions=True)
+        for pool in pools:
+            await pool.close()
+            if app_services().db_pool is pool:
+                app_services().db_pool = None

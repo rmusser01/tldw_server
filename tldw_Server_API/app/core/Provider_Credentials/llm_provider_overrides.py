@@ -218,6 +218,16 @@ class _ProviderTaskOwnership:
 
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
     closing: bool = False
+    conflicted: bool = False
+
+    def require_current(self) -> None:
+        """Reject interleaved foreign work, including a caught start conflict."""
+        with _OVERRIDE_LOCK:
+            if self.conflicted or any(
+                task is not None and not task.done() and task not in self.tasks
+                for task in (_OVERRIDE_RECOVERY_TASK, _OVERRIDE_REFRESH_SERVICE_TASK, *_OVERRIDE_RETIRED_TASKS)
+            ):
+                raise RuntimeError("Provider override work has another owner")
 
 
 _PROVIDER_TASK_OWNERSHIP: ContextVar[_ProviderTaskOwnership | None] = ContextVar(
@@ -620,6 +630,9 @@ def start_llm_provider_override_refresh_service() -> None:
     with _OVERRIDE_LOCK:
         existing = _OVERRIDE_REFRESH_SERVICE_TASK
         if existing is not None and not existing.done():
+            if owner is not None and existing not in owner.tasks:
+                owner.conflicted = True
+                raise RuntimeError("Provider override work has another owner")
             return
         task_epoch = _OVERRIDE_TASK_EPOCH
 

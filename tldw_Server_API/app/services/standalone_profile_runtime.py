@@ -34,6 +34,7 @@ async def standalone_profile_runtime() -> AsyncIterator[ProfilePipelineCompositi
         primary_cancellation: asyncio.CancelledError | None = None
         try:
             pool = await init_auth_services()
+            providers.require_current()
             database.require_current()
             if pool is not services.db_pool or not any(pool is owned for owned in database.pools):
                 raise ProfileCompositionNotReady()
@@ -41,6 +42,7 @@ async def standalone_profile_runtime() -> AsyncIterator[ProfilePipelineCompositi
                 root = await initialize_profile_pipeline(pool)
             except ProfileCompositionNotReady:
                 raise AuthStartupError("PROFILE_PIPELINE_STARTUP_FAILED") from None
+            providers.require_current()
             yield root
         except asyncio.CancelledError as exc:
             primary_cancellation = exc

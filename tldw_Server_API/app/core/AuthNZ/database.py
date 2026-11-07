@@ -984,10 +984,15 @@ class DatabasePool:
                 logger.info("Database pool initialized successfully")
 
             except asyncio.CancelledError:
-                await self._close_postgres_pools()
+                if _owned_db_pool_receipt(self) is None:
+                    await self._close_postgres_pools()
                 raise
             except _AUTHNZ_DB_INITIALIZATION_EXCEPTIONS as e:
-                cancelled = await self._close_postgres_pools()
+                # Receipted partial startup is finalized by its bounded outer
+                # owner, never the legacy cancellation-consuming close route.
+                cancelled = False
+                if _owned_db_pool_receipt(self) is None:
+                    cancelled = await self._close_postgres_pools()
                 if cancelled:
                     raise asyncio.CancelledError from None
                 logger.bind(
@@ -1740,6 +1745,11 @@ class DatabasePool:
 
     async def close(self):
         """Close database connections"""
+        if _owned_db_pool_receipt(self) is not None:
+            from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+
+            await _close_owned_db_pool(self, timeout=overrides._OVERRIDE_REFRESH_TIMEOUT_SECONDS)
+            return
         cancelled = await self._close_postgres_pools()
         self._initialized = False
         logger.info("Database pool closed")
@@ -1807,17 +1817,26 @@ class _DBPoolOwnership:
 
     services: AppServices
     pools: list[DatabasePool] = field(default_factory=list)
+    close_failures: dict[DatabasePool, BaseException] = field(default_factory=dict)
     closing: bool = False
 
     def require_current(self) -> None:
         if self.closing or app_services() is not self.services:
             raise DatabaseError("Standalone database owner is no longer current")
+        if self.close_failures:
+            raise DatabaseError("Standalone database cleanup failed")
         pool = self.services.db_pool
         if pool is not None and not any(pool is owned for owned in self.pools):
             raise DatabaseError("Standalone database owner was replaced")
 
 
 _DB_POOL_OWNERSHIP: ContextVar[_DBPoolOwnership | None] = ContextVar("authnz_pool_ownership", default=None)
+
+
+def _owned_db_pool_receipt(pool: DatabasePool) -> _DBPoolOwnership | None:
+    """Return cleanup authority only for an actual creation in this scope."""
+    owner = _DB_POOL_OWNERSHIP.get()
+    return owner if owner is not None and any(pool is owned for owned in owner.pools) else None
 
 
 @contextmanager
@@ -1840,14 +1859,24 @@ async def _close_owned_db_pool(pool: DatabasePool, *, timeout: float) -> None:
     Unlike legacy best-effort shutdown, failure remains observable. Native
     asyncpg cancellation terminates its connections; retain the failed handle.
     """
+    owner = _owned_db_pool_receipt(pool)
+    if owner is not None and pool in owner.close_failures:
+        raise owner.close_failures[pool]
     for attribute in ("_openai_credential_lock_pool", "pool"):
         native = getattr(pool, attribute, None)
         if native is None:
             continue
         try:
             await asyncio.wait_for(native.close(), timeout=timeout)
-        except BaseException:
-            native.terminate()
+        except BaseException as close_error:
+            if owner is not None:
+                owner.close_failures[pool] = close_error
+            try:
+                native.terminate()
+            except BaseException as termination_error:
+                if owner is not None:
+                    owner.close_failures[pool] = termination_error
+                raise termination_error from close_error
             raise
         if getattr(pool, attribute) is native:
             setattr(pool, attribute, None)
@@ -1914,6 +1943,8 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
             try:
                 await pool.close()
             except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as exc:
+                if owner is not None:
+                    raise
                 logger.bind(exception_type=type(exc).__name__).debug(
                     "Ignoring error while closing pool during config change"
                 )
@@ -1941,6 +1972,8 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
             try:
                 await pool.close()
             except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
+                if owner is not None:
+                    raise
                 logger.debug(f"Ignoring error while closing incompatible pool: {e}")
             pool = await _create_initialized_db_pool(current_settings)
             if owner is not None:
@@ -2003,10 +2036,12 @@ async def reset_db_pool():
             try:
                 await pool_to_close.close()
             except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
+                if owner is not None:
+                    raise
                 # The loop might already be closed by a TestClient.
                 logger.debug(f"reset_db_pool: ignoring close error: {e}")
             finally:
-                if services.db_pool is pool_to_close:
+                if (owner is None or pool_to_close not in owner.close_failures) and services.db_pool is pool_to_close:
                     services.db_pool = None
     if owner is not None:
         # Seed-time pool reacquisition belongs to this lifetime. It must not
