@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import ModuleType
 
@@ -34,12 +35,17 @@ async def test_full_account_archive_restores_media_bytes_vectors_and_profile_to_
     original_env = os.environ.copy()
     fixture = _load_fixture_module()
     activate = fixture._activate_phase
+    owner = AsyncExitStack()
 
     async def startup_phase(*args, **kwargs):
-        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_standalone_profile_pipeline
+        from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
 
+        await owner.aclose()
         phase = await activate(*args, **kwargs)
-        await initialize_standalone_profile_pipeline()
+        # The fixture's schema probe creates an unready pool; explicitly close
+        # that probe before establishing this phase's real startup owner.
+        await fixture.reset_runtime_state()
+        await owner.enter_async_context(standalone_profile_runtime())
         return phase
 
     monkeypatch.setattr(fixture, "_activate_phase", startup_phase)
@@ -76,6 +82,7 @@ async def test_full_account_archive_restores_media_bytes_vectors_and_profile_to_
         with pytest.raises(fixture.FixtureVerificationError, match="SHA-256"):
             await fixture.verify(tmp_path)
     finally:
+        await owner.aclose()
         await fixture.reset_runtime_state()
         os.environ.clear()
         os.environ.update(original_env)

@@ -221,13 +221,25 @@ async def initialize_profile_pipeline(pool: Any) -> ProfilePipelineComposition:
             raise ProfileCompositionNotReady() from None
 
 
-def get_initialized_profile_service(pool: Any) -> ProfileCommandService:
+def require_initialized_profile_pipeline(pool: Any) -> ProfilePipelineComposition:
     """Read only: never compose, ensure, acquire, or open a transaction."""
     root = getattr(pool, "_profile_pipeline_root", None)
     if root is None or getattr(root, "_pool", None) is not pool or not getattr(pool, "_initialized", False):
         raise ProfileCompositionNotReady()
+    if getattr(pool, "pool", None) is not None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            raise ProfileCompositionNotReady() from None
+        if getattr(pool, "_loop", None) is not loop:
+            raise ProfileCompositionNotReady()
     root.require_ready()
-    return root.service
+    return root
+
+
+def get_initialized_profile_service(pool: Any) -> ProfileCommandService:
+    """Return the published service without bootstrap or store acquisition."""
+    return require_initialized_profile_pipeline(pool).service
 
 
 def invalidate_profile_pipeline(pool: Any) -> None:
@@ -235,18 +247,3 @@ def invalidate_profile_pipeline(pool: Any) -> None:
     root = getattr(pool, "_profile_pipeline_root", None)
     if root is not None and root._pool is pool:
         root.ready = False
-
-
-async def initialize_standalone_profile_pipeline() -> ProfilePipelineComposition:
-    """Run the AuthNZ owner before either standalone Chatbooks polling loop."""
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.services.startup_auth import AuthStartupError, init_auth_services
-
-    try:
-        pool = await get_db_pool()
-        if getattr(pool, "_profile_pipeline_root", None) is not None:
-            return await initialize_profile_pipeline(pool)
-        pool = await init_auth_services()
-        return await initialize_profile_pipeline(pool)
-    except ProfileCompositionNotReady:
-        raise AuthStartupError("PROFILE_PIPELINE_STARTUP_FAILED") from None

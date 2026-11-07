@@ -116,19 +116,18 @@ async def test_construction_failure_is_sanitized_without_publication(stage2_stor
 
 
 @pytest.mark.asyncio
-async def test_standalone_reverifies_same_root_after_test_policy_shutdown(stage2_storage, monkeypatch):
-    from tldw_Server_API.app.core.AuthNZ import database
-    from tldw_Server_API.app.services import startup_auth
+async def test_standalone_borrower_rejects_revoked_root_without_reverification(stage2_storage, monkeypatch):
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
 
     pool, _ = stage2_storage
     root = await composition.initialize_profile_pipeline(pool)
     composition.invalidate_profile_pipeline(pool)
-    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
-    owner = AsyncMock(side_effect=AssertionError("Ready owner must not be reset by in-process worker"))
-    monkeypatch.setattr(startup_auth, "init_auth_services", owner)
-    assert await composition.initialize_standalone_profile_pipeline() is root
-    assert root.ready
-    owner.assert_not_awaited()
+    monkeypatch.setattr(app_services(), "db_pool", pool)
+    with pytest.raises(composition.ProfileCompositionNotReady):
+        async with standalone_profile_runtime():
+            pytest.fail("Borrower repaired a revoked owner")
+    assert not root.ready and pool._initialized
 
 
 @pytest.mark.asyncio
@@ -208,10 +207,12 @@ async def test_api_startup_pipeline_failure_is_fatal_not_optional(stage2_storage
 @pytest.mark.parametrize("failure", [False, True])
 async def test_standalone_workers_verify_before_polling(stage2_storage, monkeypatch, entrypoint, failure):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
-    from tldw_Server_API.app.services import core_jobs_worker, startup_auth
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services import core_jobs_worker
 
     pool, _ = stage2_storage
-    monkeypatch.setattr(startup_auth, "init_auth_services", AsyncMock(return_value=pool))
+    monkeypatch.setattr(app_services(), "db_pool", pool)
+    root = await composition.initialize_profile_pipeline(pool)
     if failure:
         monkeypatch.setattr(composition, "workers_ready", lambda: False)
     polled = []
@@ -232,14 +233,17 @@ async def test_standalone_workers_verify_before_polling(stage2_storage, monkeypa
     monkeypatch.setattr(jobs_worker, "_jobs_manager", Manager)
     monkeypatch.setattr(jobs_worker.WorkerSDK, "run", run_sdk)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
-    call = core_jobs_worker.run_chatbooks_core_jobs_worker(stop) if entrypoint == "core" else jobs_worker.main()
+    call = (
+        core_jobs_worker.run_chatbooks_core_jobs_worker(stop)
+        if entrypoint == "core"
+        else jobs_worker._run_chatbooks_jobs_worker()
+    )
     if failure:
-        with pytest.raises(startup_auth.AuthStartupError, match="PROFILE_PIPELINE_STARTUP_FAILED"):
+        with pytest.raises(composition.ProfileCompositionNotReady):
             await call
         assert not polled
     else:
         await call
-        root = await composition.initialize_profile_pipeline(pool)
         assert polled == [root.service]
 
 

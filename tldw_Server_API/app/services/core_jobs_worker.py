@@ -164,9 +164,10 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     Processes jobs for all users by acquiring next job from the global Jobs table.
     """
     logger.info("Starting Core Jobs worker for Chatbooks domain")
-    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_standalone_profile_pipeline
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import require_initialized_profile_pipeline
+    from tldw_Server_API.app.core.Utils.app_services import app_services
 
-    await initialize_standalone_profile_pipeline()
+    require_initialized_profile_pipeline(app_services().db_pool)
     jm = JobManager()
     worker_id = "cb-core-worker"
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
@@ -605,6 +606,14 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 )
 
 
+async def main() -> None:
+    """Own standalone dependencies until the polling coroutine has quiesced."""
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+
+    async with standalone_profile_runtime():
+        await run_chatbooks_core_jobs_worker()
+
+
 if __name__ == "__main__":
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_chatbooks_core_jobs_worker())
+        asyncio.run(main())

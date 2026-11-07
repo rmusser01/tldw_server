@@ -9,18 +9,25 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
+    canonical_builtin_llm_provider_name,
+)
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     ServerFallbackCredentials,
     merge_server_fallback_snapshot,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.Provider_Credentials.repos.llm_provider_overrides_repo import (
     AuthnzLLMProviderOverridesRepo,
 )
@@ -29,11 +36,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     fold_provider_credential_rows,
     loads_envelope,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
-    canonical_builtin_llm_provider_name,
-)
-from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
-from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.testing import is_truthy
 
 
@@ -210,6 +212,52 @@ _OVERRIDE_REFRESH_LOCKS: weakref.WeakKeyDictionary[
 ] = weakref.WeakKeyDictionary()
 
 
+@dataclass
+class _ProviderTaskOwnership:
+    """Exact creation receipts, not a snapshot of process-global task pointers."""
+
+    tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    closing: bool = False
+
+
+_PROVIDER_TASK_OWNERSHIP: ContextVar[_ProviderTaskOwnership | None] = ContextVar(
+    "provider_override_task_ownership", default=None
+)
+
+
+@contextmanager
+def _capture_provider_task_ownership() -> Iterator[_ProviderTaskOwnership]:
+    """Fail closed on ambiguous startup; capture only tasks actually created here."""
+    with _OVERRIDE_LOCK:
+        if any(
+            task is not None and not task.done()
+            for task in (_OVERRIDE_RECOVERY_TASK, _OVERRIDE_REFRESH_SERVICE_TASK, *_OVERRIDE_RETIRED_TASKS)
+        ):
+            raise RuntimeError("Provider override work already has an owner")
+    owner = _ProviderTaskOwnership()
+    token = _PROVIDER_TASK_OWNERSHIP.set(owner)
+    try:
+        yield owner
+    finally:
+        owner.closing = True
+        _PROVIDER_TASK_OWNERSHIP.reset(token)
+
+
+async def _drain_owned_provider_tasks(owner: _ProviderTaskOwnership) -> None:
+    """Drain this lifetime on its live loop without resetting newer global state."""
+    owner.closing = True
+    tasks = tuple(owner.tasks)
+    with _OVERRIDE_LOCK:
+        _OVERRIDE_RETIRED_TASKS.update(task for task in tasks if not task.done())
+    for task in tasks:
+        _cancel_task_on_owning_loop(task)
+    if tasks:
+        done, pending = await asyncio.wait(tasks, timeout=_OVERRIDE_REFRESH_TIMEOUT_SECONDS)
+        await asyncio.gather(*done, return_exceptions=True)
+        if pending:
+            raise RuntimeError("Timed out draining owned provider override tasks")
+
+
 def _configured_seconds(name: str, default: float, *, minimum: float) -> float:
     """Read a bounded positive duration without making bad env input fatal."""
     try:
@@ -256,6 +304,9 @@ def _begin_override_refresh(*, task_epoch: int | None = None) -> int | None:
     """Reserve a refresh generation unless an owned worker was reset."""
     global _OVERRIDE_REFRESH_GENERATION
     with _OVERRIDE_LOCK:
+        owner = _PROVIDER_TASK_OWNERSHIP.get()
+        if owner is not None and owner.closing:
+            return None
         if task_epoch is not None and task_epoch != _OVERRIDE_TASK_EPOCH:
             return None
         _OVERRIDE_REFRESH_GENERATION += 1
@@ -339,7 +390,8 @@ def _complete_override_refresh_failure(
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
 
     with _OVERRIDE_LOCK:
-        if generation == _OVERRIDE_REFRESH_GENERATION:
+        owner = _PROVIDER_TASK_OWNERSHIP.get()
+        if generation == _OVERRIDE_REFRESH_GENERATION and not (owner is not None and owner.closing):
             _OVERRIDE_CACHE_HEALTHY = False
             _OVERRIDE_COMPLETED_GENERATION = generation
             _OVERRIDE_RECOVERY_FAILURES += 1
@@ -371,7 +423,8 @@ def _complete_override_refresh_success(
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
 
     with _OVERRIDE_LOCK:
-        if generation == _OVERRIDE_REFRESH_GENERATION:
+        owner = _PROVIDER_TASK_OWNERSHIP.get()
+        if generation == _OVERRIDE_REFRESH_GENERATION and not (owner is not None and owner.closing):
             _OVERRIDE_CACHE.clear()
             _OVERRIDE_CACHE.update(_copy_override_map(overrides))
             _OVERRIDE_CACHE_HEALTHY = True
@@ -399,6 +452,9 @@ def _schedule_override_recovery() -> None:
     """Schedule one owned, demand-driven refresh after the retry delay."""
     global _OVERRIDE_RECOVERY_IN_FLIGHT
     global _OVERRIDE_RECOVERY_TASK
+    owner = _PROVIDER_TASK_OWNERSHIP.get()
+    if owner is not None and owner.closing:
+        return
 
     try:
         loop = asyncio.get_running_loop()
@@ -451,6 +507,8 @@ def _schedule_override_recovery() -> None:
 
     try:
         task = loop.create_task(_recover(), name="llm-provider-overrides-recovery")
+        if owner is not None:
+            owner.tasks.add(task)
     except Exception:
         with _OVERRIDE_LOCK:
             if task_epoch == _OVERRIDE_TASK_EPOCH:
@@ -550,6 +608,9 @@ async def shutdown_llm_provider_override_recovery() -> None:
 def start_llm_provider_override_refresh_service() -> None:
     """Start the process-local periodic refresh loop once."""
     global _OVERRIDE_REFRESH_SERVICE_TASK
+    owner = _PROVIDER_TASK_OWNERSHIP.get()
+    if owner is not None and owner.closing:
+        return
 
     try:
         loop = asyncio.get_running_loop()
@@ -599,6 +660,8 @@ def start_llm_provider_override_refresh_service() -> None:
                     _OVERRIDE_REFRESH_SERVICE_TASK = None
 
     task = loop.create_task(_run(), name="llm-provider-overrides-refresh-service")
+    if owner is not None:
+        owner.tasks.add(task)
     cancel_task = False
     with _OVERRIDE_LOCK:
         existing = _OVERRIDE_REFRESH_SERVICE_TASK

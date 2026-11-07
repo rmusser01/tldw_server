@@ -112,7 +112,11 @@ async def _chatbooks_core_job(env, monkeypatch):
     monkeypatch.setattr(core_worker, "JobManager", lambda: jobs)
     monkeypatch.setattr(core_worker, "ChatbookService", _ReadingChatbookService)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.05")
-    await asyncio.wait_for(core_worker.run_chatbooks_core_jobs_worker(stop), timeout=60)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_worker.run_chatbooks_core_jobs_worker(stop), timeout=60)
 
 
 async def _ingestion_notes_sync(env, monkeypatch):
