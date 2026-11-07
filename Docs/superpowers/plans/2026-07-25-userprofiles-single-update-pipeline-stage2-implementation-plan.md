@@ -2177,7 +2177,15 @@ globals, clear task tracking or weaken fixture drain guarantees to hide it.
 
 ### Task 17.1: Integrate Current-Dev Owner Interfaces
 
-**Status**: Not Started. **Stage goal**: bring the unpublished runtime branch
+**Status**: Complete (compatibility only; I5 remains open). Source
+5374689bc8d50c457916bcd40a12865e0a70ae2a independently Sagan approved with
+no new C/I/M findings. All32 patches replayed (31equal, one contextual change)
+and two explicit compatibility commits;825 upstream physical paths, ten combined
+paths and two extra consumer/control paths are reconciled with no unexplained
+object/type/mode loss. Final394 scoped tests and separate6 official PG tests
+pass, with6272/37 warnings retained. Whole605-file compile passes; inherited
+Ruff/format/security debt is differential, not a clean scan or broad-suite claim.
+**Stage goal**: bring the unpublished runtime branch
 onto verified devcb70f0c5d134ac585c70fc30b5a99bf0ced98562 without losing either
 side's reviewed behavior. No ownership remedy is mixed into this stage.
 
@@ -2195,25 +2203,26 @@ pool handles or deleted test reset helpers. Existing provider aliases must
 resolve to the canonical Provider_Credentials implementation. Preserve exact
 set-state account locks, existing bulk behavior and both upstream lock tests.
 
-- [ ] Record clean pre-integration HEAD and replay only this branch's commits
+- [x] Record clean pre-integration HEAD and replay only this branch's commits
   from b2b7d5d2b04256458fe6f33e02a36019e2c46795 onto the supplied dev object.
   No remote push, shared tracking-ref mutation or unrelated worktree change.
-- [ ] Resolve the two predicted textual conflicts by retaining the current-dev
+- [x] Resolve the two predicted textual conflicts by retaining the current-dev
   no-handles API and adding only verified capability publication. Inspect any
   unexpected conflict before widening scope. Preserve all ADR index entries
   and Proposed089/090 status; no collision exists at the supplied dev object.
-- [ ] Run the specific startup/container/structural/account-lock controls.
+- [x] Run the specific startup/container/structural/account-lock controls.
   First demonstrate the stale upstream fault-injection failure, then port its
   target while keeping the exact non-200/persisted-unlocked assertions.
-- [ ] Record range-diff/context differences and whole-tree object/type/mode
+- [x] Record range-diff/context differences and whole-tree object/type/mode
   preservation, complete touched Python Ruff/compile/Bandit and unchanged
   quality/shard ratchets. Current-dev text merge is not lifetime qualification.
-- [ ] Commit only necessary compatibility source/tests; hand off exact source
+- [x] Commit only necessary compatibility source/tests; hand off exact source
   and preservation evidence for bounded independent integration review.
 
 ### Task 17.2: Implement The Approved Outer Owned Lifetime
 
-**Status**: Not Started. **Stage goal**: make actual standalone startup and
+**Status**: In Progress (source preparation after compatibility approval).
+**Stage goal**: make actual standalone startup and
 cleanup share one explicit owner while polling functions only borrow readiness.
 
 **Files**: create focused
@@ -2225,6 +2234,9 @@ and canonical `core/Provider_Credentials/llm_provider_overrides.py`. Those
 abbreviated paths are under tldw_Server_API/app. Tests belong at existing
 startup/composition/Chatbooks/provider ownership boundaries plus a focused
 `tests/Services/test_standalone_profile_runtime.py` under tldw_Server_API.
+Add `tests/AuthNZ/integration/test_stage2_standalone_profile_owner_postgres.py`
+for real cold/borrowed/partial-start pool ownership using official fixtures;
+source implementer writes/compiles it, coordinator executes PostgreSQL serially.
 
 **Interfaces**: `standalone_profile_runtime()` is a Services async context
 manager yielding the verified ProfilePipelineComposition. Add a read-only
