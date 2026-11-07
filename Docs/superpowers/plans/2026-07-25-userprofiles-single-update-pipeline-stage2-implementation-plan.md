@@ -1900,7 +1900,34 @@ restarted for an unrelated pure mapper projection.
 
 ### Task 16: Atomically migrate all five callers and startup readiness
 
-**Status**: In Progress (source implemented; independent integration review outstanding)
+**Status**: Complete (local implementation qualification; publication and release gates outstanding)
+
+November7 qualification supersedes the prior review hold below. Independent
+reviewer Mendel approves exact b37a7a97744ab8d5f670e3f65d0f6ab6e10daeee
+for Task16 and combined WP4 spec/quality with zero Critical/Important/Minor
+findings. Fresh reviewer controls39pass/2926warnings/no skips, full touched
+32Python compilation and unfiltered Bandit match current601B101/2B105/1B106/
+1B311, zero scan errors; only runtime finding is unchanged LOW lease jitter.
+Prior official PostgreSQL8pass is inspected retained evidence, not rerun.
+Review report task-16-review.md remains in the ignored SDD workspace. No
+latest-dev integration, publication, merge or broad-suite approval follows.
+
+The reviewer could not inspect vanished historical OpenAPI proof files, so
+the coordinator regenerated a bounded comparison using the official exporter
+and exact git-base overlays for all14 changed runtime modules. Fresh base and
+current full schema artifacts are byte-identical:2140paths/3316schemas,
+canonical fingerprint49028ea13aabfdf3a0fddb8e2268d17b45f5012e6e90ef6896fe1c53cd908b6f.
+Current official export/path-union verification exits0. Base export wrote the
+complete schema and fingerprint before exiting2 on a mistaken path-check
+argument; identical artifacts plus successful current path check establish
+the same path contract, not a clean base invocation. Checked-in fingerprint
+f76f17d0... remains non-green at both revisions, not regenerated or waived.
+Logs/artifacts /private/tmp/userprofiles-wp4-openapi-* and the in-memory
+baseline driver userprofiles-wp4-openapi-recheck.py preserve the full proof.
+All earlier warning/lint/format/broad-suite limits remain explicit. WP4 local
+completion permits WP5 only after its official task/preflight, while the
+single-active-implementer rule still holds. Runtime human summary and later
+authoritative-dev integration/remote required gates remain outstanding.
 
 Atomic source5c76ee821f5373d0ad22c15c9f9b750f2a1dbed7 switches all five
 callers and explicit API/standalone Chatbooks worker startup to the same verified
@@ -1992,11 +2019,11 @@ the ignored SDD workspace. Proposed089/090 and accepted064/085 rationale stand.
 - Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_legacy_me_update.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_deprecations.py`
 
-- [ ] **Step 1: Write exact Chatbooks and deprecated adapter tests**
+- [x] **Step 1: Write exact Chatbooks and deprecated adapter tests**
 
 Chatbooks must preserve email-first then sorted-overrides order, remove its outer AuthNZ transaction, count successful restored payloads, and convert every failure to the existing generic `ValidationError` without values. Deprecated email must cover disabled 410 without deprecation headers, request 422, omitted/unchanged 400, normalized success 200 with headers, disappearing target 404, duplicate/concurrency/commit 500, and busy 503 with `Retry-After` only.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
@@ -2005,11 +2032,11 @@ python -m pytest tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_imp
 ```
 Expected: new assertions FAIL because Chatbooks owns an outer transaction and deprecated email writes SQL directly.
 
-- [ ] **Step 3: Migrate all five adapters and startup composition atomically**
+- [x] **Step 3: Migrate all five adapters and startup composition atomically**
 
 Activate the already-qualified composition/readiness at the established startup owner and inject its initialized service into v1 self, v2 self, admin single, Chatbooks and deprecated email together. No direct per-request service/composition construction, request-owned transaction, contract mode or public connection bridge remains on these five callers. Apply Task14/15 exact mappings/audit obligations and UTC transport normalization; leave read/query and unrelated routes intact. Chatbooks calls `ProfileCommandService.apply(command)` directly and maps failure after the service transaction exits. Deprecated email performs the existing no-change check, submits only `identity.email`, has no `Depends(get_db_transaction)`, never issues users SQL, and adds deprecation headers only to a successful response.
 
-- [ ] **Step 4: Run adapter and end-to-end tests**
+- [x] **Step 4: Run adapter and end-to-end tests**
 
 Run:
 ```bash
@@ -2018,7 +2045,7 @@ python -m pytest tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_imp
 ```
 Expected: PASS.
 
-- [ ] **Step 5: Run Work Package 4 regression/review gate and commit**
+- [x] **Step 5: Run Work Package 4 regression/review gate and commit**
 
 Run:
 ```bash
