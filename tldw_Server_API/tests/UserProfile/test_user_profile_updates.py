@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.core.UserProfiles import update_service as update_service_module
+from tldw_Server_API.app.core.UserProfiles.pipeline.executor import MutationExecutorRegistry
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
@@ -1766,7 +1767,7 @@ def test_admin_profile_update_lock_rolls_back_with_a_failed_request(
 
     with TestClient(app, raise_server_exceptions=False) as client:
         user_id, username = _my_identity(client, auth_headers)
-        monkeypatch.setattr(update_service_module, "_touch_user_updated_at", _boom)
+        monkeypatch.setattr(MutationExecutorRegistry, "execute_touch", _boom)
         resp = client.patch(
             f"/api/v1/admin/users/{user_id}/profile",
             headers=auth_headers,

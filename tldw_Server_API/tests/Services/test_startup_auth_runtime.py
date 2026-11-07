@@ -78,12 +78,13 @@ async def test_initialize_auth_runtime_services_runs_post_auth_steps_in_order(
         lambda: dispatcher,
     )
 
-    await auth_runtime.initialize_auth_runtime_services(
+    result = await auth_runtime.initialize_auth_runtime_services(
         app=app,
         logger=logger,
         startup_guard_exceptions=(RuntimeError,),
     )
 
+    assert result is None
     assert observed == [
         ("init_auth_services", None),
         ("init_resource_governor", app),

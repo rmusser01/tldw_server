@@ -244,11 +244,13 @@ async def test_standalone_workers_verify_before_polling(stage2_storage, monkeypa
 
 
 def test_actual_api_owner_publishes_verified_same_pool(auth_headers):
+    from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.app.main import app
 
     with TestClient(app) as client:
         root = app.state.profile_pipeline
         assert root.ready
+        assert root._pool is app.state.services.db_pool is app_services().db_pool
         assert composition.get_initialized_profile_service(root._pool) is root.service
         response = client.patch(
             "/api/v2/users/me/profile",
