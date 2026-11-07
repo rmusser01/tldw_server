@@ -2011,6 +2011,11 @@ def test_task8_transaction_owners_supply_shared_acquisition_bound() -> None:
 
 
 def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
+    from tldw_Server_API.tests.UserProfile.test_stage2_import_boundaries import (
+        _import_identities,
+        _resolve_names,
+    )
+
     task8_paths = (
         APP_ROOT / "core/AuthNZ/membership_writer.py",
         APP_ROOT / "core/AuthNZ/repos/orgs_teams_repo.py",
@@ -2031,15 +2036,34 @@ def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
     leaked: list[str] = []
     for path in task8_paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module in forbidden_modules:
-                leaked.append(f"{_relative_path(path)}:{node.lineno} {node.module}")
-            elif isinstance(node, ast.Import):
-                for imported in node.names:
-                    if imported.name in forbidden_modules:
-                        leaked.append(
-                            f"{_relative_path(path)}:{node.lineno} {imported.name}"
-                        )
+        grouped, _ = _nodes_in_scope_and_parents(tree)
+        package = _relative_path(path).removesuffix(".py").replace("/", ".").rpartition(".")[0]
+        module_aliases = _import_identities(grouped.get(tree, []), package)
+        module_assignments: dict[str, list[ast.AST]] = defaultdict(list)
+        for node in grouped.get(tree, []):
+            for name, value in _assignment_targets(node):
+                module_assignments[name].append(value)
+        for nodes in grouped.values():
+            aliases = _import_identities(nodes, package)
+            assignments: dict[str, list[ast.AST]] = defaultdict(list)
+            for node in nodes:
+                for name, value in _assignment_targets(node):
+                    assignments[name].append(value)
+            for node in nodes:
+                identities: set[str] = set()
+                if isinstance(node, ast.ImportFrom):
+                    identities.update(_import_identities([node], package).values())
+                elif isinstance(node, ast.Import):
+                    identities.update(imported.name for imported in node.names)
+                elif isinstance(node, (ast.Name, ast.Attribute)):
+                    identities.update(_resolve_names(node, assignments, module_assignments, aliases, module_aliases))
+                elif isinstance(node, ast.Call) and node.args:
+                    called = _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
+                    if any(name.rsplit(".", 1)[-1] in {"import_module", "__import__"} for name in called):
+                        identities.update(_resolve_strings(node.args[0], assignments, module_assignments))
+                for identity in sorted(identities):
+                    if any(identity == module or identity.startswith(module + ".") for module in forbidden_modules):
+                        leaked.append(f"{_relative_path(path)}:{node.lineno} {identity}")
     assert not leaked, "Work Package 3 imports leaked into Task 8:\n  " + "\n  ".join(
         leaked
     )

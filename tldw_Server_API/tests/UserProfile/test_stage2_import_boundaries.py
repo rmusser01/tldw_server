@@ -9,6 +9,7 @@ from collections import defaultdict
 
 import pytest
 
+from tldw_Server_API.tests.UserProfile import test_profile_write_boundaries as write_boundaries
 from tldw_Server_API.tests.UserProfile.test_profile_write_boundaries import (
     APP_ROOT,
     REPO_ROOT,
@@ -17,6 +18,7 @@ from tldw_Server_API.tests.UserProfile.test_profile_write_boundaries import (
     _nodes_in_scope_and_parents,
     _parse_operations,
     _qualified_scope,
+    _query_arguments,
     _resolve_strings,
     _scan_python_source,
 )
@@ -45,15 +47,59 @@ LABEL_VALUES = {
 }
 
 
+def _import_identities(nodes, package):
+    identities = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                identities[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                module = importlib.util.resolve_name("." * node.level + module, package)
+            for alias in node.names:
+                identities[alias.asname or alias.name] = f"{module}.{alias.name}"
+    return identities
+
+
+def _resolve_names(expression, assignments, globals_, aliases, global_aliases, seen=frozenset()):
+    """Follow only dotted identities and ordinary assignment aliases, cycle-safe."""
+    if isinstance(expression, ast.Attribute):
+        return {
+            f"{base}.{expression.attr}"
+            for base in _resolve_names(expression.value, assignments, globals_, aliases, global_aliases, seen)
+        }
+    if not isinstance(expression, ast.Name) or expression.id in seen:
+        return set()
+    name = expression.id
+    resolved = {aliases.get(name) or global_aliases.get(name) or name}
+    for value in assignments.get(name) or globals_.get(name) or []:
+        resolved.update(_resolve_names(value, assignments, globals_, aliases, global_aliases, seen | {name}))
+    return resolved
+
+
 def _boundary_errors(source: str, path: str) -> list[str]:
     tree = ast.parse(source, filename=path)
     grouped, parents = _nodes_in_scope_and_parents(tree)
     errors = []
     package = path.removesuffix(".py").replace("/", ".").rpartition(".")[0]
-    importers = {"__import__", "import_module"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in {"importlib", "builtins"}:
-            importers.update(alias.asname or alias.name for alias in node.names if alias.name in importers)
+    facade_classes = [
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "UserProfileUpdateService"
+    ]
+
+    def bulk_owner(node):
+        if (path, _qualified_scope(node, parents)) == (BULK, "bulk_update_user_profiles"):
+            return True
+        if path != FACADE or len(facade_classes) != 1:
+            return False
+        current = node
+        while current is not None:
+            if current is facade_classes[0]:
+                return True
+            current = parents.get(current)
+        return False
 
     def fail(node, reason):
         errors.append(f"{path}:{node.lineno} {_qualified_scope(node, parents)}: {reason}")
@@ -76,7 +122,7 @@ def _boundary_errors(source: str, path: str) -> list[str]:
             "_validate_value",
             "_can_edit",
         }:
-            if (path, _qualified_scope(node, parents)) != (BULK, "bulk_update_user_profiles"):
+            if not bulk_owner(node):
                 fail(node, "bulk facade outside exact bulk function")
 
     for node in ast.walk(tree):
@@ -94,28 +140,51 @@ def _boundary_errors(source: str, path: str) -> list[str]:
             name = node.name
         if name in REMOVED_NAMES:
             fail(node, "obsolete single-update contract")
-        if name == "UserProfileUpdateService" and path != FACADE:
-            if (path, _qualified_scope(node, parents)) != (BULK, "bulk_update_user_profiles"):
+        if name == "UserProfileUpdateService":
+            if not bulk_owner(node) or (
+                isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node not in facade_classes
+            ):
                 fail(node, "bulk facade outside exact bulk function")
+    module_aliases = _import_identities(grouped.get(tree, []), package)
     module_assignments = defaultdict(list)
     for node in grouped.get(tree, []):
         for name, value in _assignment_targets(node):
             module_assignments[name].append(value)
     for scope, nodes in grouped.items():
+        aliases = _import_identities(nodes, package)
         assignments = defaultdict(list)
         for node in nodes:
             for name, value in _assignment_targets(node):
                 assignments[name].append(value)
         for node in nodes:
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                for identity in _resolve_names(node, assignments, module_assignments, aliases, module_aliases):
+                    module, _, name = identity.rpartition(".")
+                    if module:
+                        # Importing the live read-contract module is valid; its members are checked.
+                        if identity != ROOT + ".contracts":
+                            check_import(node, module, name)
+                        if identity in REMOVED_MODULES:
+                            fail(node, "obsolete flat module alias")
             if not isinstance(node, ast.Call):
                 continue
-            called = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if called in importers and node.args:
+            called_names = {
+                identity.rsplit(".", 1)[-1]
+                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
+            }
+            if called_names & {"__import__", "import_module"} and node.args:
                 for module in _resolve_strings(node.args[0], assignments, module_assignments):
                     if module.startswith("."):
-                        module = importlib.util.resolve_name(module, package)
+                        packages = (
+                            _resolve_strings(node.args[1], assignments, module_assignments)
+                            if len(node.args) > 1
+                            else {package}
+                        )
+                        for import_package in packages:
+                            check_import(node, importlib.util.resolve_name(module, import_package))
+                        continue
                     check_import(node, module)
-            if called in {"getattr", "__getattribute__"}:
+            if called_names & {"getattr", "__getattribute__"}:
                 for arg in node.args:
                     if _resolve_strings(arg, assignments, module_assignments) & (
                         REMOVED_NAMES | {"UserProfileUpdateService"}
@@ -140,15 +209,20 @@ def _boundary_errors(source: str, path: str) -> list[str]:
                             fail(node, "connection-aware method acquires connection")
         # Reuse the write gate's SQL resolver, including static aliases/scripts.
         for node in nodes:
-            if not isinstance(node, ast.Call) or not node.args:
+            if not isinstance(node, ast.Call):
                 continue
-            if getattr(node.func, "attr", "") not in {"execute", "executescript", "executemany", "execute_many"}:
+            called_names = {
+                identity.rsplit(".", 1)[-1]
+                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
+            }
+            if not called_names & {"execute", "executescript", "executemany", "execute_many"}:
                 continue
-            for sql in _resolve_strings(node.args[0], assignments, module_assignments):
-                for _, table, _ in _parse_operations(sql, is_script=True):
-                    if table in {"user_rate_limits", "user_rate_limit_config_generations"}:
-                        if (path, _qualified_scope(scope, parents)) not in CONFIG_WRITERS:
-                            fail(node, "unapproved evaluations config DML")
+            for query in _query_arguments(node, call_name="execute"):
+                for sql in _resolve_strings(query, assignments, module_assignments):
+                    for _, table, _ in _parse_operations(sql, is_script=True):
+                        if table in {"user_rate_limits", "user_rate_limit_config_generations"}:
+                            if (path, _qualified_scope(scope, parents)) not in CONFIG_WRITERS:
+                                fail(node, "unapproved evaluations config DML")
     return errors
 
 
@@ -157,16 +231,20 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
     tree = ast.parse(source)
     grouped, parents = _nodes_in_scope_and_parents(tree)
     errors = []
-    record_names = {"record"}
+    package = path.removesuffix(".py").replace("/", ".").rpartition(".")[0] or ROOT + ".pipeline"
+    module_aliases = _import_identities(grouped.get(tree, []), package)
+    module_assignments = defaultdict(list)
+    for node in grouped.get(tree, []):
+        for name, value in _assignment_targets(node):
+            module_assignments[name].append(value)
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            record_names.update(alias.asname or alias.name for alias in node.names if alias.name == "record")
         for name, value in _assignment_targets(node):
             if name == "phase":
                 values = _resolve_strings(value, {}, {})
                 if not values or not values <= PHASES:
                     errors.append("unbounded phase assignment")
     for scope, nodes in grouped.items():
+        aliases = _import_identities(nodes, package)
         assignments = defaultdict(list)
         for node in nodes:
             for name, value in _assignment_targets(node):
@@ -174,15 +252,18 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
         for node in nodes:
             if not isinstance(node, ast.Call):
                 continue
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name == "_observe_failure":
+            names = {
+                identity.rsplit(".", 1)[-1]
+                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
+            }
+            if "_observe_failure" in names:
                 values = _resolve_strings(node.args[1], assignments, assignments)
                 if not values or not values <= PHASES:
                     errors.append("unbounded observation phase")
             label_args = [kw.value for kw in node.keywords if kw.arg == "labels"]
-            if name in record_names:
+            if "record" in names:
                 labels = node.args[2] if len(node.args) == 3 else None
-            elif name in {"increment", "observe", "labels", "MetricDefinition"} and label_args:
+            elif names & {"increment", "observe", "labels", "MetricDefinition"} and label_args:
                 labels = label_args[0]
                 scope_name = _qualified_scope(scope, parents)
                 if path == DOMAIN + "pipeline/composition.py":
@@ -192,7 +273,7 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
                         and labels.id == "labels"
                     ):
                         continue  # Exact sink forwarding; emission sites are checked below.
-                    if name == "MetricDefinition" and isinstance(labels, ast.Name) and labels.id == "labels":
+                    if "MetricDefinition" in names and isinstance(labels, ast.Name) and labels.id == "labels":
                         definitions = assignments.get("definitions", [])
                         if (
                             len(definitions) == 1
@@ -207,7 +288,7 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
                             )
                         ):
                             continue
-            elif name == "labels":
+            elif "labels" in names:
                 labels = ast.Dict(
                     keys=[ast.Constant(kw.arg) for kw in node.keywords], values=[kw.value for kw in node.keywords]
                 )
@@ -348,3 +429,153 @@ def test_caller_direct_sql_negative_controls(sql):
     )
     with pytest.raises(AssertionError, match="unapproved_profile_caller.py.*update"):
         _assert_inventory(label="Unapproved caller", observed=writes, expected=())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "async def single_update(pool):\n    return UserProfileUpdateService(pool)",
+        "def UserProfileUpdateService(pool): return pool",
+        "class Other:\n    def UserProfileUpdateService(self): pass",
+        "def single_update():\n    class UserProfileUpdateService: pass",
+        "class UserProfileUpdateService:\n    class UserProfileUpdateService: pass",
+    ],
+)
+def test_review_i1_facade_same_file_negative_controls(source):
+    assert _boundary_errors(source, FACADE), source
+
+
+def test_review_i1_facade_class_owned_positive_control():
+    source = (
+        "class UserProfileUpdateService:\n"
+        "    @classmethod\n"
+        "    def build(cls, pool): return UserProfileUpdateService(pool)\n"
+    )
+    assert _boundary_errors(source, FACADE) == []
+    assert _boundary_errors((REPO_ROOT / FACADE).read_text(), FACADE) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from . import contracts as old\ncommand = old.ProfileUpdateCommand",
+        "from importlib import import_module\nload = import_module\nload('" + ROOT + ".planner')",
+        "import importlib as modules\nload = modules.import_module\nload('.effects', '" + ROOT + "')",
+        "from tldw_Server_API import app as application\ntransport = application.api",
+        "from tldw_Server_API.app.core import UserProfiles as profiles\nold = profiles.contracts\nC = old.ProfileUpdateCommand",
+        "from . import update_service as facade\nBulk = facade.UserProfileUpdateService",
+        "from importlib import import_module as module_loader\n"
+        "def update():\n    load = module_loader\n    again = load\n    again('" + ROOT + ".command_service')",
+    ],
+)
+def test_review_i2_qualified_assignment_import_negative_controls(source):
+    assert _boundary_errors(source, DOMAIN + "probe.py"), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from . import contracts as read\nRequest = read.ProfileReadRequest\nMode = read.ProfileContractMode",
+        "from .pipeline import contracts as typed\nCommand = typed.ProfileUpdateCommand",
+        "import importlib as modules\nload = modules.import_module\nload('" + ROOT + ".pipeline.planner')",
+        "left = right\nright = left",
+    ],
+)
+def test_review_i2_live_import_positive_controls(source):
+    assert _boundary_errors(source, DOMAIN + "probe.py") == []
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        "core/AuthNZ/membership_writer.py",
+        "core/AuthNZ/repos/orgs_teams_repo.py",
+        "core/AuthNZ/federation/provisioning_service.py",
+        "services/registration_service.py",
+        "services/org_invite_service.py",
+        "api/v1/endpoints/admin/admin_tenant_provisioning.py",
+        "core/AuthNZ/tenant_provisioning.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from " + ROOT + ".pipeline import contracts as typed",
+        "from tldw_Server_API.app.core import UserProfiles as profiles\nunit = profiles.pipeline.contracts",
+        "import " + ROOT + ".pipeline as pipeline\nlayer = pipeline\nunit = layer.effects",
+        "from importlib import import_module\nload = import_module\nload('" + ROOT + ".pipeline.executor')",
+    ],
+)
+def test_review_i2_actual_cold_import_negative_controls(monkeypatch, relative_path, source):
+    path = APP_ROOT / relative_path
+    original_read_text = type(path).read_text
+
+    def controlled_read_text(candidate, *args, **kwargs):
+        if candidate == path:
+            return source
+        return original_read_text(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", controlled_read_text)
+    with pytest.raises(AssertionError, match="Work Package 3 imports leaked into Task 8") as error:
+        write_boundaries.test_task8_membership_paths_do_not_import_work_package3_pipeline()
+    assert path.relative_to(REPO_ROOT).as_posix() in str(error.value)
+
+
+@pytest.mark.parametrize("table", ["user_rate_limits", "user_rate_limit_config_generations"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "await conn.execute(query=SQL)",
+        "await conn.execute(sql=SQL)",
+        "await conn.execute(statement=SQL)",
+        "write = conn.execute\nawait write(SQL)",
+        "write = conn.execute\nagain = write\nawait again(query=SQL)",
+        "write = conn.executemany\nawait write(sql=SQL)",
+        "write = conn.execute_many\nawait write(statement=SQL)",
+        "write = conn.executescript\nawait write(SQL)",
+    ],
+)
+def test_review_i3_config_execute_negative_controls(table, body):
+    sql = {
+        "user_rate_limits": "UPDATE user_rate_limits SET tier=?",
+        "user_rate_limit_config_generations": "DELETE FROM user_rate_limit_config_generations",
+    }[table]
+    source = "async def update(conn):\n" + textwrap.indent(body.replace("SQL", repr(sql)), "    ")
+    assert any("unapproved evaluations config DML" in error for error in _boundary_errors(source, DOMAIN + "probe.py"))
+
+
+@pytest.mark.parametrize("path, owner", sorted(CONFIG_WRITERS))
+def test_review_i3_config_exact_owner_positive_controls(path, owner):
+    method = owner.rsplit(".", 1)[-1]
+    body = "    write = conn.execute\n    await write(query='DELETE FROM user_rate_limit_config_generations')"
+    source = "async def " + method + "(conn):\n" + body
+    if "." in owner:
+        source = "class " + owner.split(".")[0] + ":\n" + textwrap.indent(source, "    ")
+    assert _boundary_errors(source, path) == []
+    assert _boundary_errors(source.replace("def " + method, "def unapproved"), path)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "emit = record\nemit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "emit = registry.increment\nemit('profile_rollback_total', labels={'user_id': str(user_id)})",
+        "from .effects import record as helper\nemit = helper\n"
+        "def update():\n    again = emit\n    again(sink, 'profile_rollback_total', {'code': str(error)})",
+        "emit = registry.observe\nagain = emit\nagain('profile_effect_total', labels={'effect': command.value})",
+        "emit = counter.labels\nemit(user_id=str(user_id))",
+    ],
+)
+def test_review_i4_metric_assignment_negative_controls(source):
+    assert _metric_errors(source), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "emit = record\nemit(sink, 'profile_rollback_total', {'phase': 'body'})",
+        "emit = registry.increment\nemit('profile_rollback_total', labels={'phase': 'commit'})",
+    ],
+)
+def test_review_i4_metric_assignment_positive_controls(source):
+    assert _metric_errors(source) == []
