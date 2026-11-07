@@ -7,32 +7,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from types import MappingProxyType
 
 from .pipeline.contracts import FrozenValue, ProfileCommandResult, freeze_value
 from .pipeline.error_mapping import ProfileErrorCode, ProfileFailureCode, ProfileOutcome
 
 
-@dataclass(frozen=True)
-class LegacyProfileCommandResult:
-    status_code: int = 200
-    profile_version: datetime | None = None
-    applied: tuple[str, ...] = ()
-    skipped: tuple[Mapping[str, str], ...] = field(default_factory=tuple)
-    error_code: str | None = None
-    detail: str | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "skipped",
-            tuple(MappingProxyType(dict(item)) for item in self.skipped),
-        )
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LegacyUpdateDecision:
-    """Dormant v1/admin policy, not a serialized response or audit instruction.
+    """V1/admin policy, not a serialized response or audit instruction.
 
     A missing error_code on failure means plain busy detail or delegation to
     the existing global handler, never a legacy profile error envelope.
@@ -142,7 +124,7 @@ def _map_legacy_update(result: ProfileCommandResult) -> LegacyUpdateDecision:
 
 
 def map_v1_self_update(result: ProfileCommandResult) -> LegacyUpdateDecision:
-    """Prepare the legacy self response without activating its transport."""
+    """Prepare the legacy self response without serializing its transport."""
     return _map_legacy_update(result)
 
 

@@ -7,8 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
-
-from fastapi import status
+from http import HTTPStatus
 
 
 class ProfileErrorCode(str, Enum):
@@ -40,37 +39,37 @@ class ProfileErrorMapping:
 
 
 _UNKNOWN_KEY_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_400_BAD_REQUEST,
+    status_code=HTTPStatus.BAD_REQUEST.value,
     error_code="profile_update_unknown_key",
     detail="One or more keys are not recognized",
 )
 _INVALID_PAYLOAD_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_400_BAD_REQUEST,
+    status_code=HTTPStatus.BAD_REQUEST.value,
     error_code="profile_update_invalid",
     detail="Invalid profile update payload",
 )
 _INVALID_ACTION_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_400_BAD_REQUEST,
+    status_code=HTTPStatus.BAD_REQUEST.value,
     error_code="profile_update_invalid",
     detail="Invalid profile update action",
 )
 _FORBIDDEN_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_403_FORBIDDEN,
+    status_code=HTTPStatus.FORBIDDEN.value,
     error_code="profile_update_forbidden",
     detail="Caller cannot edit one or more fields",
 )
 _NOT_FOUND_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_404_NOT_FOUND,
+    status_code=HTTPStatus.NOT_FOUND.value,
     error_code="profile_update_not_found",
     detail="Target resource not found",
 )
 _VERSION_MISMATCH_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_409_CONFLICT,
+    status_code=HTTPStatus.CONFLICT.value,
     error_code="profile_version_mismatch",
     detail="profile_version_mismatch",
 )
 _INVALID_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    status_code=HTTPStatus.UNPROCESSABLE_ENTITY.value,
     error_code="profile_update_invalid",
     detail="One or more updates failed validation",
 )
@@ -112,7 +111,7 @@ _LEGACY_USER_NOT_FOUND_MESSAGES = {
     "user_not_found",
 }
 _LEGACY_USER_NOT_FOUND_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_404_NOT_FOUND,
+    status_code=HTTPStatus.NOT_FOUND.value,
     error_code="profile_update_not_found",
     detail="Target user not found",
 )

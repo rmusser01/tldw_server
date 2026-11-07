@@ -1,11 +1,27 @@
 """Translate historical transport fixtures to typed results, not production policy."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult, ProfileRejection
 from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import (
     ProfileErrorCode,
     ProfileFailureCode,
     ProfileOutcome,
 )
+
+
+@dataclass(frozen=True)
+class TransportResult:
+    """Historical input literals only, never a production command result."""
+
+    status_code: int = 200
+    profile_version: datetime | None = None
+    applied: tuple[str, ...] = ()
+    skipped: tuple[Mapping[str, str], ...] = ()
+    error_code: str | None = None
+    detail: str | None = None
 
 
 def domain_fixture(result, *, dry_run=False):

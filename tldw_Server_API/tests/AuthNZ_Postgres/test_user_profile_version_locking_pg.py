@@ -20,13 +20,13 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.UserProfiles import update_service as update_service_module
-from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
-from tldw_Server_API.app.core.UserProfiles.update_service import ProfileUpdateScope
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.services import admin_profiles_service
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+from tldw_Server_API.tests.UserProfile.test_stage2_command_service import service
 
 pytestmark = pytest.mark.postgres
 
@@ -123,9 +123,7 @@ async def test_profile_version_lock_uses_transaction_connection(test_db_pool):
             async with backend_pool.acquire(timeout=5.0) as competing_conn:
                 with pytest.raises(asyncpg.exceptions.LockNotAvailableError) as raised:
                     async with competing_conn.transaction():
-                        await competing_conn.execute(
-                            "SET LOCAL lock_timeout = '500ms'"
-                        )
+                        await competing_conn.execute("SET LOCAL lock_timeout = '500ms'")
                         await competing_conn.fetchrow(
                             "SELECT id FROM users WHERE id = $1 FOR UPDATE",
                             int(user_id),
@@ -177,14 +175,38 @@ async def test_reciprocal_admin_profile_commands_lock_users_without_deadlock(
         repo.list_memberships_for_user,
     )
 
-    profile_service = _GatedUserProfileService(test_db_pool, _TwoPartyGate())
-    command_service = ProfileCommandService(
-        db_pool=test_db_pool,
-        profile_service=profile_service,
-    )
+    transaction = test_db_pool.transaction
+
+    @asynccontextmanager
+    async def bounded_transaction(*, acquire_timeout_seconds=None):
+        async with transaction(
+            acquire_timeout_seconds=5.0 if acquire_timeout_seconds is None else acquire_timeout_seconds,
+        ) as conn:
+            await conn.execute("SET LOCAL lock_timeout = '5s'")
+            yield conn
+
+    monkeypatch.setattr(test_db_pool, "transaction", bounded_transaction)
+    command_service = service(test_db_pool)
+    gate = _TwoPartyGate()
+    plan = command_service._planner.plan
+    lock = command_service._executors._memberships._execute_lock_plan
+    lock_calls = []
+
+    async def gated_plan(*args, **kwargs):
+        result = await plan(*args, **kwargs)
+        await gate.arrive()
+        return result
+
+    async def record_locks(conn, lock_plan):
+        lock_calls.append(lock_plan.lock_set.user_ids)
+        await lock(conn, lock_plan)
+
+    monkeypatch.setattr(command_service._planner, "plan", gated_plan)
+    monkeypatch.setattr(command_service._executors._memberships, "_execute_lock_plan", record_locks)
+    versions = ProfileVersionGateway(test_db_pool)
     expected_versions = {
-        first_id: await profile_service.get_profile_version(user_id=first_id),
-        second_id: await profile_service.get_profile_version(user_id=second_id),
+        first_id: await versions.read(first_id),
+        second_id: await versions.read(second_id),
     }
 
     commands = (
@@ -192,45 +214,39 @@ async def test_reciprocal_admin_profile_commands_lock_users_without_deadlock(
             actor_user_id=first_id,
             target_user_id=second_id,
             updates=(("memberships.orgs.role", {"org_id": org_id, "role": "admin"}),),
-            roles=frozenset({"admin"}),
+            roles=("admin",),
             dry_run=False,
-            expected_profile_version=(
-                expected_versions[second_id] if with_expected_version else None
-            ),
+            expected_version=(expected_versions[second_id] if with_expected_version else None),
         ),
         ProfileUpdateCommand(
             actor_user_id=second_id,
             target_user_id=first_id,
             updates=(("memberships.orgs.role", {"org_id": org_id, "role": "admin"}),),
-            roles=frozenset({"admin"}),
+            roles=("admin",),
             dry_run=False,
-            expected_profile_version=(
-                expected_versions[first_id] if with_expected_version else None
-            ),
+            expected_version=(expected_versions[first_id] if with_expected_version else None),
         ),
     )
 
     async def _apply(command: ProfileUpdateCommand):
-        async with test_db_pool.transaction(acquire_timeout_seconds=5.0) as conn:
-            await conn.execute("SET LOCAL lock_timeout = '5s'")
-            return await command_service.apply(
-                command,
-                db_conn=conn,
-                scope=ProfileUpdateScope(actor_user_id=command.actor_user_id),
-            )
+        return await command_service.apply(command)
 
     results = await asyncio.wait_for(
         asyncio.gather(*(_apply(command) for command in commands)),
         timeout=12.0,
     )
 
-    assert [result.status_code for result in results] == [200, 200]
-    assert [result.applied for result in results] == [
+    assert [result.outcome for result in results] == [ProfileOutcome.SUCCESS, ProfileOutcome.SUCCESS]
+    assert [result.applied_keys for result in results] == [
         ("memberships.orgs.role",),
         ("memberships.orgs.role",),
     ]
     expected_lock_order = tuple(sorted((first_id, second_id)))
-    assert profile_service.lock_calls == [expected_lock_order, expected_lock_order]
+    assert lock_calls == [expected_lock_order, expected_lock_order]
+    assert [(await repo.get_org_member(org_id, uid))["role"] for uid in (first_id, second_id)] == ["admin", "admin"]
+    for command, result in zip(commands, results):
+        assert result.profile_version > expected_versions[command.target_user_id]
+        assert await versions.read(command.target_user_id) == result.profile_version
 
 
 @pytest.mark.asyncio
@@ -277,9 +293,7 @@ async def test_reciprocal_admin_bulk_membership_updates_lock_users_without_deadl
         @asynccontextmanager
         async def transaction(self, *, acquire_timeout_seconds: float | None = None):
             async with test_db_pool.transaction(
-                acquire_timeout_seconds=(
-                    5.0 if acquire_timeout_seconds is None else acquire_timeout_seconds
-                ),
+                acquire_timeout_seconds=(5.0 if acquire_timeout_seconds is None else acquire_timeout_seconds),
             ) as conn:
                 await conn.execute("SET LOCAL lock_timeout = '5s'")
                 yield conn

@@ -13,11 +13,9 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileUpdateRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
+from tldw_Server_API.app.core.UserProfiles import update_service as bulk_facade
 from tldw_Server_API.app.services import admin_profiles_service
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
 
 
 def _run_async(coro):
@@ -60,7 +58,7 @@ def test_admin_profile_update_delegates_to_command_service(monkeypatch) -> None:
         async def apply(self, command):
             captured["command"] = command
             return domain_fixture(
-                LegacyProfileCommandResult(
+                TransportResult(
                     profile_version=version,
                     applied=("preferences.ui.theme", "preferences.ui.theme"),
                 )
@@ -78,7 +76,7 @@ def test_admin_profile_update_delegates_to_command_service(monkeypatch) -> None:
     monkeypatch.setattr(admin_profiles_service, "get_db_pool", _fake_pool)
     monkeypatch.setattr(admin_profiles_service.AuthnzUsersRepo, "from_pool", _repo_from_pool)
     monkeypatch.setattr(admin_profiles_service, "get_initialized_profile_service", lambda _: _CommandService())
-    monkeypatch.setattr(admin_profiles_service, "UserProfileUpdateService", _DirectUpdateServiceTrap)
+    monkeypatch.setattr(bulk_facade, "UserProfileUpdateService", _DirectUpdateServiceTrap)
 
     principal = _admin_principal()
     payload = UserProfileUpdateRequest(
@@ -138,7 +136,7 @@ def test_admin_profile_update_maps_command_error_to_legacy_error_response(monkey
     class _CommandService:
         async def apply(self, command):
             return domain_fixture(
-                LegacyProfileCommandResult(
+                TransportResult(
                     status_code=409,
                     profile_version=version,
                     error_code="profile_version_mismatch",
@@ -307,7 +305,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
         raising=False,
     )
     monkeypatch.setattr(admin_profiles_service, "UserProfileService", _ProfileService)
-    monkeypatch.setattr(admin_profiles_service, "UserProfileUpdateService", _UpdateService)
+    monkeypatch.setattr(bulk_facade, "UserProfileUpdateService", _UpdateService)
     monkeypatch.setattr(admin_profiles_service, "ProfileBulkCommandService", _BulkCommandService)
     monkeypatch.setattr(
         admin_profiles_service,
@@ -422,7 +420,7 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
     )
     monkeypatch.setattr(admin_profiles_service, "get_db_pool", _pool)
     monkeypatch.setattr(admin_profiles_service, "UserProfileService", _ProfileService)
-    monkeypatch.setattr(admin_profiles_service, "UserProfileUpdateService", _UpdateService)
+    monkeypatch.setattr(bulk_facade, "UserProfileUpdateService", _UpdateService)
     monkeypatch.setattr(admin_profiles_service, "ProfileBulkCommandService", _BulkCommandService)
     monkeypatch.setattr(
         admin_profiles_service,

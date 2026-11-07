@@ -14,17 +14,14 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileUpdateRequest,
 )
 from tldw_Server_API.app.api.v2.endpoints import user_profiles
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
 from tldw_Server_API.app.main import app
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
 
 pytestmark = pytest.mark.unit
 
 
 class _FakeCommandService:
-    def __init__(self, result: LegacyProfileCommandResult) -> None:
+    def __init__(self, result: TransportResult) -> None:
         self.result = result
         self.calls: list[dict[str, Any]] = []
 
@@ -71,7 +68,7 @@ async def test_v2_stale_version_precedes_invalid_value_rejection(monkeypatch) ->
     )
     stale_version = datetime(2000, 1, 1, tzinfo=timezone.utc)
     command_service = _FakeCommandService(
-        LegacyProfileCommandResult(
+        TransportResult(
             status_code=409,
             error_code="profile_version_mismatch",
             detail="profile_version_mismatch",
@@ -126,7 +123,7 @@ async def test_v2_profile_update_uses_injected_command_service_and_structured_er
         _active_user,
     )
     command_service = _FakeCommandService(
-        LegacyProfileCommandResult(
+        TransportResult(
             status_code=422,
             error_code="profile_update_invalid",
             detail="One or more updates failed validation",
@@ -169,7 +166,7 @@ async def test_v2_forbidden_command_result_has_no_audit(monkeypatch) -> None:
     )
     monkeypatch.setattr(user_profiles, "_emit_user_profile_audit_event", _audit)
     command_service = _FakeCommandService(
-        LegacyProfileCommandResult(
+        TransportResult(
             status_code=403,
             error_code="profile_update_forbidden",
             detail="Caller cannot edit one or more fields",
@@ -219,7 +216,7 @@ async def test_v2_profile_update_logs_audit_failure_without_failing(monkeypatch)
     monkeypatch.setattr(user_profiles, "logger", logger_stub)
     profile_version = datetime(2026, 1, 4, tzinfo=timezone.utc)
     command_service = _FakeCommandService(
-        LegacyProfileCommandResult(
+        TransportResult(
             profile_version=profile_version,
             applied=("preferences.ui.theme",),
         )
@@ -259,7 +256,7 @@ async def test_v2_dry_run_preserves_duplicate_applied_key_order_without_audit(
     monkeypatch.setattr(user_profiles, "_emit_user_profile_audit_event", _audit)
     profile_version = datetime(2026, 1, 5, tzinfo=timezone.utc)
     command_service = _FakeCommandService(
-        LegacyProfileCommandResult(
+        TransportResult(
             profile_version=profile_version,
             applied=("preferences.ui.theme", "preferences.ui.theme"),
         )

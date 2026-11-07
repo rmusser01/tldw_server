@@ -400,18 +400,10 @@ def test_new_decisions_are_frozen_and_recursively_detached():
             setattr(decision, fields(decision)[0].name, None)
 
 
-def test_legacy_dto_contract_remains_unchanged_for_active_callers():
+def test_legacy_decision_diagnostics_are_detached_from_source():
     skipped = [{"key": "email", "message": "invalid_email"}]
-    result = mappers.LegacyProfileCommandResult(skipped=skipped)
+    result = mappers.LegacyUpdateDecision(skipped=skipped)
     skipped[0]["message"] = "changed"
-    assert [item.name for item in fields(result)] == [
-        "status_code",
-        "profile_version",
-        "applied",
-        "skipped",
-        "error_code",
-        "detail",
-    ]
     assert (result.status_code, result.profile_version, result.applied, result.error_code, result.detail) == (
         200,
         None,

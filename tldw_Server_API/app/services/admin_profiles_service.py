@@ -62,7 +62,6 @@ from tldw_Server_API.app.core.UserProfiles.response_mappers import (
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
 from tldw_Server_API.app.core.UserProfiles.update_service import (
     ProfileUpdateScope,
-    UserProfileUpdateService,
     _validate_value,
 )
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
@@ -859,6 +858,8 @@ async def bulk_update_user_profiles(
     principal: AuthPrincipal,
 ) -> tuple[UserProfileBulkUpdateResponse, dict[str, Any]]:
     """Bulk update user profiles within admin scope."""
+    from tldw_Server_API.app.core.UserProfiles.update_service import UserProfileUpdateService
+
     if not payload.updates:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
 

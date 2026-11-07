@@ -2021,10 +2021,12 @@ def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
         APP_ROOT / "core/AuthNZ/tenant_provisioning.py",
     )
     forbidden_modules = {
-        "tldw_Server_API.app.core.UserProfiles.contracts",
-        "tldw_Server_API.app.core.UserProfiles.effects",
-        "tldw_Server_API.app.core.UserProfiles.executor",
-        "tldw_Server_API.app.core.UserProfiles.planner",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.contracts",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.effects",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.executor",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.planner",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.command_service",
+        "tldw_Server_API.app.core.UserProfiles.pipeline.composition",
     }
     leaked: list[str] = []
     for path in task8_paths:

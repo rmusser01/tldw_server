@@ -40,15 +40,10 @@ from tldw_Server_API.app.core.AuthNZ.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.core.UserProfiles import update_service as update_service_module
-from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
 
 _BOOTSTRAP_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
     trusted_reason=TrustedMembershipReason.BOOTSTRAP,
@@ -667,21 +662,6 @@ async def test_membership_authorization_drift_precedes_all_mixed_side_effects(
             side_effects.append("evaluation_limiter")
             return True
 
-    class _ProfileService:
-        async def get_profile_version(self, **_kwargs):
-            return datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
-
-        async def lock_profile_users(self, *, user_ids, db_conn):
-            assert user_ids == (7, 99)
-            return dict.fromkeys(
-                user_ids,
-                datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc),
-            )
-
-        @staticmethod
-        def versions_match(current, expected) -> bool:
-            return current == expected
-
     class _VersionGateway:
         def __init__(self, _backend: str, *, clock) -> None:
             del clock
@@ -692,12 +672,6 @@ async def test_membership_authorization_drift_precedes_all_mixed_side_effects(
 
         async def final_touch(self, *_args, **_kwargs) -> None:
             side_effects.append("final_touch")
-
-    class _Planner:
-        async def plan(self, command, **_kwargs):
-            return update_service_module.UpdateResult(
-                applied=[key for key, _value in command.updates]
-            )
 
     class _Connection:
         pass
@@ -730,34 +704,24 @@ async def test_membership_authorization_drift_precedes_all_mixed_side_effects(
         lambda _user_id: _EvaluationLimiter(),
     )
 
-    command = ProfileUpdateCommand(
-        actor_user_id=99,
-        target_user_id=7,
-        updates=(
-            ("identity.email", "target@example.com"),
-            ("identity.is_locked", True),
-            ("limits.evaluations_per_minute", 42),
-            ("memberships.orgs.role", {"org_id": 11, "role": "admin"}),
-        ),
-        roles=frozenset({"platform_admin", "user"}),
-        dry_run=False,
-    )
-    result = await ProfileCommandService(
-        db_pool=type("Pool", (), {"pool": None})(),
-        profile_service=_ProfileService(),
-        planner=_Planner(),
-    ).apply(
-        command,
-        db_conn=_Connection(),
-        scope=update_service_module.ProfileUpdateScope(actor_user_id=99),
-    )
-
-    assert result.status_code == 403
-    assert result.error_code == "profile_update_forbidden"
-    assert result.applied == ()
-    assert result.skipped == (
-        {"key": "memberships.orgs.role", "message": "forbidden"},
-    )
+    with pytest.raises(MembershipAuthorizationError) as rejected:
+        await update_service_module.UserProfileUpdateService(
+            db_pool=type("Pool", (), {"pool": None})(),
+        ).apply_updates(
+            user_id=7,
+            updates=(
+                ("identity.email", "target@example.com"),
+                ("identity.is_locked", True),
+                ("limits.evaluations_per_minute", 42),
+                ("memberships.orgs.role", {"org_id": 11, "role": "admin"}),
+            ),
+            roles={"platform_admin", "user"},
+            dry_run=False,
+            db_conn=_Connection(),
+            updated_by=99,
+            scope=update_service_module.ProfileUpdateScope(actor_user_id=99),
+        )
+    assert str(rejected.value) == "Membership write is not authorized."
     assert side_effects == ["membership_writer"]
 
 
@@ -1560,7 +1524,7 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
         async def apply(self, command):
             captured["command"] = command
             return domain_fixture(
-                LegacyProfileCommandResult(
+                TransportResult(
                     profile_version=version,
                     applied=("preferences.ui.theme",),
                 )
@@ -1577,10 +1541,9 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_pool)
     monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _CommandService())
     monkeypatch.setattr(
-        users_endpoints,
+        update_service_module,
         "UserProfileUpdateService",
         _DirectUpdateServiceTrap,
-        raising=False,
     )
     monkeypatch.setattr(users_endpoints, "_emit_user_profile_audit_event", _audit)
 
@@ -1637,7 +1600,7 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
     class _CommandService:
         async def apply(self, command):
             return domain_fixture(
-                LegacyProfileCommandResult(
+                TransportResult(
                     status_code=403,
                     error_code="profile_update_forbidden",
                     detail="Caller cannot edit one or more fields",

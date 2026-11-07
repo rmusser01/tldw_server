@@ -1,5 +1,5 @@
 """
-User profile update helpers and validation.
+Bulk-only profile update facade and compatibility validation helpers.
 """
 
 from __future__ import annotations
@@ -139,7 +139,11 @@ def normalize_profile_email(value: Any) -> str:
 
 
 class UserProfileUpdateService:
-    """Apply profile updates with catalog-driven validation."""
+    """Apply one bulk target on its caller-owned transaction (R19).
+
+    Single-update adapters must use the typed pipeline, never this facade.
+    Bulk deliberately retains ordered duplicates and scalar partial success.
+    """
 
     def __init__(self, db_pool):
         self._db_pool = db_pool

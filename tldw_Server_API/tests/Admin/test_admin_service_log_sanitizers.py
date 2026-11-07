@@ -3,15 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
 from fastapi import HTTPException
 from loguru import logger
-
-import pytest
 
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileBulkUpdateRequest,
     UserProfileUpdateEntry,
 )
+from tldw_Server_API.app.core.UserProfiles import update_service as bulk_facade
 
 pytestmark = pytest.mark.unit
 
@@ -294,7 +294,7 @@ async def test_bulk_profile_update_user_failure_log_omits_raw_exception(monkeypa
     monkeypatch.setattr(profiles_service, "_get_bulk_confirm_threshold", lambda: 1000)
     monkeypatch.setattr(profiles_service, "get_db_pool", _db_pool)
     monkeypatch.setattr(profiles_service, "UserProfileService", _ProfileService)
-    monkeypatch.setattr(profiles_service, "UserProfileUpdateService", _UpdateService)
+    monkeypatch.setattr(bulk_facade, "UserProfileUpdateService", _UpdateService)
     monkeypatch.setattr(profiles_service, "_build_bulk_update_before_values", _before_values)
     monkeypatch.setattr(profiles_service, "load_user_profile_catalog", lambda: SimpleNamespace(entries=[]))
     monkeypatch.setattr(profiles_service, "AuthnzUsersRepo", SimpleNamespace(from_pool=_repo_from_pool))
@@ -354,7 +354,7 @@ async def test_bulk_profile_update_metrics_log_omits_raw_exception(monkeypatch: 
     monkeypatch.setattr(profiles_service, "_get_bulk_confirm_threshold", lambda: 1000)
     monkeypatch.setattr(profiles_service, "get_db_pool", _db_pool)
     monkeypatch.setattr(profiles_service, "UserProfileService", _ProfileService)
-    monkeypatch.setattr(profiles_service, "UserProfileUpdateService", _UpdateService)
+    monkeypatch.setattr(bulk_facade, "UserProfileUpdateService", _UpdateService)
     monkeypatch.setattr(profiles_service, "load_user_profile_catalog", lambda: SimpleNamespace(entries=[]))
     monkeypatch.setattr(profiles_service, "AuthnzUsersRepo", SimpleNamespace(from_pool=_repo_from_pool))
 

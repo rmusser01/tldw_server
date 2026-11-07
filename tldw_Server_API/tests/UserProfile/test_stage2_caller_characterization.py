@@ -26,12 +26,9 @@ from tldw_Server_API.app.api.v2.endpoints import user_profiles as v2_profiles
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import ValidationError as ChatbookValidationError
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services import admin_profiles_service
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -87,7 +84,7 @@ class CallerCase:
     applied_keys: tuple[str, ...]
     headers: dict[str, str]
     audit_count: int
-    command_result: LegacyProfileCommandResult | None = None
+    command_result: TransportResult | None = None
     expected_profile_version: datetime | None = None
     email_rowcount: int = 1
     email_failure: Literal["duplicate", "commit", "busy"] | None = None
@@ -192,7 +189,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme", "preferences.ui.theme"),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme", "preferences.ui.theme"),
         ),
@@ -210,7 +207,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme", "preferences.ui.theme"),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme", "preferences.ui.theme"),
         ),
@@ -232,7 +229,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=400,
             applied=("preferences.ui.theme",),
             skipped=_UNKNOWN_ERROR,
@@ -250,7 +247,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=500,
             skipped=_ROLLBACK_ERROR,
             error_code="profile_update_failed",
@@ -286,7 +283,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -312,7 +309,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=400,
             applied=("preferences.ui.theme",),
             skipped=_UNKNOWN_ERROR,
@@ -330,7 +327,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(profile_version=PROFILE_VERSION),
+        command_result=TransportResult(profile_version=PROFILE_VERSION),
     ),
     CallerCase(
         name="v2_stale_version_precedes_invalid_value_rejection",
@@ -346,7 +343,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -369,7 +366,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -391,7 +388,7 @@ CALLER_CASES = (
         applied_keys=("limits.storage_quota_mb", "limits.storage_quota_mb"),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("limits.storage_quota_mb", "limits.storage_quota_mb"),
         ),
@@ -409,7 +406,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme",),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme",),
         ),
@@ -424,7 +421,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=422,
             skipped=({"key": "preferences.ui.theme", "message": "type_mismatch"},),
             error_code="profile_update_invalid",
