@@ -64,20 +64,61 @@ def _import_identities(nodes, package):
     return identities
 
 
-def _resolve_names(expression, assignments, globals_, aliases, global_aliases, seen=frozenset()):
+def _lexical_bindings(tree, grouped, parents, package):
+    frames = {}
+    for scope, nodes in grouped.items():
+        frame = defaultdict(list)
+        for name, identity in _import_identities(nodes, package).items():
+            frame[name].append(identity)
+        for node in nodes:
+            for name, value in _assignment_targets(node):
+                frame[name].append(value)
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = scope.args
+            for arg in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
+                if arg is not None:
+                    frame.setdefault(arg.arg, [])
+        frames[scope] = frame
+    for node, parent in parents.items():
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            while not isinstance(parent, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                parent = parents[parent]
+            if parent in frames:
+                frames[parent].setdefault(node.name, [])
+    chains = {}
+    for scope in grouped:
+        chain = []
+        current = scope
+        while current is not None:
+            if current is tree or isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                chain.append(frames[current])
+            current = parents.get(current)
+        chains[scope] = tuple(chain)
+    return chains
+
+
+def _resolve_names(expression, bindings, seen=frozenset()):
     """Follow only dotted identities and ordinary assignment aliases, cycle-safe."""
     if isinstance(expression, ast.Attribute):
-        return {
-            f"{base}.{expression.attr}"
-            for base in _resolve_names(expression.value, assignments, globals_, aliases, global_aliases, seen)
-        }
-    if not isinstance(expression, ast.Name) or expression.id in seen:
+        return {f"{base}.{expression.attr}" for base in _resolve_names(expression.value, bindings, seen)}
+    if not isinstance(expression, ast.Name):
         return set()
     name = expression.id
-    resolved = {aliases.get(name) or global_aliases.get(name) or name}
-    for value in assignments.get(name) or globals_.get(name) or []:
-        resolved.update(_resolve_names(value, assignments, globals_, aliases, global_aliases, seen | {name}))
-    return resolved
+    for index, frame in enumerate(bindings):
+        if name not in frame:
+            continue
+        key = (id(frame), name)
+        if key in seen:
+            return set()
+        resolved = set()
+        for value in frame[name]:
+            if isinstance(value, str):
+                resolved.add(value)
+            else:
+                # Captured aliases retain their defining scope, not the caller's shadows.
+                resolved.update(_resolve_names(value, bindings[index:], seen | {key}))
+        return resolved or {name}
+    return {name}
 
 
 def _boundary_errors(source: str, path: str) -> list[str]:
@@ -85,6 +126,7 @@ def _boundary_errors(source: str, path: str) -> list[str]:
     grouped, parents = _nodes_in_scope_and_parents(tree)
     errors = []
     package = path.removesuffix(".py").replace("/", ".").rpartition(".")[0]
+    bindings = _lexical_bindings(tree, grouped, parents, package)
     facade_classes = [
         node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "UserProfileUpdateService"
     ]
@@ -145,20 +187,18 @@ def _boundary_errors(source: str, path: str) -> list[str]:
                 isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node not in facade_classes
             ):
                 fail(node, "bulk facade outside exact bulk function")
-    module_aliases = _import_identities(grouped.get(tree, []), package)
     module_assignments = defaultdict(list)
     for node in grouped.get(tree, []):
         for name, value in _assignment_targets(node):
             module_assignments[name].append(value)
     for scope, nodes in grouped.items():
-        aliases = _import_identities(nodes, package)
         assignments = defaultdict(list)
         for node in nodes:
             for name, value in _assignment_targets(node):
                 assignments[name].append(value)
         for node in nodes:
             if isinstance(node, (ast.Name, ast.Attribute)):
-                for identity in _resolve_names(node, assignments, module_assignments, aliases, module_aliases):
+                for identity in _resolve_names(node, bindings[scope]):
                     module, _, name = identity.rpartition(".")
                     if module:
                         # Importing the live read-contract module is valid; its members are checked.
@@ -168,10 +208,7 @@ def _boundary_errors(source: str, path: str) -> list[str]:
                             fail(node, "obsolete flat module alias")
             if not isinstance(node, ast.Call):
                 continue
-            called_names = {
-                identity.rsplit(".", 1)[-1]
-                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
-            }
+            called_names = {identity.rsplit(".", 1)[-1] for identity in _resolve_names(node.func, bindings[scope])}
             if called_names & {"__import__", "import_module"} and node.args:
                 for module in _resolve_strings(node.args[0], assignments, module_assignments):
                     if module.startswith("."):
@@ -211,10 +248,7 @@ def _boundary_errors(source: str, path: str) -> list[str]:
         for node in nodes:
             if not isinstance(node, ast.Call):
                 continue
-            called_names = {
-                identity.rsplit(".", 1)[-1]
-                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
-            }
+            called_names = {identity.rsplit(".", 1)[-1] for identity in _resolve_names(node.func, bindings[scope])}
             if not called_names & {"execute", "executescript", "executemany", "execute_many"}:
                 continue
             for query in _query_arguments(node, call_name="execute"):
@@ -232,11 +266,7 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
     grouped, parents = _nodes_in_scope_and_parents(tree)
     errors = []
     package = path.removesuffix(".py").replace("/", ".").rpartition(".")[0] or ROOT + ".pipeline"
-    module_aliases = _import_identities(grouped.get(tree, []), package)
-    module_assignments = defaultdict(list)
-    for node in grouped.get(tree, []):
-        for name, value in _assignment_targets(node):
-            module_assignments[name].append(value)
+    bindings = _lexical_bindings(tree, grouped, parents, package)
     for node in ast.walk(tree):
         for name, value in _assignment_targets(node):
             if name == "phase":
@@ -244,7 +274,6 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
                 if not values or not values <= PHASES:
                     errors.append("unbounded phase assignment")
     for scope, nodes in grouped.items():
-        aliases = _import_identities(nodes, package)
         assignments = defaultdict(list)
         for node in nodes:
             for name, value in _assignment_targets(node):
@@ -252,10 +281,7 @@ def _metric_errors(source: str, path: str = "") -> list[str]:
         for node in nodes:
             if not isinstance(node, ast.Call):
                 continue
-            names = {
-                identity.rsplit(".", 1)[-1]
-                for identity in _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
-            }
+            names = {identity.rsplit(".", 1)[-1] for identity in _resolve_names(node.func, bindings[scope])}
             if "_observe_failure" in names:
                 values = _resolve_strings(node.args[1], assignments, assignments)
                 if not values or not values <= PHASES:
@@ -504,6 +530,10 @@ def test_review_i2_live_import_positive_controls(source):
         "from tldw_Server_API.app.core import UserProfiles as profiles\nunit = profiles.pipeline.contracts",
         "import " + ROOT + ".pipeline as pipeline\nlayer = pipeline\nunit = layer.effects",
         "from importlib import import_module\nload = import_module\nload('" + ROOT + ".pipeline.executor')",
+        "def outer():\n    from importlib import import_module as load\n"
+        "    def inner():\n        load('" + ROOT + ".pipeline.planner')",
+        "def outer():\n    from importlib import import_module as load\n    captured = load\n"
+        "    def inner(load):\n        captured('" + ROOT + ".pipeline.planner')",
     ],
 )
 def test_review_i2_actual_cold_import_negative_controls(monkeypatch, relative_path, source):
@@ -578,4 +608,81 @@ def test_review_i4_metric_assignment_negative_controls(source):
     ],
 )
 def test_review_i4_metric_assignment_positive_controls(source):
+    assert _metric_errors(source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def outer():\n"
+        "    from importlib import import_module as load\n"
+        "    def inner():\n"
+        "        load('tldw_Server_API.app.core.UserProfiles.planner')",
+        "def outer():\n    from importlib import import_module as loader\n    load = loader\n"
+        "    def inner():\n        load('" + ROOT + ".planner')",
+        "def outer():\n    from importlib import import_module as load\n    captured = load\n"
+        "    def inner(load):\n        captured('" + ROOT + ".planner')",
+        "def outer():\n    import importlib as modules\n"
+        "    def middle():\n        load = modules.import_module\n"
+        "        def inner():\n            load('" + ROOT + ".planner')",
+    ],
+)
+def test_round2_import_closure_regressions(source):
+    errors = _boundary_errors(source, DOMAIN + "probe.py")
+    assert any("outer." in error and "obsolete flat module" in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def outer():\n"
+        "    from .effects import record as emit\n"
+        "    def inner():\n"
+        "        emit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "def outer():\n    from .effects import record as helper\n    emit = helper\n"
+        "    def inner():\n        emit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "def outer():\n    from .effects import record as emit\n    captured = emit\n"
+        "    def inner(emit):\n        captured(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "def outer():\n    emit = registry.increment\n"
+        "    def middle():\n        again = emit\n"
+        "        def inner():\n            again('profile_rollback_total', labels={'user_id': str(user_id)})",
+    ],
+)
+def test_round2_metric_closure_regressions(source):
+    assert "unbounded metric label user_id" in _metric_errors(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def outer():\n    from importlib import import_module as load\n"
+        "    def inner():\n        load('" + ROOT + ".pipeline.planner')",
+        "from importlib import import_module as load\n"
+        "def outer():\n    def inner(load):\n        load('" + ROOT + ".planner')",
+        "def outer():\n    from importlib import import_module as load\n"
+        "    def inner():\n        load = callback\n        load('" + ROOT + ".planner')",
+        "from importlib import import_module as load\n"
+        "def outer():\n    def load(value): pass\n"
+        "    def inner():\n        load('" + ROOT + ".planner')",
+    ],
+)
+def test_round2_import_lexical_positive_controls(source):
+    assert _boundary_errors(source, DOMAIN + "probe.py") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def outer():\n    from .effects import record as emit\n"
+        "    def inner():\n        emit(sink, 'profile_rollback_total', {'phase': 'body'})",
+        "from .effects import record as emit\n"
+        "def outer():\n    def inner(emit):\n        emit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "def outer():\n    from .effects import record as emit\n"
+        "    def inner():\n        emit = callback\n        emit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+        "from .effects import record as emit\n"
+        "def outer():\n    def emit(*args): pass\n"
+        "    def inner():\n        emit(sink, 'profile_rollback_total', {'user_id': str(user_id)})",
+    ],
+)
+def test_round2_metric_lexical_positive_controls(source):
     assert _metric_errors(source) == []

@@ -2013,6 +2013,7 @@ def test_task8_transaction_owners_supply_shared_acquisition_bound() -> None:
 def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
     from tldw_Server_API.tests.UserProfile.test_stage2_import_boundaries import (
         _import_identities,
+        _lexical_bindings,
         _resolve_names,
     )
 
@@ -2036,15 +2037,14 @@ def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
     leaked: list[str] = []
     for path in task8_paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        grouped, _ = _nodes_in_scope_and_parents(tree)
+        grouped, parents = _nodes_in_scope_and_parents(tree)
         package = _relative_path(path).removesuffix(".py").replace("/", ".").rpartition(".")[0]
-        module_aliases = _import_identities(grouped.get(tree, []), package)
+        bindings = _lexical_bindings(tree, grouped, parents, package)
         module_assignments: dict[str, list[ast.AST]] = defaultdict(list)
         for node in grouped.get(tree, []):
             for name, value in _assignment_targets(node):
                 module_assignments[name].append(value)
-        for nodes in grouped.values():
-            aliases = _import_identities(nodes, package)
+        for scope, nodes in grouped.items():
             assignments: dict[str, list[ast.AST]] = defaultdict(list)
             for node in nodes:
                 for name, value in _assignment_targets(node):
@@ -2056,9 +2056,9 @@ def test_task8_membership_paths_do_not_import_work_package3_pipeline() -> None:
                 elif isinstance(node, ast.Import):
                     identities.update(imported.name for imported in node.names)
                 elif isinstance(node, (ast.Name, ast.Attribute)):
-                    identities.update(_resolve_names(node, assignments, module_assignments, aliases, module_aliases))
+                    identities.update(_resolve_names(node, bindings[scope]))
                 elif isinstance(node, ast.Call) and node.args:
-                    called = _resolve_names(node.func, assignments, module_assignments, aliases, module_aliases)
+                    called = _resolve_names(node.func, bindings[scope])
                     if any(name.rsplit(".", 1)[-1] in {"import_module", "__import__"} for name in called):
                         identities.update(_resolve_strings(node.args[0], assignments, module_assignments))
                 for identity in sorted(identities):
