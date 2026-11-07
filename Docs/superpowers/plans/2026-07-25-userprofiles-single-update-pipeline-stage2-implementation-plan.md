@@ -2063,6 +2063,24 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
+**Status**: In Progress (TASK-13001.5 preparation only; source not started)
+
+R19 resolves the Task17 self-conflict against the binding bulk-preservation
+spec: reject UserProfileUpdateService from single-update callers, not the
+retained bulk facade itself. Permit only its actual definition and exact
+inventoried bulk call boundary, not the entire mixed admin module. Canonical
+typed modules remain under pipeline; remove obsolete flat modules rather than
+moving qualified types or adding compatibility exports/connection/mode shims.
+Inventory unique direct-service test behavior and port it before deletion.
+Actual complete touched Python paths, including tests/startup/workers, govern
+security scope; the older example command is not an exclusion list. No new
+architecture decision: accepted ADR064/085 and proposed089/090 still govern.
+WP4 local completion is bbf442c3c7629d0297c42b7a934205b13dbdc3c4 with scoped
+independent approval; latest-dev integration and runtime publication/release
+gates remain outstanding. Separate TASK15413 currently owns the sole active
+source implementer, so Task17 must await that handoff before structural RED
+or source deletion. No WP5 implementation, release or merge claim is made.
+
 ### Task 17: Remove transitional single-update paths and enforce architecture boundaries
 
 **Files:**
@@ -2075,7 +2093,7 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 - [ ] **Step 1: Write structural gates before deletion**
 
-Use AST/import inspection to reject FastAPI in UserProfiles domain modules, `UserProfileUpdateService`, `apply_with_connection`, prepared-result contracts, caller direct profile SQL, unapproved users/membership/evaluations config DML, pool acquisition from connection-aware methods, and unbounded/high-cardinality metric labels.
+Use AST/import inspection to reject FastAPI in UserProfiles domain modules, `UserProfileUpdateService` in single-update callers (R19's exact bulk-only exception remains), `apply_with_connection`, prepared-result contracts, caller direct profile SQL, unapproved users/membership/evaluations config DML, pool acquisition from connection-aware methods, and unbounded/high-cardinality metric labels.
 
 ```python
 FORBIDDEN_SINGLE_UPDATE_NAMES = frozenset({
@@ -2105,7 +2123,7 @@ source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries.py tldw_Server_API/tests/UserProfile/test_profile_write_boundaries.py -q
 python -m compileall -q tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/AuthNZ tldw_Server_API/app/core/Evaluations
 ```
-Expected: PASS with no transitional name or import remaining.
+Expected: PASS with no transitional single-update name or import remaining; the exact R19 bulk-only boundary is intentional.
 
 - [ ] **Step 5: Commit**
 
