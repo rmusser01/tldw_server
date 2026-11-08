@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 
 def provision_config_generations(conn: sqlite3.Connection) -> None:
@@ -49,6 +50,11 @@ def migrate_existing_config_generations() -> None:
         return
     for directory in sorted(base.iterdir()):
         if directory.is_dir():
-            path = directory / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+            user_dir = DatabasePaths.resolve_user_base_directory(directory.name, base_dir_override=base)
+            relative = str(Path(DatabasePaths.EVALUATIONS_SUBDIR) / DatabasePaths.EVALUATIONS_DB_NAME)
+            safe_path = safe_join(str(user_dir), relative)
+            if safe_path is None:
+                raise ValueError("Evaluations store path is unavailable")
+            path = Path(safe_path)
             if path.exists():
                 migrate_config_generations(str(path))

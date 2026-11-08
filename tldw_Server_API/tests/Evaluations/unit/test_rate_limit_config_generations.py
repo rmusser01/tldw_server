@@ -86,6 +86,38 @@ def test_startup_migration_rolls_back_incomplete_existing_store(tmp_path, monkey
         assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
 
 
+@pytest.mark.parametrize("linked", ["user", "store_directory", "store_file"])
+def test_startup_migration_rejects_linked_store_before_any_external_write(tmp_path, monkeypatch, linked):
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+        migrate_existing_config_generations,
+    )
+
+    base, outside = tmp_path / "users", tmp_path / "outside"
+    external_store = outside / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+    external_store.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(external_store)) as conn, conn:
+        conn.execute("CREATE TABLE user_rate_limits(user_id TEXT PRIMARY KEY, tier TEXT)")
+        conn.execute("INSERT INTO user_rate_limits VALUES ('42', 'premium')")
+    before = external_store.read_bytes()
+    base.mkdir()
+    user = base / "42"
+    if linked == "user":
+        user.symlink_to(outside, target_is_directory=True)
+    elif linked == "store_directory":
+        user.mkdir()
+        (user / DatabasePaths.EVALUATIONS_SUBDIR).symlink_to(external_store.parent, target_is_directory=True)
+    else:
+        (user / DatabasePaths.EVALUATIONS_SUBDIR).mkdir(parents=True)
+        (user / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME).symlink_to(external_store)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    with pytest.raises(ValueError):
+        migrate_existing_config_generations()
+    assert external_store.read_bytes() == before
+
+
 def test_startup_migration_never_resets_reserved_or_applied_generations(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
