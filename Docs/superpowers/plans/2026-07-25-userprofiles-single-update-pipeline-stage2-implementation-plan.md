@@ -2063,7 +2063,7 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-**Status**: In Progress (Task17 qualified; Task18 final review has an open error-mapping blocker)
+**Status**: Complete (local implementation qualified; runtime publication and merge gates remain open)
 
 R19 resolves the Task17 self-conflict against the binding bulk-preservation
 spec: reject UserProfileUpdateService from single-update callers, not the
@@ -2312,7 +2312,7 @@ resolved without weakening ownership or losing public behavior.
 
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
 
-**Status**: In Progress (release gates executed; final source approval blocked by NB1).
+**Status**: Complete (local release qualification at `3efb0f7f82`; not a publication or merge claim).
 Coordinator owns final official serial backend/public exporter qualification,
 task/parent finalization and external publication/merge gates. Source implementer
 must not duplicate those broad runs or mark tracking Done. No new ADR is needed
@@ -2342,7 +2342,7 @@ visible for final triage rather than unrelated cleanup churn.
 
 Inject a unique email, username, synthetic secret, and absolute database path through unique conflict, database busy, membership failure, effect timeout, commit failure, and unexpected gateway failure. Capture lower-layer through adapter logs/results and assert none of those values appears. Assert metrics contain stable bounded labels only.
 
-- [ ] **Step 2: Run all focused SQLite suites**
+- [x] **Step 2: Run all focused SQLite suites**
 
 Run:
 ```bash
@@ -2360,7 +2360,7 @@ python -m pytest tldw_Server_API/tests/AuthNZ_Postgres/test_user_profile_version
 ```
 Expected: PASS against PostgreSQL. A local environment skip is recorded but does not satisfy the merge gate; required CI checks must pass.
 
-- [ ] **Step 4: Compare public OpenAPI and exact caller fixtures**
+- [x] **Step 4: Compare public OpenAPI and exact caller fixtures**
 
 Regenerate the application OpenAPI through the existing project test helper and compare the v1/v2/admin/deprecated operations and response schemas. Run the full characterization table and verify only the approved non-200 rollback correction differs from legacy runtime behavior.
 
@@ -2371,7 +2371,7 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_caller_characteri
 ```
 Expected: PASS with exact status/body/header/audit fixtures.
 
-- [ ] **Step 5: Run final static and security gates**
+- [x] **Step 5: Run final static and security gates**
 
 Run:
 ```bash
@@ -2382,7 +2382,7 @@ git diff --check
 ```
 Expected: zero compile failures, no new Bandit findings, and clean diff check.
 
-- [ ] **Step 6: Review, finalize tracking, and commit**
+- [x] **Step 6: Review, finalize tracking, and commit**
 
 Request a final independent review focused on rollback/commit ordering, total lock order, generation fencing, privacy, contract drift, and missing writer paths. Resolve every valid issue and repeat affected gates. Complete the Work Package 5 Backlog child and `TASK-13001` with verification evidence, CI links, known cross-system limitation, touched files, and final summary.
 
@@ -2447,6 +2447,67 @@ merge remain mandatory. PR3404's summary waiver never transfers. Existing root
 httpx2 collection, frontend/WebSocket and committed-fingerprint limits remain
 explicit; no broad-repository green claim or unrelated repair hides them.
 
+#### November 8 Final Local Qualification
+
+The requester explicitly approved the bounded NB1 follow-up, verification and
+scoped review. Source `3efb0f7f82cbe880534a50cbcf0b039cdae852d9` restores the
+existing executor translation around early context/user locking. Missing actor
+authorization again maps to 403; native busy/locked and SQLSTATE 55P03 map to
+503 with the existing retry metadata. Cancellation/control-flow identity,
+rollback, lock ordering and version-before-volatile-validation behavior remain.
+The original optional-actor file is byte-identical; no assertion was weakened.
+
+TDD preserves original two-case 403 RED and six new busy-mapping failures,
+followed by 12 targeted and 173 full focused passes. These overlap and are not
+an aggregate. Independent Einstein NB1 re-review explicitly accepts exact
+`3efb0f7f82`, no new Critical/Important/Minor findings. Earlier I1-I3 and M3
+remain accepted; inherited M1 is nonblocking, explicit and not waived.
+
+Final coordinator verification on the stable committed source:
+
+- Expanded 17-path mixed-backend release scope: **4219 passed, 89058 warnings,
+  2108.72 seconds**, exit 0. Parsed JUnit has 4219 cases, zero failures/errors/
+  skips, both original optional-actor cases, all ten new early-lock cases and
+  the actual Chatbooks worker. This contains the original six- and eight-path
+  scopes plus affected startup/provider/worker controls, without exclusions.
+- Serial official isolated PostgreSQL 13-file matrix: **71 passed, 1706 warnings,
+  365.12 seconds**, no failures/errors/skips, including 12 exhaustion and two
+  direct-writer races. Dedicated fixture databases, required-PG/no-Docker;
+  no concurrent coordinator PG suite or service/container lifecycle changes.
+- Full application and complete 99-path changed-Python compiles pass. Ruff
+  remains 19 inherited findings with zero added contexts; 26 formatter files
+  remain. Unfiltered Bandit has 1893 findings (1869 B101 plus 24 nonassert),
+  zero errors. The two-path NB1 differential adds only 18 test assertions,
+  no nonassert context. Controlled existing process/fixture notices were
+  reviewed; raw lint/format/Bandit exits are not presented as clean scans.
+- Full-tree quality enforcement passes the unchanged baseline; shard guard
+  checks 871 shards/5404 files/four ignored/baseline 44, zero new uncovered.
+- Fresh official OpenAPI export from the complete exact `3efb` Git archive
+  matches the qualified `cb70` baseline: full schema, paths, generated union,
+  six HTTP operations/20 transitive references, 2140 paths/3316 schemas/hash
+  `49028ea1`. Both official committed-fingerprint checks still exit 1 against
+  `f76f17d0`; identical drift remains explicit, not regenerated or waived.
+
+Raw results: `/private/tmp/userprofiles-wp5-final-fix-release-3efb0f7f82.*`,
+`/private/tmp/userprofiles-wp5-release-pg-3efb0f7f82.*`, complete static and
+OpenAPI artifacts with the same head prefix, and the SDD `nb1-review.md` /
+`nb1-qualification.md`. Historical non-green runs remain preserved.
+
+TASK-13001.5 is locally Done, matching WP3/WP4's local completion boundary;
+the parent planning task remains historically Done. This does not publish or
+merge runtime, accept proposed ADR089/090, or waive inherited M1, prior
+frontend/WebSocket and fingerprint limits. A fresh bare project-wide attempt
+collected 88919 cases/12 collection skips and ran 840 passing cases before the
+coordinator interrupted it, exit 2, 11650 warnings, 318.30 seconds. This is not a
+full-suite pass. The historical httpx2 collection-block note is not current
+evidence: this head's Workspaces test imports standard httpx.Response and its
+working blob matches HEAD. No dependency was installed or assertion changed.
+Runtime still needs qualified latest-dev
+integration, the human-written runtime Change summary, publication, fresh
+required CI and verified merge. The PR3404-only waiver does not transfer.
+Separate PR3404 is published at reviewed `b012da2993` on dev4765 with fresh CI
+pending; its earlier head's successful checks do not qualify that candidate.
+
 ```bash
 git add tldw_Server_API Docs/superpowers backlog/tasks
 git commit -m "test(userprofiles): enforce stage 2 release gates"
@@ -2454,16 +2515,20 @@ git commit -m "test(userprofiles): enforce stage 2 release gates"
 
 ## Final Acceptance Checklist
 
-- [ ] All five callers use only `ProfileCommandService.apply(command)`.
-- [ ] Chatbooks owns no outer AuthNZ transaction and no connection bridge exists.
-- [ ] No single-update runtime module imports or invokes `UserProfileUpdateService`.
-- [ ] Commands/plans are frozen, typed, ordered, and transport-neutral.
-- [ ] Every non-empty successful apply has exactly one final user anchor touch and strict version advance.
-- [ ] Every profile-visible AuthNZ users creator/writer initializes or advances the anchor in the same transaction.
-- [ ] Every production org/team membership writer follows the total-order protocol and explicit anchor ownership.
-- [ ] Account lock/unlock is exact, idempotent, connection-bound set mutation.
-- [ ] Required evaluations state is generation-fenced, bounded, killable, and applied-generation cache aware.
-- [ ] Rollback, busy, conflict, required-effect, commit, and cancellation paths cannot report success or emit success audit.
-- [ ] Public status/body/header/OpenAPI contracts are unchanged except the approved non-200 rollback correction.
-- [ ] Privacy tests prove no submitted value, identity string, secret, raw exception, or absolute path leaks below or above the command service.
-- [ ] SQLite and PostgreSQL gates, structural boundaries, compile checks, Bandit, and final independent review pass.
+This checklist covers the locally qualified implementation and reviewed
+differential security policy, not pristine raw scans, latest-dev integration,
+remote CI or release. The retained limits above remain binding.
+
+- [x] All five callers use only `ProfileCommandService.apply(command)`.
+- [x] Chatbooks owns no outer AuthNZ transaction and no connection bridge exists.
+- [x] No single-update runtime module imports or invokes `UserProfileUpdateService`.
+- [x] Commands/plans are frozen, typed, ordered, and transport-neutral.
+- [x] Every non-empty successful apply has exactly one final user anchor touch and strict version advance.
+- [x] Every profile-visible AuthNZ users creator/writer initializes or advances the anchor in the same transaction.
+- [x] Every production org/team membership writer follows the total-order protocol and explicit anchor ownership.
+- [x] Account lock/unlock is exact, idempotent, connection-bound set mutation.
+- [x] Required evaluations state is generation-fenced, bounded, killable, and applied-generation cache aware.
+- [x] Rollback, busy, conflict, required-effect, commit, and cancellation paths cannot report success or emit success audit.
+- [x] Public status/body/header/OpenAPI contracts are unchanged except the approved non-200 rollback correction.
+- [x] Privacy tests prove no submitted value, identity string, secret, raw exception, or absolute path leaks below or above the command service.
+- [x] SQLite and PostgreSQL gates, structural boundaries, compile checks, Bandit, and final independent review pass.
