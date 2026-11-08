@@ -2063,7 +2063,7 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-**Status**: In Progress (TASK-13001.5 Task17 implementation; Task18 not started)
+**Status**: In Progress (Task17 qualified; Task18 release-gate preparation)
 
 R19 resolves the Task17 self-conflict against the binding bulk-preservation
 spec: reject UserProfileUpdateService from single-update callers, not the
@@ -2077,16 +2077,29 @@ security scope; the older example command is not an exclusion list. No new
 architecture decision: accepted ADR064/085 and proposed089/090 still govern.
 WP4 local completion is bbf442c3c7629d0297c42b7a934205b13dbdc3c4 with scoped
 independent approval; latest-dev integration and runtime publication/release
-gates remain outstanding. Task17 removal and four architecture-gate repairs
-are implemented and independently assessed below. Its retained lifetime
-qualification blocker is not resolved; Task18 has not started. Separate
+gates remain outstanding. Task17 removal, architecture-gate repairs and the
+approved standalone lifetime are qualified at e5d42e5db4, with I5 independently
+closed after the actual worker and full affected scope passed. Task18's broader
+release gates remain outstanding; M1/M3 minor debt is retained below. Separate
 TASK15413's reviewed verification candidate is published and awaiting fresh
 required CI. No WP5 completion, release, runtime publication or merge claim.
 
 ### Task 17: Remove transitional single-update paths and enforce architecture boundaries
 
-**Status**: In Progress, source handed off for independent review. Source-only
-commit8eb7a92dd2f473743eca0fb465461d940dc7d5ee is based on
+**Status**: Complete (local removal and integrated qualification, not release).
+At e5d42e5db41b3f0ff01752c7bc0dd0f218ab6757, Task17.2 ownership fixes are
+independently accepted and Hume's focused Task17.3 assessment closes I5.
+The exact original collection/worker discriminator passes1/1539deselected,
+14warnings/11.62s; complete original affected scope passes1540/noskips/errors,
+67546warnings/955.34s, exit0. Final official five-file PG scope passes15,
+72warnings/noskips/36.39s. No fixture/budget/baseline relaxation; warnings
+remain explicit, not harmless or blanket baseline-attributed. M1 inherited
+warning/lint/format debt and M3 completed-task receipt retention remain minor
+quality findings for final triage. Task18, final whole-branch review, runtime
+human summary, publication/current required CI and verified merge remain open.
+
+Historical removal checkpoint (not the current qualification): source-only
+commit8eb7a92dd2f473743eca0fb465461d940dc7d5ee was based on
 a8417eebd0fc76736e61e0ec5bf57502d244ea2f and changes exactly28 approved paths.
 The original-path affected selection has1434 passing bodies and one unresolved
 Chatbooks provider-loop teardown error (exit1,65576 warnings), not a green gate.
@@ -2165,10 +2178,10 @@ git add -A tldw_Server_API/app/core/UserProfiles tldw_Server_API/tests/UserProfi
 git commit -m "refactor(userprofiles): remove transitional update pipeline"
 ```
 
-- [ ] **Step 6: Resolve retained integrated-lifetime qualification blocker**
+- [x] **Step 6: Resolve retained integrated-lifetime qualification blocker**
 
-I5 remains a release-blocking failure, not waived by observed BASE provenance
-or passing test bodies. Reconcile current-dev owner interfaces and the approved
+I5 is addressed by Tasks17.1-17.3, not waived by observed BASE provenance
+or passing test bodies alone. Reconcile current-dev owner interfaces and the approved
 focused lifetime design through Tasks17.1-17.3; preserve borrowed/shared app
 resources, canonical module identity and live-loop cleanup. Require the actual
 worker collection-context discriminator and original complete affected
@@ -2221,7 +2234,13 @@ set-state account locks, existing bulk behavior and both upstream lock tests.
 
 ### Task 17.2: Implement The Approved Outer Owned Lifetime
 
-**Status**: In Progress (source preparation after compatibility approval).
+**Status**: Complete at e5d42e5db4 after Epicurus scoped review. Initial source
+737844 plus one five-file fix addresses actual partial-native cleanup and
+interleaved foreign-provider reuse; final196bounded controls pass. The new test
+format/evidence discrepancy is corrected; no new Critical/Important finding.
+Complete cumulative17file scans retain2inherited Ruff/8inheritedformat files,
+540B101+2B105 test findings and0runtime/security scan errors. No clean whole
+scan claim. R24 places the new test in the unchanged startup shard.
 **Stage goal**: make actual standalone startup and
 cleanup share one explicit owner while polling functions only borrow readiness.
 
@@ -2233,7 +2252,8 @@ and narrowly necessary creation/cleanup plumbing in `core/AuthNZ/database.py`
 and canonical `core/Provider_Credentials/llm_provider_overrides.py`. Those
 abbreviated paths are under tldw_Server_API/app. Tests belong at existing
 startup/composition/Chatbooks/provider ownership boundaries plus a focused
-`tests/Services/test_standalone_profile_runtime.py` under tldw_Server_API.
+`tests/Services/test_startup_standalone_profile_runtime.py` under tldw_Server_API
+(R24 filename reconciliation; test bodies unchanged, existing CI glob covers it).
 Add `tests/AuthNZ/integration/test_stage2_standalone_profile_owner_postgres.py`
 for real cold/borrowed/partial-start pool ownership using official fixtures;
 source implementer writes/compiles it, coordinator executes PostgreSQL serially.
@@ -2249,37 +2269,42 @@ internal typed ownership handles/identity checks may bridge actual creation to
 its matching cleanup. Internal fields are implementation choices within this
 one review unit, not new public APIs or another service registry.
 
-- [ ] Write failing success/failure/cancellation and borrowed-owner controls,
+- [x] Write failing success/failure/cancellation and borrowed-owner controls,
   including a real periodic provider task, partial startup, a replaced pool/
   task/container, and no-job-acquisition-before-readiness for both pollers.
-- [ ] Implement the focused context and actual creation/ownership plumbing.
+- [x] Implement the focused context and actual creation/ownership plumbing.
   Never infer cleanup authority just from missing profile state, stop shared
   globals, change fixture drain semantics or silently clear a failed task.
-- [ ] Keep cold startup schema work with the AuthNZ owner and verified profile
+- [x] Keep cold startup schema work with the AuthNZ owner and verified profile
   publication after post-seed reacquisition; requests/pollers do not repair DDL.
   Preserve actual ASGI lifecycle ordering and canonical provider alias identity.
-- [ ] Run owner-focused and adjacent provider/startup/container/worker controls
+- [x] Run owner-focused and adjacent provider/startup/container/worker controls
   within normal bounds. Compare complete touched-scope Bandit contexts and
   unchanged lint/quality/shard policy; no unapproved test skips or timeouts.
-- [ ] Commit owned source/tests and request independent spec/quality review.
+- [x] Commit owned source/tests and request independent spec/quality review.
   No Task17/I5 closure or release claim until Task17.3's actual gates pass.
 
 ### Task 17.3: Qualify The Integrated Lifetime And Close I5
 
-**Status**: Not Started. **Stage goal**: prove the actual failing lifecycle is
+**Status**: Complete at exact e5d42e5db4, Hume independently accepts I5 closure
+with0newfindings and retained M1/M3 minor debt. Raw logs/JUnit and exact runner
+inputs: /private/tmp/userprofiles-wp5-worker-e5d42e5db4.log and
+/private/tmp/userprofiles-wp5-affected-e5d42e5db4.log; full1540cases have
+0failures/errors/skips. No duplicate isolated run substitutes for this proof.
+**Stage goal**: prove the actual failing lifecycle is
 resolved without weakening ownership or losing public behavior.
 
-- [ ] Run the exact original affected path-list collection with only the
+- [x] Run the exact original affected path-list collection with only the
   live-worker item selected, using a fresh supported native lock directory.
   Then run the same complete selection without -k; preserve all prior failed
   logs and report actual skips/warnings/exit codes. Isolated passes are not a
   substitute, and observed baseline inheritance is not a waiver.
-- [ ] Qualify startup/body failure, cancellation, real live-loop task drain,
+- [x] Qualify startup/body failure, cancellation, real live-loop task drain,
   both CLI entrypoints, borrowed/shared-owner survival and stale-owner cleanup.
   Preserve current-dev lock regressions, root/container identity and no-request
   DDL boundaries. Coordinator owns official isolated PostgreSQL execution;
   workers do not provision/run PG or duplicate broad suites.
-- [ ] Have the independent reviewer assess I5 on exact integrated source and
+- [x] Have the independent reviewer assess I5 on exact integrated source and
   this evidence. Complete Task17 only with no unresolved Important finding.
   Task18 privacy/full backend/OpenAPI/security and final whole-branch review,
   human runtime summary, publication/current required CI and verified merge
@@ -2287,11 +2312,31 @@ resolved without weakening ownership or losing public behavior.
 
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
 
+**Status**: In Progress (release-gate preparation; no source dispatched yet).
+Coordinator owns final official serial backend/public exporter qualification,
+task/parent finalization and external publication/merge gates. Source implementer
+must not duplicate those broad runs or mark tracking Done. No new ADR is needed
+for release tests or bounded receipt pruning; ADR021 and the approved Nov7
+ownership design remain binding, accepted064/085 and Proposed089/090 unchanged.
+
 **Files:**
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_privacy.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_stage2_caller_characterization.py`
 - Modify: relevant OpenAPI snapshot/contract tests discovered by `rg -n "openapi" tldw_Server_API/tests`
+- Modify narrowly: `tldw_Server_API/app/core/Provider_Credentials/llm_provider_overrides.py`
+  and its existing provider/Services ownership controls for retained M3 below
 - Modify: Work Package 5 Backlog child and `TASK-13001`
+
+- [ ] **Step 0: Resolve retained new lifetime-quality finding M3**
+
+Prune completed successful/consumed demand-task receipts during the standalone
+owner's lifetime rather than retaining every completed task until process exit.
+Use focused deterministic RED/GREEN controls. Preserve pending work and observable
+failure/cleanup evidence, conflict detection, newer-owner identity and final live-
+loop drainage. No general manager, history cap, timeout/epoch/global reset, new
+policy or failure-tracker clearing. This bounded correction implements the
+existing ownership design; M1's inherited broad warning/format debt remains
+visible for final triage rather than unrelated cleanup churn.
 
 - [ ] **Step 1: Add end-to-end privacy and metric-label tests**
 
@@ -2311,7 +2356,7 @@ Expected: PASS.
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/AuthNZ_Postgres/test_user_profile_version_locking_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_writer_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_scope_delete_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_orgs_teams_pg.py tldw_Server_API/tests/AuthNZ/integration/test_authnz_orgs_teams_repo_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_registration_role_membership_postgres.py -q
+python -m pytest tldw_Server_API/tests/AuthNZ_Postgres/test_user_profile_version_locking_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_profile_update_pool_capacity_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_admin_lock_in_request_transaction_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_writer_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_scope_delete_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_orgs_teams_pg.py tldw_Server_API/tests/AuthNZ/integration/test_authnz_orgs_teams_repo_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_registration_role_membership_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_executors_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_command_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_adapter_cutover_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_standalone_profile_owner_postgres.py tldw_Server_API/tests/DB_Management/test_chacha_per_call_handles_postgres.py -q
 ```
 Expected: PASS against PostgreSQL. A local environment skip is recorded but does not satisfy the merge gate; required CI checks must pass.
 
