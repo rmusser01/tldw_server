@@ -2063,7 +2063,7 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-**Status**: In Progress (Task17 qualified; Task18 release-gate preparation)
+**Status**: In Progress (Task17 qualified; Task18 final review has an open error-mapping blocker)
 
 R19 resolves the Task17 self-conflict against the binding bulk-preservation
 spec: reject UserProfileUpdateService from single-update callers, not the
@@ -2312,7 +2312,7 @@ resolved without weakening ownership or losing public behavior.
 
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
 
-**Status**: In Progress (release-gate preparation; no source dispatched yet).
+**Status**: In Progress (release gates executed; final source approval blocked by NB1).
 Coordinator owns final official serial backend/public exporter qualification,
 task/parent finalization and external publication/merge gates. Source implementer
 must not duplicate those broad runs or mark tracking Done. No new ADR is needed
@@ -2327,7 +2327,7 @@ ownership design remain binding, accepted064/085 and Proposed089/090 unchanged.
   and its existing provider/Services ownership controls for retained M3 below
 - Modify: Work Package 5 Backlog child and `TASK-13001`
 
-- [ ] **Step 0: Resolve retained new lifetime-quality finding M3**
+- [x] **Step 0: Resolve retained new lifetime-quality finding M3**
 
 Prune completed successful/consumed demand-task receipts during the standalone
 owner's lifetime rather than retaining every completed task until process exit.
@@ -2338,7 +2338,7 @@ policy or failure-tracker clearing. This bounded correction implements the
 existing ownership design; M1's inherited broad warning/format debt remains
 visible for final triage rather than unrelated cleanup churn.
 
-- [ ] **Step 1: Add end-to-end privacy and metric-label tests**
+- [x] **Step 1: Add end-to-end privacy and metric-label tests**
 
 Inject a unique email, username, synthetic secret, and absolute database path through unique conflict, database busy, membership failure, effect timeout, commit failure, and unexpected gateway failure. Capture lower-layer through adapter logs/results and assert none of those values appears. Assert metrics contain stable bounded labels only.
 
@@ -2351,7 +2351,7 @@ python -m pytest tldw_Server_API/tests/UserProfile tldw_Server_API/tests/AuthNZ/
 ```
 Expected: PASS.
 
-- [ ] **Step 3: Run PostgreSQL integration gates**
+- [x] **Step 3: Run PostgreSQL integration gates**
 
 Run:
 ```bash
@@ -2385,6 +2385,67 @@ Expected: zero compile failures, no new Bandit findings, and clean diff check.
 - [ ] **Step 6: Review, finalize tracking, and commit**
 
 Request a final independent review focused on rollback/commit ordering, total lock order, generation fencing, privacy, contract drift, and missing writer paths. Resolve every valid issue and repeat affected gates. Complete the Work Package 5 Backlog child and `TASK-13001` with verification evidence, CI links, known cross-system limitation, touched files, and final summary.
+
+#### November 7 Release And Final-Review Checkpoint
+
+Source `2e3aff52f8` adds actual lower-layer privacy/metric controls and prunes
+completed consumed demand receipts; independent review accepts M3 and reports
+no new findings. The test-only endpoint consumer port `9b48256b1d` restores
+actual fixture/container/root readiness before HTTP without an outer transaction
+bridge or changed response oracles. Its independent bounded review passes.
+The complete original six-path mixed-backend release selection at that head
+passes 3932 cases, no failures/errors/skips, with 82974 warnings. Earlier failed
+consumer runs remain retained as RED evidence, not hidden or called harmless.
+
+Actual complete-archive OpenAPI comparison at `2e3aff52f8` versus exact dev
+`cb70f0c5d1` has equal schemas, paths, generated union and six relevant HTTP
+operations/20 transitive references. Both official committed-fingerprint checks
+fail with the same drift; this is not a green fingerprint gate or regenerated
+artifact. Later fixes do not change public schemas/adapters, but the comparison
+is not claimed to have been rerun at their heads.
+
+The final independent whole-branch review at `9b48256b1d` found three Important
+gaps: legacy nondefault evaluations stores were not upgraded before readiness,
+pretransaction reads bypassed the acquisition budget, and volatile membership
+preconditions could precede the locked version conflict. One remediation wave
+produced `ffeb98f481` and `c5ef45e13d`: owner-phase existing-store migration with
+path/data/absence guards, bounded command-owned reads, and ascending user locks
+before version comparison and volatile validation. It also formats the eight
+new files distinguished from inherited M1 debt. R27-R29 implement existing
+upgrade, busy-response and conflict-precedence requirements; no new ADR,
+accepted rationale, public API or timeout policy was introduced.
+
+At exact `c5ef45e13d`, the official serial 13-file PostgreSQL matrix passes
+71 cases with 1684 warnings and no failures/errors/skips, including 12 exhausted-
+pool combinations and two direct-writer removal races. Complete application and
+99-path changed-Python compiles pass. Ruff has 19 inherited findings and zero
+added contexts; 26 formatter files remain. Raw Bandit has 1875 findings
+(1851 B101 plus 24 nonassert) and zero errors; the fix adds no nonassert contexts.
+These are explicit non-pristine scan results, not zero-finding claims.
+
+The single scoped final re-review accepts I1-I3 and the new-file formatting but
+finds Important NB1: early membership-user locking bypasses the executor's closed
+error translation. Authorization/busy errors can become generic 500 responses.
+The actual expanded 17-path release run confirms it: 4207 passed, two failed,
+87962 warnings, 1666.12 seconds; JUnit 4209 cases, two failures, zero errors/skips.
+Both unchanged optional-actor cases require 403 and observe 500. No assertion,
+skip, fixture drain, policy or gate was relaxed. NB1 blocks source approval and
+local completion; inherited M1 remains separately nonblocking, not waived.
+
+The one-final-wave cap is reached. A single human question requests direction
+for one bounded NB1 follow-up or a hold; it is unanswered at this checkpoint.
+No new source actor or second wave was started. Evidence index and raw paths:
+the plan SDD `final-review.md`, `final-fix-report.md`, `final-fix-review.md` and
+`final-fix-qualification.md`; `/private/tmp/userprofiles-wp5-release-pg-c5ef45e13d.*`
+and `/private/tmp/userprofiles-wp5-final-fix-release-c5ef45e13d.*`.
+
+WP5/TASK-13001.5 stays In Progress, AC5-6 and final summary open. The planning
+parent remains historically Done, not a claim of runtime release. Runtime is
+unpublished and still based on supplied `cb70`, not latest `7a020d`; authoritative
+dev integration, human runtime Change summary, current required CI and verified
+merge remain mandatory. PR3404's summary waiver never transfers. Existing root
+httpx2 collection, frontend/WebSocket and committed-fingerprint limits remain
+explicit; no broad-repository green claim or unrelated repair hides them.
 
 ```bash
 git add tldw_Server_API Docs/superpowers backlog/tasks
