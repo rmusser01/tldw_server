@@ -642,3 +642,71 @@ async def test_real_seed_reset_cannot_hide_owned_native_close_failure(fresh_serv
             await pool.close()
             if app_services().db_pool is pool:
                 app_services().db_pool = None
+
+
+def demand(monkeypatch):
+    """Trigger the real demand scheduler without waiting for cache expiry."""
+    monkeypatch.setattr(overrides, "_OVERRIDE_CACHE_HEALTHY", False)
+    monkeypatch.setattr(overrides, "_OVERRIDE_RECOVERY_NEXT_RETRY_AT", 0.0)
+    with pytest.raises(ByokResolutionError):
+        overrides.get_llm_provider_overrides_snapshot()
+    return overrides._OVERRIDE_RECOVERY_TASK
+
+
+@pytest.mark.parametrize("load_fails", [False, True])
+async def test_consumed_demand_receipts_release_during_owner_lifetime(fresh_services, monkeypatch, load_fails):
+    async with runtime().standalone_profile_runtime() as root:
+        owner = overrides._PROVIDER_TASK_OWNERSHIP.get()
+        periodic = overrides._OVERRIDE_REFRESH_SERVICE_TASK
+
+        async def rows(repo):
+            if load_fails:
+                raise RuntimeError("handled load failure")
+            return []
+
+        monkeypatch.setattr(overrides.AuthnzLLMProviderOverridesRepo, "list_overrides", rows)
+        for _ in range(3):
+            task = demand(monkeypatch)
+            await task
+            # The task's completion callbacks run before this awaiting caller.
+            assert task not in owner.tasks
+            assert root.ready and owner.tasks == {periodic}
+            owner.require_current()
+        if load_fails:
+            assert overrides._OVERRIDE_RECOVERY_FAILURES == 3
+            assert overrides._OVERRIDE_RECOVERY_NEXT_RETRY_AT > 0
+    assert periodic.done()
+
+
+@pytest.mark.parametrize("failure", ["cancel", "escaped"])
+async def test_pending_and_unconsumed_failed_receipts_survive(fresh_services, monkeypatch, failure):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class UnconsumedFailure(BaseException):
+        """An escaped task failure must remain observable to the owner."""
+
+    async with runtime().standalone_profile_runtime():
+        owner = overrides._PROVIDER_TASK_OWNERSHIP.get()
+
+        async def refresh(**kwargs):
+            entered.set()
+            await release.wait()
+            raise UnconsumedFailure()
+
+        monkeypatch.setattr(overrides, "refresh_llm_provider_overrides", refresh)
+        task = demand(monkeypatch)
+        await entered.wait()
+        assert task in owner.tasks and not task.done()
+        if failure == "cancel":
+            task.cancel()
+            expected = asyncio.CancelledError
+        else:
+            release.set()
+            expected = UnconsumedFailure
+        with pytest.raises(expected):
+            await task
+        assert task in owner.tasks
+        if failure == "escaped":
+            assert isinstance(task.exception(), UnconsumedFailure)
+        owner.require_current()
+    assert task.done() and task in owner.tasks

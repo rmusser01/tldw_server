@@ -519,6 +519,13 @@ def _schedule_override_recovery() -> None:
         task = loop.create_task(_recover(), name="llm-provider-overrides-recovery")
         if owner is not None:
             owner.tasks.add(task)
+
+            def release_consumed(completed: asyncio.Task[None]) -> None:
+                # Keep cancellation and escaped failures observable to final drainage.
+                if not completed.cancelled() and completed.exception() is None:
+                    owner.tasks.discard(completed)
+
+            task.add_done_callback(release_consumed)
     except Exception:
         with _OVERRIDE_LOCK:
             if task_epoch == _OVERRIDE_TASK_EPOCH:
