@@ -211,6 +211,139 @@ async def test_known_body_failure_rollback_exits_before_mapping(stage2_storage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expected_version", [False, True])
+@pytest.mark.parametrize("fault", ["postgres_busy", "sqlite_busy", "sqlite_locked", "cancel", "control"])
+async def test_early_membership_lock_failure_preserves_mapping_and_rollback(
+    stage2_storage, monkeypatch, caplog, expected_version, fault
+):
+    import sqlite3
+    import traceback
+
+    import aiosqlite
+    import asyncpg
+    from fastapi import HTTPException
+    from loguru import logger
+
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_profiles
+    from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import UserProfileUpdateRequest
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
+    from tldw_Server_API.app.services import admin_profiles_service as admin
+
+    class OwnerControl(BaseException):
+        """A non-cancellation control signal must also cross rollback unchanged."""
+
+    pool, ids = stage2_storage
+    actor, target, org, _ = ids
+    assert actor < target
+    before = await ProfileVersionGateway(pool).read(target)
+    monkeypatch.setenv("AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS", "86401")
+    root = await initialize_profile_pipeline(pool)
+    subject = root.service
+    private = "nb1-identity@example.test /private/nb1-store.db credential-NB1-private"
+    if fault == "postgres_busy":
+        error = asyncpg.LockNotAvailableError(private)
+    elif fault.startswith("sqlite_"):
+        error = sqlite3.OperationalError(private)
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY if fault == "sqlite_busy" else sqlite3.SQLITE_LOCKED
+    else:
+        error = asyncio.CancelledError(private) if fault == "cancel" else OwnerControl(private)
+    late, hits, lifecycle, results, observations, logs = [], [], [], [], [], []
+    subject._observe = lambda name, labels: observations.append((name, labels))
+    for owner, name in (
+        (subject._versions, "read_in_transaction"),
+        (subject._executors, "prepare_memberships"),
+        (subject._executors, "execute_non_touch"),
+        (subject._executors, "execute_touch"),
+        (subject._effects, "run_required"),
+        (subject._effects, "run_best_effort"),
+    ):
+
+        async def forbidden(*args, _boundary=name, **kwargs):
+            late.append(_boundary)
+            pytest.fail("Continued after failed early membership lock")
+
+        monkeypatch.setattr(owner, name, forbidden)
+
+    original_apply = subject.apply
+
+    async def applying(cmd):
+        result = await original_apply(cmd)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(subject, "apply", applying)
+    monkeypatch.setattr(admin, "get_db_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=AuthnzUsersRepo(pool)))
+    monkeypatch.setattr(admin.admin_scope_service, "enforce_admin_user_scope", AsyncMock())
+    audit = AsyncMock()
+    monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: audit)
+    payload = UserProfileUpdateRequest(
+        updates=[
+            {"key": "preferences.ui.theme", "value": private},
+            {"key": "memberships.orgs.role", "value": {"org_id": org, "role": "admin"}},
+        ],
+        profile_version=before if expected_version else None,
+    )
+    principal = AuthPrincipal(kind="user", user_id=actor, roles=["admin", "user"], active_org_id=org)
+    execute = aiosqlite.Connection._execute
+
+    async def native_execute(conn, fn, *args, **kwargs):
+        if fn.__name__ in {"rollback", "commit", "close"}:
+            lifecycle.append(fn.__name__)
+        if args and args[0] == "SELECT id, is_active, is_superuser, role FROM main.users WHERE id = ?":
+            assert args[1] == (actor,)
+            hits.append(actor)
+            raise error
+        return await execute(conn, fn, *args, **kwargs)
+
+    def capture(message):
+        record = message.record
+        logs.append(str(message) + repr(record["extra"]))
+        if record["exception"] is not None:
+            logs.extend(traceback.format_exception(record["exception"].value))
+
+    sink = logger.add(capture, diagnose=False)
+    try:
+        with monkeypatch.context() as native:
+            native.setattr(aiosqlite.Connection, "_execute", native_execute)
+            if isinstance(error, Exception):
+                with pytest.raises(HTTPException) as caught:
+                    await admin_profiles.admin_update_user_profile(target, payload, None, principal)
+                assert caught.value.status_code == 503
+                assert caught.value.detail == "Authentication database is busy. Please retry shortly."
+                assert caught.value.headers == {"Retry-After": "86401"}
+                assert len(results) == 1
+                result = results[0]
+                assert result.outcome is ProfileOutcome.DATABASE_BUSY
+                assert result.failure_code is ProfileFailureCode.DATABASE_BUSY
+                assert result.applied_keys == () and result.retry_after_seconds == 86401
+                assert observations == [
+                    ("profile_rollback_total", {"code": "database_busy"}),
+                    ("profile_database_busy_total", {"phase": "body"}),
+                    ("profile_transaction_failure_total", {"phase": "body", "code": "database_busy"}),
+                ]
+            else:
+                with pytest.raises(type(error)) as caught:
+                    await admin_profiles.admin_update_user_profile(target, payload, None, principal)
+                assert caught.value is error
+                assert results == observations == []
+    finally:
+        logger.remove(sink)
+    assert hits == [actor] and late == []
+    assert lifecycle.count("rollback") == 1 and "commit" not in lifecycle and "close" in lifecycle
+    audit.assert_not_awaited()
+    exposed = repr(results) + repr(observations) + "".join(logs) + caplog.text
+    if isinstance(error, Exception):
+        exposed += str((caught.value.detail, caught.value.headers))
+    assert all(value not in exposed for value in ("nb1-identity", "/private/nb1-store.db", "credential-NB1-private"))
+    assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []
+    assert (await AuthnzOrgsTeamsRepo(pool).get_org_member(org, target))["role"] == "member"
+    assert await ProfileVersionGateway(pool).read(target) == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["entry", "commit"])
 async def test_database_busy_preserves_central_retry_and_phase(stage2_storage, phase):
     pool, ids = stage2_storage

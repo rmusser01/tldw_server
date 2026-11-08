@@ -241,10 +241,15 @@ class MutationExecutorRegistry:
     async def lock_membership_users(self, conn: Any, plan: PlanAccepted) -> bool:
         """Hold ascending actor/target locks without volatile scope validation."""
         self.validate_plan(plan)
-        _, batch = self._batch(plan)
+        keyed, batch = self._batch(plan)
         if not batch:
             return False
-        await self._memberships._lock_mutation_users(conn=conn, context=self._context(plan), mutations=batch)
+        try:
+            await self._memberships._lock_mutation_users(conn=conn, context=self._context(plan), mutations=batch)
+        except ProfileExecutionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - same closed boundary as full preparation
+            raise _failure(exc, keyed[0]) from None
         return True
 
     async def prepare_memberships(self, conn: Any, plan: PlanAccepted, *, operation_time: datetime) -> Any | None:
