@@ -315,6 +315,59 @@ async def test_preparation_executes_complete_sorted_user_locks_first(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("actor,target", [(2, 9), (9, 2), (2, 2)])
+async def test_profile_user_lock_stage_is_sorted_before_any_scope_discovery(actor, target):
+    from types import SimpleNamespace
+
+    writer = MembershipWriter(SimpleNamespace(pool=object()))
+    conn = AsyncMock()
+    mutation = MembershipMutation(
+        scope_type=MembershipScopeType.TEAM,
+        scope_id=4,
+        user_id=target,
+        kind=MembershipMutationKind.UPDATE_ROLE,
+        role="admin",
+    )
+    await writer._lock_mutation_users(
+        conn=conn,
+        context=ActorMembershipWriteContext(
+            actor_user_id=actor, required_authority=MembershipAuthority.SCOPED_MEMBERSHIP
+        ),
+        mutations=(mutation,),
+    )
+    assert [call.args for call in conn.fetchrow.await_args_list] == [
+        ("SELECT id FROM public.users WHERE id = $1 FOR UPDATE", user_id) for user_id in sorted({actor, target})
+    ]
+    conn.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_profile_user_lock_error_is_not_deferred_or_replaced_by_version_check():
+    from types import SimpleNamespace
+
+    writer = MembershipWriter(SimpleNamespace(pool=object()))
+    error = RuntimeError("native lock failure")
+    conn = AsyncMock()
+    conn.fetchrow.side_effect = error
+    mutation = MembershipMutation(
+        scope_type=MembershipScopeType.TEAM,
+        scope_id=4,
+        user_id=9,
+        kind=MembershipMutationKind.UPDATE_ROLE,
+        role="admin",
+    )
+    with pytest.raises(RuntimeError) as caught:
+        await writer._lock_mutation_users(
+            conn=conn,
+            context=ActorMembershipWriteContext(
+                actor_user_id=2, required_authority=MembershipAuthority.SCOPED_MEMBERSHIP
+            ),
+            mutations=(mutation,),
+        )
+    assert caught.value is error and conn.fetchrow.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_strict_overrides_never_fallback_on_falsey_connection():
     from types import SimpleNamespace
 
@@ -482,9 +535,7 @@ async def test_membership_ordinals_retain_exact_intermediate_inherited_floor(sta
         team_id=team_id, key="preferences.ui.theme", value="dark", updated_by=ids[0]
     )
     with sqlite3.connect(pool._sqlite_fs_path) as conn:
-        conn.execute(
-            "UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id)
-        )
+        conn.execute("UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id))
     updates = [("memberships.teams.member", {"team_id": team_id, "action": "add"})]
     if sequence == "override-only":
         updates.extend((("preferences.ui.theme", "paper"), ("preferences.ui.theme", None)))

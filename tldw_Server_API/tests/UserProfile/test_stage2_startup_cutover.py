@@ -1,6 +1,8 @@
 """Pool-bound capability publication and actual startup/standalone controls."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,6 +17,90 @@ from tldw_Server_API.tests.UserProfile import _stage2_executor_helpers as helper
 stage2_storage = helpers.stage2_storage
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def legacy_evaluations_store(tmp_path, monkeypatch):
+    """A native v5 store, never opened by a generation-aware store owner."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import (
+        migrate_to_unified_evaluations,
+    )
+
+    base = tmp_path / "user-stores"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    path = base / "42" / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+    path.parent.mkdir(parents=True)
+    assert migrate_to_unified_evaluations(str(path))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("""INSERT INTO user_rate_limits
+            (user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
+             evaluations_per_day, total_tokens_per_day, burst_size, max_cost_per_day,
+             max_cost_per_month, custom_limits, expires_at, notes)
+            VALUES ('42', 'premium', 73, 9, 5432, 876543, 19, 31.5, 456.0,
+                    '{"retained": true}', '2099-01-01T00:00:00Z', 'existing config')""")
+        conn.execute("""INSERT INTO evaluations_unified
+            (id, evaluation_id, name, evaluation_type, eval_spec, results, user_id)
+            VALUES ('old-eval', 'old-eval', 'stored evaluation', 'geval', '{}', '{"score": 7}', '42')""")
+        config = conn.execute("SELECT * FROM user_rate_limits").fetchall()
+        data = conn.execute("SELECT * FROM evaluations_unified").fetchall()
+        assert not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='user_rate_limit_config_generations'"
+        ).fetchall()
+    # One known user directory without a store, and one wholly absent user.
+    (base / "43").mkdir()
+    yield path
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT * FROM user_rate_limits").fetchall() == config
+        assert conn.execute("SELECT * FROM evaluations_unified").fetchall() == data
+        assert conn.execute("SELECT * FROM user_rate_limit_config_generations").fetchall() == [("42", 0, 0)]
+    assert list((base / "43").iterdir()) == []
+    assert not (base / "44").exists()
+
+
+def test_actual_cold_app_upgrades_nondefault_evaluations_before_readiness(legacy_evaluations_store):
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app):
+        root = app.state.profile_pipeline
+        assert root.ready and root._pool is app_services().db_pool
+        with closing(sqlite3.connect(legacy_evaluations_store)) as conn:
+            assert conn.execute("SELECT * FROM user_rate_limit_config_generations").fetchall() == [("42", 0, 0)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["core", "sdk"])
+async def test_actual_cold_worker_upgrades_nondefault_evaluations_before_polling(
+    fresh_services, legacy_evaluations_store, monkeypatch, entrypoint
+):
+    from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services import core_jobs_worker
+
+    roots = []
+
+    class StopPolling(BaseException):
+        pass
+
+    class Manager:
+        def __init__(self, *args, **kwargs):
+            roots.append(composition.require_initialized_profile_pipeline(app_services().db_pool))
+            with closing(sqlite3.connect(legacy_evaluations_store)) as conn:
+                assert conn.execute("SELECT * FROM user_rate_limit_config_generations").fetchall() == [("42", 0, 0)]
+
+        def acquire_next_job(self, **kwargs):
+            raise StopPolling()
+
+        def should_enforce_leases(self):
+            return False
+
+    monkeypatch.setattr(core_jobs_worker, "JobManager", Manager)
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", Manager)
+    with pytest.raises(StopPolling):
+        await (core_jobs_worker.main() if entrypoint == "core" else jobs_worker.main())
+    assert len(roots) == 1 and not roots[0].ready and not roots[0]._pool._initialized
+    assert app_services().db_pool is None
 
 
 @pytest.mark.asyncio

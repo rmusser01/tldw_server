@@ -57,6 +57,57 @@ def test_migration_backfills_existing_config_once_without_touching_values(tmp_pa
         RateLimitConfigRepository(str(path)).verify_ready()
 
 
+def test_startup_migration_leaves_absent_root_absent(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+        migrate_existing_config_generations,
+    )
+
+    base = tmp_path / "absent-users"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    migrate_existing_config_generations()
+    assert not base.exists()
+
+
+def test_startup_migration_rolls_back_incomplete_existing_store(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+        migrate_existing_config_generations,
+    )
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = tmp_path / "42" / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+    path.parent.mkdir(parents=True)
+    path.touch()
+    with pytest.raises(sqlite3.OperationalError):
+        migrate_existing_config_generations()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+
+
+def test_startup_migration_never_resets_reserved_or_applied_generations(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+        migrate_existing_config_generations,
+    )
+    from tldw_Server_API.app.core.Evaluations.rate_limit_config_repo import RateLimitConfigRepository
+    from tldw_Server_API.app.core.Evaluations.user_rate_limiter import UserRateLimiter
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = tmp_path / "42" / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+    path.parent.mkdir(parents=True)
+    UserRateLimiter(str(path))
+    store = RateLimitConfigRepository(str(path))
+    config = models.RateLimitConfig.for_tier(models.UserTier.PREMIUM)
+    store.apply(store.reserve("42", ()), intent="tier", config=config)
+    store.reserve("42", ())
+    before = store.read("42")
+    assert (before.reserved_generation, before.applied_generation) == (2, 1)
+    migrate_existing_config_generations()
+    assert store.read("42") == before
+
+
 def test_reservation_never_creates_phantom_config_and_increases_monotonically(repo):
     one = repo.reserve("new", ())
     two = repo.reserve("new", ())
@@ -134,8 +185,10 @@ def test_metadata_constraints_reject_invalid_counter_states(repo):
     with sqlite3.connect(repo.db_path) as conn:
         for reserved, applied in [(-1, 0), (1, -1), (1, 2)]:
             with pytest.raises(sqlite3.IntegrityError):
-                conn.execute("UPDATE user_rate_limit_config_generations SET reserved_generation=?, applied_generation=?",
-                             (reserved, applied))
+                conn.execute(
+                    "UPDATE user_rate_limit_config_generations SET reserved_generation=?, applied_generation=?",
+                    (reserved, applied),
+                )
 
 
 def test_config_snapshot_and_generation_are_read_in_one_transaction(repo, monkeypatch):
@@ -154,7 +207,9 @@ def test_config_snapshot_and_generation_are_read_in_one_transaction(repo, monkey
                 upgraded = True
                 with original(repo.db_path) as writer:
                     writer.execute("UPDATE user_rate_limits SET tier='premium'")
-                    writer.execute("UPDATE user_rate_limit_config_generations SET reserved_generation=2, applied_generation=2")
+                    writer.execute(
+                        "UPDATE user_rate_limit_config_generations SET reserved_generation=2, applied_generation=2"
+                    )
             return result
 
     def connect(*args, **kwargs):
@@ -187,27 +242,49 @@ def test_config_rejects_mutable_numeric_values():
         models.RateLimitConfig(models.UserTier.FREE, 10, 2, [], 1000, 5)
 
 
-@pytest.mark.parametrize("config,reserved,applied,expiry", [
-    ({}, 1, 1, None), (None, -1, 0, None), (None, 1, 2, None),
-    (None, 1.0, 1, None), (None, 1, 1, []),
-])
+@pytest.mark.parametrize(
+    "config,reserved,applied,expiry",
+    [
+        ({}, 1, 1, None),
+        (None, -1, 0, None),
+        (None, 1, 2, None),
+        (None, 1.0, 1, None),
+        (None, 1, 1, []),
+    ],
+)
 def test_paired_snapshot_rejects_mutable_or_invalid_state(config, reserved, applied, expiry):
     with pytest.raises(ValueError):
         models.ConfigSnapshot(config, reserved, applied, expiry)
 
 
 @settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(st.lists(st.tuples(st.sampled_from([
-    "evaluations_per_minute", "batch_evaluations_per_minute", "evaluations_per_day",
-    "total_tokens_per_day", "burst_size",
-]), st.integers(min_value=0, max_value=100_000)), max_size=20))
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from(
+                [
+                    "evaluations_per_minute",
+                    "batch_evaluations_per_minute",
+                    "evaluations_per_day",
+                    "total_tokens_per_day",
+                    "burst_size",
+                ]
+            ),
+            st.integers(min_value=0, max_value=100_000),
+        ),
+        max_size=20,
+    )
+)
 def test_ordered_limit_batches_fold_last_wins_without_changing_other_fields(repo, updates):
     baseline = models.RateLimitConfig(models.UserTier.BASIC, 30, 5, 1000, 1_000_000, 10)
     initial = repo.reserve("property-user", ())
     repo.apply(initial, intent="tier", config=baseline)
     expected = {
-        "evaluations_per_minute": 30, "batch_evaluations_per_minute": 5,
-        "evaluations_per_day": 1000, "total_tokens_per_day": 1_000_000, "burst_size": 10,
+        "evaluations_per_minute": 30,
+        "batch_evaluations_per_minute": 5,
+        "evaluations_per_day": 1000,
+        "total_tokens_per_day": 1_000_000,
+        "burst_size": 10,
     }
     changes = []
     for name, value in updates:

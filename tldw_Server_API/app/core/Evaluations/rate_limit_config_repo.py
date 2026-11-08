@@ -59,7 +59,9 @@ class RateLimitConfigRepository:
     def verify_ready(self) -> None:
         """Verify the owned schema without provisioning or mutating it."""
         with self._connection() as conn:
-            conn.execute("SELECT user_id, reserved_generation, applied_generation FROM user_rate_limit_config_generations LIMIT 0")
+            conn.execute(
+                "SELECT user_id, reserved_generation, applied_generation FROM user_rate_limit_config_generations LIMIT 0"
+            )
             conn.execute("""SELECT user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
                 evaluations_per_day, total_tokens_per_day, burst_size, expires_at FROM user_rate_limits LIMIT 0""")
             missing = conn.execute("""SELECT 1 FROM user_rate_limits c
@@ -70,11 +72,17 @@ class RateLimitConfigRepository:
 
     def _read(self, conn: sqlite3.Connection, user_id: str) -> ConfigSnapshot:
         """Read counters and configuration inside the caller's transaction."""
-        generations = conn.execute("""SELECT reserved_generation, applied_generation
-            FROM user_rate_limit_config_generations WHERE user_id=?""", (user_id,)).fetchone()
-        row = conn.execute("""SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
+        generations = conn.execute(
+            """SELECT reserved_generation, applied_generation
+            FROM user_rate_limit_config_generations WHERE user_id=?""",
+            (user_id,),
+        ).fetchone()
+        row = conn.execute(
+            """SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
             evaluations_per_day, total_tokens_per_day, burst_size, expires_at
-            FROM user_rate_limits WHERE user_id=?""", (user_id,)).fetchone()
+            FROM user_rate_limits WHERE user_id=?""",
+            (user_id,),
+        ).fetchone()
         if row and not generations:
             raise ConfigStoreError("Evaluations configuration migration required")
         reserved, applied = generations or (0, 0)
@@ -90,16 +98,25 @@ class RateLimitConfigRepository:
         """Commit one token without publishing any configuration row."""
         with self._connection(write=True) as conn:
             self._read(conn, user_id)
-            conn.execute("""INSERT INTO user_rate_limit_config_generations
+            conn.execute(
+                """INSERT INTO user_rate_limit_config_generations
                 (user_id, reserved_generation, applied_generation) VALUES (?, 0, 0)
-                ON CONFLICT(user_id) DO NOTHING""", (user_id,))
-            advanced = conn.execute("""UPDATE user_rate_limit_config_generations
+                ON CONFLICT(user_id) DO NOTHING""",
+                (user_id,),
+            )
+            advanced = conn.execute(
+                """UPDATE user_rate_limit_config_generations
                 SET reserved_generation=reserved_generation+1
-                WHERE user_id=? AND reserved_generation < 9223372036854775807""", (user_id,))
+                WHERE user_id=? AND reserved_generation < 9223372036854775807""",
+                (user_id,),
+            )
             if advanced.rowcount != 1:
                 raise ConfigStoreError("Evaluations configuration generation exhausted")
-            generation = conn.execute("""SELECT reserved_generation FROM user_rate_limit_config_generations
-                WHERE user_id=?""", (user_id,)).fetchone()[0]
+            generation = conn.execute(
+                """SELECT reserved_generation FROM user_rate_limit_config_generations
+                WHERE user_id=?""",
+                (user_id,),
+            ).fetchone()[0]
         return ReservedConfigWrite(user_id, generation, changes)
 
     def apply(
@@ -129,7 +146,8 @@ class RateLimitConfigRepository:
                     config = replace(config, **{change.field: change.value})
             elif intent in {"default", "expiry"}:
                 expires_at = None
-            conn.execute("""INSERT INTO user_rate_limits
+            conn.execute(
+                """INSERT INTO user_rate_limits
                 (user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
                  evaluations_per_day, total_tokens_per_day, burst_size, expires_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -139,15 +157,28 @@ class RateLimitConfigRepository:
                     evaluations_per_day=excluded.evaluations_per_day,
                     total_tokens_per_day=excluded.total_tokens_per_day,
                     burst_size=excluded.burst_size, expires_at=excluded.expires_at,
-                    updated_at=CURRENT_TIMESTAMP""", (
-                reserved.user_id, config.tier.value, config.evaluations_per_minute,
-                config.batch_evaluations_per_minute, config.evaluations_per_day,
-                config.total_tokens_per_day, config.burst_size, expires_at,
-            ))
-            advanced = conn.execute("""UPDATE user_rate_limit_config_generations SET applied_generation=?
-                WHERE user_id=? AND reserved_generation=? AND applied_generation < ?""", (
-                reserved.generation, reserved.user_id, reserved.generation, reserved.generation,
-            ))
+                    updated_at=CURRENT_TIMESTAMP""",
+                (
+                    reserved.user_id,
+                    config.tier.value,
+                    config.evaluations_per_minute,
+                    config.batch_evaluations_per_minute,
+                    config.evaluations_per_day,
+                    config.total_tokens_per_day,
+                    config.burst_size,
+                    expires_at,
+                ),
+            )
+            advanced = conn.execute(
+                """UPDATE user_rate_limit_config_generations SET applied_generation=?
+                WHERE user_id=? AND reserved_generation=? AND applied_generation < ?""",
+                (
+                    reserved.generation,
+                    reserved.user_id,
+                    reserved.generation,
+                    reserved.generation,
+                ),
+            )
             if advanced.rowcount != 1:
                 raise StaleConfigWriteError("Evaluations configuration reservation superseded")
         return AppliedConfigWrite(reserved.generation, config)
@@ -173,7 +204,11 @@ def run_config_operation(operation: str, payload: dict[str, Any]) -> Any:
         return repo.reserve(user_id, changes).generation
     if operation == "apply":
         token = ReservedConfigWrite(user_id, payload["generation"], changes)
-        result = repo.apply(token, intent=payload["intent"], config=decode_config(payload["config"]),
-                            expires_at=payload.get("expires_at"))
+        result = repo.apply(
+            token,
+            intent=payload["intent"],
+            config=decode_config(payload["config"]),
+            expires_at=payload.get("expires_at"),
+        )
         return {"generation": result.generation, "config": encode_config(result.config)}
     raise ConfigStoreError("Invalid evaluations configuration operation")

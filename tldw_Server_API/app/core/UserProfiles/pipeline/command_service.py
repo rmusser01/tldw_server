@@ -172,12 +172,13 @@ class ProfileCommandService:
             nonlocal phase
             phase = "body"
             try:
-                memberships = await self._executors.prepare_memberships(conn, plan, operation_time=operation_time)
+                users_locked = await self._executors.lock_membership_users(conn, plan)
                 before = await self._versions.read_in_transaction(
-                    conn, command.target_user_id, lock_user=memberships is None
+                    conn, command.target_user_id, lock_user=not users_locked
                 )
                 if command.expected_version is not None and before != command.expected_version:
                     raise _ProfileRollback(self._mismatch(before, plan.accepted_keys))
+                memberships = await self._executors.prepare_memberships(conn, plan, operation_time=operation_time)
                 if plan.mutations:
                     state = await self._executors.execute_non_touch(
                         conn, plan, operation_time=operation_time, memberships=memberships

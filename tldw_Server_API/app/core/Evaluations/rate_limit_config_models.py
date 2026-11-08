@@ -104,8 +104,10 @@ class ReservedConfigWrite:
 
     def __post_init__(self) -> None:
         changes = tuple(self.changes)
-        if type(self.generation) is not int or self.generation < 1 or any(
-            type(change) is not EvaluationLimitChange for change in changes
+        if (
+            type(self.generation) is not int
+            or self.generation < 1
+            or any(type(change) is not EvaluationLimitChange for change in changes)
         ):
             raise ValueError("Invalid evaluations reservation")
         object.__setattr__(self, "changes", changes)
@@ -134,11 +136,13 @@ class ConfigSnapshot:
 
     def __post_init__(self) -> None:
         if (
-            self.config is not None and type(self.config) is not RateLimitConfig
+            self.config is not None
+            and type(self.config) is not RateLimitConfig
             or type(self.reserved_generation) is not int
             or type(self.applied_generation) is not int
             or not 0 <= self.applied_generation <= self.reserved_generation
-            or self.expires_at is not None and type(self.expires_at) is not str
+            or self.expires_at is not None
+            and type(self.expires_at) is not str
         ):
             raise ValueError("Invalid evaluations configuration snapshot")
 

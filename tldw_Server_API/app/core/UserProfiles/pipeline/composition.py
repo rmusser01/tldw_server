@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.Evaluations.rate_limit_config_models import RateLi
 from tldw_Server_API.app.core.Evaluations.rate_limit_config_process import workers_ready
 from tldw_Server_API.app.core.Evaluations.rate_limit_config_routing import ExistingEvaluationStores
 from tldw_Server_API.app.core.UserProfiles.backend import resolve_profile_backend
+from tldw_Server_API.app.core.UserProfiles.storage_reads import CommandMembershipReader
 from tldw_Server_API.app.core.UserProfiles.transaction_gateway import ProfileTransactionGateway
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
@@ -166,7 +167,7 @@ def compose_profile_pipeline(
     policy = get_authnz_transaction_policy()
     stores = evaluation_stores if evaluation_stores is not None else ExistingEvaluationStores()
     observer = observe if observe is not None else _production_observer()
-    versions = ProfileVersionGateway(pool)
+    versions = ProfileVersionGateway(pool, policy=policy)
     executors = MutationExecutorRegistry.for_pool(pool)
     effects = ProfileEffectDispatcher(
         handlers=(
@@ -180,7 +181,8 @@ def compose_profile_pipeline(
         transactions=ProfileTransactionGateway(pool, policy=policy),
         versions=versions,
         planner=ProfileUpdatePlanner(
-            catalog=load_user_profile_catalog().entries, memberships=AuthnzOrgsTeamsRepo(pool)
+            catalog=load_user_profile_catalog().entries,
+            memberships=CommandMembershipReader(AuthnzOrgsTeamsRepo(pool), policy=policy),
         ),
         executors=executors,
         effects=effects,

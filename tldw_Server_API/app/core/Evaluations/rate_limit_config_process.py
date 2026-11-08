@@ -124,7 +124,10 @@ class ConfigProcessRunner:
                 request.seek(0)
                 process = self._process_factory(
                     [sys.executable, "-m", __name__, "--worker"],
-                    stdin=request, stdout=response, stderr=subprocess.DEVNULL, close_fds=True,
+                    stdin=request,
+                    stdout=response,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
                 )
                 if not await self._wait(process, self.timeout):
                     raise ConfigProcessError("Evaluations worker deadline exceeded")
@@ -185,7 +188,9 @@ class ConfigWriteGateway:
         data = await self._runner.run("read", {"db_path": self.db_path, "user_id": user_id})
         return ConfigSnapshot(
             decode_config(data["config"]) if data["config"] else None,
-            data["reserved_generation"], data["applied_generation"], data["expires_at"],
+            data["reserved_generation"],
+            data["applied_generation"],
+            data["expires_at"],
         )
 
     async def reserve(self, user_id: str, changes: tuple[EvaluationLimitChange, ...]) -> ReservedConfigWrite:
@@ -193,10 +198,14 @@ class ConfigWriteGateway:
         from dataclasses import asdict
 
         changes = tuple(changes)
-        generation = await self._runner.run("reserve", {
-            "db_path": self.db_path, "user_id": user_id,
-            "changes": [asdict(change) for change in changes],
-        })
+        generation = await self._runner.run(
+            "reserve",
+            {
+                "db_path": self.db_path,
+                "user_id": user_id,
+                "changes": [asdict(change) for change in changes],
+            },
+        )
         return ReservedConfigWrite(user_id, generation, changes)
 
     async def apply(
@@ -212,12 +221,18 @@ class ConfigWriteGateway:
 
         from tldw_Server_API.app.core.Evaluations.rate_limit_config_repo import decode_config, encode_config
 
-        data = await self._runner.run("apply", {
-            "db_path": self.db_path, "user_id": reserved.user_id,
-            "generation": reserved.generation,
-            "changes": [asdict(change) for change in reserved.changes],
-            "intent": intent, "config": encode_config(config), "expires_at": expires_at,
-        })
+        data = await self._runner.run(
+            "apply",
+            {
+                "db_path": self.db_path,
+                "user_id": reserved.user_id,
+                "generation": reserved.generation,
+                "changes": [asdict(change) for change in reserved.changes],
+                "intent": intent,
+                "config": encode_config(config),
+                "expires_at": expires_at,
+            },
+        )
         self._evict(reserved.user_id)
         return AppliedConfigWrite(data["generation"], decode_config(data["config"]))
 

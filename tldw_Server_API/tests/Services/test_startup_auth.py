@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import PGUsageSchemaError
 from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
@@ -25,6 +25,8 @@ def _install_module(
     module_name: str,
     **attributes: object,
 ) -> ModuleType:
+    if module_name == "tldw_Server_API.app.core.AuthNZ.database":
+        attributes.setdefault("await_cancellation_safe_cleanup", await_cancellation_safe_cleanup)
     module = ModuleType(module_name)
     for key, value in attributes.items():
         setattr(module, key, value)
@@ -909,7 +911,9 @@ async def test_init_auth_services_aborts_when_schema_readiness_import_is_unavail
 @pytest.mark.unit
 async def test_init_auth_services_skips_provider_override_runtime_failures(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user-stores"))
     db_pool = SimpleNamespace()
     monkeypatch.setattr(AuthnzRateLimitsRepo, "ensure_schema", AsyncMock())
 

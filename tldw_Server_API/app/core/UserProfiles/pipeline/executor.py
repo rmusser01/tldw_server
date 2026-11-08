@@ -238,6 +238,15 @@ class MutationExecutorRegistry:
             ),
         )
 
+    async def lock_membership_users(self, conn: Any, plan: PlanAccepted) -> bool:
+        """Hold ascending actor/target locks without volatile scope validation."""
+        self.validate_plan(plan)
+        _, batch = self._batch(plan)
+        if not batch:
+            return False
+        await self._memberships._lock_mutation_users(conn=conn, context=self._context(plan), mutations=batch)
+        return True
+
     async def prepare_memberships(self, conn: Any, plan: PlanAccepted, *, operation_time: datetime) -> Any | None:
         """Lock every actor/target user before higher phases or mixed mutation DML."""
         self.validate_plan(plan)

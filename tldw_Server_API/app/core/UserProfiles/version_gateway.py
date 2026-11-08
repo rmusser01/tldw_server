@@ -18,10 +18,13 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     ProfileVersionReadFailed,
     normalize_profile_version,
 )
+from tldw_Server_API.app.core.AuthNZ.transaction_policy import AuthnzTransactionPolicy
+from tldw_Server_API.app.core.exceptions import ProfileDatabaseBusy
 from tldw_Server_API.app.core.UserProfiles.backend import (
     ProfileBackendUnavailable,
     resolve_profile_backend,
 )
+from tldw_Server_API.app.core.UserProfiles.storage_reads import acquire_command_read
 
 _SQLITE_CANDIDATES_SQL = """
 WITH target_user AS (
@@ -157,21 +160,26 @@ class ProfileVersionGatewayProtocol(Protocol):
 class ProfileVersionGateway:
     """Read and advance the durable composite profile-version anchor."""
 
-    def __init__(self, db_pool: Any) -> None:
+    def __init__(self, db_pool: Any, *, policy: AuthnzTransactionPolicy | None = None) -> None:
         self._db_pool = db_pool
+        self._policy = policy
 
     async def read(self, user_id: int) -> datetime:
         """Acquire exactly one connection and read one complete snapshot."""
         try:
             is_postgres = self._is_postgres_backend()
-            async with self._db_pool.acquire() as conn:
+            acquisition = (
+                acquire_command_read(self._db_pool, self._policy)
+                if self._policy is not None else self._db_pool.acquire()
+            )
+            async with acquisition as conn:
                 return await self._read(
                     conn,
                     user_id,
                     lock_user=False,
                     is_postgres=is_postgres,
                 )
-        except (ProfileVersionNotFound, ProfileVersionInvalid):
+        except (ProfileVersionNotFound, ProfileVersionInvalid, ProfileDatabaseBusy):
             raise
         except Exception as exc:  # noqa: BLE001 - sanitize storage failures
             raise self._storage_failure(exc) from None

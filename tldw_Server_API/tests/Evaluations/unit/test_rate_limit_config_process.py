@@ -16,10 +16,12 @@ pytestmark = pytest.mark.unit
 
 def child_factory(script, children):
     """Replace only the child program; retain production supervision."""
+
     def start(*args, **kwargs):
         proc = subprocess.Popen([sys.executable, "-c", script], **kwargs)
         children.append(proc)
         return proc
+
     return start
 
 
@@ -32,9 +34,7 @@ async def wait_file(path):
 
 async def test_success_requires_confirmed_reap():
     children = []
-    runner = workers.ConfigProcessRunner(
-        process_factory=child_factory('print(\'{"ok":true,"value":7}\')', children)
-    )
+    runner = workers.ConfigProcessRunner(process_factory=child_factory('print(\'{"ok":true,"value":7}\')', children))
     assert await runner.run("read", {}) == 7
     assert children[0].returncode == 0
 
@@ -69,7 +69,9 @@ c.commit()
         return child_factory(script, children)(*args, **kwargs)
 
     runner = workers.ConfigProcessRunner(
-        timeout=0.5, terminate_timeout=0.2, kill_timeout=0.2,
+        timeout=0.5,
+        terminate_timeout=0.2,
+        kill_timeout=0.2,
         process_factory=start,
     )
     task = asyncio.create_task(runner.run("apply", {}))
@@ -94,7 +96,8 @@ async def test_repeated_cancellation_kills_ignored_terminate_before_propagating(
     )
     children = []
     runner = workers.ConfigProcessRunner(
-        terminate_timeout=0.2, kill_timeout=0.5,
+        terminate_timeout=0.2,
+        kill_timeout=0.5,
         process_factory=child_factory(script, children),
     )
     task = asyncio.create_task(runner.run("reserve", {}))
@@ -115,6 +118,7 @@ async def test_unconfirmed_reap_removes_readiness_and_invokes_fatal(tmp_path, mo
 
     class Unconfirmed:
         """An actual child whose exit cannot be confirmed by the supervisor."""
+
         def __init__(self, proc):
             self.proc = proc
 
@@ -133,8 +137,11 @@ async def test_unconfirmed_reap_removes_readiness_and_invokes_fatal(tmp_path, mo
 
     monkeypatch.setattr(workers, "_worker_ready", True)
     runner = workers.ConfigProcessRunner(
-        timeout=0.3, terminate_timeout=0.1, kill_timeout=0.1,
-        process_factory=start, fatal_callback=lambda: calls.append(workers.workers_ready()),
+        timeout=0.3,
+        terminate_timeout=0.1,
+        kill_timeout=0.1,
+        process_factory=start,
+        fatal_callback=lambda: calls.append(workers.workers_ready()),
     )
     started = time.monotonic()
     try:
@@ -199,9 +206,16 @@ async def test_real_repository_child_cannot_commit_after_timeout_or_cancel(tmp_p
         kwargs["env"] = {**os.environ, "TASK12_PHASE": phase, "TASK12_BARRIER": str(ready)}
         return child_factory(_BARRIER_WORKER, children)(*args, **kwargs)
 
-    gateway = workers.ConfigWriteGateway(path, evict=lambda _uid: None, runner=workers.ConfigProcessRunner(
-        timeout=0.6, terminate_timeout=0.1, kill_timeout=0.5, process_factory=start,
-    ))
+    gateway = workers.ConfigWriteGateway(
+        path,
+        evict=lambda _uid: None,
+        runner=workers.ConfigProcessRunner(
+            timeout=0.6,
+            terminate_timeout=0.1,
+            kill_timeout=0.5,
+            process_factory=start,
+        ),
+    )
     if phase == "apply":
         operation = gateway.apply(token, intent="tier", config=RateLimitConfig.for_tier(UserTier.PREMIUM))
     elif phase == "reserve":
@@ -271,8 +285,13 @@ async def test_signal_errors_still_require_fatal_handling_if_child_is_not_reaped
         return SignalFailure(child_factory("import time;time.sleep(30)", children)(*args, **kwargs))
 
     monkeypatch.setattr(workers, "_worker_ready", True)
-    runner = workers.ConfigProcessRunner(timeout=0.1, terminate_timeout=0.1, kill_timeout=0.1,
-                                          process_factory=start, fatal_callback=lambda: calls.append(workers.workers_ready()))
+    runner = workers.ConfigProcessRunner(
+        timeout=0.1,
+        terminate_timeout=0.1,
+        kill_timeout=0.1,
+        process_factory=start,
+        fatal_callback=lambda: calls.append(workers.workers_ready()),
+    )
     try:
         with pytest.raises(workers.ConfigWorkerUnreaped):
             await runner.run("reserve", {})
@@ -313,9 +332,15 @@ async def test_gateway_uses_two_distinct_reaped_children_then_evicts(tmp_path):
         evictions.append((user_id, tuple(child.returncode for child in children)))
 
     gateway = workers.ConfigWriteGateway(path, evict=evict, runner=workers.ConfigProcessRunner(process_factory=start))
-    result = await gateway.write("user", intent="limits", config=RateLimitConfig.for_tier(UserTier.FREE), changes=(
-        EvaluationLimitChange(field="burst_size", value=3), EvaluationLimitChange(field="burst_size", value=1),
-    ))
+    result = await gateway.write(
+        "user",
+        intent="limits",
+        config=RateLimitConfig.for_tier(UserTier.FREE),
+        changes=(
+            EvaluationLimitChange(field="burst_size", value=3),
+            EvaluationLimitChange(field="burst_size", value=1),
+        ),
+    )
     assert result.config.burst_size == 1
     assert operations == ["reserve", "apply"]
     assert children[0].pid != children[1].pid

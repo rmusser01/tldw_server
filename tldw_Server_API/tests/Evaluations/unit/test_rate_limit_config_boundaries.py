@@ -28,8 +28,9 @@ async def test_cached_expiry_full_reset_persists_across_cold_reload(tmp_path):
     path = str(tmp_path / "limits.db")
     limiter = UserRateLimiter(path)
     expired = datetime.now(timezone.utc) - timedelta(seconds=1)
-    assert await limiter.upgrade_user_tier("user", UserTier.PREMIUM, expires_at=expired,
-                                           custom_limits={"burst_size": 888})
+    assert await limiter.upgrade_user_tier(
+        "user", UserTier.PREMIUM, expires_at=expired, custom_limits={"burst_size": 888}
+    )
     with sqlite3.connect(path) as conn:
         conn.execute("UPDATE user_rate_limits SET notes='preserve', max_cost_per_day=77")
     reset = await limiter._get_user_config("user")
@@ -37,8 +38,14 @@ async def test_cached_expiry_full_reset_persists_across_cold_reload(tmp_path):
     cold = await UserRateLimiter(path)._get_user_config("user")
     assert cold == reset
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT expires_at, notes, max_cost_per_day FROM user_rate_limits").fetchone() == (None, "preserve", 77)
-        assert conn.execute("SELECT reserved_generation,applied_generation FROM user_rate_limit_config_generations").fetchone() == (2, 2)
+        assert conn.execute("SELECT expires_at, notes, max_cost_per_day FROM user_rate_limits").fetchone() == (
+            None,
+            "preserve",
+            77,
+        )
+        assert conn.execute(
+            "SELECT reserved_generation,applied_generation FROM user_rate_limit_config_generations"
+        ).fetchone() == (2, 2)
 
 
 async def test_cache_generation_read_failure_never_serves_stale_limits(tmp_path):
@@ -56,10 +63,13 @@ async def test_success_evicts_local_cache_before_reporting(tmp_path):
     limiter = UserRateLimiter(str(tmp_path / "limits.db"))
     await limiter._get_user_config("user")
     assert "config_user" in limiter._cache
-    result = await limiter.set_evaluation_limits("user", (
-        models.EvaluationLimitChange(field="evaluations_per_day", value=5),
-        models.EvaluationLimitChange(field="evaluations_per_day", value=2),
-    ))
+    result = await limiter.set_evaluation_limits(
+        "user",
+        (
+            models.EvaluationLimitChange(field="evaluations_per_day", value=5),
+            models.EvaluationLimitChange(field="evaluations_per_day", value=2),
+        ),
+    )
     assert result.generation == 2
     assert "config_user" not in limiter._cache
     assert (await limiter._get_user_config("user")).evaluations_per_day == 2
@@ -130,8 +140,9 @@ async def test_actual_automatic_read_race_preserves_newer_upgrade(tmp_path, monk
     path = str(tmp_path / "limits.db")
     automatic, admin = UserRateLimiter(path), UserRateLimiter(path)
     if expired:
-        assert await admin.upgrade_user_tier("user", UserTier.PREMIUM,
-                                             expires_at=datetime.now(timezone.utc) - timedelta(days=1))
+        assert await admin.upgrade_user_tier(
+            "user", UserTier.PREMIUM, expires_at=datetime.now(timezone.utc) - timedelta(days=1)
+        )
     read = automatic._config_gateway.read
     raced = False
 
@@ -197,8 +208,12 @@ def test_runtime_callbacks_never_attempt_ddl(tmp_path, monkeypatch):
     UserRateLimiter(path)
     original = module.sqlite3.connect
     ddl = []
-    forbidden = {sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_ALTER_TABLE,
-                 sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_CREATE_INDEX}
+    forbidden = {
+        sqlite3.SQLITE_CREATE_TABLE,
+        sqlite3.SQLITE_ALTER_TABLE,
+        sqlite3.SQLITE_DROP_TABLE,
+        sqlite3.SQLITE_CREATE_INDEX,
+    }
 
     def authorize(action, *args):
         if action in forbidden:
@@ -227,8 +242,9 @@ async def test_unknown_custom_keys_and_failures_do_not_log_user_payload(tmp_path
     sink = logger.add(lambda message: messages.append(str(message)))
     try:
         limiter = UserRateLimiter(str(tmp_path / "limits.db"))
-        assert await limiter.upgrade_user_tier("private-user-marker", UserTier.CUSTOM,
-                                                custom_limits={"private-config-marker": 7})
+        assert await limiter.upgrade_user_tier(
+            "private-user-marker", UserTier.CUSTOM, custom_limits={"private-config-marker": 7}
+        )
     finally:
         logger.remove(sink)
     assert not any("private-user-marker" in message or "private-config-marker" in message for message in messages)

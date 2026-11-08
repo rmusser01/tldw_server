@@ -264,7 +264,7 @@ async def test_commit_failure_has_no_applied_keys_or_invalidation(stage2_storage
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "boundary", ["plan", "prepare", "read", "execute", "touch", "required", "commit", "postcommit"]
+    "boundary", ["plan", "lock_users", "prepare", "read", "execute", "touch", "required", "commit", "postcommit"]
 )
 async def test_cancellation_propagates_and_rolls_back_uncommitted_work(stage2_storage, boundary):
     pool, ids = stage2_storage
@@ -272,6 +272,8 @@ async def test_cancellation_propagates_and_rolls_back_uncommitted_work(stage2_st
     cancelled = AsyncMock(side_effect=asyncio.CancelledError)
     if boundary == "plan":
         subject._planner.plan = cancelled
+    elif boundary == "lock_users":
+        subject._executors.lock_membership_users = cancelled
     elif boundary == "prepare":
         subject._executors.prepare_memberships = cancelled
     elif boundary == "read":
@@ -480,9 +482,7 @@ async def test_service_exact_transient_inherited_floor_one_clock_one_touch(stage
         team_id=team_id, key="preferences.ui.theme", value="dark", updated_by=ids[0]
     )
     with sqlite3.connect(pool._sqlite_fs_path) as conn:
-        conn.execute(
-            "UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id)
-        )
+        conn.execute("UPDATE team_config_overrides SET updated_at=? WHERE team_id=?", (future.isoformat(), team_id))
     updates = [("memberships.teams.member", {"team_id": team_id, "action": "add"})]
     if sequence == "override-only":
         updates.extend((("preferences.ui.theme", "paper"), ("preferences.ui.theme", None)))

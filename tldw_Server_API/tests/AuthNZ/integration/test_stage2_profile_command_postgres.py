@@ -7,7 +7,7 @@ database provisioning/teardown. Implementer deliberately did not execute this.
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock
@@ -41,20 +41,89 @@ async def stage2_command_pg(isolated_test_environment):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["team", "org"])
+async def test_pg_direct_writer_removal_cannot_mask_inner_version_conflict(stage2_command_pg, monkeypatch, scope):
+    from tldw_Server_API.tests.UserProfile.test_stage2_command_concurrency import assert_removed_membership_conflicts
+
+    await assert_removed_membership_conflicts(*stage2_command_pg, monkeypatch, scope)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "form", ["expected-apply", "expected-dry-run", "dry-run", "org-role", "team-role", "team-member"]
+)
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_pg_all_slots_exhausted_command_reads_preserve_busy_and_cancellation(
+    stage2_command_pg, monkeypatch, form, cancel
+):
+    from tldw_Server_API.app.core.UserProfiles import response_mappers
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
+    from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode
+    from tldw_Server_API.tests.UserProfile.test_stage2_pretransaction_acquisition import acquisition_command
+
+    pool, ids = stage2_command_pg
+    monkeypatch.setenv("AUTHNZ_DB_POOL_ACQUIRE_TIMEOUT_SECONDS", "0.05")
+    monkeypatch.setenv("AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS", "86401")
+    root = await initialize_profile_pipeline(pool)
+    native = pool.pool
+    calls, entered = [], asyncio.Event()
+    acquire = native.acquire
+
+    async def acquiring(selected, *args, **kwargs):
+        assert selected is native
+        calls.append(kwargs.get("timeout"))
+        entered.set()
+        return await acquire(*args, **kwargs)
+
+    async with AsyncExitStack() as holders:
+        for _ in range(native.get_max_size()):
+            await holders.enter_async_context(pool.acquire())
+        assert native.get_idle_size() == 0
+        with monkeypatch.context() as patch:
+            patch.setattr(type(native), "acquire", acquiring)
+            task = asyncio.create_task(root.service.apply(acquisition_command(ids, form)))
+            try:
+                async with asyncio.timeout(2):
+                    await entered.wait()
+                    if cancel:
+                        task.cancel("official caller cancellation")
+                        with pytest.raises(asyncio.CancelledError, match="official caller cancellation"):
+                            await task
+                    else:
+                        result = await task
+                        assert result.outcome is ProfileOutcome.DATABASE_BUSY
+                        assert result.failure_code is ProfileFailureCode.DATABASE_BUSY
+                        assert result.applied_keys == () and result.retry_after_seconds == 86401
+                        decision = response_mappers.map_v2_self_update(result)
+                        assert decision.status_code == 503 and decision.retry_after_seconds == 86401
+                        assert decision.detail == "Authentication database is busy. Please retry shortly."
+                assert calls == [0.05]
+                assert task.done() and native.get_idle_size() == 0
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    assert native.get_idle_size() == native.get_size()
+    async with pool.acquire(timeout=0.5) as conn:
+        assert await conn.fetchval("SELECT 1") == 1
+    assert await UserProfileOverridesRepo(pool).list_overrides_for_user(ids[1]) == []
+
+
+@pytest.mark.asyncio
 async def test_pg_service_membership_order_one_touch_and_rollback(stage2_command_pg):
     pool, ids = stage2_command_pg
     # seed_accounts creates actor before target: lower actor must lock first.
     assert ids[0] < ids[1]
     subject = service(pool)
     prepared, reads, touches = [], [], []
-    prepare, read, touch = (
-        subject._executors.prepare_memberships,
+    lock, read, touch = (
+        subject._executors.lock_membership_users,
         subject._versions.read_in_transaction,
         subject._executors.execute_touch,
     )
 
-    async def preparation(conn, plan, **kwargs):
-        result = await prepare(conn, plan, **kwargs)
+    async def locking(conn, plan):
+        result = await lock(conn, plan)
         prepared.append(conn)
         return result
 
@@ -67,7 +136,7 @@ async def test_pg_service_membership_order_one_touch_and_rollback(stage2_command
         touches.append(value)
         return await touch(conn, marker, value, **kwargs)
 
-    subject._executors.prepare_memberships, subject._versions.read_in_transaction = preparation, version
+    subject._executors.lock_membership_users, subject._versions.read_in_transaction = locking, version
     subject._executors.execute_touch = touching
     update = replace(
         command(

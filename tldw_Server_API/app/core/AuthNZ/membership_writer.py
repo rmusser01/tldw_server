@@ -1120,6 +1120,30 @@ class MembershipWriter:
             pre_floors=pre_floors,
         )
 
+    async def _lock_mutation_users(
+        self, *, conn: Any, context: MembershipWriteContext, mutations: tuple[MembershipMutation, ...]
+    ) -> None:
+        """Lock the user phase before a profile caller checks its expected version.
+
+        Scope discovery/authorization can fail before full preparation. They may
+        not mask that check. The normal preparation still acquires its complete
+        lock plan; its repeated user locks are already held on this connection.
+        """
+        validate_membership_write_context(context, serving=True)
+        if conn is None:
+            raise MembershipWriterContractError()
+        _require_exact_tuple(mutations)
+        if any(type(item) is not MembershipMutation for item in mutations):
+            raise MembershipWriterContractError()
+        user_ids = {item.user_id for item in mutations}
+        if type(context) is ActorMembershipWriteContext:
+            user_ids.add(context.actor_user_id)
+        for user_id in sorted(user_ids):
+            if self._backend is MembershipLockBackend.POSTGRESQL:
+                await conn.fetchrow(_USER_LOCK_SQL, user_id)
+            else:
+                await self._read_user(conn, user_id)
+
     def _require_preparation(self, conn: Any, preparation: Any) -> _MembershipPreparation:
         if (
             type(preparation) is not _MembershipPreparation

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.AuthNZ.profile_version import normalize_profile_version
+from tldw_Server_API.app.core.exceptions import ProfileDatabaseBusy
 
 from . import update_policy as policy
 from .contracts import (
@@ -183,6 +184,8 @@ class ProfileUpdatePlanner:
                 actor_org_roles={int(row["org_id"]): str(row.get("role") or "member").lower() for row in actor_orgs},
                 actor_team_roles={int(row["team_id"]): str(row.get("role") or "member").lower() for row in actor_teams},
             )
+        except ProfileDatabaseBusy:
+            raise
         except Exception:  # noqa: BLE001 - never turn authorization read failure into an empty snapshot
             raise ProfilePlanningError() from None
 

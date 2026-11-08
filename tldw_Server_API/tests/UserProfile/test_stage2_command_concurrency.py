@@ -19,6 +19,117 @@ stage2_storage = helpers.stage2_storage
 pytestmark = pytest.mark.unit
 
 
+async def assert_removed_membership_conflicts(pool, ids, monkeypatch, scope):
+    """Shared native SQLite/official-PG barrier with the real admin response owner."""
+    import json
+
+    from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import UserProfileUpdateRequest
+    from tldw_Server_API.app.core.AuthNZ.membership_writer import (
+        ActorMembershipWriteContext,
+        MembershipAuthority,
+    )
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
+    from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode
+    from tldw_Server_API.app.services import admin_profiles_service as admin
+
+    actor, target, org, team = ids
+    assert actor < target
+    users = UsersDB(pool)
+    await users.initialize(ensure_schema=False)
+    await users.update_user(actor, role="admin")
+    root = await initialize_profile_pipeline(pool)
+    expected = await ProfileVersionGateway(pool).read(target)
+    planned, release = asyncio.Event(), asyncio.Event()
+    results = []
+    original_plan, original_apply = root.service._planner.plan, root.service.apply
+
+    async def planning(*args, **kwargs):
+        accepted = await original_plan(*args, **kwargs)
+        from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import PlanAccepted
+
+        assert type(accepted) is PlanAccepted
+        planned.set()
+        await release.wait()
+        return accepted
+
+    async def apply(cmd):
+        result = await original_apply(cmd)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(root.service._planner, "plan", planning)
+    monkeypatch.setattr(root.service, "apply", apply)
+    monkeypatch.setattr(admin, "get_db_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=AuthnzUsersRepo(pool)))
+    # The owner/writer below still performs real stored authorization. Transport
+    # scope filtering is orthogonal to the post-planning interleaving.
+    monkeypatch.setattr(admin.admin_scope_service, "enforce_admin_user_scope", AsyncMock())
+    principal = AuthPrincipal(
+        kind="user",
+        user_id=actor,
+        roles=["admin", "user", "org_admin", "team_admin"],
+        active_org_id=org,
+        active_team_id=team,
+    )
+    key = "memberships.teams.role" if scope == "team" else "memberships.orgs.role"
+    payload = UserProfileUpdateRequest(
+        updates=[
+            {"key": "preferences.ui.theme", "value": "must-not-write"},
+            {"key": key, "value": {f"{scope}_id": team if scope == "team" else org, "role": "admin"}},
+        ],
+        profile_version=expected,
+    )
+    task = asyncio.create_task(admin.update_user_profile(user_id=target, payload=payload, principal=principal))
+    try:
+        async with asyncio.timeout(5):
+            await planned.wait()
+            repo = AuthnzOrgsTeamsRepo(pool)
+            context = ActorMembershipWriteContext(
+                actor_user_id=actor, required_authority=MembershipAuthority.SCOPED_MEMBERSHIP
+            )
+            if scope == "team":
+                await repo.remove_team_member(team_id=team, user_id=target, context=context)
+            else:
+                await repo.remove_org_member(org_id=org, user_id=target, context=context)
+            current = await ProfileVersionGateway(pool).read(target)
+            assert current > expected
+            release.set()
+            response, audit = await task
+        assert len(results) == 1
+        result = results[0]
+        assert result.outcome is ProfileOutcome.VERSION_CONFLICT
+        assert result.failure_code is ProfileFailureCode.VERSION_MISMATCH
+        assert result.profile_version == current and result.applied_keys == ()
+        assert response.status_code == 409 and audit is None
+        assert json.loads(response.body)["error_code"] == "profile_version_mismatch"
+        assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []
+        assert await ProfileVersionGateway(pool).read(target) == current
+        memberships = (
+            await repo.list_memberships_for_user(target)
+            if scope == "team"
+            else await repo.list_org_memberships_for_user(target)
+        )
+        assert not any(row[f"{scope}_id"] == (team if scope == "team" else org) for row in memberships)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["team", "org"])
+async def test_direct_writer_removal_after_planning_cannot_mask_inner_version_conflict(
+    stage2_storage, monkeypatch, scope
+):
+    await assert_removed_membership_conflicts(*stage2_storage, monkeypatch, scope)
+
+
 @pytest.mark.asyncio
 async def test_two_expected_commands_only_one_commits(stage2_storage):
     pool, ids = stage2_storage
@@ -49,18 +160,24 @@ async def test_two_expected_commands_only_one_commits(stage2_storage):
 
 
 @pytest.mark.asyncio
-async def test_membership_preparation_precedes_preversion_and_uses_same_connection(stage2_storage):
+async def test_membership_user_locks_precede_preversion_and_preparation_uses_same_connection(stage2_storage):
     pool, ids = stage2_storage
     subject = service(pool)
     events = []
+    lock = subject._executors.lock_membership_users
     prepare = subject._executors.prepare_memberships
     read = subject._versions.read_in_transaction
     execute = subject._executors.execute_non_touch
     prepared_conn = None
 
-    async def preparation(conn, plan, **kwargs):
+    async def locking(conn, plan):
         nonlocal prepared_conn
         prepared_conn = conn
+        events.append("lock_users")
+        return await lock(conn, plan)
+
+    async def preparation(conn, plan, **kwargs):
+        assert conn is prepared_conn
         events.append("prepare")
         return await prepare(conn, plan, **kwargs)
 
@@ -75,6 +192,7 @@ async def test_membership_preparation_precedes_preversion_and_uses_same_connecti
         events.append("execute")
         return await execute(conn, plan, **kwargs)
 
+    subject._executors.lock_membership_users = locking
     subject._executors.prepare_memberships = preparation
     subject._versions.read_in_transaction = version
     subject._executors.execute_non_touch = execution
@@ -82,7 +200,7 @@ async def test_membership_preparation_precedes_preversion_and_uses_same_connecti
         replace(command(ids, (("memberships.orgs.role", "admin"),)), roles=("user", "org_admin", "team_admin"))
     )
     assert result.outcome is ProfileOutcome.SUCCESS
-    assert events[:3] == ["prepare", "read", "execute"]
+    assert events[:4] == ["lock_users", "read", "prepare", "execute"]
 
 
 @pytest.mark.asyncio

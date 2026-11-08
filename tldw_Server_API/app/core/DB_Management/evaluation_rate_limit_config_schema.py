@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
 
 def provision_config_generations(conn: sqlite3.Connection) -> None:
     """Provision metadata without creating configuration or resetting tokens.
@@ -34,3 +36,19 @@ def migrate_config_generations(db_path: str) -> None:
     with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         provision_config_generations(conn)
+
+
+def migrate_existing_config_generations() -> None:
+    """Upgrade existing per-user stores in the startup schema-owner phase.
+
+    Missing directories/files stay absent. Each migration opens in rw mode and
+    atomically backfills the canonical ledger without rewriting stored config.
+    """
+    base = DatabasePaths.resolve_user_db_base_dir()
+    if not base.exists():
+        return
+    for directory in sorted(base.iterdir()):
+        if directory.is_dir():
+            path = directory / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+            if path.exists():
+                migrate_config_generations(str(path))
