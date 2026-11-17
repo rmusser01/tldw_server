@@ -1898,11 +1898,16 @@ class LLMReranker(BaseReranker):
 
 def _parse_numbered_scores(text: Any, *, expected: int) -> Optional[list[float]]:
     """Parse N newline-separated float scores; None on ANY mismatch."""
+    import math
+
     try:
         lines = [line.strip() for line in str(text).strip().splitlines() if line.strip()]
         if len(lines) != expected:
             return None
-        return [float(line) for line in lines]
+        scores = [float(line) for line in lines]
+        if any(not math.isfinite(s) for s in scores):
+            return None
+        return scores
     except (TypeError, ValueError):
         return None
 

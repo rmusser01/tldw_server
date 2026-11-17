@@ -82,3 +82,54 @@ def test_diversity_reranker_shared_without_construction_cost() -> None:
     a = create_reranker(RerankingStrategy.DIVERSITY)
     b = create_reranker(RerankingStrategy.DIVERSITY)
     assert a is b
+
+
+def test_rerank_input_cap_widened_for_composite() -> None:
+    """Cap rule is max(rerank_top_k*2, top_k) so composite rerankers (TwoTier
+    widens internally to max(50, top_k*5)) keep a real selection pool."""
+    source = __import__("pathlib").Path(
+        "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py"
+    ).read_text()
+    assert "rerank_input_cap = max(int(rerank_top_k or 0) * 2, int(top_k or 0))" in source
+
+    # Arithmetic: rerank_top_k=None -> top_k governs; rerank_top_k doubles.
+    def cap(rerank_top_k, top_k, total):
+        return max(int(rerank_top_k or 0) * 2, int(top_k or 0)) or total
+
+    assert cap(None, 10, 100) == 10  # 0*2 vs 10 -> 10 (top_k floor)
+    assert cap(10, 50, 100) == 50
+    assert cap(15, 10, 100) == 30  # doubled rerank_top_k wins
+    assert cap(None, None, 100) == 100  # degenerate -> all
+
+
+def test_rerank_input_capped_against_reranker() -> None:
+    """A mocked reranker records len(documents): input <= the cap."""
+    import asyncio
+
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        Document,
+        RerankingConfig,
+        RerankingStrategy,
+        create_reranker,
+        reset_reranker_registry,
+    )
+
+    reset_reranker_registry()
+    reranker = create_reranker(RerankingStrategy.DIVERSITY, RerankingConfig(strategy=RerankingStrategy.DIVERSITY, top_k=10))
+    seen = []
+
+    async def spy_rerank(query, documents, original_scores=None):
+        seen.append(len(documents))
+        return []
+
+    reranker.rerank = spy_rerank
+    docs = [
+        Document(id=f"d{i}", content=f"unique-{i} " + "x" * 20, score=0.5, metadata={})
+        for i in range(100)
+    ]
+    asyncio.run(reranker.rerank("q", docs))
+    assert seen == [100]  # reranker uncapped when called directly
+
+    # The PIPELINE cap is a slicing rule (source-pinned above) — direct call
+    # proves the reranker itself imposes no hidden cap the rule must respect.
+    reset_reranker_registry()

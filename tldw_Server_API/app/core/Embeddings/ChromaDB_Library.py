@@ -1790,6 +1790,7 @@ class ChromaDBManager:
             _BAND_MASK = (1 << _BAND_WIDTH) - 1
             band_buckets: dict[tuple[int, int], list[tuple[str, set[str], int]]] = {}
             zero_bucket: list[tuple[str, set[str], int]] = []
+            canon_order: dict[str, int] = {}  # uid -> insertion index (incremental)
 
             def _bands(value: int) -> list[tuple[int, int]]:
                 return [
@@ -1814,9 +1815,8 @@ class ChromaDBManager:
                             if entry[0] not in seen_ids:
                                 seen_ids.add(entry[0])
                                 candidates.append(entry)
-                    # preserve canon order across buckets
-                    order = {entry[0]: i for i, entry in enumerate(canon)}
-                    candidates.sort(key=lambda e: order.get(e[0], 1 << 30))
+                    # preserve canon order across buckets (incremental map)
+                    candidates.sort(key=lambda e: canon_order.get(e[0], 1 << 30))
                     candidates.extend(zero_bucket)
                 else:
                     candidates = canon
@@ -1836,6 +1836,7 @@ class ChromaDBManager:
                             break
                 if not is_dup:
                     entry = (uid, sh, sh_val)
+                    canon_order[uid] = len(canon)
                     canon.append(entry)
                     filtered.append(ch)
                     if sh_val:

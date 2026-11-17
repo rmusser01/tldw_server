@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.unit]
 
 
 def test_find_similar_parity_and_threshold():
-    cache = SemanticCache(max_size=16, similarity_threshold=0.7)
+    cache = SemanticCache(max_size=1000, similarity_threshold=0.7)
     rng = np.random.default_rng(7)
     base = rng.normal(size=8)
     base /= np.linalg.norm(base)
@@ -31,9 +31,14 @@ def test_find_similar_parity_and_threshold():
         return best, best_sim
 
     # Seed the internal stores directly (set() requires a live embedding model).
+    # >=8 entries so the VECTORIZED branch (>=(8) gate) is the path under test.
     from tldw_Server_API.app.core.RAG.rag_service.semantic_cache import SemanticCacheEntry
 
-    for text, vec in (("q-alpha", base), ("q-ortho", orthogonal)):
+    rng2 = np.random.default_rng(99)
+    seed_vecs = [("q-alpha", base), ("q-ortho", orthogonal)] + [
+        (f"q-rand-{i}", (lambda v: v / np.linalg.norm(v))(rng2.normal(size=8))) for i in range(598)
+    ]
+    for text, vec in seed_vecs:
         key = cache._generate_key(text)
         cache._embeddings[key] = vec
         cache._cache[key] = SemanticCacheEntry(query=text, embedding=vec)
