@@ -225,6 +225,40 @@ Faithfulness, author attribution, disagreement and completeness remain human jud
 
 CLI QA uses the production extraction prompt; the UI uses its chat pipeline. Passing CLI checks does not establish UI behavior or semantic correctness.
 
+## Calibrate Claims against human labels
+
+Use the same fixed claims and cited passages for each verifier candidate. The existing API resolves citations against the enrolled source. The offline calibration command prepares reviewer sheets and compares returned labels with saved Claims receipts. [ADR-015](../ADR/015-evaluations-existing-evaluator-integration.md) · [Proposed ADR-096](../ADR/096-research-citation-bound-claims-verification.md)
+
+1. Put each PDF in one split. Use `tuning` for seen cases and keep separate documents in `held_out` for a check after tuning is finished. Build one sample fixture per PDF with `schema_version: 1`, `source_sha256`, and a `cases` array. Each case has `id`, `text` with exactly one cited claim, and `evidence` with each cited `id` and exact `quote`. Optional fields on each passage are paired canonical `start_char` and `end_char`, a physical `page`, and the exact `attribution_context` recorded for the passage. Use an exact unique quote when you omit offsets. A nonempty attribution context on a verifier receipt must match the frozen text to be scored.
+2. Create a corpus JSON file with `schema_version: 1` and a `documents` array. Each document specifies `id`, `title`, `split`, `source_pdf` and `fixture`. Resolve relative paths from the corpus file. Prepare the sheets once to freeze the inputs.
+
+   ```bash
+   source .venv/bin/activate
+   python -m Helper_Scripts.Evals.claims_calibration prepare \
+     --spec "$CORPUS_FILE" --out-dir "$REVIEW_DIR"
+   ```
+
+3. Give the reviewer `review.md` and `labels.csv` from the applicable split. The reviewer records `supported`, `contradicted`, or `insufficient_evidence` plus a name or alias for each decision. Leave skipped cases blank. Keep the case IDs and fingerprints intact. Keep reviewer materials and raw receipts on authorized storage. Share the held-out cases with the reviewer independently of prompt tuning.
+4. Configure the existing PDF runner for each enrolled source and set `verification_calibration.path` and `verification_calibration.sha256` to the sample fixture and its file hash. Use a new run directory for each candidate. Record the deployed server revision and verifier settings in your run notes. The runner records its own checkout revision. The explicit command below calls the existing citation-verification endpoint once per sample for each configured verifier.
+
+   ```bash
+   python -m Helper_Scripts.Evals.run_political_pdf_eval run \
+     --config "$CALIBRATION_CONFIG" --run-dir "$CANDIDATE_RUN" \
+     --stages source,verification_calibration --execute
+   ```
+
+5. Score one split. Repeat `--run-dir` for additional documents or verifier runs. To compare old and new prompt builds with the same model name, score each build separately with the same reviewer labels. Use the fixed-claim stage for both builds so the inputs and execution path match. You can also score existing saved QA or confirmed summary receipts when the exact claim, evidence and context match the reviewer case.
+
+   ```bash
+   python -m Helper_Scripts.Evals.claims_calibration score \
+     --review-dir "$REVIEW_DIR" --split tuning --run-dir "$CANDIDATE_RUN" \
+     --require-complete > tuning-scores.json
+   ```
+
+The score reads `labels.csv` in the selected split by default. Pass `--labels` to use a returned copy. A blank sheet yields `awaiting_human_labels` and empty rates. The score groups receipts by verifier provider, model and runner revision. It reports evidence checks, a three-label confusion table, and support and rejection rates with denominators and descriptive Wilson intervals. It treats the verifier's `unsupported` verdict as insufficient evidence and records unavailable, ambiguous or changed evidence as unscored. `--require-complete` exits with status 1 when human labels or scorable saved results are missing.
+
+Tune against the tuning split and run the held-out check after freezing a candidate. Read the denominators and unscored cases with the rates. A small collection of hand-authored probes is useful for finding mistakes. Estimating reliability across documents requires independently human-labeled claims from representative real runs.
+
 ## Local and CI verification
 
 The deterministic tests use temporary PDFs, saved files and fake HTTP responses. They do not require provider credentials or a running application:
@@ -232,6 +266,7 @@ The deterministic tests use temporary PDFs, saved files and fake HTTP responses.
 ```bash
 source .venv/bin/activate
 python -m pytest \
+  tldw_Server_API/tests/Evaluations/test_claims_calibration.py \
   tldw_Server_API/tests/Evaluations/test_political_pdf_eval_workflow.py \
   tldw_Server_API/tests/Evaluations/test_political_pdf_eval_report.py -q
 ```

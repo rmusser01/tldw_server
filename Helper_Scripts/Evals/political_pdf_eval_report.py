@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage impor
 _IDENTITY = ("stage", "case_id", "model_key", "context", "mode")
 _PATHS = ("request_path", "response_path", "artifact_path")
 _OUTPUT_NAMES = ("report.json", "report.md", "semantic-review.json")
+_VERIFICATION_STAGES = ("qa_verification", "verification_regression", "verification_calibration")
 _LIMITATIONS = [
     "Structural checks do not measure semantic correctness; human review remains pending.",
     "Strict support verdicts are uncalibrated automated judgments, not human acceptance or real-world truth.",
@@ -50,20 +51,29 @@ def _read_json(path: Path) -> Any:
         raise ValueError(f"Unreadable JSON evidence: {path.name}") from exc
 
 
-def _load(root: Path) -> tuple[dict, dict[str, dict], list[dict]]:
-    """Validate the ledger before any derived output is written."""
-    manifest = _read_json(_path(root, "manifest.json"))
-    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
-        raise ValueError("Unsupported manifest schema")
-    if not isinstance(manifest.get("config"), dict) or not isinstance(manifest["config"].get("models", []), list):
-        raise ValueError("Manifest config must contain a model list")
-    cases = manifest.get("cases")
+def _index_cases(cases: Any) -> dict[str, dict]:
+    """Index frozen cases within one stage's case list."""
     if not isinstance(cases, list) or any(not isinstance(case, dict) or
             not isinstance(case.get("id"), str) or not case["id"] for case in cases):
         raise ValueError("Manifest cases require unique IDs")
     by_case = {case["id"]: case for case in cases}
     if len(by_case) != len(cases):
         raise ValueError("Manifest cases require unique IDs")
+    return by_case
+
+
+def _load(root: Path) -> tuple[dict, dict[str, dict], dict[str, dict], list[dict]]:
+    """Validate the ledger before any derived output is written."""
+    manifest = _read_json(_path(root, "manifest.json"))
+    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
+        raise ValueError("Unsupported manifest schema")
+    if not isinstance(manifest.get("config"), dict) or not isinstance(manifest["config"].get("models", []), list):
+        raise ValueError("Manifest config must contain a model list")
+    by_case = _index_cases(manifest.get("cases"))
+    calibration_cases = _index_cases(manifest.get("verification_calibration", []))
+    calibration_hash = manifest.get("verification_calibration_sha256")
+    if calibration_cases and (not isinstance(calibration_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", calibration_hash)):
+        raise ValueError("Manifest calibration cases require a fixture fingerprint")
     attempts: dict[tuple[str, int], dict] = {}
     identities: dict[str, tuple] = {}
     try:
@@ -90,7 +100,10 @@ def _load(root: Path) -> tuple[dict, dict[str, dict], list[dict]]:
             raise ValueError("Attempt requires a valid UTC timestamp") from exc
         if timestamp.utcoffset() != timedelta(0):
             raise ValueError("Attempt requires a valid UTC timestamp")
-        if record.get("case_id") is not None and record["case_id"] not in by_case:
+        case_id = record.get("case_id")
+        if record["stage"] == "verification_calibration" and case_id not in calibration_cases:
+            raise ValueError("Attempt references an unknown frozen calibration case")
+        if record["stage"] != "verification_calibration" and case_id is not None and case_id not in by_case:
             raise ValueError("Attempt references an unknown frozen case")
         identity = tuple(record.get(key) for key in _IDENTITY)
         if op in identities and identities[op] != identity:
@@ -121,7 +134,7 @@ def _load(root: Path) -> tuple[dict, dict[str, dict], list[dict]]:
             attempts[key].update(record)
         else:
             raise ValueError("Unknown attempt event")
-    return manifest, by_case, list(attempts.values())
+    return manifest, by_case, calibration_cases, list(attempts.values())
 
 
 def _pages(case: dict) -> list[int]:
@@ -242,6 +255,35 @@ def regression_metrics(report: Any, submitted: dict, expected: list[str]) -> dic
         "expected_statuses": expected, "expectation_provenance": "agent_source_audit"}
 
 
+def calibration_metrics(report: Any, submitted: dict, case: dict, *, status_code: int | None = 200) -> dict:
+    """Bind one exact frozen finding and distinguish availability from the judgment."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    text, locators = submitted.get("text"), submitted.get("evidence")
+    locators = locators if isinstance(locators, list) else []
+    passages = {item["id"]: item["quote"] for item in locators if isinstance(item, dict)
+        and isinstance(item.get("id"), str) and isinstance(item.get("quote"), str)}
+    strict = verification_metrics(report, text, passages, expected_identity=(submitted.get("api_provider"), submitted.get("model")))
+    strict.pop("human_review")
+    frozen = case.get("evidence")
+    received = type(status_code) is int and 200 <= status_code < 300
+    exact = (received and strict["integrity_valid"] and text == case.get("text") and isinstance(frozen, list)
+        and len(locators) == len(passages) == len(frozen) > 0
+        and all(isinstance(item, dict) and all(locator.get(key) == item[key]
+            for key in ("id", "quote", "start_char", "end_char") if key in item)
+            for locator, item in zip(locators, frozen)))
+    if exact:
+        units, findings = _units(text, 1), report["findings"]
+        exact = (len(units) == len(findings) == 1
+            and all(findings[0].get(key) == units[0][key] for key in ("text", "start", "end", "evidence_ids"))
+            and set(report["evidence"]) == set(passages) == set(units[0]["evidence_ids"])
+            and all(source["status"] == "resolved" for source in _finding_sources(findings[0], locators, report)))
+    if not exact:
+        strict.update(integrity_valid=False, all_claims_evaluated=False, all_claims_supported=False)
+    available = strict["all_claims_evaluated"]
+    return {"strict_verification": strict, "verification_available": available, "passed": available}
+
+
 def overview_attempt_status(analysis: dict, job: dict | None = None) -> str:
     """Identify whether the saved overview can be scored for this terminal job."""
     if job is not None:
@@ -305,15 +347,21 @@ def _attempt(root: Path, record: dict, case: dict, config: dict) -> dict:
         row["metrics"].update(metrics)
         row.update({"returned_model": model, "reported_usage": usage,
             "usage_status": "reported" if usage is not None else "unavailable"})
-    elif stage in ("qa_verification", "verification_regression"):
+    elif stage in _VERIFICATION_STAGES:
         request = _read_json(_path(root, record["request_path"])) if "request_path" in record else {}
         submitted = request.get("body", {}) if isinstance(request, dict) else {}
-        evidence = {item["id"]: item["quote"] for item in submitted.get("evidence", [])
-            if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("quote"), str)}
-        row["metrics"]["strict_verification"] = verification_metrics(body, submitted.get("text", ""), evidence, expected_identity=(submitted.get("api_provider"), submitted.get("model")))
-        if stage == "verification_regression":
+        if stage == "verification_calibration":
+            status_code = response.get("status_code") if isinstance(response, dict) else None
+            row["metrics"].update(calibration_metrics(body, submitted if isinstance(submitted, dict) else {}, case,
+                status_code=status_code))
+        elif stage == "verification_regression":
             expected = (request.get("context_evidence") or {}).get("expected_statuses", [])
             row["metrics"].update(regression_metrics(body, submitted, expected))
+        else:
+            evidence = {item["id"]: item["quote"] for item in submitted.get("evidence", [])
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("quote"), str)}
+            row["metrics"]["strict_verification"] = verification_metrics(body, submitted.get("text", ""), evidence,
+                expected_identity=(submitted.get("api_provider"), submitted.get("model")))
     elif stage == "summary":
         metrics = row["metrics"]
         metrics.pop("overview_coverage", None)
@@ -392,6 +440,9 @@ def _markdown(report: dict) -> str:
                 detail = (f"pages={len(metrics['covered_expected_pages'])}/{len(metrics['expected_pages'])}; "
                     f"scope={metrics.get('source_scope_valid', 'unavailable')}; "
                     f"overbroad={metrics.get('overbroad_ranges', 'unavailable')}")
+            elif op["stage"] == "verification_calibration":
+                availability = "available" if metrics["verification_available"] else "unavailable"
+                detail = f"Fixed-claim calibration verdict {availability}"
             elif op["stage"] == "summary":
                 detail = (f"sections={metrics.get('completed_sections', '?')}/{metrics.get('total_sections', '?')}; "
                     f"failed={metrics.get('failed_sections', '?')}; portions={metrics.get('completed_portions', '?')}; "
@@ -482,13 +533,24 @@ def _finding_sources(finding: dict, evidence: list[dict], receipt: dict) -> list
     return result
 
 
-def _finding_reviews(root: Path, record: dict, manifest: dict, evidence_sha256: str) -> tuple[list[dict], list[dict]]:
+def _finding_reviews(
+    root: Path, record: dict, manifest: dict, evidence_sha256: str, case: dict, attempt_metrics: dict,
+) -> tuple[list[dict], list[dict]]:
     """Expand saved strict receipts without making new claims or source lookups."""
     from tldw_Server_API.app.core.Research_Workspace.section_verification import batch_claim_text
 
     response = _read_json(_path(root, record["response_path"]))
     body = response.get("body") if isinstance(response, dict) else None
     targets = []
+    is_calibration = record["stage"] == "verification_calibration"
+    run_identity = {key: manifest.get(key) for key in ("source_sha256", "fixture_sha256", "git_sha")}
+    reviewer_evidence = {}
+    if is_calibration:
+        run_identity["verification_calibration_sha256"] = manifest["verification_calibration_sha256"]
+        frozen_evidence = case.get("evidence")
+        if isinstance(frozen_evidence, list):
+            reviewer_evidence = {item["id"]: item for item in frozen_evidence
+                if isinstance(item, dict) and isinstance(item.get("id"), str)}
     if record["stage"] == "summary":
         artifact = body.get("artifact") if isinstance(body, dict) else None
         artifact = artifact if isinstance(artifact, dict) else {}
@@ -516,12 +578,14 @@ def _finding_reviews(root: Path, record: dict, manifest: dict, evidence_sha256: 
                 section.get("content", ""), section.get("claim_verification"), evidence, True))
         targets.append(({"kind": "overview", "location": f"{base}/synthesis_verification"},
             analysis.get("synthesis", ""), analysis.get("synthesis_verification"), all_evidence, True))
-    elif record["stage"] in ("qa_verification", "verification_regression"):
+    elif record["stage"] in _VERIFICATION_STAGES:
         request = _read_json(_path(root, record["request_path"])) if "request_path" in record else {}
         submitted = request.get("body", {}) if isinstance(request, dict) else {}
+        submitted = submitted if isinstance(submitted, dict) else {}
+        evidence = submitted.get("evidence")
         expected_identity = (submitted.get("api_provider"), submitted.get("model"))
         targets.append(({"kind": record["stage"], "location": "/body"}, submitted.get("text", ""),
-            body, submitted.get("evidence", []), True))
+            body, evidence if isinstance(evidence, list) else [], True))
     else:
         return [], []
     rows, gaps = [], []
@@ -532,16 +596,26 @@ def _finding_reviews(root: Path, record: dict, manifest: dict, evidence_sha256: 
             continue
         passages = {item["id"]: item["quote"] for item in evidence if isinstance(item, dict)
             and isinstance(item.get("id"), str) and isinstance(item.get("quote"), str)}
-        metrics = verification_metrics(receipt, text, passages, expected_identity=expected_identity)
+        metrics = (attempt_metrics["strict_verification"] if is_calibration
+            else verification_metrics(receipt, text, passages, expected_identity=expected_identity))
         seen = set()
         for index, finding in enumerate(findings):
-            if not isinstance(finding, dict) or not isinstance(finding.get("id"), str) or not finding["id"]:
-                raise ValueError("Malformed frozen finding identity")
-            if finding["id"] in seen:
-                raise ValueError("Duplicate frozen finding identity")
-            seen.add(finding["id"])
+            finding_id = finding.get("id") if isinstance(finding, dict) else None
+            invalid_id = not isinstance(finding_id, str) or not finding_id
+            if invalid_id or finding_id in seen:
+                if not is_calibration:
+                    raise ValueError("Malformed frozen finding identity" if invalid_id else "Duplicate frozen finding identity")
+                gaps.append({"target": target, "status": "unknown", "reason": "invalid_finding_identity"})
+                continue
+            seen.add(finding_id)
             sources = _finding_sources(finding, evidence, receipt)
-            row = {"target": target, "finding_id": finding["id"], "finding_index": index,
+            for source in sources:
+                metadata = reviewer_evidence.get(source["id"], {})
+                if "page" in metadata:
+                    source["page"] = metadata["page"]
+                if "attribution_context" in metadata:
+                    source["reviewer_attribution_context"] = metadata["attribution_context"]
+            row = {"target": target, "finding_id": finding_id, "finding_index": index,
                 **{key: finding.get(key) for key in ("text", "start", "end", "evidence_ids")},
                 "automated_finding": finding, "sources": sources,
                 "receipt": {"provider": receipt.get("provider"), "model": receipt.get("model"),
@@ -551,7 +625,7 @@ def _finding_reviews(root: Path, record: dict, manifest: dict, evidence_sha256: 
                         and all(source["status"] == "resolved" for source in sources))},
                 "target_text_sha256": hashlib.sha256(text.encode()).hexdigest() if isinstance(text, str) else None,
                 "sources_sha256": _fingerprint(sources), "operation_evidence_sha256": evidence_sha256,
-                "run_identity": {key: manifest.get(key) for key in ("source_sha256", "fixture_sha256", "git_sha")},
+                "run_identity": run_identity,
                 "operation_id": record["operation_id"], "attempt": record["attempt"]}
             row.update(row_sha256=_fingerprint(row), agent_review=None, human_review=None)
             rows.append(row)
@@ -638,25 +712,27 @@ def write_report(run_dir: Path) -> dict:
     destinations = {name: root / name for name in _OUTPUT_NAMES}
     if any(path.is_symlink() for path in destinations.values()):
         raise ValueError("Report output path must not be a symlink")
-    manifest, cases, records = _load(root)
+    manifest, cases, calibration_cases, records = _load(root)
     operations: dict[str, dict] = {}
     reviews = []
     for record in records:
         case = cases.get(record.get("case_id"), {})
         if record["stage"] == "verification_regression":
             case = next((row for row in manifest.get("verification_regressions", []) if row.get("id") == record.get("context")), {})
+        elif record["stage"] == "verification_calibration":
+            case = calibration_cases[record["case_id"]]
         operation = operations.setdefault(record["operation_id"], {"operation_id": record["operation_id"],
             **{key: record[key] for key in _IDENTITY if key in record}, "attempts": []})
         row = _attempt(root, record, case, manifest["config"])
         operation["attempts"].append(row)
         operation["first_outcome"] = operation["attempts"][0]["outcome"]
         operation["latest_outcome"] = row["outcome"]
-        if record["stage"] in ("qa", "qa_verification", "verification_regression", "summary") and "response_path" in record:
+        if record["stage"] in ("qa", "summary", *_VERIFICATION_STAGES) and "response_path" in record:
             frozen = {"case": case, "identity": {key: record.get(key) for key in _IDENTITY},
                 "files": {key: hashlib.sha256(_path(root, record[key]).read_bytes()).hexdigest()
                     for key in _PATHS if key in record}}
             evidence_sha256 = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
-            finding_reviews, finding_gaps = _finding_reviews(root, record, manifest, evidence_sha256)
+            finding_reviews, finding_gaps = _finding_reviews(root, record, manifest, evidence_sha256, case, row["metrics"])
             reviews.append({"operation_id": record["operation_id"], "attempt": record["attempt"],
                 **({"overview_attempt_status": row["metrics"].get("overview_attempt_status", "attempt_unconfirmed")}
                    if record["stage"] == "summary" else {}),
@@ -666,7 +742,8 @@ def write_report(run_dir: Path) -> dict:
                 "regression_expected_statuses": case.get("expected_statuses"), "regression_reason": case.get("reason"),
                 "source_pages": case.get("source_pages", []),
                 "label_provenance": case.get("label_provenance"),
-                "case_note": ("H05 is a tuned regression" if case.get("id") == "H05" else
+                "case_note": ("Unlabeled fixed claim for calibration" if record["stage"] == "verification_calibration" else
+                    "H05 is a tuned regression" if case.get("id") == "H05" else
                     "Development regression; not untouched held-out data" if record["stage"] == "verification_regression" else "Frozen case"),
                 "evidence_sha256": evidence_sha256, "finding_reviews": finding_reviews, "finding_review_gaps": finding_gaps,
                 "status": "pending", "labels": dict.fromkeys((
@@ -684,7 +761,7 @@ def write_report(run_dir: Path) -> dict:
                 "Agent proposals and human decisions are independent; no calibration scores are computed."],
             "finding_review_gaps": [{**{key: record[key] for key in ("operation_id", "attempt", "stage")},
                 "status": "unknown", "reason": "response_not_saved"} for record in records
-                if record["stage"] in ("qa_verification", "verification_regression", "summary") and "response_path" not in record],
+                if record["stage"] in ("summary", *_VERIFICATION_STAGES) and "response_path" not in record],
             "items": reviews}, indent=2, ensure_ascii=False) + "\n"}
     # Replace finished files; truncating an existing hard link could erase input evidence.
     with TemporaryDirectory(dir=root, prefix=".report-") as temporary:

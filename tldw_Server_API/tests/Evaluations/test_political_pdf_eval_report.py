@@ -719,6 +719,71 @@ def test_finding_packet_exposes_exact_claims_and_frozen_source_bindings(run_dir:
     assert report["operations"][0]["latest_outcome"] == "completed"
 
 
+@pytest.mark.parametrize("mutation", [
+    "valid", "missing_hash", "extra_hash", "wrong_claim_span", "wrong_quote", "duplicate_finding", "non_success_http",
+])
+def test_calibration_report_binds_the_exact_frozen_case_and_receipt(run_dir: Path, mutation: str) -> None:
+    import hashlib
+
+    source = {"id": "P1", "quote": "Exact source.", "start_char": 100, "end_char": 113}
+    metadata = {"id": "P1", "page": 872, "attribution_context": "Reviewer-only heading"}
+    text = '"Claim" [P1]'
+    case = {"id": "H05", "text": text, "evidence": [{**source, **metadata}]}
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(verification_calibration=[case], verification_calibration_sha256="c" * 64)
+    _json(manifest_path, manifest)
+    locator = {**source, "source_id": "source-42", "navigation_version": "nav-v1"}
+    request = {"text": text, "api_provider": "openai", "model": "test-verifier", "evidence": [locator]}
+    receipt = _strict_report(text)
+    # The server context digest and the reviewer-only heading have separate provenance.
+    receipt["evidence"]["P1"]["attribution_context_sha256"] = "d" * 64
+    if mutation == "missing_hash":
+        del receipt["evidence"]["P1"]["text_sha256"]
+    elif mutation == "extra_hash":
+        receipt["evidence"]["P2"] = receipt["evidence"]["P1"]
+    elif mutation == "wrong_claim_span":
+        # Generic QA integrity allows skipped leading punctuation.
+        receipt["findings"][0].update(start=1, text=text[1:])
+    elif mutation == "wrong_quote":
+        locator["quote"] = "Other quote!!"
+        receipt["evidence"]["P1"]["text_sha256"] = hashlib.sha256(locator["quote"].encode()).hexdigest()
+    elif mutation == "duplicate_finding":
+        receipt["findings"].append(receipt["findings"][0])
+    _json(run_dir / "requests/calibration.json", {"body": request, "context_evidence": {
+        "verification_calibration_sha256": "c" * 64, "evidence": [metadata]}})
+    _json(run_dir / "responses/calibration.json", {
+        "status_code": 502 if mutation == "non_success_http" else 200, "body": receipt})
+    identity = {"stage": "verification_calibration", "operation_id": "verification-calibration:luna:H05",
+        "case_id": case["id"], "context": "fixed_claim"}
+    _event(run_dir, event="started", request_path="requests/calibration.json", **identity)
+    _event(run_dir, outcome="completed", response_path="responses/calibration.json",
+        checks={"passed": True}, **identity)
+
+    report = _report(run_dir)
+    metrics = report["operations"][0]["attempts"][0]["metrics"]
+    assert metrics["verification_available"] is (mutation == "valid")
+    assert metrics["strict_verification"]["verdict"] == "supported"
+    item = json.loads((run_dir / "semantic-review.json").read_text())["items"][0]
+    assert item["case_id"] == case["id"]
+    assert item["case_note"] == "Unlabeled fixed claim for calibration"
+    assert item["expected_source_facts"] == []
+    row = item["finding_reviews"][0]
+    assert row["target"]["kind"] == "verification_calibration"
+    assert row["receipt"]["integrity_valid"] is (mutation == "valid")
+    assert row["run_identity"]["verification_calibration_sha256"] == "c" * 64
+    assert row["sources"][0]["page"] == 872
+    assert row["sources"][0]["reviewer_attribution_context"] == "Reviewer-only heading"
+    if mutation == "duplicate_finding":
+        assert len(item["finding_reviews"]) == 1
+        assert item["finding_review_gaps"][0]["reason"] == "invalid_finding_identity"
+    if mutation == "valid":
+        assert row["sources"][0]["receipt_evidence"]["attribution_context_sha256"] == "d" * 64
+        assert row["sources"][0]["status"] == "resolved"
+        assert row["sources"][0]["quote"] == "Exact source."
+        assert row["human_review"] is None
+
+
 @pytest.mark.parametrize("stage", ["summary", "qa_verification"])
 def test_missing_finding_receipts_remain_explicit_unknowns(run_dir: Path, stage):
     _finding_run(run_dir, stage=stage, missing=True)

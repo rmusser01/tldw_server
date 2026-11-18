@@ -718,6 +718,147 @@ def test_fixed_source_audited_regression_uses_actual_verifier_without_generation
         runner_module.load_plan(strict_config)
 
 
+@pytest.fixture
+def calibration_fixture(strict_config, tmp_path):
+    config = json.loads(strict_config.read_text())
+    fixture_path = tmp_path / "calibration.json"
+    fixture = {"schema_version": 1, "source_sha256": config["source"]["sha256"], "cases": [{
+        "id": "fixed-01", "text": "The commission issued notice [E1.1, 2].",
+        "evidence": [{"id": "E1.1", "quote": "Hearing record.", "start_char": 16, "end_char": 31,
+                      "page": 1, "attribution_context": "Reviewer-only heading"},
+                     {"id": "2", "quote": "Added notice."}],
+    }]}
+
+    def save():
+        fixture_path.write_text(json.dumps(fixture))
+        config["verification_calibration"] = {"path": str(fixture_path),
+            "sha256": hashlib.sha256(fixture_path.read_bytes()).hexdigest()}
+        strict_config.write_text(json.dumps(config))
+        return config
+
+    return fixture, save
+
+
+@pytest.mark.parametrize("mutation", [
+    "different_source", "label", "duplicate_case", "duplicate_locator", "unknown_citation", "unused_locator",
+    "two_units", "citation_without_claim", "partial_offsets", "bad_page", "bad_context",
+])
+def test_calibration_fixture_requires_unlabeled_claims_with_exact_citation_vocabulary(
+    runner_module, calibration_fixture, mutation,
+):
+    fixture, save = calibration_fixture
+    case = fixture["cases"][0]
+    if mutation == "different_source":
+        fixture["source_sha256"] = "0" * 64
+    elif mutation == "label":
+        case["expected_statuses"] = ["supported"]
+    elif mutation == "duplicate_case":
+        fixture["cases"].append(case)
+    elif mutation == "duplicate_locator":
+        case["evidence"].append(case["evidence"][0])
+    elif mutation == "unknown_citation":
+        case["text"] = "The commission issued notice [E1.1, 3]."
+    elif mutation == "unused_locator":
+        case["text"] = "The commission issued notice [E1.1]."
+    elif mutation == "two_units":
+        case["text"] = "The commission met [E1.1]. It issued notice [2]."
+    elif mutation == "citation_without_claim":
+        case["text"] = "[E1.1, 2]"
+    elif mutation == "partial_offsets":
+        case["evidence"][0].pop("end_char")
+    elif mutation == "bad_page":
+        case["evidence"][0]["page"] = True
+    else:
+        case["evidence"][0]["attribution_context"] = 1
+    with pytest.raises(ValueError, match="[Cc]alibration|Unsupported configuration fields"):
+        runner_module.load_verification_calibration(save())
+
+
+def _calibration_source(config, path):
+    canonical = "Hearing record. Hearing record. Added notice."
+    if path.endswith("/file"):
+        return httpx.Response(200, content=Path(config["source"]["path"]).read_bytes())
+    if path.endswith("/sources"):
+        return httpx.Response(200, json=[{"id": "source-7", "workspace_id": "ws", "media_id": 7}])
+    if path.endswith("/navigation"):
+        return httpx.Response(200, json={"media_id": 7, "available": True,
+            "navigation_version": "v1", "nodes": [{"id": "chapter"}]})
+    if "/versions?" in path:
+        return httpx.Response(200, json=[{"media_id": 7, "content": canonical, "safe_metadata": {
+            "page_map_content_hash": hashlib.sha256(canonical.encode()).hexdigest(),
+            "page_map": [{"page_number": 1, "start_char": 0, "end_char": len(canonical)}]}}])
+    pytest.fail(f"Unexpected source request {path}")
+
+
+@pytest.mark.parametrize(("status", "available"), [("unsupported", True), ("contradicted", True), ("error", False)])
+def test_calibration_keeps_the_verdict_separate_from_availability_and_never_sends_reviewer_context(
+    runner_module, strict_config, calibration_fixture, tmp_path, status, available,
+):
+    fixture, save = calibration_fixture
+    config = save()
+    case = fixture["cases"][0]
+    posts = []
+
+    def server(**kwargs):
+        path = kwargs["url"]
+        if kwargs["method"] == "GET":
+            return _calibration_source(config, path)
+        assert path.endswith("/research-workspace/citations/verify")
+        body = kwargs["json"]
+        assert body["text"] == case["text"]
+        assert (body["api_provider"], body["model"], body["workspace_id"]) == ("openai", "test-verifier", "ws")
+        assert body["evidence"] == [
+            {"id": "E1.1", "quote": "Hearing record.", "start_char": 16, "end_char": 31,
+             "source_id": "source-7", "navigation_version": "v1"},
+            {"id": "2", "quote": "Added notice.", "start_char": 32, "end_char": 45,
+             "source_id": "source-7", "navigation_version": "v1"},
+        ]
+        receipt = _strict_receipt(body["text"].removesuffix("."), body["evidence"], status)
+        receipt["findings"][0]["evidence_ids"] = ["E1.1", "2"]
+        receipt["text_sha256"] = hashlib.sha256(body["text"].encode()).hexdigest()
+        posts.append(body)
+        return httpx.Response(200, json=receipt)
+
+    plan = runner_module.load_plan(strict_config)
+    assert plan["verification_calibration_sha256"] == config["verification_calibration"]["sha256"]
+    assert plan["paid_operations"]["verification_calibration"] == 1
+    assert plan["paid_operations"]["verification_regressions"] == 0
+    run_dir = tmp_path / "run"
+    with runner_module.Runner(plan, run_dir, fetch=server) as run:
+        result = run.execute(["verification_calibration"])[-1]
+    assert result["stage"] == "verification_calibration" and result["case_id"] == case["id"]
+    assert result["outcome"] == ("completed" if available else "failed")
+    assert result["checks"]["verification_available"] is available
+    assert result["checks"]["strict_verification"]["finding_status_counts"] == {status: 1}
+    request = json.loads((run_dir / result["request_path"]).read_text())
+    assert request["context_evidence"]["evidence"][0] == {
+        "id": "E1.1", "page": 1, "attribution_context": "Reviewer-only heading"}
+    with runner_module.Runner(plan, run_dir, fetch=server, resume=True) as run:
+        assert run.execute(["verification_calibration"])[-1] == result
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize("location", ["ambiguous", "wrong_frozen_offsets"])
+def test_calibration_checks_every_exact_quote_before_the_first_paid_case(
+    runner_module, strict_config, calibration_fixture, tmp_path, location,
+):
+    fixture, save = calibration_fixture
+    row = {"id": "P1", "quote": "Hearing record."}
+    if location == "wrong_frozen_offsets":
+        row.update(start_char=1, end_char=16)
+    fixture["cases"].append({"id": "fixed-02", "text": "The commission met [P1]", "evidence": [row]})
+    config = save()
+
+    def server(**kwargs):
+        assert kwargs["method"] == "GET"
+        return _calibration_source(config, kwargs["url"])
+
+    with runner_module.Runner(runner_module.load_plan(strict_config), tmp_path / "run", fetch=server) as run:
+        with pytest.raises(ValueError, match="canonical source excerpt"):
+            run.execute(["verification_calibration"])
+        assert all(event["stage"] != "verification_calibration" for event in run.events)
+
+
 def test_strict_unknown_check_reuses_generated_answer_before_stopping_resume(runner_module, strict_config, tmp_path):
     plan, posts = runner_module.load_plan(strict_config), []
     raw = {"choices": [{"message": {"content": json.dumps({"summary": "Claim [P1]", "evidence": [{"claim": "Claim", "source_span_ids": ["P1"]}]})}}]}

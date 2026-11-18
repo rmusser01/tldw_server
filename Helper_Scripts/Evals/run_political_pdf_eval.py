@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-STAGES = ("source", "retrieval", "qa", "summary", "pack", "verification_regressions")
+STAGES = ("source", "retrieval", "qa", "summary", "pack", "verification_regressions", "verification_calibration")
 SECRET_FIELD = re.compile(r"(?:api_?key|authorization|password|secret|credential|access_token|refresh_token|jwt)", re.I)
 
 
@@ -54,7 +54,7 @@ def load_plan(config_path: Path) -> dict:
     import pymupdf
 
     config = json.loads(config_path.read_text())
-    fields(config, "schema_version api source cases case_ids workspace_id retrieval models qa summary pack verification verification_regressions")
+    fields(config, "schema_version api source cases case_ids workspace_id retrieval models qa summary pack verification verification_regressions verification_calibration")
     if config.get("schema_version") != 1:
         raise ValueError("Unsupported configuration version")
     fields(config["api"], "base_url api_key_env jwt_env timeout_seconds")
@@ -140,16 +140,22 @@ def load_plan(config_path: Path) -> dict:
     regression_cases, regression_hash = [], None
     if config.get("verification_regressions"):
         regression_cases, regression_hash = load_verification_regressions(config)
+    calibration = {}
+    if "verification_calibration" in config:
+        cases_to_review, fixture_hash = load_verification_calibration(config)
+        calibration = {"verification_calibration": cases_to_review, "verification_calibration_sha256": fixture_hash}
     # Fixed read-only command; no config or source content enters its arguments.
     revision_result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True)  # nosec B603 B607
     revision = revision_result.stdout.strip()
-    return {"schema_version": 1, "config": config, "config_sha256": digest(encoded(config)),
+    plan = {"schema_version": 1, "config": config, "config_sha256": digest(encoded(config)), **calibration,
             "source_sha256": source["sha256"], "fixture_sha256": digest(fixture_bytes), "git_sha": revision, "cases": cases, "verification_regressions": regression_cases, "verification_regressions_sha256": regression_hash,
             "checks": {"pdf_pages_match": True, "page_fingerprints_match": True, "ingestion": "reused"},
             "paid_operations": {"verification_regressions": len(regression_cases) * len(config["models"]), "qa_verification": len(cases) * len(config["models"]) * len(config["qa"]["contexts"]) if verification.get("required") else 0, "qa": len(cases) * len(config["models"]) * len(config["qa"]["contexts"]),
                                 "summary_jobs_to_submit_if_selected": len(config["models"]) - len(config.get("summary", {}).get("job_ids", {})),
                                 "summary_jobs_to_adopt_if_selected": len(config.get("summary", {}).get("job_ids", {})), "summary_provider_calls": "unavailable until execution"}}
-
+    if calibration:
+        plan["paid_operations"]["verification_calibration"] = len(cases_to_review) * len(config["models"])
+    return plan
 
 
 def load_verification_regressions(config: dict) -> tuple[list[dict], str]:
@@ -185,6 +191,79 @@ def load_verification_regressions(config: dict) -> tuple[list[dict], str]:
             or case.get("human_review") != {"status": "pending", "decision": None}):
             raise ValueError("Regression expectations must retain their source-audited, human-pending provenance")
     return cases, digest(raw)
+
+
+def load_verification_calibration(config: dict) -> tuple[list[dict], str]:
+    """Load an unlabeled fixture of single, cited claims and freeze its exact bytes."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+    from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN
+
+    spec = config["verification_calibration"]
+    fields(spec, "path sha256")
+    if not isinstance(spec.get("path"), str) or not spec["path"].strip():
+        raise ValueError("Calibration requires a fixture path")
+    spec["path"] = str(Path(spec["path"]).expanduser().resolve())
+    raw = Path(spec["path"]).read_bytes()
+    fingerprint = digest(raw)
+    if fingerprint != spec.get("sha256"):
+        raise ValueError("Calibration fixture fingerprint mismatch")
+    fixture = json.loads(raw)
+    fields(fixture, "schema_version source_sha256 cases")
+    if type(fixture.get("schema_version")) is not int or fixture["schema_version"] != 1:
+        raise ValueError("Unsupported calibration fixture version")
+    if fixture.get("source_sha256") != config["source"]["sha256"]:
+        raise ValueError("Calibration fixture source fingerprint mismatch")
+    cases, case_ids = fixture.get("cases"), set()
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 100:
+        raise ValueError("Calibration requires 1 to 100 frozen cases")
+    for case in cases:
+        fields(case, "id text evidence")
+        identifier, text, evidence = (case.get(key) for key in ("id", "text", "evidence"))
+        if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", identifier) or identifier in case_ids:
+            raise ValueError("Calibration case IDs must be unique and valid")
+        case_ids.add(identifier)
+        if not isinstance(text, str) or not 0 < len(text) <= 100000 or not isinstance(evidence, list) or not 1 <= len(evidence) <= 256:
+            raise ValueError("Calibration cases require bounded claim text and evidence")
+        evidence_ids = set()
+        for row in evidence:
+            fields(row, "id quote start_char end_char page attribution_context")
+            locator_id, quote = row.get("id"), row.get("quote")
+            if (not isinstance(locator_id, str) or len(locator_id) > 64 or locator_id in evidence_ids
+                or not re.fullmatch(r"(?:E\d+(?:\.\d+)+|P\d+|\d+)", locator_id)
+                or not isinstance(quote, str) or not quote.strip()):
+                raise ValueError("Calibration requires distinct citation locator IDs and nonempty exact quotes")
+            evidence_ids.add(locator_id)
+            if "start_char" in row or "end_char" in row:
+                start, end = row.get("start_char"), row.get("end_char")
+                if type(start) is not int or type(end) is not int or not 0 <= start < end or end - start != len(quote):
+                    raise ValueError("Calibration offsets require an exact start/end pair")
+            if "page" in row and (type(row["page"]) is not int or row["page"] < 1):
+                raise ValueError("Calibration reviewer pages must be positive physical page numbers")
+            if "attribution_context" in row and not isinstance(row["attribution_context"], str):
+                raise ValueError("Calibration reviewer attribution context must be text")
+        if sum(len(row["quote"]) for row in evidence) > 100000:
+            raise ValueError("Calibration locator text exceeds 100000 characters")
+        units = _units(text, 1)
+        if (len(units) != 1 or set(units[0]["evidence_ids"]) != evidence_ids
+            or not any(char.isalnum() for char in CITATION_RUN.sub("", units[0]["text"]))):
+            raise ValueError("Calibration cases require one cited claim with exactly the declared citation IDs")
+    return cases, fingerprint
+
+
+def fixed_claim_locators(case: dict, snapshot: dict, *, kind: str) -> list[dict]:
+    """Resolve frozen ranges or unique quotes into the public verifier's locator shape."""
+    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import _resolve_quote
+
+    locators = []
+    for row in case["evidence"]:
+        locator = {key: row[key] for key in ("id", "quote", "start_char", "end_char") if key in row}
+        span = _resolve_quote(locator, snapshot)
+        if span is None:
+            raise ValueError(f"{kind} quote is not an exact canonical source excerpt for {case['id']}/{row['id']}")
+        locators.append({**locator, "source_id": snapshot["source_id"], "navigation_version": snapshot["navigation_version"],
+            "start_char": span[0], "end_char": span[1]})
+    return locators
+
 
 def result_documents(body: dict) -> list[dict]:
     """Read the public RAG result list without dropping raw response evidence."""
@@ -578,27 +657,44 @@ class Runner:
         return self.request(f"qa-verification:{model['key']}:{answer['case_id']}:{answer['context']}", "qa_verification", "POST",
             "/api/v1/research-workspace/citations/verify", body=body, metadata={key: answer[key] for key in ("case_id", "model_key", "context")}, checks=checks)
 
+    def fixed_claim_body(self, case: dict, model: dict, evidence: list[dict]) -> dict:
+        """Apply the configured verifier identity to exact fixed-claim locators."""
+        config = self.config.get("verification", {})
+        return {"workspace_id": self.config["workspace_id"], "text": case["text"], "evidence": evidence,
+            "api_provider": config.get("provider", model["provider"]), "model": config.get("model", model["model"])}
+
     def verification_regression(self, case: dict, model: dict) -> dict:
         """Submit a frozen fixed claim without generating or repairing it first."""
         from Helper_Scripts.Evals.political_pdf_eval_report import regression_metrics
 
-        snapshot = self.canonical_source()
-        evidence = []
-        for row in case["evidence"]:
-            start = snapshot["content"].find(row["quote"])
-            if start < 0 or snapshot["content"].find(row["quote"], start + 1) >= 0:
-                raise ValueError("Regression quote is not an exact unique canonical source excerpt")
-            evidence.append({**row, "source_id": snapshot["source_id"], "navigation_version": snapshot["navigation_version"],
-                "start_char": start, "end_char": start + len(row["quote"])})
-        config = self.config.get("verification", {})
-        body = {"workspace_id": self.config["workspace_id"], "text": case["text"], "evidence": evidence,
-            "api_provider": config.get("provider", model["provider"]), "model": config.get("model", model["model"])}
+        locators = fixed_claim_locators(case, self.canonical_source(), kind="Regression")
+        body = self.fixed_claim_body(case, model, locators)
         def checks(report):
             metrics = regression_metrics(report, body, case["expected_statuses"])
             return {**metrics, "passed": metrics["regression_expectation_met"], "human_review": "pending"}
         return self.request(f"verification-regression:{model['key']}:{case['id']}", "verification_regression", "POST",
             "/api/v1/research-workspace/citations/verify", body=body, metadata={"model_key": model["key"], "context": case["id"]},
             context_evidence={"expected_statuses": case["expected_statuses"], "label_provenance": "agent_source_audit", "human_review": "pending"}, checks=checks)
+
+    def verification_calibration(self) -> list[dict]:
+        """Evaluate fixed claims once and retain their original verdicts for review."""
+        from Helper_Scripts.Evals.political_pdf_eval_report import calibration_metrics
+
+        snapshot = self.canonical_source()
+        cases = [(case, fixed_claim_locators(case, snapshot, kind="Calibration"))
+                 for case in self.plan["verification_calibration"]]
+        results = []
+        for model in self.config["models"]:
+            for case, locators in cases:
+                body = self.fixed_claim_body(case, model, locators)
+                context = {"verification_calibration_sha256": self.plan["verification_calibration_sha256"],
+                    "evidence": [{key: row[key] for key in ("id", "page", "attribution_context") if key in row}
+                                 for row in case["evidence"]]}
+                results.append(self.request(f"verification-calibration:{model['key']}:{case['id']}", "verification_calibration", "POST",
+                    "/api/v1/research-workspace/citations/verify", body=body, context_evidence=context,
+                    metadata={"case_id": case["id"], "model_key": model["key"], "context": "fixed_claim"},
+                    checks=lambda report, submitted=body, frozen=case: calibration_metrics(report, submitted, frozen)))
+        return results
 
     def answer(self, case: dict, model: dict, context: str) -> dict:
         """Ask the production extraction prompt against reference or frozen retrieved evidence."""
@@ -729,6 +825,8 @@ class Runner:
 
     def execute(self, stages: list[str]) -> list[dict]:
         """Execute explicitly selected stages; prerequisite source verification always runs."""
+        if "verification_calibration" in stages and not self.plan.get("verification_calibration"):
+            raise ValueError("The verification_calibration stage requires its frozen fixture config")
         if "summary" in stages and any("reasoning_effort" in model for model in self.config["models"]):
             raise ValueError("Summary Jobs cannot represent explicit reasoning_effort; select QA only or use default reasoning")
         results = self.source() if set(stages) - {"pack"} else []
@@ -748,6 +846,8 @@ class Runner:
             if not self.plan.get("verification_regressions"):
                 raise ValueError("The verification_regressions stage requires its frozen fixture config")
             results.extend(self.verification_regression(case, model) for model in self.config["models"] for case in self.plan["verification_regressions"])
+        if "verification_calibration" in stages:
+            results.extend(self.verification_calibration())
         if "summary" in stages:
             results.extend(self.summarize(model) for model in self.config["models"])
         if "pack" in stages:
@@ -762,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--stages", default="source,retrieval", help="Comma-separated source,retrieval,qa,summary,pack,verification_regressions; summary is opt-in")
+    parser.add_argument("--stages", default="source,retrieval", help="Comma-separated stages: " + ",".join(STAGES))
     parser.add_argument("--retry-operation", action="append", default=[])
     args = parser.parse_args(argv)
     try:

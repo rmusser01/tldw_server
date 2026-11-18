@@ -1,0 +1,17 @@
+# Claims verifier calibration and repeatable checks
+
+TASK-15505.6. ADR required: no. [ADR-015](../../ADR/015-evaluations-existing-evaluator-integration.md) and [proposed ADR-096](../../ADR/096-research-citation-bound-claims-verification.md) cover the existing verifier and citation authority. The new commands work with local files and the existing verification API.
+
+## Stage 1: Fixed claims replay (verified)
+
+Accept frozen samples without expected verdicts through the existing PDF eval runner. Replay one exact claim and its owned source evidence per case. Check request and receipt bindings with offline tests.
+
+## Stage 2: Human review and scoring (verified)
+
+Prepare review text and blank labels. Keep the tuning and held-out documents in separate sheets. Bind any returned label to the original case. Score valid saved receipts with support rates, disagreement counts and explicit coverage. Verify stale evidence, missing data and cross-split leakage in tests.
+
+## Stage 3: Starter pack and qualification (human review pending)
+
+Prepare a private tuning batch from the existing Project 2025 results and a held-out pilot set from two distinct policy PDFs. Qualify the pack and use the saved baseline to verify receipt matching. Document the local and CI commands. Human calibration remains pending until a reviewer supplies decisions.
+
+The packet contains 40 observed Project 2025 findings and 16 authored checks across two policy PDFs. All 40 saved Luna receipts match the tuning cases. The blank sheets return no rates. The three replay templates pass offline source and fixture preflight using local test IDs. The extra PDFs still require source enrollment and a live verification run. The combined offline suite passed 350 tests, with clean Ruff, Bandit and CI shard coverage.
