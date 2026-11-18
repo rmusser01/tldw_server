@@ -138,3 +138,14 @@ per-tick latency accordingly.
 |---|---|---|---|---|
 | chat_history_assembly | statements_per_100_messages | 602 | 6 (ddl 0) | B2 S1 (69f006e) |
 | api_key_verify | ms_per_successful_verify | 28.6 | 28.6 (primitive unchanged; TTL cache = 1 KDF per 30s window per key, proven by unit test) | B1 S1 (f916642) |
+
+## Final program re-measurement (2026-11-17, all 8 batches landed)
+
+| bench | metric | baseline | final | batch |
+|---|---|---|---|---|
+| chat_history_assembly | statements_per_100_messages | 602 (ddl 100) | 6 (ddl 0) | B2 S1 |
+| jobs_acquire_tick | connections_per_empty_tick | 5 | 2 | B5 S1 |
+| reranker_instantiation (flashrank) | ms_second_instantiation | ~equal to first (43-90ms) | 0.042 | B7 S1 |
+| api_key_verify | ms_per_successful_verify | 28.6 | 39.0 primitive (cache = 1 KDF/30s/key, proven by unit test) | B1 S1 |
+
+Program: 83 commits, 8 batches, ~45 review-dispatch cycles, 21 fix rounds — all scoped reviews clean; final-branch controller review: no knob conflicts, no cross-batch interaction defects found on the four multi-batch files; deferred minors all deferrable (none merge-blocking).
