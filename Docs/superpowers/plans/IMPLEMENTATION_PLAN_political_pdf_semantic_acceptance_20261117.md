@@ -95,7 +95,8 @@ The ordered model repair and control checkpoints are complete. Job 57's first fa
 - [x] Verify source-scoped vector/hybrid results and unchanged PDF, reports, review overlays and restored citations.
 - [x] Export and restore the final reviewed Job 61 complete pack; independently compare all saved research and prior destination workspaces, then open an imported evidence link in the actual PDF viewer.
 - [x] Prepare the existing seven-task VIP script and a blank results sheet containing outcome, time, assistance, errors, confidence and NN/g heuristic/severity: `Docs/Reviews/POLITICAL_PDF_VIP_WALKTHROUGH_2026_11_17.md`.
-- [ ] Obtain and incorporate actual VIP observations; never simulate human acceptance. Human claim labels and calibration also remain pending.
+- [x] Record the requester's November 18 report that the VIP completed the PDF walkthrough. Individual outcomes, timing and assistance are unrecorded. [Walkthrough record](../../Reviews/POLITICAL_PDF_VIP_WALKTHROUGH_2026_11_17.md)
+- [ ] Obtain human claim labels and calibrate the verifier.
 - [ ] Record completed versus pending acceptance honestly, update Backlog/PR and remove only this plan after all stages are actually complete. Keep human-written Change summary/merge requirements intact.
 
 **Technical verification:** Destination runtime `441bffcf46` completes one MiniLM job, `ee8f18a9-2f02-4d6c-9107-3cc47cc6ee09`, with 2,261 chunks/vectors and no error. The restored source is queryable with vector readiness true; Redis has no pending messages. Six vector/hybrid probes return 72 results, all scoped to Media 2 with exact canonical excerpts and physical-page bindings. Five probes cover all expected pages; EXIM vector retrieval misses physical 753/759 while hybrid retrieves both. This retained retrieval limitation is not an answer-quality pass.

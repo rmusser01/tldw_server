@@ -1,6 +1,8 @@
-# Political PDF VIP walkthrough — prepared, not run
+# Political PDF VIP walkthrough
 
-Tracking: TASK-15505.6. User sequence: agent source review first; actual VIP usability testing afterward. All participant observations are blank. This is a copy of the existing seven-task script, not a new acceptance claim.
+**November 18, 2026.** The requester reported that the VIP was able to complete the PDF walkthrough. The tested build, individual task outcomes, timing and assistance are unrecorded. The observation sheet remains available for any details the participant shares.
+
+Tracked in TASK-15505.6. The seven tasks below are the walkthrough script.
 
 Use the same 922-page PDF and a fresh browser session. Source SHA-256: `7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c`. Record the tested build, browser/device, session date, participant pseudonym and observer before starting. Runtime preparation and the current qualification state are recorded in the [semantic acceptance report](POLITICAL_PDF_SEMANTIC_ACCEPTANCE_2026_11_17.md). Prepare the local app and second server before the participant arrives; do not expose setup credentials in this sheet.
 
