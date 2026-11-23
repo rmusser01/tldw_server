@@ -1164,7 +1164,8 @@ async def _moderate_chat_input(state: ChatCompletionCall, deps: Any) -> None:
         )
         if state.request_data.tldw_history_server_existing_input_v1 is not None and (
             len(state.validation_request_data.messages) != len(state.request_data.messages) + 1
-            or any(message.role != "system" for message in state.validation_request_data.messages[:-1])
+            or [(m.role, m.content) for m in state.validation_request_data.messages[:-1]]
+            != [(m.role, m.content) for m in state.request_data.messages]
             or state.validation_request_data.messages[-1].role != "user"
             or state.validation_request_data.messages[-1].content != original_saved_content
         ):
