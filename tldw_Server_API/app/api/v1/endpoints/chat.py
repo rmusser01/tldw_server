@@ -782,7 +782,9 @@ async def _existing_input_validation_request(
         message = ChatCompletionUserMessageParam(role="user", content=text)
     except ValidationError as exc:
         raise HTTPException(413, detail="Saved question exceeds the supported message size.") from exc
-    return request_data.model_copy(deep=True, update={"messages": [message]})
+    # Current system-only instructions come first, then the saved question (ADR-068).
+    instructions = [instruction.model_copy(deep=True) for instruction in request_data.messages]
+    return request_data.model_copy(deep=True, update={"messages": [*instructions, message]})
 
 
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
@@ -5190,6 +5192,10 @@ async def capture_conversation_history(
         "Omitted or false preserves the legacy response; completion admission rechecks ownership."
     )),
     include_reasoning_history_support: bool = Query(False),
+    include_existing_input_system_messages_support: bool = Query(False, description=(
+        "Opt in to native_completion_v1.existing_input_system_messages_supported: an existing-input completion "
+        "may carry system-only current messages. Omitted or false preserves the earlier response."
+    )),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
     document: DocumentChatQuery = None,
@@ -5253,6 +5259,8 @@ async def capture_conversation_history(
                     "supported": document is None and _active_message_sync_service(current_user, scope) is None,
                     "storage_context_digest": snap.storage_context_digest,
                     **({"reasoning_history_supported": True} if include_reasoning_history_support else {}),
+                    **({"existing_input_system_messages_supported": True}
+                       if include_existing_input_system_messages_support else {}),
                 }})
             proof = {}
             if body.accepted_input_admission is not None:
