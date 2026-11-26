@@ -1,6 +1,6 @@
 # Wave 8 scope: finishing D7 P5 and CM-14
 
-Read-only pass against dev @ ab04a4b0e8 (2026-11-23), after the owner parked
+Read-only pass against dev @ 2aa1f81c37 (2026-11-23), after the owner parked
 #3071/#3159 [21]. Paths use `ui/` for `apps/packages/ui/src/` and `api/` for
 `tldw_Server_API/app/`. Owner decisions [22] and [23] are in the plan.
 
