@@ -131,6 +131,7 @@ type QuickIngestBatchResult = {
   title?: string;
   status: "ok" | "error";
   outcome?: "skipped" | "submit_failed" | "failed" | "cancelled";
+  cancellationConfirmed?: boolean;
   url?: string;
   fileName?: string;
   type: string;
@@ -1462,6 +1463,7 @@ const runDirectQuickIngestBatch = async (
                   id: entry.id,
                   status: "error",
                   outcome: "cancelled",
+                  cancellationConfirmed: true,
                   url,
                   type: resolvedType,
                   error: pollResult.error,
@@ -1674,6 +1676,7 @@ const runDirectQuickIngestBatch = async (
                   ...receipt,
                   status: "error",
                   outcome: "cancelled",
+                  cancellationConfirmed: true,
                   fileName,
                   type: mediaType,
                   error: pollResult.error,
