@@ -8,9 +8,10 @@ import shutil
 import threading
 from collections.abc import AsyncIterator
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cachetools import LRUCache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -39,8 +40,9 @@ from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
-    TempDirManager,
+from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+    cleanup_cancelled_upload,
+    upload_staging_directory,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
@@ -424,6 +426,7 @@ def _create_media_ingest_job(
     batch_id: str,
     request_id: str | None,
     trace_id: str | None,
+    job_uuid: UUID | None = None,
 ) -> dict[str, Any]:
     job_key = payload.get("idempotency_key")
     if payload.get("source_kind") == "file" and job_key:
@@ -450,6 +453,7 @@ def _create_media_ingest_job(
             idempotency_key=job_key,
             request_id=request_id,
             trace_id=trace_id,
+            job_uuid=job_uuid,
         )
     except BadRequestError as exc:
         message = str(exc).strip() or "Invalid media ingest job request"
@@ -831,14 +835,16 @@ async def submit_media_ingest_jobs(
             temp_dir_path = None
             planned_item_id = planned_item_values[0] if single_upload and planned_item_values else None
             try:
-                with TempDirManager(prefix="media_ingest_job_", cleanup=False) as temp_dir:
-                    temp_dir_path = str(temp_dir)
-                    saved_files, file_errors = await _input_sourcing.save_uploaded_files(
-                        [upload],
-                        temp_dir=temp_dir,
-                        validator=file_validator_instance,
-                        expected_media_type_key=str(form_data.media_type),
-                    )
+                upload_uuid = uuid4()
+                temp_dir = upload_staging_directory(upload_uuid)
+                temp_dir.mkdir(mode=0o700)
+                temp_dir_path = str(temp_dir)
+                saved_files, file_errors = await _input_sourcing.save_uploaded_files(
+                    [upload],
+                    temp_dir=temp_dir,
+                    validator=file_validator_instance,
+                    expected_media_type_key=str(form_data.media_type),
+                )
                 if file_errors or not saved_files:
                     if single_upload:
                         error_response_type = UnpublishedUploadValidationResponse
@@ -846,8 +852,6 @@ async def submit_media_ingest_jobs(
                     _mark_collection_item_submit_failed(
                         collections_db=collections_db, planned_item_id=planned_item_id, error_summary=errors[-1],
                     )
-                    if temp_dir_path:
-                        _cleanup_dir(temp_dir_path)
                     continue
 
                 saved = saved_files[0]
@@ -881,20 +885,25 @@ async def submit_media_ingest_jobs(
                     batch_id=batch_id,
                     request_id=rid,
                     trace_id=tp or None,
+                    job_uuid=upload_uuid,
                 )
-                row_id = row.get("id")
-                if row_id is None:
-                    raise ValueError(f"Job creation returned no id: {row!r}")
                 stored_payload = _normalize_payload(row.get("payload"))
-                if payload.get("idempotency_key") and stored_payload and stored_payload.get("batch_id") != batch_id:
-                    # Idempotent replay uses the first job's staged copy and cancellation batch.
+                if (not payload.get("idempotency_key") or str(row.get("uuid")) == str(upload_uuid)
+                        or stored_payload.get("source") == source_path):
+                    # The new job owns these bytes even if building its acknowledgement fails.
+                    temp_dir_path = None
+                else:
+                    # A replay keeps the original job and batch. This request's staging is still ours.
                     if (str(row.get("owner_user_id")) != str(current_user.id)
+                            or not stored_payload.get("source") or not stored_payload.get("batch_id")
                             or not all(stored_payload.get(key) == payload.get(key)
                                        for key in ("source_kind", "collection_id", "planned_item_id", "idempotency_key"))):
                         raise HTTPException(status_code=409, detail="Upload identity already in use.")
-                    _cleanup_dir(temp_dir_path)
                     source_path = stored_payload["source"]
                     batch_id = stored_payload["batch_id"]
+                row_id = row.get("id")
+                if row_id is None:
+                    raise ValueError("Job creation returned no id.")
                 jobs.append(
                     MediaIngestJobItem(
                         id=int(row_id),
@@ -912,8 +921,6 @@ async def submit_media_ingest_jobs(
                     _mark_collection_item_submit_failed(
                         collections_db=collections_db, planned_item_id=planned_item_id, error_summary=_submit_failure_message(exc),
                     )
-                if temp_dir_path:
-                    _cleanup_dir(temp_dir_path)
                 raise
             except Exception:
                 logger.warning("Failed to stage upload for ingest jobs")
@@ -921,6 +928,7 @@ async def submit_media_ingest_jobs(
                 _mark_collection_item_submit_failed(
                     collections_db=collections_db, planned_item_id=planned_item_id, error_summary=errors[-1],
                 )
+            finally:
                 if temp_dir_path:
                     _cleanup_dir(temp_dir_path)
 
@@ -1164,6 +1172,22 @@ async def stream_media_ingest_job_events(
     )
 
 
+def _cancel_ingest_job(jm: JobManager, job: dict[str, Any], reason: str | None) -> bool:
+    """Let the locked transition decide whether the API or a worker owns cleanup."""
+    payload = _normalize_payload(job.get("payload"))
+    return jm.cancel_job(
+        int(job["id"]), reason=reason, expected_uuid=job.get("uuid"),
+        expected_domain="media_ingest", expected_job_type=job.get("job_type"),
+        on_queued_cancel=partial(cleanup_cancelled_upload, job, payload),
+    )
+
+
+def _retry_unclaimed_upload_cleanup(job: dict[str, Any]) -> None:
+    """Recover an interrupted unlink after a durable, unclaimed cancellation."""
+    if job.get("status") == "cancelled" and job.get("acquired_at", True) is None and job.get("started_at", True) is None:
+        cleanup_cancelled_upload(job, _normalize_payload(job.get("payload")))
+
+
 @router.delete(
     "/ingest/jobs/{job_id}",
     response_model=CancelMediaIngestJobResponse,
@@ -1188,10 +1212,14 @@ async def cancel_media_ingest_job(
 
     status_val = str(job.get("status") or "").lower()
     if status_val in {"completed", "failed", "cancelled", "quarantined"}:
+        _retry_unclaimed_upload_cleanup(job)
         raise HTTPException(status_code=400, detail="Cannot cancel terminal job")
 
-    ok = jm.cancel_job(int(job_id), reason=reason)
+    ok = _cancel_ingest_job(jm, job, reason)
     if not ok:
+        refreshed = jm.get_job(int(job_id)) or {}
+        if refreshed.get("uuid") == job.get("uuid"):
+            _retry_unclaimed_upload_cleanup(refreshed)
         raise HTTPException(status_code=400, detail="Cancellation failed")
 
     return CancelMediaIngestJobResponse(
@@ -1249,15 +1277,17 @@ async def cancel_media_ingest_jobs_batch(
         job_id = int(raw_job_id)
         status_value = str(job.get("status") or "").lower()
         if status_value in _TERMINAL_MEDIA_INGEST_JOB_STATUSES:
+            _retry_unclaimed_upload_cleanup(job)
             already_terminal += 1
             continue
-        if jm.cancel_job(job_id, reason=reason):
+        if _cancel_ingest_job(jm, job, reason):
             cancelled += 1
             continue
 
         refreshed = jm.get_job(job_id) or {}
         refreshed_status = str(refreshed.get("status") or "").lower()
-        if refreshed_status in _TERMINAL_MEDIA_INGEST_JOB_STATUSES:
+        if refreshed.get("uuid") == job.get("uuid") and refreshed_status in _TERMINAL_MEDIA_INGEST_JOB_STATUSES:
+            _retry_unclaimed_upload_cleanup(refreshed)
             already_terminal += 1
         else:
             failed += 1
