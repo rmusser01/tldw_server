@@ -8,6 +8,7 @@ import option from "@/assets/locale/en/option.json"
 import settings from "@/assets/locale/en/settings.json"
 import type { PresetMap } from "@/components/Common/QuickIngest/presets"
 import ICUWithInterpolation from "@/i18n/icu-format"
+import { installSettingsLocks } from "@/services/__tests__/chat-settings-fixture"
 import { Storage } from "../../../../../../../tldw-frontend/extension/shims/plasmo-storage"
 import { QuickIngestSettings } from "../QuickIngestSettings"
 
@@ -44,7 +45,10 @@ beforeAll(async () => {
   })
 })
 
-beforeEach(() => window.localStorage.clear())
+beforeEach(() => {
+  window.localStorage.clear()
+  installSettingsLocks()
+})
 
 describe("QuickIngestSettings", () => {
   it("owns OCR asset and default language settings", async () => {
@@ -237,6 +241,36 @@ describe("QuickIngestSettings", () => {
 
     expect(storedPresets().quick.advancedValues).toEqual({ author: "Quick author" })
     expect(storedPresets().deep.advancedValues).toEqual({ author: "New author" })
+  })
+
+  it("keeps a second editor's change when Undo is still writing from the first editor", async () => {
+    const user = userEvent.setup()
+    await new Storage().set(presetsKey, { quick: { storeRemote: false } })
+    const first = within(renderSettings().container)
+    const second = within(renderSettings().container)
+    await user.click(first.getByRole("radio", { name: "Quick" }))
+    await user.click(first.getByRole("button", { name: "Reset Quick preset" }))
+    await user.click(second.getByRole("radio", { name: "Deep" }))
+
+    let releaseUndo!: () => void
+    const held = new Promise<void>((resolve) => { releaseUndo = resolve })
+    const persist = Storage.prototype.set
+    const write = vi.spyOn(Storage.prototype, "set").mockImplementationOnce(async function (key, value) {
+      await held
+      await persist.call(this, key, value)
+    })
+    try {
+      await user.click(first.getByRole("button", { name: "Undo" }))
+      await waitFor(() => expect(write).toHaveBeenCalled())
+      await user.selectOptions(second.getByRole("combobox", { name: "Destination" }), "extract")
+    } finally {
+      await act(async () => { releaseUndo() })
+    }
+
+    await waitFor(() => expect(storedPresets()).toMatchObject({
+      quick: { storeRemote: false },
+      deep: { storeRemote: false, reviewBeforeStorage: false }
+    }))
   })
 
   it.each(["Reset Standard preset", "Undo"])("reports a failed %s write and lets the user retry it", async (action) => {

@@ -269,7 +269,7 @@ export function QuickIngestSettings() {
                 : destination === "extract"
                   ? t(
                       "quickIngestSettings.extractHelp",
-                      "Read the extracted content in the result without creating a Media record."
+                      "Extract the source content without creating a Media record."
                     )
                   : t(
                       "quickIngestSettings.mediaHelp",

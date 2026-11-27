@@ -6,6 +6,21 @@ import { resolvePresetMap, type PresetMap } from "@/components/Common/QuickInges
 const key = "quickIngestPresetConfigs"
 export const presetDefaults = resolvePresetMap()
 
+async function withPresetWriteLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (navigator.locks?.request) {
+    return navigator.locks.request(key, operation)
+  }
+
+  // Self-hosted HTTP pages may lack Web Locks. A read/write transaction on the
+  // existing settings store also excludes writers in other tabs of this origin.
+  const { db } = await import("@/db/dexie/schema")
+  const { default: Dexie } = await import("dexie")
+  return db.transaction("rw", db.userSettings, async () => {
+    await db.userSettings.get(key)
+    return Dexie.waitFor(operation(), Infinity)
+  })
+}
+
 /** Keep typing responsive while extension storage commits changes asynchronously. */
 export function useQuickIngestPresetSettings() {
   const [storage] = useState(() => new Storage())
@@ -23,14 +38,14 @@ export function useQuickIngestPresetSettings() {
     latest.current = preview
     setPending(preview)
 
-    // Apply each edit to the latest persisted map so a slow write doesn't erase later input.
-    const commit = writes.current.then(async () => {
+    // Preserve input order here and hold the cross-tab lock through the storage write.
+    const commit = writes.current.then(() => withPresetWriteLock(async () => {
       const before = resolvePresetMap(await storage.get<PresetMap>(key))
       const after = update(before)
       await storage.set(key, after)
       setRenderValue(after)
       return before
-    })
+    }))
     writes.current = commit.then(
       () => undefined,
       () => undefined

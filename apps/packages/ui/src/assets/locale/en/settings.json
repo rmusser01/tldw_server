@@ -1020,7 +1020,7 @@
     "createDrafts": "Create review drafts",
     "extractOnly": "Extract without saving",
     "draftHelp": "Review extracted content in this browser before saving it to Media.",
-    "extractHelp": "Read the extracted content in the result without creating a Media record.",
+    "extractHelp": "Extract the source content without creating a Media record.",
     "mediaHelp": "Completed sources are saved directly to Media.",
     "providerNeeded": "Choose an analysis provider or turn off Analysis before using this preset.",
     "providerHelp": "Choose a configured provider or enter its name.",

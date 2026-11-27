@@ -3456,7 +3456,7 @@
     "message": "Review extracted content in this browser before saving it to Media."
   },
   "quickIngestSettings_extractHelp": {
-    "message": "Read the extracted content in the result without creating a Media record."
+    "message": "Extract the source content without creating a Media record."
   },
   "quickIngestSettings_mediaHelp": {
     "message": "Completed sources are saved directly to Media."
