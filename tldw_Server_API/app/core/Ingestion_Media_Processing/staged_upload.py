@@ -17,7 +17,7 @@ try:
 except ImportError:  # Windows protects an open source handle from deletion.
     fcntl = None  # type: ignore[assignment]
 
-_pending_cleanup: dict[tuple[asyncio.AbstractEventLoop, Path], asyncio.Task[None]] = {}
+_pending_cleanup: dict[tuple[asyncio.AbstractEventLoop, Path, bool], asyncio.Task[None]] = {}
 
 
 def upload_staging_directory(job_uuid: UUID) -> Path:
@@ -116,16 +116,24 @@ def cleanup_worker_staging(
     if source is None:
         remove_directory(temp_dir)
     else:
-        _try_cleanup(source, job.get("id"), remove_directory)
+        _cleanup_when_readers_exit(source, job.get("id"), remove_directory)
 
 
 def cleanup_cancelled_upload(job: dict[str, Any], payload: dict[str, Any]) -> None:
     """Release a cancelled upload, retrying after a still-running reader exits."""
     source = _bound_upload_source(job, payload)
-    if source is None or _try_cleanup(source, job.get("id")):
+    if source is not None:
+        _cleanup_when_readers_exit(source, job.get("id"))
+
+
+def _cleanup_when_readers_exit(
+    source: Path, job_id: Any, remove_worker_files: Callable[[str], None] | None = None,
+) -> None:
+    """Keep a worker cleanup request even if the API is already waiting on the same reader."""
+    if _try_cleanup(source, job_id, remove_worker_files):
         return
     loop = asyncio.get_running_loop()
-    key = (loop, source)
+    key = (loop, source, remove_worker_files is not None)
     if key in _pending_cleanup:
         return
 
@@ -134,7 +142,7 @@ def cleanup_cancelled_upload(job: dict[str, Any], payload: dict[str, Any]) -> No
         try:
             while True:
                 await asyncio.sleep(delay)
-                if _try_cleanup(source, job.get("id")):
+                if _try_cleanup(source, job_id, remove_worker_files):
                     return
                 delay = min(delay * 2, 30.0)
         finally:

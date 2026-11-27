@@ -1228,6 +1228,34 @@ async def test_cancel_recovered_upload_while_prepared_worker_uses_source(staging
     await asyncio.wait_for(wait_for_cleanup(), timeout=5)
 
 
+@pytest.mark.asyncio
+async def test_successor_cleans_parser_files_after_an_abandoned_reader_exits(staging_client):
+    """Worker cleanup must survive a stale reader exiting without its own cleanup."""
+    import asyncio
+    import shutil
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+        cleanup_cancelled_upload, cleanup_worker_staging, hold_staged_upload,
+    )
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    receipt, _ = _submit_staged_upload(staging_client)
+    job = JobManager().get_job(receipt["id"])
+    source = Path(receipt["source"])
+    parsed = source.parent / "page.txt"
+    parsed.write_text("parsed", encoding="utf-8")
+    with hold_staged_upload(job, job["payload"]):
+        cleanup_cancelled_upload(job, job["payload"])
+        cleanup_worker_staging(job, job["payload"], str(source.parent), shutil.rmtree)
+        assert source.is_file() and parsed.is_file()
+
+    async def wait_for_directory():
+        while source.parent.exists():
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait_for_directory(), timeout=2)
+
+
 def test_repeat_cancel_recovers_abandoned_prepared_upload(staging_client, monkeypatch):
     """Retry the durable cancellation after both worker and cancelling API have exited."""
     import time
