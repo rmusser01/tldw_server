@@ -209,7 +209,7 @@ async def receive(
     except HTTPException as exc:
         if transport == "jobs" and isinstance(exc.__cause__, MediaUploadCancelled):
             # Stop belongs to this upload nonce. A previous nonce may have published the logical job.
-            current = _recover_plan_job(db, *slot, item)
+            current = _recover_plan_job(db, *slot, item, job_manager_factory=lambda: inputs["jm"])
             if not current.latest_job_id and current.dispatch_state == "jobs":
                 finish(status="cancelled")
         if transport == "jobs" and isinstance(exc.__cause__, BadRequestError):
