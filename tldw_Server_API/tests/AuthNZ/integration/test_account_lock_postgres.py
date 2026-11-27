@@ -14,7 +14,13 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
+    lock_user,
+    lockable,
+    unlock_token_from,
+    unlock_user,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
@@ -79,6 +85,8 @@ async def lock_db(isolated_test_environment):
 
     return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, db_name=db_name)
 
+FORGOT, RESET = "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password"
+NEW_PASSWORD = "N3w-Str0ng-Pass!2026"
 _LOCK_COLUMNS = (("users", "security_locked_at"), ("users", "credentials_valid_after"), ("api_keys", "suspended_at"))
 
 
@@ -471,3 +479,70 @@ async def test_list_users_carries_the_lock_pg(lock_db) -> None:
     assert total == 2
     assert by_id[lock_db.user_id]["security_locked_at"] is not None
     assert by_id[other_id]["security_locked_at"] is None
+
+
+async def _app_owner(username: str, email: str) -> int:
+    """A verified user with OWNER_PASSWORD on the app's pool, core tables ensured. Run with client.portal.call."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
+    pool = await get_db_pool()
+    assert await ensure_authnz_core_tables_pg(pool)
+    return await create_authnz_test_user(
+        pool, username=username, email=email, password_hash=hash_password(OWNER_PASSWORD), is_verified=True
+    )
+
+
+async def _reset_token_used_at(user_id: int):
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    return await (await get_db_pool()).fetchval(
+        "SELECT used_at FROM password_reset_tokens WHERE user_id = $1", user_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_reset_token_table_is_created_by_the_startup_ensure_pg(isolated_test_environment) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    _client, db_name = isolated_test_environment
+    pool = await get_db_pool()
+    assert await ensure_authnz_core_tables_pg(pool)
+    pg = get_pg_env()  # an install from before TASK-15678; the pool's write guard refuses DDL
+    conn = await asyncpg.connect(host=pg.host, port=int(pg.port), user=pg.user, password=pg.password, database=db_name)
+    try:
+        await conn.execute("DROP TABLE IF EXISTS password_reset_tokens")
+    finally:
+        await conn.close()
+    assert await ensure_authnz_core_tables_pg(pool)
+    rows = await pool.fetch(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'password_reset_tokens'"
+    )
+    tz = "timestamp with time zone"
+    assert {r["column_name"]: r["data_type"] for r in rows} == {
+        "id": "integer",
+        "user_id": "integer",
+        "token_hash": "text",
+        "expires_at": tz,
+        "used_at": tz,
+        "ip_address": "text",
+        "created_at": tz,
+    }
+
+
+@pytest.mark.asyncio
+async def test_forgot_and_reset_password_work_on_postgres_pg(isolated_test_environment, lockable) -> None:
+    client, _db_name = isolated_test_environment
+    user_id = client.portal.call(_app_owner, "reset-pg", "reset-pg@example.com")
+    forgot = client.post(FORGOT, json={"email": "reset-pg@example.com"})
+    assert forgot.json() == {"message": "If the email exists, a reset link has been sent"}
+    token = unlock_token_from(lockable, "reset-pg@example.com")
+    reset = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    assert reset.json() == {"message": "Password has been reset successfully"}
+    assert login(client, "reset-pg", NEW_PASSWORD)["access_token"]
+    assert client.portal.call(_reset_token_used_at, user_id) is not None

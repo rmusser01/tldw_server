@@ -389,12 +389,7 @@ def rollback_003_drop_api_keys_table(conn: sqlite3.Connection) -> None:
     logger.info("Rollback 003: Dropped api_keys table")
 
 
-def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
-    """Create tables for enhanced authentication features"""
-    logger.info("Migration 011: START enhanced auth tables + uuid")
-
-    # Password reset tokens table
-    conn.execute("""
+_PASSWORD_RESET_TOKENS_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -405,7 +400,15 @@ def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
-    """)
+    """
+
+
+def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
+    """Create tables for enhanced authentication features"""
+    logger.info("Migration 011: START enhanced auth tables + uuid")
+
+    # Password reset tokens table
+    conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
     # Harmonize legacy column name 'token' -> ensure 'token_hash' exists
     try:
         cur = conn.execute("PRAGMA table_info(password_reset_tokens)")
@@ -6584,7 +6587,27 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(107, "Add llm_provider_overrides.denied_models", migration_107_add_override_denied_models),
         Migration(108, "Add users.previous_email and users.email_changed_at", migration_108_add_users_email_change_columns),
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
+        Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
     ]
+
+
+def migration_110_rebuild_password_reset_tokens(conn: sqlite3.Connection) -> None:
+    """Rebuild a ``password_reset_tokens`` table that lacks ``token_hash`` (TASK-15678).
+
+    The packaged schema created the table with ``token`` only; rows without ``token_hash`` can never be
+    redeemed, so they are dropped with the table.
+    """
+    if not _sqlite_table_exists(conn, "password_reset_tokens"):
+        logger.info("Migration 110: password_reset_tokens table not present; skipping")
+        return
+    if "token_hash" not in {str(row[1]) for row in conn.execute("PRAGMA table_info(password_reset_tokens)")}:
+        dropped = conn.execute("SELECT COUNT(*) FROM password_reset_tokens").fetchone()[0]
+        conn.execute("DROP TABLE password_reset_tokens")
+        conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+        logger.info("Migration 110: rebuilt password_reset_tokens; dropped {} row(s) without token_hash", dropped)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires_at ON password_reset_tokens(expires_at)")
 
 
 def migration_109_add_account_lock_columns(conn: sqlite3.Connection) -> None:

@@ -81,8 +81,8 @@ def test_migration_109_skips_missing_tables(tmp_path) -> None:
     assert not tables & {"users", "api_keys"}
 
 
-def test_migration_109_is_registered_last() -> None:
-    assert migrations.get_authnz_migrations()[-1].version == 109
+def test_migration_109_is_registered() -> None:
+    assert 109 in [m.version for m in migrations.get_authnz_migrations()]
 
 
 @pytest.fixture

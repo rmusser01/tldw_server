@@ -264,6 +264,7 @@ async def store_password_reset_token(
 ) -> None:
     """Insert a password reset token record."""
     try:
+        expires_at = _normalize_datetime_for_backend(expires_at, backend=_versioned_user_gateway(db).backend)
         await db.execute(
             """
             INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, ip_address)

@@ -2700,7 +2700,7 @@ async def forgot_password(
                 )
             except _RESET_TOKEN_STORE_ERRORS as exc:
                 # The same answer the locked branch gives, so a failure here cannot tell the two apart
-                # (TASK-15679); the table defect that causes it on fresh installs is TASK-15678.
+                # (TASK-15679).
                 logger.error("Password reset token not stored for user {}: {}", user["id"], type(exc).__name__)
                 return {"message": "If the email exists, a reset link has been sent"}
 

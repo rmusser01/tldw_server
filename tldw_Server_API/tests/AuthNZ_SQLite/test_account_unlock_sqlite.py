@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -384,9 +385,11 @@ async def test_anonymous_answers_do_not_reveal_the_lock(two_user_client, lockabl
 
 
 async def test_forgot_password_does_not_reveal_the_lock_when_no_reset_token_can_be_stored(two_user_client, lockable):
-    """The packaged schema cannot store a reset token (TASK-15678, not repaired here): the unlocked account's
-    forgot-password still answers as the locked account's and an unknown address's do (TASK-15679)."""
+    """The table is dropped so the store fails: the unlocked account's forgot-password still answers as the
+    locked account's and an unknown address's do (TASK-15679)."""
     ctx = two_user_client
+    with sqlite3.connect((await get_db_pool()).db_path) as conn:
+        conn.execute("DROP TABLE password_reset_tokens")
     await lock_user(ctx.alice_id)
     answers = [ctx.client.post(FORGOT, json={"email": e}) for e in (OWNER, "bob@example.com", "nobody@example.com")]
     generic = (200, {"message": "If the email exists, a reset link has been sent"})
