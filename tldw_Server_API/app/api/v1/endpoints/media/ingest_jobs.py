@@ -44,7 +44,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     cleanup_cancelled_upload,
     upload_staging_directory,
 )
-from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
+from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager
 from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
@@ -1175,10 +1176,13 @@ async def stream_media_ingest_job_events(
 def _cancel_ingest_job(jm: JobManager, job: dict[str, Any], reason: str | None) -> bool:
     """Let the locked transition decide whether the API or a worker owns cleanup."""
     payload = _normalize_payload(job.get("payload"))
+    options = _normalize_payload(payload.get("options"))
+    media_type = str(options.get("media_type") or payload.get("media_type") or "").lower()
     return jm.cancel_job(
         int(job["id"]), reason=reason, expected_uuid=job.get("uuid"),
         expected_domain="media_ingest", expected_job_type=job.get("job_type"),
         on_queued_cancel=partial(cleanup_cancelled_upload, job, payload),
+        cancel_before_progress=PDF_SAVE_PROGRESS_PERCENT if media_type == "pdf" else None,
     )
 
 
@@ -1216,7 +1220,10 @@ async def cancel_media_ingest_job(
         _retry_unclaimed_upload_cleanup(job)
         raise HTTPException(status_code=400, detail="Cannot cancel terminal job")
 
-    ok = _cancel_ingest_job(jm, job, reason)
+    try:
+        ok = _cancel_ingest_job(jm, job, reason)
+    except JobCancellationTooLate as exc:
+        raise HTTPException(status_code=409, detail="This upload is already saving.") from exc
     if not ok:
         refreshed = jm.get_job(int(job_id)) or {}
         if refreshed.get("uuid") == job.get("uuid"):
@@ -1269,6 +1276,7 @@ async def cancel_media_ingest_jobs_batch(
     cancelled = 0
     already_terminal = 0
     failed = 0
+    finishing = 0
 
     for job in matched_jobs:
         raw_job_id = job.get("id")
@@ -1281,8 +1289,13 @@ async def cancel_media_ingest_jobs_batch(
             _retry_unclaimed_upload_cleanup(job)
             already_terminal += 1
             continue
-        if _cancel_ingest_job(jm, job, reason):
-            cancelled += 1
+        try:
+            if _cancel_ingest_job(jm, job, reason):
+                cancelled += 1
+                continue
+        except JobCancellationTooLate:
+            finishing += 1
+            failed += 1
             continue
 
         refreshed = jm.get_job(job_id) or {}
@@ -1299,6 +1312,8 @@ async def cancel_media_ingest_jobs_batch(
         message = "All jobs already terminal"
     else:
         message = "No jobs were cancelled"
+    if finishing:
+        message = f"{message}. {finishing} job(s) were already saving."
 
     return CancelMediaIngestBatchResponse(
         success=failed == 0,

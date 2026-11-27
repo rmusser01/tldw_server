@@ -35,20 +35,22 @@ Rebased PR #3477 onto current dev and resolved the task ID collision with the ch
 CI follow-up preserves cancellation save admission and PDF progress while keeping public call signatures and function-size ceilings. The SQLite cancellation race hook and shifted Jobs baseline were corrected. The Playground guard passes after rebasing. The audio URL test reproduces on clean dev with the CI allowlist.
 Port the remaining PDF progress, lease and save/cancel barrier behavior to the landed Quick Ingest stack. Verify the per-page VLM path with red/green tests and keep queued upload cleanup. Compare the original three commits against the newer monitoring implementation.
 Frontend comparison against the one-screen stack (c3332ee052): its ProcessingStep, modal/types, batch runner, orchestrator, reattachment and tests retain per-item progress, live stages, scoped receipt reconciliation and more complete late-acknowledgement handling. Replacing them would regress the newer behavior. The shared request helper exists; the DELETE status-path admission and its tests were still missing. Reproduced the rejected single-job route, added the narrow positive-ID rule and passed all 254 request-scope cases. Kept the current qualified-name scope baseline; its predecessor’s line-number edits are obsolete.
+Backend port preserves the current duplicate check, detached provider credentials, and the queued upload cleanup and parser guard from #3645. Added cancellation checks for each VLM fallback page and immediately before inference. Red regression processed three pages after cancellation on page one; green processes only the first. Once a live lease admits Saving media atomically, per-job cancellation returns 409 and bulk cancellation retains independent results. An expired worker invokes the normal exact-lease recovery policy, skips SDK finalization, and preserves inputs for queued or active replacements. The expiry regression failed with a free retry; verified both exhausted and retryable cases, plus a stale lease unable to update a newer attempt.
+Local validation on the #3645-aware backend: 173 focused endpoint, PDF, SDK and Jobs tests, two function and handler guardrails, and one PostgreSQL 18 test passed. Scope predicate baseline exact (28). Bandit found one inherited B608 in runtime and two unchanged B106 test fixtures (pytest B101 excluded). On the proposed one-screen UI three modal tests for rejected stop, continued polling, and late completion passed. CI acceptance remains pending on the public head.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added real PDF progress and server-acknowledged cancellation for tracked remote jobs. Preserved the public worker's shutdown watcher and detached embedding credentials boundary. Added focused worker and shared UI regression coverage. Public PR #3477 targets dev.
+Restored PDF extraction, per-chunk analysis progress, per-page VLM cancellation and a guarded media-save boundary. The current one-screen workflow retains and reconciles server outcomes after a stop request. The shared request scope allows a positive per-job DELETE ID. Hooks and checks reuse the existing Jobs lease and retry policy and preserve STT, document ingestion and queued upload cleanup.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
+- [x] #2 Tests or verification recorded
 - [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
