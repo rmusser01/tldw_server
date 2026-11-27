@@ -28,6 +28,7 @@ import { useIngestWizard } from "./IngestWizardContext"
 import { PlaylistPreflightPanel } from "./PlaylistPreflightPanel"
 import { FileDropZone } from "./QueueTab/FileDropZone"
 import {
+  createQuickIngestId,
   getQuickIngestFileLimit,
   QUICK_INGEST_ACCEPT_STRING,
   QUICK_INGEST_AV_LIMIT,
@@ -235,7 +236,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       for (const file of files) {
         const detectedType = detectTypeFromFile(file)
         const item: WizardQueueItem = {
-          id: crypto.randomUUID(),
+          id: createQuickIngestId(),
           kind: "file",
           fileOrigin: "upload",
           fileName: file.name,
@@ -278,7 +279,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     })
     const detectedType = detectTypeFromFile(file)
     const item: WizardQueueItem = {
-      id: crypto.randomUUID(),
+      id: createQuickIngestId(),
       kind: "file",
       fileOrigin: "paste",
       fileName: file.name,
@@ -367,7 +368,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     for (const preflightItem of selectedItems) {
       const detectedType = detectTypeFromUrl(preflightItem.sourceUrl)
       const item: WizardQueueItem = {
-        id: crypto.randomUUID(),
+        id: createQuickIngestId(),
         url: preflightItem.sourceUrl,
         detectedType,
         icon: ICON_NAME_MAP[detectedType],

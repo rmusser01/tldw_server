@@ -44,6 +44,7 @@ import type {
   PlaylistQueueMetadata,
 } from "@/components/Common/QuickIngest/types";
 import {
+  createQuickIngestId,
   DUPLICATE_SKIP_MESSAGE,
   getQuickIngestFileSizeError,
   isDbMessageDuplicate,
@@ -201,7 +202,9 @@ const LARGE_NATIVE_FILE_TIMEOUT_MS = 20 * 60_000;
 const LARGE_NATIVE_UPLOAD_THRESHOLD_BYTES = 50 * 1024 ** 2;
 const DIRECT_REMOTE_POLL_INTERVAL_MS = 1_200;
 /** Stop new submissions and abort outstanding uploads without abandoning accepted jobs. */
-const directRuns = new Map<string, { uploads: AbortController; batchIds: Set<string> }>();
+type PendingUpload = { batchId: string; mayReplay: boolean; stop?: Promise<boolean> };
+type DirectRun = { uploads: AbortController; batchIds: Set<string>; pendingUpload?: PendingUpload };
+const directRuns = new Map<string, DirectRun>();
 let lastQuickIngestRuntimeHealthCheckAt = 0;
 let quickIngestRuntimeMessagingUsable: boolean | null = null;
 
@@ -266,19 +269,23 @@ const requestBatchStop = async (
   input: QuickIngestRequestContext,
   batchId: string,
   reason = "user_cancelled",
+  field: "batch_id" | "upload_batch_id" = "batch_id",
+  requireMatchedJob = false,
 ): Promise<boolean> => {
   try {
     const response = await scopedQuickIngestRequest<{
       ok?: boolean;
-      data?: { success?: boolean; failed?: number };
+      data?: { success?: boolean; failed?: number; requested?: number };
     }>(input, {
-      path: `/api/v1/media/ingest/jobs/cancel?batch_id=${encodeURIComponent(batchId)}&reason=${encodeURIComponent(reason)}`,
+      path: `/api/v1/media/ingest/jobs/cancel?${field}=${encodeURIComponent(batchId)}&reason=${encodeURIComponent(reason)}`,
       method: "POST",
       timeoutMs: 10_000,
       returnResponse: true,
       ...DIRECT_QUICK_INGEST_TRANSPORT,
     });
-    return response?.ok === true && response.data?.success === true && !response.data.failed;
+    // A new nonce can prevent this request while an earlier idempotent job still runs.
+    return response?.ok === true && response.data?.success === true && !response.data.failed &&
+      (!requireMatchedJob || Number(response.data.requested) > 0);
   } catch (error) {
     assertQuickIngestRequestCurrent(input, error);
     return false;
@@ -972,7 +979,7 @@ const runDirectQuickIngestBatch = async (
     : [];
   const files = Array.isArray(input.files)
     ? input.files.filter((file) => file?.conferenceOverride?.selected !== false).map(file => ({
-        ...file, id: String(file.id || (input.planKey ? "" : crypto.randomUUID())), name: file.directFile?.name || file.name || "upload",
+        ...file, id: String(file.id || (input.planKey ? "" : createQuickIngestId())), name: file.directFile?.name || file.name || "upload",
       }))
     : [];
   const fileDefaults =
@@ -985,6 +992,7 @@ const runDirectQuickIngestBatch = async (
     String(input.__quickIngestSessionId || "").trim() || undefined;
   const uploads = new AbortController();
   const batchIds = new Set<string>();
+  const run: DirectRun = { uploads, batchIds };
   const runContext = {
     ...input,
     signal: input.signal
@@ -1179,7 +1187,7 @@ const runDirectQuickIngestBatch = async (
   };
 
   try {
-    if (directSessionId) directRuns.set(directSessionId, { uploads, batchIds });
+    if (directSessionId) directRuns.set(directSessionId, run);
 
     const sources = [...entries, ...files.map(file => ({
       id: file.id, fileName: file.name, url: `local://${encodeURIComponent(file.name)}`,
@@ -1613,6 +1621,7 @@ const runDirectQuickIngestBatch = async (
         continue;
       }
       let jobAcknowledged = false;
+      let pendingUpload: PendingUpload | undefined;
       let fallbackAttempted = false;
       const recordFileFailure = async (error: unknown) => {
         assertQuickIngestRequestCurrent(input, error);
@@ -1658,9 +1667,13 @@ const runDirectQuickIngestBatch = async (
         if (shouldStoreRemote) {
           applyPlannedConferenceFields(fields, planned, "file");
           try {
+            if (directFile && directSessionId) {
+              pendingUpload = { batchId: createQuickIngestId(), mayReplay: Boolean(planned?.idempotencyKey) };
+              run.pendingUpload = pendingUpload;
+            }
             const submitData = await dispatchJobs(requestContext, {
               method: "POST",
-              fields: serializeUploadFields(fields),
+              fields: serializeUploadFields(pendingUpload ? { ...fields, upload_batch_id: pendingUpload.batchId } : fields),
               ...upload,
               fileFieldName: "files",
               timeoutMs,
@@ -1668,6 +1681,7 @@ const runDirectQuickIngestBatch = async (
             }, planned);
             const { batchId, jobIds } = requireSubmittedIngestJobs(submitData);
             jobAcknowledged = true;
+            run.pendingUpload = undefined;
             await trackAcceptedBatch({
               mode: "webui-direct",
               sessionId: directSessionId,
@@ -1718,7 +1732,8 @@ const runDirectQuickIngestBatch = async (
             };
             monitorAcceptedJob(pollFile().catch(recordFileFailure));
           } catch (error) {
-      assertQuickIngestRequestCurrent(input, error);
+            run.pendingUpload = undefined;
+            assertQuickIngestRequestCurrent(input, error);
             if (uploads.signal.aborted || !canFallback(error, planned)) {
               throw error;
             }
@@ -1774,8 +1789,13 @@ const runDirectQuickIngestBatch = async (
       } catch (error) {
         assertQuickIngestRequestCurrent(input, error);
         if (directFile && !jobAcknowledged && uploads.signal.aborted) {
-          // A broken upload connection cannot establish whether the server accepted it.
-          interruptedItemIds.push(id);
+          if (await pendingUpload?.stop) {
+            await patchConferenceCollectionItem(input, planned, { status: "cancelled", error_summary: "Cancelled by user." });
+            recordResult({ id, ...receipt, fileName, type: mediaType, status: "error", outcome: "cancelled",
+              cancellationConfirmed: true, error: "Cancelled by user." });
+          } else {
+            interruptedItemIds.push(id);
+          }
           continue;
         }
         await recordFileFailure(error);
@@ -1909,6 +1929,10 @@ export const cancelQuickIngestSession = async (
   }
 
   const run = directRuns.get(sessionId);
+  const pending = run?.pendingUpload;
+  if (pending) {
+    pending.stop ??= requestBatchStop(input, pending.batchId, input.reason, "upload_batch_id", pending.mayReplay);
+  }
   run?.uploads.abort();
   const batchIds = normalizeBatchIds([
     ...(run?.batchIds || []),
@@ -1916,9 +1940,9 @@ export const cancelQuickIngestSession = async (
     tracking?.batchId || "",
     ...(tracking?.batchIds || []),
   ]);
-  const acknowledgements = await Promise.all(
-    batchIds.map((batchId) => requestBatchStop(input, batchId, input.reason)),
-  );
+  const requests = batchIds.map((batchId) => requestBatchStop(input, batchId, input.reason));
+  if (pending?.stop) requests.push(pending.stop);
+  const acknowledgements = await Promise.all(requests);
   // A batch acknowledgement carries counts, never individual job outcomes.
   return { ok: acknowledgements.length > 0 && acknowledgements.every(Boolean) };
 };

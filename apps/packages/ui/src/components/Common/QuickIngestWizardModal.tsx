@@ -63,6 +63,7 @@ import { WizardConfigureStep } from "./QuickIngest/WizardConfigureStep"
 import { WizardResultsStep, type ReviewDraftReceipt } from "./QuickIngest/WizardResultsStep"
 import { WebIngestDraft } from "./QuickIngest/WebIngestDraft"
 import {
+  createQuickIngestId,
   DUPLICATE_SKIP_MESSAGE,
   isDbMessageDuplicate,
 } from "./QuickIngest/constants"
@@ -1932,7 +1933,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     // A reload before acknowledgment must never reattach the previous attempt's jobs.
     markProcessingTracking({
       mode: "webui-direct",
-      sessionId: `qi-direct-retry-${crypto.randomUUID()}`,
+      sessionId: `qi-direct-retry-${createQuickIngestId()}`,
       planKey: session.tracking?.planKey,
       ...(session.tracking?.planKey ? { collectionId: retryCollectionIdRef.current } : {}),
       startedAt: Date.now(),
