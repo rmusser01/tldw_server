@@ -1338,8 +1338,8 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
 
     import pymupdf
 
-    from tldw_Server_API.app.core import Chunking
     import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+    from tldw_Server_API.app.core import Chunking
     from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
     from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
     from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -1357,6 +1357,8 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
         doc.new_page()
         doc.save(source)
 
+    collection_updates = []
+    monkeypatch.setattr(worker, "_mark_collection_item_status", lambda **update: collection_updates.append(update))
     jm = JobManager()
     row = jm.create_job(
         domain="media_ingest",
@@ -1368,6 +1370,7 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
             "source": str(source),
             "source_kind": "file",
             "input_ref": source.name,
+            "planned_item_id": 1234,
             "temp_dir": str(staging_dir),
             "cleanup_temp_dir": True,
             "options": {
@@ -1472,6 +1475,13 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
             assert updated["status"] == ("failed" if stop_at == "expired_analysis" else "queued")
             assert updated["retry_count"] == (0 if stop_at == "expired_analysis" else 1)
             assert source.is_file() == (stop_at == "expired_extract")
+            if stop_at == "expired_analysis":
+                assert collection_updates[-1] == {
+                    "user_id": "1", "item_id": 1234, "status": "failed",
+                    "latest_job_id": str(job_id), "error_summary": updated["error_message"],
+                }
+            else:
+                assert collection_updates[-1]["status"] == "processing"
             assert not jm.complete_job(job_id, result={}, expected_uuid=job["uuid"],
                                        worker_id=job["worker_id"], lease_id=job["lease_id"], enforce=True)
         else:

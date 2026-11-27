@@ -6558,10 +6558,9 @@ class JobManager:
             attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
         return changed.rowcount == 1, event_type, attrs, requeue
 
-    def recover_expired_lease(self, job_id: int, lease_id: str) -> None:
-        """Apply the normal retry policy when a worker observes its own expired lease."""
-        if lease_id:
-            self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id)
+    def recover_expired_lease(self, job_id: int, lease_id: str) -> bool:
+        """Return whether this exact lease was recovered under the job's retry policy."""
+        return bool(lease_id and self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id))
 
     def _recover_expired_processing_jobs(
         self,

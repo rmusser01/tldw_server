@@ -815,8 +815,13 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
         elif is_pdf:
             # Let Jobs spend the expiry retry budget once, even if this worker
             # notices the deadline before the next acquisition or recovery sweep.
-            jm.recover_expired_lease(job_id, lease_id or "")
+            recovered = jm.recover_expired_lease(job_id, lease_id or "")
             current = jm.get_job(job_id) or {}
+            if recovered and current.get("uuid") == job.get("uuid") and current.get("status") == "failed":
+                _mark_collection_item_status(
+                    user_id=user_id, item_id=planned_item_id, status="failed", latest_job_id=latest_job_id,
+                    error_summary=current.get("error_message"),
+                )
             if payload.get("temp_dir") and current.get("status") not in {
                 "completed", "cancelled", "failed", "quarantined",
             }:
