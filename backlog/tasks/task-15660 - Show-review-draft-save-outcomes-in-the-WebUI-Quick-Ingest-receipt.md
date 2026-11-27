@@ -29,6 +29,8 @@ ADR assessment: no new ADR. This work uses existing browser draft persistence an
 Use a source-scoped local write state in the receipt, with per-source text actions that stay available throughout. Verify rollback and retry using the actual browser draft store and check that ingestion requests do not repeat.
 Chromium verified pending, failed, saved and empty receipts. On 390px and 1280px, a real IndexedDB transaction was aborted, its rollback verified, and retry produced one saved draft with the original text and a single extraction. An independent code review prompted fixes for extract-only provenance, empty source versus failure, summary-only output, and focus after retry.
 PR https://github.com/rmusser01/tldw_server/pull/3640 targets dev and embeds verified saved and failed receipts at 1280×800 and 390×844. 506 scoped unit and integration tests, all 19 Quick Ingest Chromium scenarios, frontend typecheck, scoped lint, translation parity and diff checks passed. Bandit found no Python source in the UI scope. Browser failure was a controlled IndexedDB abort; session tests separately simulate QuotaExceededError.
+Preserve source-owned review draft receipts when a corrected peer changes destination. Verify the failed browser write can be retried locally after the peer saves to Media.
+Regression reproduced in the real modal: a failed browser draft write lost its retry after a peer switched to Media. Results now carry the original review destination through correction and reload. The regression and 501 scoped UI tests passed. WebUI TypeScript, scoped ESLint and diff whitespace passed. Bandit found no Python in the touched UI scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

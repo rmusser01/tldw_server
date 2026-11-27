@@ -641,7 +641,8 @@ const buildResultSummaryFromState = (
 }
 
 const buildInitialWizardState = (
-  session: QuickIngestSessionRecord
+  session: QuickIngestSessionRecord,
+  oneScreen: boolean
 ): IngestWizardState => ({
   currentStep: session.currentStep,
   // A restored correction has already visited Results and can submit its retry.
@@ -656,7 +657,10 @@ const buildInitialWizardState = (
     : null,
   firstSourceAddMode: session.firstSourceAddMode ?? null,
   processingState: session.processingState,
-  results: session.results,
+  // Older receipts recorded the destination only on the session. Capture it before editing a retry.
+  results: oneScreen ? session.results.map(item => item.reviewBeforeStorage === undefined
+    ? { ...item, reviewBeforeStorage: session.presetConfig.reviewBeforeStorage && !item.omitDataOnReload }
+    : item) : session.results,
   conferenceBatchMetadata: session.conferenceBatchMetadata ?? null,
   isMinimized:
     session.visibility === "hidden" && session.lifecycle === "processing",
@@ -1366,8 +1370,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       const extractOnly = oneScreen && !presetConfig.storeRemote && !presetConfig.reviewBeforeStorage
       const confirmedResults = incoming.map((item) => {
         const result = preserveConfirmedCancellation(item, cancelledItemIdsRef.current)
-        return extractOnly && result.data != null
-          ? { ...result, omitDataOnReload: true } : result
+        if (!oneScreen) return result
+        return {
+          ...result, reviewBeforeStorage: presetConfig.reviewBeforeStorage,
+          ...(extractOnly && result.data != null ? { omitDataOnReload: true } : {}),
+        }
       })
       const next = mergeWizardResults(resultsRef.current, confirmedResults)
       resultsRef.current = next
@@ -2088,7 +2095,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   // A failed-only retry can change destination while retaining earlier Media
   // saves and in-memory extractions alongside the new draft candidates.
   const reviewResults = useMemo(() => results.filter(item => item.status === "ok" && (
-    !oneScreen || (!item.omitDataOnReload && item.outcome !== "skipped" && !getSavedMediaIds([item]).length)
+    !oneScreen || (item.reviewBeforeStorage && !item.omitDataOnReload && item.outcome !== "skipped" && !getSavedMediaIds([item]).length)
   )), [oneScreen, results])
   const reviewSourceKey = useMemo(() => reviewResults.length
     ? JSON.stringify(reviewResults.map(item => item.id).sort()) : null, [reviewResults])
@@ -2105,7 +2112,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     setDraftOutcome(null)
   }, [operation])
   useEffect(() => {
-    if (!open || currentStep !== 5 || !presetConfig.reviewBeforeStorage || (!oneScreen && reviewWasOpened()) || currentDraftOutcome || !reviewSourceKey) return
+    if (!open || currentStep !== 5 || (!oneScreen && (!presetConfig.reviewBeforeStorage || reviewWasOpened())) || currentDraftOutcome || !reviewSourceKey) return
     if (reviewCreationRef.current?.sourceKey !== reviewSourceKey) {
       const files = new Map<string, File>()
       for (const item of queueItems) if (item.file) files.set(item.id, item.file)
@@ -2146,7 +2153,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   }, [currentStep, currentDraftOutcome, navigate, oneScreen, open, operation, presetConfig, queueItems, reviewResults, reviewSourceKey, session.id, reviewWasOpened, markReviewOpened, releaseReviewOpened])
 
   const reviewDrafts = useMemo<ReviewDraftReceipt | undefined>(() => {
-    if (!oneScreen || !presetConfig.reviewBeforeStorage || !reviewSourceKey) return undefined
+    if (!oneScreen || !reviewSourceKey) return undefined
     if (currentDraftOutcome?.status === "empty") return { status: "empty" }
     if (!currentDraftOutcome) return { status: "pending" }
     if (currentDraftOutcome.status === "failed") return { status: "failed", onRetry: retryDraftWrite }
@@ -2154,7 +2161,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       status: "saved", count: currentDraftOutcome.count,
       onOpen: () => navigate("/content-review?batch=" + encodeURIComponent(currentDraftOutcome.batchId)),
     }
-  }, [oneScreen, presetConfig.reviewBeforeStorage, reviewSourceKey, currentDraftOutcome, retryDraftWrite, navigate])
+  }, [oneScreen, reviewSourceKey, currentDraftOutcome, retryDraftWrite, navigate])
 
   const handleSearchKnowledge = useCallback(
     (mediaIds: number[]) => {
@@ -2559,7 +2566,7 @@ export const QuickIngestWizardModal: React.FC<QuickIngestWizardModalProps> = ({
       liveQueueRef.current = null
       return undefined
     }
-    const initial = buildInitialWizardState(session)
+    const initial = buildInitialWizardState(session, oneScreen)
     const live = liveQueueRef.current
     if (
       !live ||
@@ -2581,7 +2588,7 @@ export const QuickIngestWizardModal: React.FC<QuickIngestWizardModalProps> = ({
           : item
       })
     }
-  }, [authorityKey, session])
+  }, [authorityKey, session, oneScreen])
   const boundSessionId = session?.id
   const reviewHandoffKey = JSON.stringify([authorityKey, boundSessionId, generation])
   // Keep the receipt outside the provider's openRevision remount.

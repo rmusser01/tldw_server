@@ -1150,6 +1150,38 @@ describe("QuickIngestWizardModal session runtime", () => {
     expect(mocks.reviewDrafts.size).toBe(0)
   })
 
+  it("keeps a failed local write recoverable after a peer switches to Media", async () => {
+    mocks.useActualResultsStep = true
+    mocks.useActualConfigureStep = true
+    mocks.reviewWriteError = new DOMException("Full", "QuotaExceededError")
+    useQuickIngestSessionStore.getState().createDraftSession({
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      queueItems: ["notes", "other"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, detectedType: "web",
+        icon: "Globe", fileSize: 0, validation: { valid: true },
+      })),
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-mixed" })
+    mocks.submitQuickIngestBatch
+      .mockResolvedValueOnce({ ok: true, results: [
+        { id: "notes", status: "ok", type: "web", data: { content: "Field observations" } },
+        { id: "other", status: "error", type: "web", error: "HTTP 422: invalid analysis provider" },
+      ] })
+      .mockResolvedValueOnce({ ok: true, results: [{ id: "other", status: "ok", type: "web", mediaId: 31 }] })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Create 2 review drafts" }))
+    await screen.findByRole("button", { name: "Retry saving drafts" })
+    fireEvent.click(screen.getByRole("button", { name: "Edit settings for other" }))
+    fireEvent.change(await screen.findByLabelText("Destination"), { target: { value: "media" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 source" }))
+    await screen.findByText("1 saved to Media", { exact: false })
+    mocks.reviewWriteError = null
+    fireEvent.click(await screen.findByRole("button", { name: "Retry saving drafts" }))
+    await screen.findByRole("button", { name: "Open drafts" })
+    expect([...mocks.reviewDrafts.values()].map(row => row.content)).toEqual(["Field observations"])
+    expect(mocks.submitQuickIngestBatch).toHaveBeenCalledTimes(2)
+  })
+
   it("opens one confirmed draft batch with both original and retried sources", async () => {
     mocks.useActualResultsStep = true
     const receipt = (id: string) => ({

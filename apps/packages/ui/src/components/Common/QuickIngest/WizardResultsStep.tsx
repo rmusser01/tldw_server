@@ -171,7 +171,7 @@ const SuccessRow: React.FC<SuccessRowProps> = React.memo(
           <div className="truncate" title={label}>{label}</div>
           <p className="text-xs text-text-muted">{getSavedMediaIds([item]).length
             ? qi("wizard.results.savedState", "Saved")
-            : reviewFirst && !item.omitDataOnReload ? qi("web.extractedForReview", "Extracted for review")
+            : (item.reviewBeforeStorage ?? reviewFirst) && !item.omitDataOnReload ? qi("web.extractedForReview", "Extracted for review")
               : qi("wizard.results.extractedState", "Extracted content; not saved")}
             {item.data && typeof item.data === "object" && "analysis" in item.data && typeof item.data.analysis === "string" && item.data.analysis.trim()
               ? ` · ${qi("wizard.results.analysisAvailable", "Analysis available")}` : ""}</p>
@@ -683,7 +683,8 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   const singleSaved = newlySavedIds.length === 1
     ? savedItems.find(item => getSavedMediaIds([item]).includes(newlySavedIds[0]))
     : undefined
-  const extractedCount = savedItems.filter(item => !getSavedMediaIds([item]).length).length
+  const extractedCount = savedItems.filter(item => !getSavedMediaIds([item]).length &&
+    !(reviewDrafts && (item.reviewBeforeStorage ?? !item.omitDataOnReload))).length
   const failedCount = submitFailed.length + failedProcessing.length
   const skippedCount = skippedExisting.length + excludedItems.length
   const confirmedDrafts = reviewDrafts?.status === "saved" && reviewDrafts.count > 0 ? reviewDrafts : undefined
@@ -703,7 +704,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
     confirmedDrafts && (confirmedDrafts.count === 1 ? qi("web.resultDraft", "1 draft ready for review")
       : qi("web.resultDrafts", "{{count}} drafts ready for review", { count: confirmedDrafts.count })),
     newlySavedIds.length > 0 && qi("web.resultSaved", "{{count}} saved to Media", { count: newlySavedIds.length }),
-    extractedCount > 0 && !reviewDrafts && qi("web.resultExtracted", "{{count}} extracted", { count: extractedCount }),
+    extractedCount > 0 && qi("web.resultExtracted", "{{count}} extracted", { count: extractedCount }),
     failedCount > 0 && qi("web.resultFailed", "{{count}} failed", { count: failedCount }),
     skippedCount > 0 && qi("web.resultSkipped", "{{count}} skipped", { count: skippedCount }),
     cancelled.length > 0 && qi("web.resultCancelled", "{{count}} cancelled", { count: cancelled.length }),
