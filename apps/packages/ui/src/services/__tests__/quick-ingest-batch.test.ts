@@ -482,6 +482,38 @@ describe("submitQuickIngestBatch", () => {
     }))
   })
 
+  it.each(["file", "url"])("leaves the original job and collection state unconfirmed for an unsent keyed %s", async kind => {
+    const ids = ["current", "unsent"]
+    const sessionId = "qi-direct-retry-stop"
+    let accept!: (data: unknown) => void
+    mocks.bgUpload.mockImplementationOnce(({ abortSignal }) => new Promise((resolve, reject) => {
+      accept = resolve
+      abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+    }))
+    mocks.bgRequest.mockImplementation(({ method, body }) => {
+      if (method === "PATCH") return body
+      return method === "GET" ? { ok: true, data: { status: "completed", result: { media_id: 51 } } }
+        : { ok: true, data: { success: true, requested: 1 } }
+    })
+    const run = submitQuickIngestBatch({
+      entries: kind === "url" ? ids.map(id => ({ id, url: "https://example.com/" + id + ".pdf", type: "pdf" })) : [],
+      files: kind === "file" ? ids.map(id => ({ id, directFile: new File(["data"], id + ".txt") })) : [],
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+      conferenceRetry: { collectionId: "7", items: ids.map((id, i) => ({
+        resultId: id, collectionItemId: String(11 + i), idempotencyKey: "previous-" + id, retryAttempt: 1,
+      })) },
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    const stopping = await cancelQuickIngestSession({ sessionId, batchIds: ["previously-accepted"] })
+    accept({ batch_id: "current", jobs: [{ id: 51 }] })
+    const result = await run
+    expect(result.interruptedItemIds).toEqual(["unsent"])
+    expect(stopping.ok).toBe(false)
+    expect(result.results?.some(row => row.id === "unsent")).toBe(false)
+    expect(mocks.bgRequest).not.toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/media/collections/7/items/12", method: "PATCH" }))
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps the aggregate stop unconfirmed while a legacy persistent upload has no cancellation identity", async () => {
     let finishJob!: (value: unknown) => void
     mocks.bgUpload.mockResolvedValueOnce({ batch_id: "accepted", jobs: [{ id: 50 }] })

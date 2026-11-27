@@ -38,6 +38,8 @@ Cumulative metadata replay: an original keyed job remains queued if a fresh nonc
 Final integration with PDF progress/save barrier and guarded staging: 109 endpoint, worker, PDF parser and function-size tests; 4 PostgreSQL 18 save, cleanup, locking/RLS tests; 88 service tests; 154 modal tests; 2 Chromium workflows (withheld multipart acknowledgement and mixed refused stop). OpenAPI fingerprint/path union and scope predicate check passed; scoped Bandit findings are unchanged from the parent.
 Cross-checking the aggregate cancellation receipt if an older backend has switched one native upload to the persistent-add fallback while another job was accepted.
 A 429 concurrent-job limit can switch a native file to /media/add while an earlier job is still tracked. The aggregate Stop now reports unconfirmed for that fallback upload while preserving the accepted job’s own cancellation. Regression failed before the fix (ok=true) and passed after; 243 service and modal tests passed. The follow-up changes TypeScript only; server Bandit evidence above still applies.
+Independent review found an unsent keyed collection retry was marked cancelled by Stop All even if an original job existed. Cover both file and URL rows and retain their last durable status until the server confirms it.
+Both file and URL durable-retry regressions failed before the fix because skipped rows were reported cancelled; both now preserve the previous row and no collection PATCH is sent. A successful stop for another source leaves the aggregate and skipped source unconfirmed. Red/green verified in 245 service and modal cases. This review refinement is TypeScript only.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

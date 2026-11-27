@@ -208,6 +208,7 @@ type DirectRun = {
   batchIds: Set<string>;
   pendingUpload?: PendingUpload;
   nativeFallbackInFlight?: boolean;
+  unsubmittedRetryIds: Set<string>;
 };
 const directRuns = new Map<string, DirectRun>();
 let lastQuickIngestRuntimeHealthCheckAt = 0;
@@ -997,7 +998,12 @@ const runDirectQuickIngestBatch = async (
     String(input.__quickIngestSessionId || "").trim() || undefined;
   const uploads = new AbortController();
   const batchIds = new Set<string>();
-  const run: DirectRun = { uploads, batchIds };
+  const unsubmittedRetryIds = new Set(
+    input.conferenceRetry && shouldStoreRemote
+      ? [...entries.filter(entry => entry.url?.trim()), ...files].map(source => source.id)
+      : [],
+  );
+  const run: DirectRun = { uploads, batchIds, unsubmittedRetryIds };
   const runContext = {
     ...input,
     signal: input.signal
@@ -1010,6 +1016,16 @@ const runDirectQuickIngestBatch = async (
   const interruptedItemIds: string[] = [];
   let planReadFailed = false;
   const missingPlanSourceIds: string[] = [];
+  const skipStoppedRetry = (id: string) => {
+    if (!uploads.signal.aborted) {
+      unsubmittedRetryIds.delete(id);
+      return false;
+    }
+    if (!unsubmittedRetryIds.has(id)) return false;
+    // Skipping this request says nothing about an earlier job for the same retry key.
+    interruptedItemIds.push(id);
+    return true;
+  };
   const unavailableJobIds = new Set<number>();
   const inputOrder = new Map([...entries, ...files].map((item, index) => [item.id, index]));
   const acceptedMonitors: Promise<{ error: unknown } | void>[] = [];
@@ -1293,7 +1309,7 @@ const runDirectQuickIngestBatch = async (
     for (const entry of entries) {
       assertQuickIngestRequestCurrent(input);
       const url = String(entry?.url || "").trim();
-      if (!url) continue;
+      if (!url || skipStoppedRetry(entry.id)) continue;
 
       const resolvedType = resolveIngestUrlType(url, entry.type);
 
@@ -1606,6 +1622,7 @@ const runDirectQuickIngestBatch = async (
     for (const file of files) {
       assertQuickIngestRequestCurrent(input);
       const { id, name: fileName } = file;
+      if (skipStoppedRetry(id)) continue;
       const directFile = file?.directFile;
       const mimeType = directFile ? directFile.type : file?.type;
       const mediaType = inferUploadMediaTypeFromFile(fileName, mimeType);
@@ -1936,7 +1953,7 @@ export const cancelQuickIngestSession = async (
 
   const run = directRuns.get(sessionId);
   const pending = run?.pendingUpload;
-  const fallbackInFlight = run?.nativeFallbackInFlight;
+  const hasUnconfirmedWork = run?.nativeFallbackInFlight || Boolean(run?.unsubmittedRetryIds.size);
   if (pending) {
     pending.stop ??= requestBatchStop(input, pending.batchId, input.reason, "upload_batch_id", pending.mayReplay);
   }
@@ -1951,7 +1968,7 @@ export const cancelQuickIngestSession = async (
   if (pending?.stop) requests.push(pending.stop);
   const acknowledgements = await Promise.all(requests);
   // A batch acknowledgement carries counts, never individual job outcomes.
-  return { ok: !fallbackInFlight && acknowledgements.length > 0 && acknowledgements.every(Boolean) };
+  return { ok: !hasUnconfirmedWork && acknowledgements.length > 0 && acknowledgements.every(Boolean) };
 };
 
 export const __resetQuickIngestRuntimeHealthForTests = (): void => {
