@@ -1183,8 +1183,9 @@ def _cancel_ingest_job(jm: JobManager, job: dict[str, Any], reason: str | None) 
 
 
 def _retry_unclaimed_upload_cleanup(job: dict[str, Any]) -> None:
-    """Recover an interrupted unlink after a durable, unclaimed cancellation."""
-    if job.get("status") == "cancelled" and job.get("acquired_at", True) is None and job.get("started_at", True) is None:
+    """Retry an interrupted unlink after a queued cancellation or a recovered lease."""
+    unclaimed = job.get("acquired_at", True) is None and job.get("started_at", True) is None
+    if job.get("status") == "cancelled" and (unclaimed or (job.get("retry_count") or 0) > 0):
         cleanup_cancelled_upload(job, _normalize_payload(job.get("payload")))
 
 

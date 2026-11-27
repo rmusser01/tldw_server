@@ -1184,6 +1184,67 @@ def test_cancel_takes_cleanup_ownership_from_locked_job_state(staging_client, mo
     assert source.is_file() == (not release_to_queue)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_cleanup", [True, False])
+async def test_cancel_recovered_upload_while_prepared_worker_uses_source(staging_client, monkeypatch, worker_cleanup):
+    """An expired lease can be recovered while the original parser is still alive."""
+    import asyncio
+    import time
+
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(time.time() - 3600))
+    job, batch_id = _submit_staged_upload(staging_client)
+    jm = worker._jobs_manager()
+    claimed = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="prepared", lease_seconds=1)
+    assert claimed is not None
+    source = Path(job["source"])
+
+    async def cancel_during_processing(*args, **kwargs):
+        assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+        row = jm.get_job(job["id"])
+        assert row is not None and row["status"] == "queued" and row["progress_message"] == "prepare"
+        successor = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="successor", lease_seconds=1)
+        assert successor is not None
+        assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+        response = staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch_id})
+        assert response.json()["cancelled"] == 1
+        assert source.is_file(), "cancellation removed input owned by the still-running worker"
+        # A successor that passed the SDK preflight before cancellation can still arrive here.
+        await worker._handle_job(successor, jm, worker._ProgressState())
+        assert source.is_file(), "successor cleanup removed an active parser's input"
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", cancel_during_processing)
+    if not worker_cleanup:
+        # A dying worker releases its OS resources without reaching application-level cleanup.
+        monkeypatch.setattr(worker, "cleanup_worker_staging", lambda *args: None)
+    with pytest.raises(asyncio.CancelledError):
+        await worker._handle_job(claimed, jm, worker._ProgressState())
+    async def wait_for_cleanup():
+        while source.parent.exists():
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait_for_cleanup(), timeout=5)
+
+
+def test_repeat_cancel_recovers_abandoned_prepared_upload(staging_client, monkeypatch):
+    """Retry the durable cancellation after both worker and cancelling API have exited."""
+    import time
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(time.time() - 3600))
+    job, batch_id = _submit_staged_upload(staging_client)
+    jm = JobManager()
+    assert jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="gone", lease_seconds=1)
+    assert jm.update_job_progress(job["id"], progress_percent=5, progress_message="prepare")
+    assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+    assert jm.cancel_job(job["id"])
+    assert staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch_id}).json()["already_terminal"] == 1
+    assert not Path(job["source"]).parent.exists()
+
+
 def test_queued_cancel_preserves_unrelated_staging_entries(staging_client):
     """A generic Jobs payload cannot claim a native upload's directory."""
     from tldw_Server_API.app.core.Jobs.manager import JobManager

@@ -43,7 +43,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     process_batch_media,
     process_document_like_item,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import cleanup_cancelled_upload
+from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+    cleanup_cancelled_upload,
+    cleanup_worker_staging,
+    hold_staged_upload,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -580,8 +584,10 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
         cleanup_temp_dir = True
 
     db = None
+    upload_handles = contextlib.ExitStack()
     try:
-        # Publish prepare before checking for cancellation and before touching the staged input.
+        upload_handles.enter_context(hold_staged_upload(job, payload))
+        # A recovered Jobs lease can be queued again while this parser still holds the file.
         progress.percent = 5.0
         progress.message = "prepare"
         jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
@@ -795,8 +801,9 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
         if db is not None:
             with contextlib.suppress(Exception):
                 db.close_connection()
+        upload_handles.close()
         if cleanup_temp_dir:
-            _cleanup_temp_dir(temp_dir)
+            cleanup_worker_staging(job, payload, temp_dir, _cleanup_temp_dir)
 
 
 async def run_media_ingest_jobs_worker(
