@@ -133,7 +133,6 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
 ):
     """Keep uploaded bytes and the collection binding through retries, Jobs, and storage."""
     import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
-    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
     from tldw_Server_API.app.api.v1.schemas.media_response_models import (
         MediaDetailResponse,
     )
@@ -143,6 +142,7 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
         get_media_by_id,
     )
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
     source = (
@@ -169,14 +169,14 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
         "idempotency_key": f"conference-retry-{item.id}-1",
     }
     staged_dirs = []
-    staging_directory = ingest_jobs.upload_staging_directory
+    save_uploaded_files = input_sourcing.save_uploaded_files
 
-    def record_staging_directory(job_uuid):
-        directory = staging_directory(job_uuid)
-        staged_dirs.append(directory)
-        return directory
+    async def record_staged_files(*args, **kwargs):
+        saved, errors = await save_uploaded_files(*args, **kwargs)
+        staged_dirs.extend(Path(upload["path"]).parent for upload in saved)
+        return saved, errors
 
-    monkeypatch.setattr(ingest_jobs, "upload_staging_directory", record_staging_directory)
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", record_staged_files)
     files = [("files", ("F-SOURCE.txt", source, "text/plain"))]
     response = media_ingest_jobs_client.post("/api/v1/media/ingest/jobs", data=data, files=files, headers=auth_headers)
     assert response.status_code == 200, response.text  # nosec B101 # pytest regression assertion.
