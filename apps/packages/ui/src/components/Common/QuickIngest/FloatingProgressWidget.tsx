@@ -108,22 +108,25 @@ export const FloatingProgressWidget: React.FC = () => {
   )
 
   // Count confirmed terminal items; elapsed time is not evidence of completion.
-  const { completedCount, failedCount, unknownCount, totalCount, overallPercent } = useMemo(() => {
+  const { completedCount, failedCount, queuedCount, unknownCount, totalCount, overallPercent } = useMemo(() => {
     const items = processingState.perItemProgress
     let completed = 0
     let failed = 0
+    let queued = 0
     let unknown = 0
     for (const p of items) {
       if (p.status === "complete" || p.status === "failed" || p.status === "cancelled") {
         completed++
       }
       if (p.status === "failed") failed++
+      if (p.status === "queued") queued++
       if (p.status === "unknown") unknown++
     }
 
     return {
       completedCount: completed,
       failedCount: failed,
+      queuedCount: queued,
       unknownCount: unknown,
       totalCount: items.length,
       overallPercent: items.length ? Math.round((completed / items.length) * 100) : 0,
@@ -296,7 +299,10 @@ export const FloatingProgressWidget: React.FC = () => {
           <p className="text-[11px] leading-tight text-text-muted">
             {failedCount > 0 && <span className="block">{qi(
               "widget.activeWithFailures", "{{active}} active · {{failed}} failed",
-              { active: totalCount - completedCount - unknownCount, failed: failedCount }
+              { active: totalCount - completedCount - queuedCount - unknownCount, failed: failedCount }
+            )}</span>}
+            {queuedCount > 0 && <span className="block">{qi(
+              "processing.queuedCount", "{{count}} queued", { count: queuedCount }
             )}</span>}
             {unknownCount > 0 && <span className="block">{qi(
               "widget.unknownCount", "{{count}} awaiting status", { count: unknownCount }

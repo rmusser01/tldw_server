@@ -594,6 +594,34 @@ describe("QuickIngestWizardModal session runtime", () => {
     expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
   })
 
+  it("keeps the next web source queued until its scrape starts", async () => {
+    mocks.useActualProcessingStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    mocks.bgRequest.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      presetConfig: resolvePresetMap().quick,
+      queueItems: ["first", "second"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, detectedType: "web", icon: "Globe",
+        fileSize: 0, validation: { valid: true },
+      })),
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Save 2 sources" }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(1))
+    expect(screen.getByText("1 active")).toBeVisible()
+    expect(screen.getByText("1 queued")).toBeVisible()
+    await act(async () => first.resolve({ status: "persist-ok", media_ids: [11] }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(2))
+    expect(screen.getByText("1 active")).toBeVisible()
+    expect(screen.getByRole("heading", { name: "1 of 2 finished" })).toBeVisible()
+    await act(async () => second.resolve({ status: "persist-ok", media_ids: [12] }))
+    expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("completed")
+  })
+
   it("repairs a server-rejected link on its original row and submits only that corrected URL", async () => {
     mocks.useActualAddContentStep = true
     mocks.useActualResultsStep = true

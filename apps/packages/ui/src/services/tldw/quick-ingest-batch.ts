@@ -1374,6 +1374,7 @@ const runDirectQuickIngestBatch = async (
           continue;
         }
 
+        input.onJobProgress?.(entry.id, { status: "processing" });
         if (resolvedType === "html") {
           localProcessingAttempted = true;
           data = await processWebScrape(input, {
@@ -1624,6 +1625,7 @@ const runDirectQuickIngestBatch = async (
         const sizeError = getQuickIngestFileSizeError({ name: fileName, type: mimeType, size });
         if (sizeError) throw new Error(sizeError);
 
+        input.onJobProgress?.(id, { status: "uploading" });
         const fields = buildFields({
           rawType: mediaType,
           defaults:

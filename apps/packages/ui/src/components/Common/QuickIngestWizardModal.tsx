@@ -1514,11 +1514,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
 
   const markRunActive = useCallback(() => {
     runStartedAtRef.current = Date.now()
-    updateProcessingState({ bulkStop: undefined, perItemProgress: [...remainingPlanProgress.current, ...validQueueItems.map(item => ({
-      id: item.id, status: "processing" as const, progressPercent: 0,
-      currentStage: "Waiting for server result", estimatedRemaining: 0,
+    updateProcessingState({ bulkStop: undefined, perItemProgress: [...remainingPlanProgress.current, ...validQueueItems.map<ItemProgress>(item => ({
+      id: item.id, status: oneScreen ? "queued" : "processing", progressPercent: 0,
+      currentStage: oneScreen ? "" : "Waiting for server result", estimatedRemaining: 0,
     }))] })
-  }, [updateProcessingState, validQueueItems])
+  }, [oneScreen, updateProcessingState, validQueueItems])
 
   const handleRuntimeMessage = useCallback(
     (message: QuickIngestRuntimeMessage) => {
