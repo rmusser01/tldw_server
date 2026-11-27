@@ -482,6 +482,28 @@ describe("submitQuickIngestBatch", () => {
     }))
   })
 
+  it("keeps the aggregate stop unconfirmed while a legacy persistent upload has no cancellation identity", async () => {
+    let finishJob!: (value: unknown) => void
+    mocks.bgUpload.mockResolvedValueOnce({ batch_id: "accepted", jobs: [{ id: 50 }] })
+      .mockRejectedValueOnce(Object.assign(new Error("Concurrent job limit"), { status: 429 }))
+      .mockImplementationOnce(({ abortSignal }) => new Promise((_resolve, reject) => {
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+      }))
+    mocks.bgRequest.mockImplementation(({ method }) => method === "GET"
+      ? new Promise(resolve => { finishJob = resolve })
+      : { ok: true, data: { success: true } })
+    const sessionId = "qi-direct-persistent-fallback"
+    const run = submitQuickIngestBatch({
+      entries: [], files: ["accepted", "legacy"].map(id => ({ id, directFile: new File(["data"], id + ".txt") })),
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(3))
+    expect(mocks.bgUpload.mock.calls[2][0].path).toBe("/api/v1/media/add")
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: false })
+    finishJob({ ok: true, data: { status: "cancelled" } })
+    expect((await run).interruptedItemIds).toEqual(["legacy"])
+  })
+
   it("keeps a saving job when its batch refuses Stop and a concurrent pending upload confirms", async () => {
     let finishJob!: (value: unknown) => void
     mocks.bgUpload.mockResolvedValueOnce({ batch_id: "saving", jobs: [{ id: 50 }] })

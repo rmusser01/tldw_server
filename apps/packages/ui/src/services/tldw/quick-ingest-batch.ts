@@ -203,7 +203,12 @@ const LARGE_NATIVE_UPLOAD_THRESHOLD_BYTES = 50 * 1024 ** 2;
 const DIRECT_REMOTE_POLL_INTERVAL_MS = 1_200;
 /** Stop new submissions and abort outstanding uploads without abandoning accepted jobs. */
 type PendingUpload = { batchId: string; mayReplay: boolean; stop?: Promise<boolean> };
-type DirectRun = { uploads: AbortController; batchIds: Set<string>; pendingUpload?: PendingUpload };
+type DirectRun = {
+  uploads: AbortController;
+  batchIds: Set<string>;
+  pendingUpload?: PendingUpload;
+  nativeFallbackInFlight?: boolean;
+};
 const directRuns = new Map<string, DirectRun>();
 let lastQuickIngestRuntimeHealthCheckAt = 0;
 let quickIngestRuntimeMessagingUsable: boolean | null = null;
@@ -1738,10 +1743,11 @@ const runDirectQuickIngestBatch = async (
               throw error;
             }
             fallbackAttempted = true;
+            run.nativeFallbackInFlight = Boolean(directFile);
             const data = await submitPersistentAdd(requestContext, {
               fields, planned,
               ...upload,
-            });
+            }).finally(() => { run.nativeFallbackInFlight = false; });
             const fallbackDuplicate = completedIngestJobIndicatesSkipped(data);
             if (completedIngestJobIndicatesFailure(data)) throw new Error(extractCompletedIngestJobError(data) || "Upload failed");
             const mediaId = extractCompletedIngestJobMediaId(data);
@@ -1930,6 +1936,7 @@ export const cancelQuickIngestSession = async (
 
   const run = directRuns.get(sessionId);
   const pending = run?.pendingUpload;
+  const fallbackInFlight = run?.nativeFallbackInFlight;
   if (pending) {
     pending.stop ??= requestBatchStop(input, pending.batchId, input.reason, "upload_batch_id", pending.mayReplay);
   }
@@ -1944,7 +1951,7 @@ export const cancelQuickIngestSession = async (
   if (pending?.stop) requests.push(pending.stop);
   const acknowledgements = await Promise.all(requests);
   // A batch acknowledgement carries counts, never individual job outcomes.
-  return { ok: acknowledgements.length > 0 && acknowledgements.every(Boolean) };
+  return { ok: !fallbackInFlight && acknowledgements.length > 0 && acknowledgements.every(Boolean) };
 };
 
 export const __resetQuickIngestRuntimeHealthForTests = (): void => {
