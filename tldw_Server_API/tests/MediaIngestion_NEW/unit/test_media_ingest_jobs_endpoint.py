@@ -1439,7 +1439,7 @@ def test_cancel_native_upload_without_submit_ack(media_ingest_jobs_client, monke
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
     upload_id = "97a926db-9a38-4b8f-b37a-ee8c3e677c5f"
@@ -1448,7 +1448,7 @@ def test_cancel_native_upload_without_submit_ack(media_ingest_jobs_client, monke
     staged = Event()
     release = Event()
     staged_dirs = []
-    save = ingest_jobs._input_sourcing.save_uploaded_files
+    save = input_sourcing.save_uploaded_files
 
     async def save_then_wait(*args, temp_dir, **kwargs):
         result = await save(*args, temp_dir=temp_dir, **kwargs)
@@ -1458,7 +1458,7 @@ def test_cancel_native_upload_without_submit_ack(media_ingest_jobs_client, monke
         return result
 
     if cancel_at == "staged":
-        monkeypatch.setattr(ingest_jobs._input_sourcing, "save_uploaded_files", save_then_wait)
+        monkeypatch.setattr(input_sourcing, "save_uploaded_files", save_then_wait)
 
     def submit():
         return media_ingest_jobs_client.post(

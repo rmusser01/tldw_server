@@ -610,7 +610,7 @@ def test_planned_native_can_be_stopped_before_acknowledgement(plan_client, monke
     from threading import Event
     from uuid import uuid4
 
-    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
     store, client = plan_client
@@ -618,7 +618,7 @@ def test_planned_native_can_be_stopped_before_acknowledgement(plan_client, monke
     token = str(uuid4())
     staged, release = Event(), Event()
     staged_dir = []
-    save = ingest_jobs._input_sourcing.save_uploaded_files
+    save = input_sourcing.save_uploaded_files
 
     async def wait_on_staging(*args, temp_dir, **kwargs):
         result = await save(*args, temp_dir=temp_dir, **kwargs)
@@ -628,7 +628,7 @@ def test_planned_native_can_be_stopped_before_acknowledgement(plan_client, monke
         return result
 
     if stop_before_publication:
-        monkeypatch.setattr(ingest_jobs._input_sourcing, "save_uploaded_files", wait_on_staging)
+        monkeypatch.setattr(input_sourcing, "save_uploaded_files", wait_on_staging)
 
     def submit():
         return client.post(
