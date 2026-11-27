@@ -600,3 +600,113 @@ def test_fallback_analysis_quota_before_save_projects_retryable_failed_receipt(p
     assert response.json()["detail"]["category"] == "llm_tokens_month"
     item = store.get_quick_ingest_source("plan", "source")
     assert item.status == "failed" and "quota" in item.error_summary.lower()
+
+
+@pytest.mark.parametrize("stop_before_publication", [False, True])
+def test_planned_native_can_be_stopped_before_acknowledgement(plan_client, monkeypatch, stop_before_publication):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Event
+    from uuid import uuid4
+
+    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    store, client = plan_client
+    query = _reserve(store, "local://r.txt", "file")
+    token = str(uuid4())
+    staged, release = Event(), Event()
+    staged_dir = []
+    save = ingest_jobs._input_sourcing.save_uploaded_files
+
+    async def wait_on_staging(*args, temp_dir, **kwargs):
+        result = await save(*args, temp_dir=temp_dir, **kwargs)
+        staged_dir.append(Path(temp_dir))
+        staged.set()
+        assert await asyncio.to_thread(release.wait, 8)
+        return result
+
+    if stop_before_publication:
+        monkeypatch.setattr(ingest_jobs._input_sourcing, "save_uploaded_files", wait_on_staging)
+
+    def submit():
+        return client.post(
+            _PATH + "/jobs",
+            params=query,
+            data={"media_type": "document", "upload_batch_id": token},
+            files={"files": ("r.txt", b"planned upload", "text/plain")},
+        )
+
+    def stop():
+        return client.post("/api/v1/media/ingest/jobs/cancel", params={"upload_batch_id": token})
+
+    jobs = JobManager()
+    if stop_before_publication:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(submit)
+            try:
+                assert staged.wait(8)
+                stopped = stop()
+            finally:
+                release.set()
+            assert pending.result(timeout=8).status_code == 409
+        assert stopped.status_code == 200 and stopped.json()["requested"] == 0
+        assert not staged_dir[0].exists()
+        assert jobs.list_jobs(domain="media_ingest") == []
+        assert store.get_quick_ingest_source("plan", "source").status == "cancelled"
+        reclaimed, retry = store.claim_quick_ingest_source("plan", "source", retry_count=1, idempotency_key="retry")
+        assert reclaimed and retry.dispatch_state == "reserved"
+    else:
+        accepted = submit()
+        assert accepted.status_code == 200, accepted.text
+        job_id = accepted.json()["result"]["jobs"][0]["id"]
+        created = jobs.get_job(job_id)
+        assert created["payload"]["upload_batch_id"] == token
+        stopped = stop()
+        assert stopped.status_code == 200 and stopped.json()["cancelled"] == 1
+        assert jobs.get_job(job_id)["status"] == "cancelled"
+        assert not Path(created["payload"]["temp_dir"]).exists()
+
+
+def test_cancelled_new_nonce_preserves_the_previously_published_plan_job(plan_client):
+    """Only the losing nonce was rejected; the saved plan identity still owns its first receipt."""
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    store, client = plan_client
+    query = _reserve(store, "local://r.txt", "file")
+    item = store.get_quick_ingest_source("plan", "source")
+    owner = store.user_id
+    token, prior_batch = str(uuid4()), str(uuid4())
+    manager = JobManager()
+    key = query["idempotency_key"]
+    prior = manager.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        batch_group=prior_batch,
+        owner_user_id=owner,
+        idempotency_key=f"media-upload:{owner}:{key}",
+        payload={
+            "source_kind": "file",
+            "original_filename": "r.txt",
+            "planned_item_id": str(item.id),
+            "collection_id": str(item.collection_id),
+            "idempotency_key": key,
+            "batch_id": prior_batch,
+        },
+    )
+    stop = client.post("/api/v1/media/ingest/jobs/cancel", params={"upload_batch_id": token})
+    assert stop.status_code == 200 and stop.json()["requested"] == 0
+    rejected = client.post(
+        _PATH + "/jobs",
+        params=query,
+        data={"media_type": "document", "upload_batch_id": token},
+        files={"files": ("r.txt", b"duplicate submission", "text/plain")},
+    )
+    assert rejected.status_code == 409, rejected.text
+    row = store.get_quick_ingest_source("plan", "source")
+    assert row.latest_job_id == str(prior["id"]) and row.status == "processing"
+    assert manager.get_job(prior["id"])["status"] == "queued"

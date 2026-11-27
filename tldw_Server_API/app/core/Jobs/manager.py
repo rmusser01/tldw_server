@@ -206,6 +206,10 @@ class MediaUploadConflict(Exception):
     """The single-file upload was cancelled or already published."""
 
 
+class MediaUploadCancelled(MediaUploadConflict):
+    """A Stop for this upload was recorded before this submission could publish."""
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerScopeAdmissionPolicy:
     """Atomic active-work and rolling-admission limits for one owner/job scope."""
@@ -3979,7 +3983,7 @@ class JobManager:
             params,
         )
         if result.fetchone() is not None:
-            raise MediaUploadConflict("Upload was cancelled")
+            raise MediaUploadCancelled("Upload was cancelled")
         if self._media_upload_job_uuids(executor, params):
             raise MediaUploadConflict("Upload was already submitted")
 
