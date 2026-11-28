@@ -48,40 +48,69 @@ LABEL_VALUES = {
 
 
 @pytest.mark.parametrize(
-    ("path", "poller"),
+    ("owner_path", "owner_call", "poller_path", "poller"),
     [
-        ("services/core_jobs_worker.py", "run_chatbooks_core_jobs_worker"),
-        ("core/Chatbooks/services/jobs_worker.py", "_run_chatbooks_jobs_worker"),
+        (
+            "services/core_jobs_worker.py",
+            "run_chatbooks_core_jobs_worker",
+            "services/core_jobs_worker.py",
+            "run_chatbooks_core_jobs_worker",
+        ),
+        (
+            "services/chatbooks_jobs_worker.py",
+            "poll_chatbooks",
+            "core/Chatbooks/services/jobs_worker.py",
+            "_run_chatbooks_jobs_worker",
+        ),
     ],
 )
-def test_standalone_entrypoints_own_lifetime_and_pollers_are_passive(path, poller):
-    tree = ast.parse((APP_ROOT / path).read_text(encoding="utf-8"))
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
-    owner_scopes = [node for node in functions["main"].body if isinstance(node, ast.AsyncWith)]
+def test_standalone_entrypoints_own_lifetime_and_pollers_are_passive(owner_path, owner_call, poller_path, poller):
+    def awaits_name(scope, name):
+        return any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == name
+            for node in ast.walk(scope)
+        )
+
+    owner_tree = ast.parse((APP_ROOT / owner_path).read_text(encoding="utf-8"))
+    owner_main = next(node for node in owner_tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "main")
+    owner_scopes = [node for node in owner_main.body if isinstance(node, ast.AsyncWith)]
     assert len(owner_scopes) == 1
     scope = owner_scopes[0]
     assert isinstance(scope.items[0].context_expr, ast.Call)
     assert scope.items[0].context_expr.func.id == "standalone_profile_runtime"
+    assert awaits_name(scope, owner_call)
+    poller_tree = ast.parse((APP_ROOT / poller_path).read_text(encoding="utf-8"))
+    functions = {node.name: node for node in poller_tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    passive = [functions[poller]]
+    if owner_path != poller_path:
+        module = "tldw_Server_API.app." + poller_path.removesuffix(".py").replace("/", ".")
+        assert _import_identities(owner_tree.body, "tldw_Server_API.app.services")[owner_call] == f"{module}.main"
+        assert awaits_name(functions["main"], poller)
+        passive.append(functions["main"])
+
     assert any(
-        isinstance(node, ast.Await)
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == poller
-        for node in ast.walk(scope)
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "require_initialized_profile_pipeline"
+        for node in ast.walk(functions[poller])
     )
-    calls = [node for node in ast.walk(functions[poller]) if isinstance(node, ast.Call)]
-    assert any(
-        isinstance(node.func, ast.Name) and node.func.id == "require_initialized_profile_pipeline" for node in calls
-    )
-    imports = {
-        alias.name for node in ast.walk(functions[poller]) if isinstance(node, ast.ImportFrom) for alias in node.names
-    }
-    assert not imports & {
+    passive_nodes = [node for entry in passive for node in ast.walk(entry)]
+    imports = {alias.name for node in passive_nodes if isinstance(node, ast.ImportFrom) for alias in node.names}
+    lifecycle_names = {
         "get_db_pool",
         "init_auth_services",
         "initialize_profile_pipeline",
         "standalone_profile_runtime",
     }
+    assert not imports & lifecycle_names
+    assert not any(
+        isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in lifecycle_names
+        for node in passive_nodes
+    )
     composition_tree = ast.parse((APP_ROOT / "core/UserProfiles/pipeline/composition.py").read_text(encoding="utf-8"))
     assert not any(
         isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("tldw_Server_API.app.services")
