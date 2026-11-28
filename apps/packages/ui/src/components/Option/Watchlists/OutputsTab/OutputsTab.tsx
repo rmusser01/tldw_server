@@ -65,6 +65,7 @@ import {
   isAudioOutput
 } from "./outputMetadata"
 import { ReportBuilderDrawer } from "./ReportBuilderDrawer"
+import { getTemplateDisplay } from "../TemplatesTab/template-display"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import {
   getFocusableActiveElement,
@@ -912,7 +913,7 @@ export const OutputsTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:outputs.totalItems", "{{total}} outputs", {
+        {t("watchlists:outputs.totalItems", "{{total}} reports", {
           total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal
         })}
       </div>
@@ -1094,7 +1095,7 @@ export const OutputsTab: React.FC = () => {
             total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
-              t("watchlists:outputs.totalItems", "{{total}} outputs", { total }),
+              t("watchlists:outputs.totalItems", "{{total}} reports", { total }),
             onChange: (page, pageSize) => {
               setOutputsPage(page)
               if (pageSize !== outputsPageSize) {
@@ -1120,6 +1121,10 @@ export const OutputsTab: React.FC = () => {
           selectedWatchlist={selectedWatchlist}
           defaultRunId={outputsRunFilter}
           onClose={() => setReportBuilderOpen(false)}
+          onOpenUpdates={() => {
+            setReportBuilderOpen(false)
+            setActiveTab("items")
+          }}
           onCreated={() => {
             setReportBuilderOpen(false)
             void invalidateWatchlists("outputs", "overview")
@@ -1156,7 +1161,7 @@ export const OutputsTab: React.FC = () => {
                   }}
                   placeholder={t("watchlists:outputs.templatePlaceholder", "Select a template")}
                   options={templates.map((template) => ({
-                    label: template.name,
+                    label: getTemplateDisplay(template, t).name,
                     value: template.name
                   }))}
                   loading={templatesLoading}

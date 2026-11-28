@@ -205,14 +205,14 @@ describe("Watchlists health truthfulness", () => {
     healthMocks.fetchOverview.mockResolvedValue(buildOverviewData())
   })
 
-  it("surfaces source, activity, and report warnings instead of System healthy", async () => {
+  it("surfaces source, activity, and report warnings instead of an all-clear", async () => {
     render(<OverviewTab />)
 
     await waitFor(() => {
-      expect(screen.getByText("System requires attention")).toBeInTheDocument()
+      expect(screen.getByText("Needs attention")).toBeInTheDocument()
     })
 
-    expect(screen.queryByText("System healthy")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
     expect(screen.getByTestId("watchlists-overview-attention-sources")).toHaveTextContent(
       "Feeds need review (1)"
     )

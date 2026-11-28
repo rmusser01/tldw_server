@@ -16,6 +16,7 @@ import {
   deleteWatchlistContentAlertRule,
   fetchWatchlistContentAlertRules,
   fetchWatchlistContentAlerts,
+  fetchWatchlistSources,
   updateWatchlistContentAlert,
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
@@ -102,12 +103,6 @@ const toSourceTags = (value: string): string[] =>
     .map((entry) => entry.trim())
     .filter(Boolean)
 
-const toNumberFilter = (value: string): number | undefined => {
-  if (!value.trim()) return undefined
-  const parsed = Number(value.trim())
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-}
-
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) return ""
   const parsed = new Date(value)
@@ -152,18 +147,17 @@ export const AlertsTab: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<AlertStatusFilter>("unread")
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all")
   const [ruleFilter, setRuleFilter] = useState<string>("all")
-  const [sourceFilterText, setSourceFilterText] = useState("")
+  const [sourceFilter, setSourceFilter] = useState("all")
   const [searchText, setSearchText] = useState("")
   const [alertsPage, setAlertsPage] = useState(1)
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null)
-  const debouncedSourceFilterText = useDebouncedValue(sourceFilterText, ALERTS_FILTER_DEBOUNCE_MS)
   const debouncedSearchText = useDebouncedValue(searchText, ALERTS_FILTER_DEBOUNCE_MS)
 
   const alertParams = {
     status: statusFilter === "all" ? undefined : statusFilter,
     severity: severityFilter === "all" ? undefined : severityFilter,
     rule_id: ruleFilter === "all" ? undefined : Number(ruleFilter),
-    source_id: toNumberFilter(debouncedSourceFilterText),
+    source_id: sourceFilter === "all" ? undefined : Number(sourceFilter),
     q: debouncedSearchText.trim() || undefined,
     page: alertsPage,
     size: ALERTS_PAGE_SIZE
@@ -178,6 +172,13 @@ export const AlertsTab: React.FC = () => {
     "alerts",
     { watchlist_id: selectedWatchlistId, ...alertParams },
     ({ signal }) => fetchWatchlistContentAlerts(selectedWatchlistId!, alertParams, signal),
+    { enabled: selectedWatchlistId != null }
+  )
+  const sourcesParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
+  const { data: sourcesPage } = useWatchlistsQuery(
+    "sources",
+    sourcesParams,
+    ({ signal }) => fetchWatchlistSources(sourcesParams, signal),
     { enabled: selectedWatchlistId != null }
   )
   const { isFetching: rulesLoading, refetch: reloadRules } = rulesQuery
@@ -201,7 +202,7 @@ export const AlertsTab: React.FC = () => {
 
   useEffect(() => {
     setAlertsPage(1)
-  }, [debouncedSearchText, debouncedSourceFilterText, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
+  }, [debouncedSearchText, sourceFilter, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
 
   const ruleOptions = useMemo(
     () => [
@@ -341,16 +342,6 @@ export const AlertsTab: React.FC = () => {
 
   return (
     <div className="space-y-4" data-testid="watchlists-alerts-tab">
-      <Alert
-        variant="info"
-        title={t("watchlists:alerts.healthBoundary", "Run failures and source problems are health issues, not content alerts.")}
-      >
-        {t(
-          "watchlists:alerts.boundaryDescription",
-          "Use content alert rules for newly collected items that match a descriptor, keyword, classification, entity, IOC, CVE, or source constraint."
-        )}
-      </Alert>
-
       {visibleError && (
         <Alert
           variant="error"
@@ -372,7 +363,7 @@ export const AlertsTab: React.FC = () => {
             <p className="mt-1 max-w-3xl text-sm text-text-muted">
               {t(
                 "watchlists:alerts.rulesDescription",
-                "Create a rule to be notified when new Watchlist items match a descriptor, keyword, classification, entity, or source constraint."
+                "Be notified when a new update matches a keyword, descriptor, classification, entity or source. Failed runs and feed problems are shown in Activity."
               )}
             </p>
           </div>
@@ -567,14 +558,17 @@ export const AlertsTab: React.FC = () => {
               setRuleFilter(String(value))
             }}
           />
-          <Input
-            aria-label={t("watchlists:alerts.filters.sourceId", "Source ID")}
-            value={sourceFilterText}
-            onChange={(event) => {
+          <Select
+            aria-label={t("watchlists:alerts.filters.feed", "Feed")}
+            value={sourceFilter}
+            options={[
+              { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
+              ...(sourcesPage?.items ?? []).map((source) => ({ value: String(source.id), label: source.name }))
+            ]}
+            onChange={(value) => {
               setAlertsPage(1)
-              setSourceFilterText(event.currentTarget.value)
+              setSourceFilter(String(value))
             }}
-            placeholder={t("watchlists:alerts.filters.sourceId", "Source ID")}
           />
           <Input
             aria-label={t("watchlists:alerts.filters.search", "Search alerts")}

@@ -188,69 +188,69 @@ describe("OverviewTab alert and health summary", () => {
     mocks.fetchWatchlistRunsMock.mockResolvedValue({ items: [], total: 0 })
   })
 
-  it("shows unread content alerts separately from pipeline health issues", async () => {
+  it("lists what needs attention once, with content alerts kept apart from health", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
       alerts: { unread: 4 },
-      runs: { failed: 2, recentFailed: [] },
+      runs: {
+        failed: 2,
+        recentFailed: [
+          { id: 91, job_id: 1, job_name: "Morning sweep", status: "failed", error_msg: "Timed out", finished_at: "2026-05-15T11:00:00Z" }
+        ]
+      },
       health: {
-        attention: {
-          total: 2,
-          sources: 0,
-          jobs: 0,
-          runs: 2,
-          outputs: 0
-        },
-        tabBadges: {
-          sources: 0,
-          runs: 2,
-          outputs: 0
-        }
+        attention: { total: 7, sources: 5, jobs: 0, runs: 2, outputs: 0 },
+        tabBadges: { sources: 5, runs: 2, outputs: 0 }
       },
       systemHealth: "degraded"
     }))
 
     render(<OverviewTab />)
 
-    const summary = await screen.findByTestId("watchlists-overview-alert-health-summary")
-    const contentAlerts = within(summary).getByTestId("watchlists-overview-content-alerts")
-    const healthIssues = within(summary).getByTestId("watchlists-overview-health-issues")
+    const attention = await screen.findByTestId("watchlists-overview-attention")
+    expect(within(attention).getByRole("heading", { name: "Needs attention" })).toBeInTheDocument()
+    // Runs fail because feeds fail; adding the two counts together overstates the problem.
+    expect(attention).not.toHaveTextContent("7")
+    expect(within(attention).getByTestId("watchlists-overview-attention-sources")).toHaveTextContent("5")
+    expect(within(attention).getByTestId("watchlists-overview-attention-runs")).toHaveTextContent("2")
+    expect(attention).toHaveTextContent("Morning sweep")
+    expect(attention).toHaveTextContent("Timed out")
+    expect(screen.queryByText("Recent Failed Runs")).not.toBeInTheDocument()
+    expect(screen.queryByText("System requires attention")).not.toBeInTheDocument()
 
-    expect(contentAlerts).toHaveTextContent("Unread content alerts")
-    expect(contentAlerts).toHaveTextContent("4")
-    expect(contentAlerts).toHaveTextContent("New updates matching your Watchlist alert rules.")
-    expect(healthIssues).toHaveTextContent("Health issues")
-    expect(healthIssues).toHaveTextContent("2")
-    expect(healthIssues).toHaveTextContent("Run failures and source problems are health issues, not content alerts.")
+    fireEvent.click(within(attention).getByRole("button", { name: "View run: Morning sweep" }))
+    expect(mocks.openRunDetailMock).toHaveBeenCalledWith(91)
 
-    fireEvent.click(within(contentAlerts).getByRole("button", { name: "Review alerts" }))
+    const alerts = screen.getByTestId("watchlists-overview-content-alerts")
+    expect(alerts).toHaveTextContent("4")
+    fireEvent.click(alerts)
     expect(mocks.setActiveTabMock).toHaveBeenCalledWith("alerts")
-
-    fireEvent.click(within(healthIssues).getByRole("button", { name: "Open Activity" }))
-    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("runs")
   })
 
-  it("offers alert rule creation from the selected Watchlist empty state", async () => {
+  it("says in one line when everything works", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload())
 
     render(<OverviewTab />)
 
-    const contentAlerts = await screen.findByTestId("watchlists-overview-content-alerts")
-    expect(contentAlerts).toHaveTextContent("No unread content alerts")
-
-    fireEvent.click(within(contentAlerts).getByRole("button", { name: "Create content alert rule" }))
-    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("alerts")
+    expect(await screen.findByTestId("watchlists-overview-all-clear")).toHaveTextContent("No problems found")
+    expect(screen.queryByTestId("watchlists-overview-attention")).not.toBeInTheDocument()
+    expect(screen.queryByText("Setup complete")).not.toBeInTheDocument()
   })
 
-  it("renders Overview health and setup callouts with the design-system Alert", async () => {
-    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload())
+  it("leads a new Watchlist to setup instead of reporting on nothing", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 0, healthy: 0 },
+      jobs: { total: 0, active: 0 }
+    }))
 
     render(<OverviewTab />)
 
-    const healthTitle = await screen.findByText("System healthy")
-    expect(healthTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    const start = await screen.findByTestId("watchlists-overview-first-run")
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-stats")).not.toBeInTheDocument()
 
-    const setupTitle = screen.getByText("Setup complete")
-    expect(setupTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    fireEvent.click(within(start).getByRole("button", { name: "Add a feed" }))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("sources")
+    expect(mocks.openSourceFormMock).toHaveBeenCalled()
   })
 
   it("renders Overview load failures with the design-system Alert", async () => {
@@ -381,7 +381,7 @@ describe("OverviewTab alert and health summary", () => {
     const { container } = render(<OverviewTab />)
     const heading = await screen.findByRole("heading", { name: "Latest briefing" })
     const latest = heading.closest("section") as HTMLElement
-    const alertHealthSummary = screen.getByTestId("watchlists-overview-alert-health-summary")
+    const alertHealthSummary = screen.getByTestId("watchlists-overview-stats")
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 

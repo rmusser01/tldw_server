@@ -35,17 +35,11 @@
   "help_tabs_alerts": {
     "message": "Alert guidance"
   },
-  "alerts_healthBoundary": {
-    "message": "Run failures and source problems are health issues, not content alerts."
-  },
-  "alerts_boundaryDescription": {
-    "message": "Use content alert rules for newly collected items that match a descriptor, keyword, classification, entity, IOC, CVE, or source constraint."
-  },
   "alerts_rulesTitle": {
     "message": "Content alert rules"
   },
   "alerts_rulesDescription": {
-    "message": "Create a rule to be notified when new Watchlist items match a descriptor, keyword, classification, entity, or source constraint."
+    "message": "Be notified when a new update matches a keyword, descriptor, classification, entity or source. Failed runs and feed problems are shown in Activity."
   },
   "alerts_inboxTitle": {
     "message": "Alert inbox"
@@ -165,7 +159,7 @@
     "message": "Start with an empty Watchlist and configure details yourself."
   },
   "setupWizard_startModes_sources_label": {
-    "message": "Start from sources"
+    "message": "Start from feeds"
   },
   "setupWizard_startModes_sources_description": {
     "message": "Create a Watchlist with initial feeds and an optional monitor."
@@ -180,7 +174,7 @@
     "message": "Start from report goal"
   },
   "setupWizard_startModes_report_goal_description": {
-    "message": "Define the briefing goal first, then connect sources and templates."
+    "message": "Define the briefing goal first, then connect feeds and templates."
   },
   "setupWizard_boundaries_alerts": {
     "message": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
@@ -332,20 +326,14 @@
   "sources_never": {
     "message": "Never"
   },
-  "sources_staleCount": {
-    "message": "Stale x{{count}}"
-  },
-  "sources_backoffUntil": {
-    "message": "Backoff {{time}}"
-  },
   "sources_seenInfo": {
-    "message": "Source Health & Dedup Stats"
+    "message": "Feed health"
   },
   "sources_checkNowForSourceAria": {
     "message": "Check now for {{name}}"
   },
   "sources_seenInfoForSourceAria": {
-    "message": "Source Health & Dedup Stats for {{name}}"
+    "message": "Feed health for {{name}}"
   },
   "sources_editSourceAria": {
     "message": "Edit {{name}}"
@@ -366,7 +354,7 @@
     "message": "Tags"
   },
   "sources_columns_lastScraped": {
-    "message": "Last Scraped"
+    "message": "Last checked"
   },
   "sources_columns_active": {
     "message": "Active"
@@ -432,7 +420,7 @@
     "message": "Test completed, but no preview items were returned."
   },
   "sources_form_testSourceError": {
-    "message": "Source test failed"
+    "message": "Feed test failed"
   },
   "sources_form_testSourceSummary": {
     "message": "Test Summary"
@@ -456,7 +444,7 @@
     "message": "Add or select tags"
   },
   "sources_form_tagsHelp": {
-    "message": "Add tags to organize and filter your sources"
+    "message": "Add tags to organize and filter your feeds"
   },
   "jobs_title": {
     "message": "Monitors"
@@ -1104,7 +1092,7 @@
     "message": "{{count}} unread"
   },
   "items_sourcesError": {
-    "message": "Failed to load sources"
+    "message": "Failed to load feeds"
   },
   "items_fetchError": {
     "message": "Failed to load updates"
@@ -1116,7 +1104,7 @@
     "message": "All Feeds"
   },
   "items_allFeedsHint": {
-    "message": "Browse items from every source"
+    "message": "Browse items from every feed"
   },
   "items_noFeeds": {
     "message": "No feeds found"
@@ -1128,16 +1116,16 @@
     "message": "All"
   },
   "items_filters_ingested": {
-    "message": "Ingested"
+    "message": "Full text"
   },
   "items_filters_filtered": {
-    "message": "Filtered"
+    "message": "Filtered out"
   },
   "items_empty": {
     "message": "No updates found"
   },
   "items_unknownSource": {
-    "message": "Unknown source"
+    "message": "Unknown feed"
   },
   "items_untitled": {
     "message": "Untitled item"
@@ -1248,7 +1236,7 @@
     "message": "Save current view"
   },
   "items_savedViews_saveDescription": {
-    "message": "Save the current source, smart feed, status, and search filters."
+    "message": "Save the current feed, smart feed, status, and search filters."
   },
   "items_savedViews_namePlaceholder": {
     "message": "Daily triage"
@@ -1296,7 +1284,7 @@
     "message": "Refresh feeds, updates, and smart counts."
   },
   "items_shortcuts_newFlow": {
-    "message": "Start a new feed flow by opening Add Source."
+    "message": "Start a new feed flow by opening Add Feed."
   },
   "items_shortcuts_help": {
     "message": "Open this shortcuts help panel."
@@ -1314,7 +1302,7 @@
     "message": "Proceed with warnings"
   },
   "reports_builder_generate": {
-    "message": "Generate defensible report"
+    "message": "Generate report"
   },
   "reports_builder_loadingQueue": {
     "message": "Loading queued updates"
@@ -1332,7 +1320,7 @@
     "message": "Evidence table"
   },
   "reports_evidence_legacyTitle": {
-    "message": "Live provenance only"
+    "message": "No saved evidence"
   },
   "reports_evidence_legacyDescription": {
     "message": "This older report was created before evidence snapshots were available."
@@ -1524,7 +1512,7 @@
     "message": "Delete"
   },
   "sources_bulkDeleteConfirm": {
-    "message": "Delete selected sources?"
+    "message": "Delete selected feeds?"
   },
   "sources_bulkDeleteConfirmTitle": {
     "message": "Delete {{count}} selected feeds?"
@@ -1539,13 +1527,13 @@
     "message": "+{{count}} more active monitor{{plural}}"
   },
   "sources_bulkUpdated": {
-    "message": "{{count}} sources updated"
+    "message": "{{count}} feeds updated"
   },
   "sources_bulkUpdatePartial": {
     "message": "Updated {{success}} feeds, {{failed}} failed"
   },
   "sources_bulkDeleted": {
-    "message": "{{count}} sources deleted"
+    "message": "{{count}} feeds deleted"
   },
   "sources_bulkDeletePartial": {
     "message": "Deleted {{success}} feeds, {{failed}} failed"
@@ -1575,7 +1563,7 @@
     "message": "Groups"
   },
   "groups_all": {
-    "message": "All Feeds"
+    "message": "All feeds"
   },
   "groups_create": {
     "message": "Create Group"
@@ -1607,14 +1595,11 @@
   "groups_parentCycleError": {
     "message": "Cannot move a group into itself or one of its descendants."
   },
-  "groups_empty": {
-    "message": "No groups yet"
-  },
   "groups_nameRequired": {
     "message": "Please enter a name"
   },
   "groups_namePlaceholder": {
-    "message": "News Sources"
+    "message": "News Feeds"
   },
   "groups_descriptionPlaceholder": {
     "message": "Optional description"
@@ -1671,7 +1656,7 @@
     "message": "Suggested recovery steps"
   },
   "runs_detail_remediationFallback": {
-    "message": "Open logs and adjust source or monitor settings, then retry."
+    "message": "Open logs and adjust feed or monitor settings, then retry."
   },
   "runs_detail_retryRun": {
     "message": "Retry run"
@@ -1680,7 +1665,7 @@
     "message": "Edit monitor schedule"
   },
   "runs_detail_openSources": {
-    "message": "Review source settings"
+    "message": "Review feed settings"
   },
   "runs_detail_itemsUntitled": {
     "message": "Untitled"
@@ -1788,7 +1773,7 @@
     "message": "Generated briefings and reports from your watchlist monitors."
   },
   "outputs_totalItems": {
-    "message": "{{total}} outputs"
+    "message": "{{total}} reports"
   },
   "outputs_fetchError": {
     "message": "Failed to load outputs"
@@ -2157,7 +2142,7 @@
     "message": "Create a Watchlist first"
   },
   "overview_noWatchlist_description": {
-    "message": "Use the Watchlist setup action above to create the project container before adding sources, monitors, or reports."
+    "message": "Use the Watchlist setup action above to create the project container before adding feeds, monitors, or reports."
   },
   "overview_openSources": {
     "message": "Open"
@@ -2445,7 +2430,7 @@
     "message": "Pending {{count}}"
   },
   "overview_failedRuns_title": {
-    "message": "Recent Failed Runs"
+    "message": "Recent failed runs"
   },
   "overview_failedRuns_empty": {
     "message": "No recent failures"
@@ -2541,28 +2526,28 @@
     "message": "Run #{{id}} failed. {{hint}}"
   },
   "notifications_failureHints_auth": {
-    "message": "Source may require authentication. Verify credentials or access rules."
+    "message": "Feed may require authentication. Verify credentials or access rules."
   },
   "notifications_failureHints_rateLimit": {
-    "message": "Source is rate-limiting requests. Reduce schedule frequency and retry."
+    "message": "Feed is rate-limiting requests. Reduce schedule frequency and retry."
   },
   "notifications_failureHints_timeout": {
-    "message": "The source request timed out. Retry, or lower concurrency for this source."
+    "message": "The feed request timed out. Retry, or lower concurrency for this feed."
   },
   "notifications_failureHints_dns": {
-    "message": "Source host could not be resolved. Verify the source URL and DNS availability."
+    "message": "Feed host could not be resolved. Verify the feed URL and DNS availability."
   },
   "notifications_failureHints_tls": {
     "message": "TLS/SSL validation failed. Verify certificate chain or endpoint URL."
   },
   "notifications_failureHints_network": {
-    "message": "Source could not be reached. Check connectivity and endpoint availability."
+    "message": "Feed could not be reached. Check connectivity and endpoint availability."
   },
   "notifications_failureHints_unknownEmpty": {
     "message": "Open run details to inspect logs and retry."
   },
   "notifications_failureHints_unknown": {
-    "message": "Open run details to inspect logs and adjust source or filter settings."
+    "message": "Open run details to inspect logs and adjust feed or filter settings."
   },
   "errors_retry": {
     "message": "Retry"
@@ -2682,7 +2667,7 @@
     "message": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
   },
   "settings_description": {
-    "message": "Manage retention and related topic subscriptions for this watchlist workspace."
+    "message": "How long reports are kept, and which topics your briefings follow."
   },
   "settings_fetchError": {
     "message": "Failed to load settings"
@@ -2694,16 +2679,16 @@
     "message": "Could not load server settings. Make sure the server is running."
   },
   "settings_ttl_title": {
-    "message": "Output Retention"
+    "message": "How long reports are kept"
   },
   "settings_ttl_defaultOutput": {
-    "message": "Default Output TTL"
+    "message": "Reports"
   },
   "settings_ttl_temporaryOutput": {
-    "message": "Temporary Output TTL"
+    "message": "Temporary reports and previews"
   },
   "settings_ttl_note": {
-    "message": "TTL values are configured on the server."
+    "message": "Set on the server by an administrator."
   },
   "settings_diagnostics_title": {
     "message": "Internal diagnostics"
@@ -2727,43 +2712,43 @@
     "message": "Internal diagnostics are enabled for this environment."
   },
   "settings_clusters_title": {
-    "message": "Related Topics (Claim Clusters)"
+    "message": "Related topics"
   },
   "settings_clusters_help": {
-    "message": "Claim clusters group similar claims detected across feeds. Subscribe a monitor to include those cluster updates in briefings."
+    "message": "A topic groups similar statements found across your feeds. Turn a topic on for a monitor to include it in that monitor's briefings."
   },
   "settings_clusters_jobPlaceholder": {
     "message": "Select monitor"
   },
   "settings_clusters_searchPlaceholder": {
-    "message": "Search clusters"
+    "message": "Search topics"
   },
   "settings_clusters_selectJob": {
-    "message": "Select a monitor to manage cluster subscriptions."
+    "message": "Choose a monitor to turn topics on or off."
   },
   "settings_clusters_fetchError": {
-    "message": "Failed to load claim clusters"
+    "message": "Failed to load topics"
   },
   "settings_clusters_updateError": {
-    "message": "Failed to update cluster subscription"
+    "message": "Failed to update topic"
   },
   "settings_clusters_empty": {
-    "message": "No clusters found"
+    "message": "No topics yet. They appear as your monitors collect updates."
   },
   "settings_clusters_idLabel": {
     "message": "ID {{id}}"
   },
   "settings_clusters_columns_cluster": {
-    "message": "Cluster"
+    "message": "Topic"
   },
   "settings_clusters_columns_members": {
-    "message": "Members"
+    "message": "Statements"
   },
   "settings_clusters_columns_updated": {
     "message": "Updated"
   },
   "settings_clusters_columns_subscribed": {
-    "message": "Subscribed"
+    "message": "Included"
   },
   "tabs_attentionBadgeAria": {
     "message": "{{count}} attention items"
@@ -2814,7 +2799,7 @@
     "message": "Intent, health, and next actions"
   },
   "mobileNav_sourcesDescription": {
-    "message": "Sources, groups, tags, and imports"
+    "message": "Feeds, groups, tags, and imports"
   },
   "mobileNav_jobsDescription": {
     "message": "Schedules, scope, filters, and run now"
@@ -3084,7 +3069,7 @@
     "message": "update"
   },
   "errors_next_dns": {
-    "message": "Verify the source host resolves correctly and retry."
+    "message": "Verify the feed host resolves correctly and retry."
   },
   "errors_next_tls": {
     "message": "Verify TLS certificate settings for the endpoint and retry."
@@ -3387,7 +3372,7 @@
     "message": "New today"
   },
   "items_sourceCatalogCapHint": {
-    "message": "Showing first {{count}} feeds. Use Feeds tab filters to narrow your source list."
+    "message": "Showing the first {{count}} feeds. Use the filters in Feeds to narrow the list."
   },
   "items_sourceWindowHint": {
     "message": "Showing {{visible}} of {{total}} feeds. Scroll to load more."
@@ -4032,10 +4017,10 @@
     "message": "Create Watchlist"
   },
   "setupWizard_containerHelp": {
-    "message": "Name it, then choose sources, schedule, format and delivery. Nothing is saved until you test or activate."
+    "message": "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate."
   },
   "setupWizard_actions_continue": {
-    "message": "Continue to Sources"
+    "message": "Continue to feeds"
   },
   "setupWizard_sections_preset": {
     "message": "Domain preset"
@@ -4668,16 +4653,16 @@
     "message": "Check now: {{name}}"
   },
   "accessibilityHardening_source_openWebsite": {
-    "message": "Open source website: {{name}}"
+    "message": "Open feed website: {{name}}"
   },
   "accessibilityHardening_source_openHealth": {
-    "message": "Open source health: {{name}}"
+    "message": "Open feed health: {{name}}"
   },
   "accessibilityHardening_source_edit": {
-    "message": "Edit source: {{name}}"
+    "message": "Edit feed: {{name}}"
   },
   "accessibilityHardening_source_delete": {
-    "message": "Delete source: {{name}}"
+    "message": "Delete feed: {{name}}"
   },
   "accessibilityHardening_item_open": {
     "message": "Open update: {{title}}"
@@ -4770,7 +4755,7 @@
     "message": "Reports"
   },
   "tabs_itemsTooltip": {
-    "message": "Updates collected from your sources"
+    "message": "Updates collected from your feeds"
   },
   "quickActions_repeatLabel": {
     "message": "Jump to"
@@ -5049,7 +5034,7 @@
     "message": "Pattern"
   },
   "alerts_form_sourceTags": {
-    "message": "Source tags"
+    "message": "Feed tags"
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "advisory, cti"
@@ -5062,9 +5047,6 @@
   },
   "alerts_filters_rule": {
     "message": "Rule"
-  },
-  "alerts_filters_sourceId": {
-    "message": "Source ID"
   },
   "alerts_filters_allRules": {
     "message": "All rules"
@@ -5205,25 +5187,25 @@
     "message": "Common causes"
   },
   "runs_detail_commonCauses_auth1": {
-    "message": "Source requires authentication or API key"
+    "message": "Feed requires authentication or API key"
   },
   "runs_detail_commonCauses_auth2": {
     "message": "Credentials expired or permissions changed"
   },
   "runs_detail_commonCauses_rateLimit1": {
-    "message": "Monitor schedule is too frequent for this source"
+    "message": "Monitor schedule is too frequent for this feed"
   },
   "runs_detail_commonCauses_rateLimit2": {
-    "message": "Source has per-IP rate limits"
+    "message": "Feed has per-IP rate limits"
   },
   "runs_detail_commonCauses_timeout1": {
-    "message": "Source is slow to respond or temporarily unavailable"
+    "message": "Feed is slow to respond or temporarily unavailable"
   },
   "runs_detail_commonCauses_timeout2": {
     "message": "Too many concurrent requests — reduce concurrency"
   },
   "runs_detail_commonCauses_network1": {
-    "message": "Source host is unreachable or has changed"
+    "message": "Feed host is unreachable or has changed"
   },
   "runs_detail_commonCauses_network2": {
     "message": "Local network or DNS configuration issue"
@@ -5334,7 +5316,7 @@
     "message": "{{count}} source{{plural}}"
   },
   "reports_builder_created": {
-    "message": "Generated defensible report."
+    "message": "Report generated."
   },
   "reports_builder_createError": {
     "message": "Failed to generate report."
@@ -5544,7 +5526,7 @@
     "message": "Open Activity to inspect logs, then cancel or retry."
   },
   "overview_firstBriefing_help": {
-    "message": "Choose sources, a schedule and a format to get your first briefing."
+    "message": "Choose feeds, a schedule and a format to get your first briefing."
   },
   "overview_nextRunReaderTime": {
     "message": "{{time}} your time"
@@ -5565,7 +5547,7 @@
     "message": "Feeds in this run"
   },
   "runs_sources_summary": {
-    "message": "{{items}} updates from {{working}} of {{total}} sources."
+    "message": "{{items}} updates from {{working}} of {{total}} feeds."
   },
   "runs_sources_feed": {
     "message": "Feed"
@@ -5701,5 +5683,155 @@
   },
   "setupWizard_actions_createOnly": {
     "message": "Create without a briefing"
+  },
+  "items_filters_error": {
+    "message": "Summary only"
+  },
+  "items_filters_label": {
+    "message": "Collected text"
+  },
+  "items_filtersToggle": {
+    "message": "Feeds and filters: {{feed}}"
+  },
+  "items_toolsToggle": {
+    "message": "Saved views and bulk actions"
+  },
+  "items_backToList": {
+    "message": "Back to list"
+  },
+  "items_summaryOnly_explain": {
+    "message": "The full article could not be read, so this is the feed's summary. The site may block automated reading."
+  },
+  "items_summaryOnly_retry": {
+    "message": "Check {{feed}} again"
+  },
+  "items_summaryOnly_retried": {
+    "message": "Feed checked. New text appears if it could be read."
+  },
+  "items_summaryOnly_retryError": {
+    "message": "Could not check this feed. Try again later."
+  },
+  "overview_attention_heading": {
+    "message": "Needs attention"
+  },
+  "overview_firstRun_other": {
+    "message": "Or start with feeds and set up the briefing later."
+  },
+  "overview_firstRun_addFeed": {
+    "message": "Add a feed"
+  },
+  "overview_firstRun_importFeeds": {
+    "message": "Import feeds"
+  },
+  "overview_allClear_scheduled": {
+    "message": "No problems found. Next run {{time}}."
+  },
+  "overview_allClear_manual": {
+    "message": "No problems found. No monitor is scheduled to run."
+  },
+  "overview_failedRuns_viewRunAria": {
+    "message": "View run: {{monitor}}"
+  },
+  "overview_stats_feedProblems": {
+    "message": "{{count}} with problems"
+  },
+  "overview_stats_monitorsActive": {
+    "message": "{{active}} of {{total}} active"
+  },
+  "overview_stats_unread": {
+    "message": "{{count}} unread"
+  },
+  "overview_stats_running": {
+    "message": "{{count}} running"
+  },
+  "alerts_filters_feed": {
+    "message": "Feed"
+  },
+  "alerts_filters_allFeeds": {
+    "message": "All feeds"
+  },
+  "sources_unchangedChecks": {
+    "message": "No new items in {{count}} checks"
+  },
+  "sources_nextCheck": {
+    "message": "Next check {{time}}"
+  },
+  "sources_setUpBriefingCta": {
+    "message": "Or set up a briefing in one go"
+  },
+  "sources_selectAllAria": {
+    "message": "Select all feeds on this page"
+  },
+  "groups_emptyHint": {
+    "message": "Sort feeds into groups to filter them together."
+  },
+  "settings_ttl_keepForever": {
+    "message": "Until you delete them"
+  },
+  "reports_builder_runLabel": {
+    "message": "{{monitor}}, {{time}} (run #{{id}})"
+  },
+  "reports_builder_notStarted": {
+    "message": "not started"
+  },
+  "reports_builder_templateDefault": {
+    "message": "Standard layout"
+  },
+  "reports_builder_openUpdates": {
+    "message": "Choose updates to include"
+  },
+  "templates_builtIn_briefing_markdown_name": {
+    "message": "Briefing"
+  },
+  "templates_builtIn_briefing_markdown_description": {
+    "message": "Numbered list of updates with short summaries."
+  },
+  "templates_builtIn_cti_osint_report_markdown_name": {
+    "message": "Threat intelligence report"
+  },
+  "templates_builtIn_cti_osint_report_markdown_description": {
+    "message": "Executive summary, findings, alert matches and evidence."
+  },
+  "templates_builtIn_daily_md_name": {
+    "message": "Simple list"
+  },
+  "templates_builtIn_daily_md_description": {
+    "message": "Numbered headlines only."
+  },
+  "templates_builtIn_grouped_briefing_markdown_name": {
+    "message": "Grouped briefing"
+  },
+  "templates_builtIn_grouped_briefing_markdown_description": {
+    "message": "Updates grouped together, with an executive summary when one is available."
+  },
+  "templates_builtIn_mece_markdown_name": {
+    "message": "Briefing by tag"
+  },
+  "templates_builtIn_mece_markdown_description": {
+    "message": "Every update listed once, under its first tag."
+  },
+  "templates_builtIn_news_briefing_markdown_name": {
+    "message": "News briefing"
+  },
+  "templates_builtIn_news_briefing_markdown_description": {
+    "message": "What changed, then a timeline and the sources used."
+  },
+  "templates_builtIn_newsletter_html_name": {
+    "message": "Newsletter (HTML)"
+  },
+  "templates_builtIn_newsletter_html_description": {
+    "message": "One section per update, ready to email."
+  },
+  "templates_builtIn_newsletter_markdown_name": {
+    "message": "Newsletter (Markdown)"
+  },
+  "templates_builtIn_newsletter_markdown_description": {
+    "message": "One section per update, with a link to the full article."
+  },
+  "templates_builtIn_reading_digest_suggestions_name": {
+    "message": "Reading digest"
+  },
+  "templates_builtIn_reading_digest_suggestions_description": {
+    "message": "Digest items, followed by suggested reads."
   }
 }

@@ -234,7 +234,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("watchlists-overview-cta-pipeline-builder")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
     expect(screen.getAllByRole("button", { name: "Set up briefing" })).toHaveLength(1)
-    expect(latestHeading.compareDocumentPosition(screen.getByText("System healthy")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(latestHeading.compareDocumentPosition(screen.getByTestId("watchlists-overview-first-run")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     const setupTrigger = screen.getByRole("button", { name: "Set up briefing" })
     const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length

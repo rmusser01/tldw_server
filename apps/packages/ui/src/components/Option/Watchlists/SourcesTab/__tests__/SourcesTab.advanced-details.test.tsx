@@ -404,10 +404,10 @@ describe("SourcesTab advanced details disclosure", () => {
     for (const name of ["BBC", "NPR", "The Guardian"]) {
       expect(await screen.findByRole("switch", { name: `Toggle active: ${name}` })).toBeVisible()
       expect(screen.getByRole("button", { name: `Check now: ${name}` })).toBeVisible()
-      expect(screen.getByRole("link", { name: `Open source website: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Edit source: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Open source health: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Delete source: ${name}` })).toBeVisible()
+      expect(screen.getByRole("link", { name: `Open feed website: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Edit feed: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Open feed health: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Delete feed: ${name}` })).toBeVisible()
     }
   })
 
@@ -431,17 +431,17 @@ describe("SourcesTab advanced details disclosure", () => {
 
     for (const name of ["BBC", "NPR", "The Guardian"]) {
       const checkbox = await screen.findByRole("checkbox", { name: `Select ${name}` })
-      const website = screen.getByRole("link", { name: `Open source website: ${name}` })
+      const website = screen.getByRole("link", { name: `Open feed website: ${name}` })
 
       expect(screen.getAllByRole("checkbox", { name: `Select ${name}` })).toHaveLength(1)
-      expect(screen.getAllByRole("link", { name: `Open source website: ${name}` })).toHaveLength(1)
+      expect(screen.getAllByRole("link", { name: `Open feed website: ${name}` })).toHaveLength(1)
       expect(screen.getAllByRole("button", { name: `Check now: ${name}` })).toHaveLength(1)
       for (const actionName of [
         `Check now: ${name}`,
-        `Open source health: ${name}`,
+        `Open feed health: ${name}`,
         `Clone ${name}`,
-        `Edit source: ${name}`,
-        `Delete source: ${name}`
+        `Edit feed: ${name}`,
+        `Delete feed: ${name}`
       ]) {
         expect(screen.getByRole("button", { name: actionName })).toHaveClass("min-h-11", "min-w-11")
       }

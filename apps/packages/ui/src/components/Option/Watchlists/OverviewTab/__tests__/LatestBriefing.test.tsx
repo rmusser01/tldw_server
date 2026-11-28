@@ -390,7 +390,7 @@ describe("LatestBriefing", () => {
     expect(screen.getByRole("button", { name: "Inspect run 124 for City Hall AM" })).toBeVisible()
   })
 
-  it("uses a container-driven one-to-two-column layout with RTL, long copy, and coarse targets", () => {
+  it("uses a one-to-two-column layout with RTL, long copy, and coarse targets", () => {
     const longLabels = ["س", "ص", "ع", "ف"].map((letter) => letter.repeat(128))
     const longCast = longLabels.join(", ")
     const { container } = render(
@@ -412,8 +412,8 @@ describe("LatestBriefing", () => {
     )
 
     const section = container.querySelector("section")
-    expect(section).toHaveClass("@container")
-    expect(section?.querySelector("[data-testid='latest-briefing-layout']")).toHaveClass("@3xl:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]")
+    expect(section).toHaveClass("rounded-xl")
+    expect(section?.querySelector("[data-testid='latest-briefing-layout']")).toHaveClass("lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]")
     expect(screen.getByText(longCast).closest(".ant-tag")).toHaveClass(
       "max-w-full",
       "whitespace-normal",

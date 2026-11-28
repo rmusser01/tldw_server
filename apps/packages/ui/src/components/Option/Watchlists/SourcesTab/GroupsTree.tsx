@@ -193,13 +193,13 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
         </Tooltip>
       </div>
 
-      <div className="flex items-center justify-between gap-2">
+      {groups.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           size="small"
           onClick={() => onSelect(null)}
           disabled={!selectedGroupId}
         >
-          {t("watchlists:groups.all", "All Sources")}
+          {t("watchlists:groups.all", "All feeds")}
         </Button>
         <div className="flex items-center gap-2">
           {selectedGroupId && (
@@ -224,15 +224,14 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
             </Popconfirm>
           )}
         </div>
-      </div>
+      </div>}
 
       {loading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : treeData.length === 0 ? (
-        <Empty
-          description={t("watchlists:groups.empty", "No groups yet")}
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-        />
+        <p className="m-0 text-xs text-text-muted">
+          {t("watchlists:groups.emptyHint", "Sort feeds into groups to filter them together.")}
+        </p>
       ) : (
         <Tree
           treeData={treeData}

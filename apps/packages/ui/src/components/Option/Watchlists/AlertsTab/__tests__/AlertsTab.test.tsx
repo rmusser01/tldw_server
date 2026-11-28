@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createRule: vi.fn(),
   deleteRule: vi.fn(),
   fetchAlerts: vi.fn(),
+  fetchSources: vi.fn(),
   fetchRules: vi.fn(),
   updateAlert: vi.fn(),
   updateRule: vi.fn(),
@@ -76,6 +77,7 @@ vi.mock("@/services/watchlists", () => ({
   deleteWatchlistContentAlertRule: (...args: unknown[]) => mocks.deleteRule(...args),
   fetchWatchlistContentAlertRules: (...args: unknown[]) => mocks.fetchRules(...args),
   fetchWatchlistContentAlerts: (...args: unknown[]) => mocks.fetchAlerts(...args),
+  fetchWatchlistSources: (...args: unknown[]) => mocks.fetchSources(...args),
   updateWatchlistContentAlert: (...args: unknown[]) => mocks.updateAlert(...args),
   updateWatchlistContentAlertRule: (...args: unknown[]) => mocks.updateRule(...args)
 }))
@@ -125,6 +127,7 @@ describe("AlertsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.selectedWatchlistId = 42
+    mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     mocks.fetchRules.mockResolvedValue({ items: [rule], total: 1 })
     mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 1 })
     mocks.updateAlert.mockResolvedValue({ ...alert, status: "read" })
@@ -133,6 +136,19 @@ describe("AlertsTab", () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it("filters by feed name", async () => {
+    mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
+    render(<AlertsTab />)
+
+    const feed = await screen.findByLabelText("Feed")
+    await waitFor(() => expect(within(feed).getByText("Advisory feed")).toBeInTheDocument())
+    expect(screen.queryByLabelText("Source ID")).not.toBeInTheDocument()
+    fireEvent.change(feed, { target: { value: "11" } })
+    await waitFor(() =>
+      expect(mocks.fetchAlerts).toHaveBeenCalledWith(42, expect.objectContaining({ source_id: 11 }), expect.any(AbortSignal))
+    )
   })
 
   it("renders rule management, alert evidence, and review actions for the selected Watchlist", async () => {
@@ -153,10 +169,8 @@ describe("AlertsTab", () => {
     expect(screen.getByText("CVE-2026-9999 active exploitation observed")).toBeInTheDocument()
     expect(screen.getByText("Active exploitation is affecting healthcare providers.")).toBeInTheDocument()
     expect(screen.getByText("Advisory feed")).toBeInTheDocument()
-    const boundaryTitle = screen.getByText(
-      "Run failures and source problems are health issues, not content alerts."
-    )
-    expect(boundaryTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    // One short explanation, without a banner repeating it.
+    expect(screen.queryByText(/health issues, not content alerts/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }))
 

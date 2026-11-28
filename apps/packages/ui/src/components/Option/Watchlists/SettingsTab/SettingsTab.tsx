@@ -25,7 +25,7 @@ import {
   unsubscribeJobFromCluster
 } from "@/services/watchlists"
 import type { ClaimCluster, WatchlistJob, WatchlistClusterSubscription } from "@/types/watchlists"
-import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
+import { formatRetention } from "./retention-label"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { useWatchlistsViewport, WatchlistsHelpTooltip } from "../shared"
 import { WATCHLISTS_HELP_DOCS } from "../shared/help-docs"
@@ -159,11 +159,6 @@ export const SettingsTab: React.FC = () => {
     }
   ]
 
-  const formatSeconds = (seconds?: number | null): string => {
-    if (seconds == null) return "-"
-    return humanizeMilliseconds(seconds * 1000)
-  }
-
   const renderClusterSubscriptions = () => {
     if (isConstrained) {
       if (clustersLoading) {
@@ -256,7 +251,7 @@ export const SettingsTab: React.FC = () => {
 
       {/* Description */}
       <div className="text-sm text-text-muted">
-        {t("watchlists:settings.description", "Manage retention and related topic subscriptions for this watchlist workspace.")}
+        {t("watchlists:settings.description", "How long reports are kept, and which topics your briefings follow.")}
       </div>
 
       {settingsLoading && !settings ? (
@@ -270,22 +265,22 @@ export const SettingsTab: React.FC = () => {
             title={
               <span className="flex items-center gap-2">
                 <Clock className="h-4 w-4" />
-                {t("watchlists:settings.ttl.title", "Output Retention")}
+                {t("watchlists:settings.ttl.title", "How long reports are kept")}
               </span>
             }
           >
             <Descriptions column={1} size="small">
-              <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Default Output TTL")}>
-                {formatSeconds(settings.default_output_ttl_seconds)}
+              <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Reports")}>
+                {formatRetention(settings.default_output_ttl_seconds, t)}
               </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary Output TTL")}>
-                {formatSeconds(settings.temporary_output_ttl_seconds)}
+              <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary reports and previews")}>
+                {formatRetention(settings.temporary_output_ttl_seconds, t)}
               </Descriptions.Item>
             </Descriptions>
             <Alert
               className="mt-4"
               variant="info"
-              title={t("watchlists:settings.ttl.note", "TTL values are configured on the server.")}
+              title={t("watchlists:settings.ttl.note", "Set on the server by an administrator.")}
             />
           </Card>
 
@@ -320,7 +315,7 @@ export const SettingsTab: React.FC = () => {
 
           {/* Claim Clusters */}
           <Card
-            title={t("watchlists:settings.clusters.title", "Related Topics (Claim Clusters)")}
+            title={t("watchlists:settings.clusters.title", "Related topics")}
             className="md:col-span-2"
           >
             <div className="space-y-3">
@@ -329,7 +324,7 @@ export const SettingsTab: React.FC = () => {
                   <span>
                     {t(
                       "watchlists:settings.clusters.help",
-                      "Claim clusters group similar claims detected across feeds. Subscribe a monitor to include those cluster updates in briefings."
+                      "A topic groups similar statements found across your feeds. Turn a topic on for a monitor to include it in that monitor's briefings."
                     )}
                   </span>
                   <a
@@ -354,7 +349,7 @@ export const SettingsTab: React.FC = () => {
                   options={jobs.map((job) => ({ label: job.name, value: job.id }))}
                 />
                 <Input.Search
-                  placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search clusters")}
+                  placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search topics")}
                   value={clusterSearch}
                   onChange={(e) => setClusterSearch(e.target.value)}
                   onSearch={loadClusters}
@@ -375,7 +370,7 @@ export const SettingsTab: React.FC = () => {
                   variant="info"
                   title={t(
                     "watchlists:settings.clusters.selectJob",
-                    "Select a monitor to manage cluster subscriptions."
+                    "Choose a monitor to turn topics on or off."
                   )}
                 />
               )}
@@ -384,7 +379,7 @@ export const SettingsTab: React.FC = () => {
                 <Alert variant="warning" title={clustersError} />
               ) : clusters.length === 0 && !clustersLoading ? (
                 <Empty
-                  description={t("watchlists:settings.clusters.empty", "No clusters found")}
+                  description={t("watchlists:settings.clusters.empty", "No topics yet. They appear as your monitors collect updates.")}
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                 />
               ) : (

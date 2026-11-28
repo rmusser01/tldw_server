@@ -342,7 +342,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
 
   if (!projection) {
     return (
-      <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
+      <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
         <div className="max-w-[72ch] space-y-3">
           <h2 id="latest-briefing-heading" className="text-lg font-semibold text-text">
             {t("watchlists:overview.latest.heading.briefing", "Latest briefing")}
@@ -354,7 +354,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 ? t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run the monitor when you are ready.")
                 : t("watchlists:overview.firstBriefing.help", "Choose sources, a schedule and a format to get your first briefing.")}
           </p>
-          <div className="flex flex-col gap-2 @lg:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="primary" className={ACTION_CLASS} onClick={() => onTestNow(emptyJobId)}>
               {emptyJobId
                 ? t("watchlists:overview.latest.actions.testNow", "Run now")
@@ -575,9 +575,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
 
   return (
     <>
-    <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
+    <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
       <div
-        className="grid min-w-0 grid-cols-1 gap-5 @3xl:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
+        className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
         data-testid="latest-briefing-layout"
       >
         <div className="min-w-0 space-y-5">
@@ -660,7 +660,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                   setAudioError(true)
                 }}
               />
-              <div className="flex flex-col gap-3 @lg:flex-row @lg:items-center">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Button
                   type="primary"
                   className={ACTION_CLASS}
@@ -702,7 +702,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </div>
           )}
 
-          <div className="grid gap-x-6 gap-y-2 text-sm @lg:grid-cols-2" aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}>
+          <div className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2" aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}>
             <div className="flex items-center justify-between gap-3 border-b border-border py-2">
               <span className="inline-flex min-w-0 items-center gap-2"><FileText className="h-4 w-4 shrink-0" />{sentenceCase(reportNoun)}</span>
               <span className={textReady ? "text-success" : "text-text-muted"}>{textReady ? statusLabel("ready", t) : statusLabel(projection.stages.persist_text?.status || "not_started", t)}</span>
@@ -796,7 +796,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           </div>
         </div>
 
-        <aside className="min-w-0 space-y-2 border-t border-border pt-4 @3xl:border-s @3xl:border-t-0 @3xl:ps-4 @3xl:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
+        <aside className="min-w-0 space-y-2 border-t border-border pt-4 lg:border-s lg:border-t-0 lg:ps-4 lg:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
           {textReady && numberValue(output.id) !== undefined && (
             <Button
               type={audioReady ? "default" : "primary"}
