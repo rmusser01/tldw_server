@@ -32,6 +32,7 @@ Continue GitHub #1670 by resolving the canonical-state-label finding in ChatHead
 No ADR is required. The change uses the existing auth_required registry label and the established notification translation lookup.
 Verified against remote dev at 5821ca02923e2812e1fefd1a41db5f658e57d15b. Exactly one ChatHeader finding cleared. The #1670 path map went from 26 to 25 blockers. The repository-wide verifier still exits 1 with 96 other blockers and 28 stale entries.
 All 131 focused tests passed, including rendered dialogs with a registry-provided fallback and a notification-specific translation. The registry tests pin the production label to Sign in required. TypeScript and scoped ESLint passed. Bandit found zero Python files in the checked scope.
+Pull request https://github.com/rmusser01/tldw_server/pull/3683
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
