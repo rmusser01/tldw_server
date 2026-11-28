@@ -41,7 +41,7 @@ def repo(tmp_path: Path) -> Path:
     for cmd in (
         ["git", "init", "-q"],
         ["git", "add", "src.py"],
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"],
     ):
         subprocess.run(cmd, cwd=tmp_path, check=True)
     return tmp_path

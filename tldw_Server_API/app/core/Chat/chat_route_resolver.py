@@ -27,8 +27,8 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
 from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
 from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
     extract_latest_user_turn_text as _extract_latest_user_turn_text,
+    extract_routing_requested_capabilities,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import extract_routing_requested_capabilities
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import load_server_config_snapshot
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
