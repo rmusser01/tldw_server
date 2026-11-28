@@ -4091,14 +4091,17 @@ async def create_chat_completion(
 
                 # Centralized provider capabilities
                 try:
-                    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
-                    from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+                    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved as _imported_provider_auth_is_resolved
+                    from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key as _imported_provider_requires_api_key
+                    provider_auth_is_resolved = _imported_provider_auth_is_resolved
+                    provider_requires_api_key = _imported_provider_requires_api_key
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
 
-                    def provider_requires_api_key(_provider: str) -> bool:  # type: ignore[misc]
+                    def _fallback_provider_requires_api_key(_provider: str) -> bool:
                         return True
+                    provider_requires_api_key = _fallback_provider_requires_api_key
 
-                    def provider_auth_is_resolved(  # type: ignore[misc]
+                    def _fallback_provider_auth_is_resolved(
                         _provider: str,
                         *,
                         api_key,
@@ -4107,6 +4110,7 @@ async def create_chat_completion(
                     ) -> bool:
                         del _provider, app_config, credentials_resolved
                         return isinstance(api_key, str) and bool(api_key.strip())
+                    provider_auth_is_resolved = _fallback_provider_auth_is_resolved
 
                 # Allow explicit mock forcing in tests even if provider key is absent
                 _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
@@ -4246,7 +4250,7 @@ async def create_chat_completion(
                         "input_message_id", "input_message_revision", "selection_digest")}
                         if history_admission is not None else None)
                     continue_prefix = continuation_runtime.get("history_continue_prefix")
-                    async def completion_save_message(db, cid, payload, use_transaction=False):
+                    async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
                         if payload.get("role") == "system":
                             return None
                         if continue_prefix is not None and payload.get("role") == "assistant":
@@ -4266,6 +4270,7 @@ async def create_chat_completion(
                                 owner_client_id=str(current_user.id), owner_key=history_owner, **options)
                         except HistorySelectionError as exc:
                             raise HTTPException(409, detail={"code": exc.code}) from exc
+                    completion_save_message = _completion_save_message_with_continuation
                     if history_admission is not None:
                         await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=chat_db,
                             conversation_id=final_conversation_id, owner_client_id=user_id, provider=target_api_provider,
