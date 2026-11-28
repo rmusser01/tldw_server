@@ -702,8 +702,9 @@ const buildPersistedState = (
       if (!result.omitDataOnReload) return result
       const { data, ...receipt } = result
       if (result.status === "error" || result.outcome === "skipped") {
-        const { extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
-        return { ...receipt, data: { extraction_failures, errors, db_message } }
+        const { code, extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
+        const accountLocked = result.status === "error" && result.httpStatus === 423 && code === "account_locked"
+        return { ...receipt, data: { extraction_failures, errors, db_message, code: accountLocked ? code : undefined } }
       }
       return receipt
     })

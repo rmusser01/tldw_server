@@ -46,7 +46,7 @@ for (const [device, width, height] of [['desktop', 1280, 800], ['mobile', 390, 8
     await links.fill('https://www.youtube.com/playlist?list=PLfieldnotes');
     await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
     await dialog.getByRole('radio', { name: 'Overwrite', exact: true }).check();
-    await dialog.getByRole('button', { name: 'Add 2', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Add 2 selected', exact: true }).click();
     await useQuickPreset(dialog);
     await dialog.getByRole('button', { name: 'Hide settings', exact: true }).click();
     await links.fill('https://example.org/interview-index');
@@ -317,6 +317,10 @@ for (const width of [320, 390, 1280]) {
     if (phone) await secondToggle.click();
     await second.getByRole('checkbox').uncheck();
     await expect(batch.getByText('1 selected')).toBeVisible();
+    await first.getByRole('checkbox').uncheck();
+    await expect(dialog.getByText('Include a source to continue.', { exact: true })).toBeVisible();
+    await first.getByRole('checkbox').check();
+    await expect(dialog.getByText('Include a source to continue.', { exact: true })).toHaveCount(0);
     const title = first.getByLabel('Title override for item 1');
     const speaker = first.getByLabel('Speaker for item 1');
     const track = first.getByLabel('Track for item 1');

@@ -66,6 +66,25 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
 import { WizardResultsStep } from "../WizardResultsStep"
 
 describe("WizardResultsStep navigation buttons", () => {
+  it("offers a new attempt only for its confirmed cancelled source, separately from failed-source retries", () => {
+    const start = vi.fn()
+    const retry = vi.fn()
+    wizardHarness.results = [
+      { id: "confirmed", type: "pdf", status: "error", outcome: "cancelled", cancellationConfirmed: true },
+      { id: "unconfirmed", type: "pdf", status: "error", outcome: "cancelled" },
+      { id: "failed", type: "pdf", status: "error", outcome: "failed", error: "Network error" },
+    ]
+    wizardHarness.queueItems = wizardHarness.results.map(({ id }) => ({
+      id, url: `https://example.org/${id}.pdf`, validation: { valid: true },
+    }))
+    render(<WizardResultsStep oneScreen onClose={vi.fn()} onStartNewAttempt={start} onRetryItems={retry} />)
+    const cancelled = within(screen.getByRole("region", { name: "Cancelled items" }))
+    fireEvent.click(cancelled.getByRole("button", { name: /Start a new attempt/ }))
+    expect(start).toHaveBeenCalledWith("confirmed")
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed source" }))
+    expect(retry).toHaveBeenCalledWith(["failed"], undefined)
+  })
+
   it("opens the one newly saved source from the WebUI footer and keeps secondary actions collapsed", () => {
     const openMedia = vi.fn()
     render(<WizardResultsStep oneScreen onClose={vi.fn()} onOpenMedia={openMedia} onSearchKnowledge={vi.fn()} />)
@@ -81,7 +100,7 @@ describe("WizardResultsStep navigation buttons", () => {
     const retry = vi.fn()
     wizardHarness.results.push(
       { id: "failed", type: "web", url: "https://example.com", status: "error", error: "Timed out", outcome: "failed" },
-      { id: "skip", type: "pdf", status: "ok", outcome: "skipped", mediaId: 55 },
+      { id: "skip", type: "pdf", status: "ok", outcome: "skipped", mediaId: 55, message: "Already in library" },
       { id: "extract", type: "pdf", status: "ok", persisted: false },
     )
     wizardHarness.queueItems = [
@@ -91,7 +110,11 @@ describe("WizardResultsStep navigation buttons", () => {
     render(<WizardResultsStep oneScreen onClose={vi.fn()} onRetryItems={retry} />)
     expect(screen.getByRole("heading", { name: "1 saved to Media" })).toBeVisible()
     expect(screen.getByText("1 extracted · 1 failed · 2 skipped")).toBeVisible()
-    expect(screen.getByText("Duplicate · skipped")).toBeVisible()
+    const repeat = screen.getByText("Repeated in this import")
+    expect(repeat).toBeVisible()
+    expect(screen.getByText("Already in Media")).toBeVisible()
+    const failureRegion = screen.getByRole("region", { name: "Error items" })
+    expect(failureRegion.compareDocumentPosition(repeat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Retry failed source" }))
     expect(retry).toHaveBeenCalledWith(["failed"], undefined)
   })
@@ -102,6 +125,31 @@ describe("WizardResultsStep navigation buttons", () => {
     render(<WizardResultsStep oneScreen onClose={vi.fn()} onReviewSavedItems={review} />)
     fireEvent.click(screen.getByRole("button", { name: "Review 2 saved sources" }))
     expect(review).toHaveBeenCalledWith([42, 8])
+  })
+
+  it("shows account unlock instructions outside the details and keeps resubmission unavailable", () => {
+    const url = "https://example.org/article"
+    wizardHarness.results = [{
+      id: "locked", type: "html", url, status: "error", outcome: "submit_failed", error: "Locked",
+      data: { code: "account_locked", plan_setup_http_status: 423 },
+    }]
+    wizardHarness.queueItems = [{ id: "locked", url, validation: { valid: true } }]
+    render(<WizardResultsStep oneScreen onClose={vi.fn()} onRetryItems={vi.fn()} onCorrectItems={vi.fn()} />)
+
+    const instructions = screen.getByText(/use the unlock link in your email, then sign in again/i)
+    expect(instructions.closest("details")).toBeNull()
+    expect(screen.queryByRole("button", { name: /retry failed source|start a new attempt|edit link/i })).toBeNull()
+  })
+
+  it("offers the source repair action for a structured HTTP rejection with arbitrary detail", () => {
+    const correct = vi.fn()
+    const url = "https://example.org/archive"
+    wizardHarness.results = [{ id: "rejected", type: "html", url, status: "error", error: "The archive rejected this link.", httpStatus: 422 }]
+    wizardHarness.queueItems = [{ id: "rejected", url, validation: { valid: true } }]
+    render(<WizardResultsStep oneScreen onClose={vi.fn()} onRetryItems={vi.fn()} onCorrectItems={correct} />)
+    expect(screen.queryByRole("button", { name: "Retry failed source" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }))
+    expect(correct).toHaveBeenCalledWith(["rejected"], true)
   })
 
   it("reports each local write outcome and keeps the extraction available after a failed write", () => {

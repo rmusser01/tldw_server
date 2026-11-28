@@ -72,7 +72,7 @@ import {
   type PresetMap,
 } from "./QuickIngest/presets"
 import { getEligibleQueueItems, restoreQueueFile } from "./QuickIngest/queue-items"
-import { canRetryWizardResult, getSavedMediaIds } from "./QuickIngest/result-actions"
+import { canRetryWizardResult, canStartNewAttempt, getSavedMediaIds } from "./QuickIngest/result-actions"
 import type {
   CommonOptions,
   ConferenceBatchMetadata,
@@ -245,6 +245,7 @@ const normalizeWizardResult = (
   return {
     id,
     status: derivedStatus,
+    cancellationConfirmed: item.cancellationConfirmed === true,
     outcome:
       isDuplicate
         ? "skipped"
@@ -256,6 +257,7 @@ const normalizeWizardResult = (
     type: String(item.type || "item"),
     data: item.data,
     error,
+    httpStatus: item.httpStatus,
     warning: derivedStatus === "ok"
       ? extractCompletedIngestJobWarning(item.data) || item.warning
       : undefined,
@@ -298,6 +300,7 @@ const preserveConfirmedCancellation = (
       ...result,
       status: "error",
       outcome: "cancelled",
+      cancellationConfirmed: true,
       error: "Cancelled by user.",
       mediaId: null,
       persisted: false,
@@ -815,6 +818,7 @@ const buildResultsFromReattachedJobs = (
     return {
       id: item?.id || `reattached-${job.jobId}`,
       status: resultStatus,
+      cancellationConfirmed: jobStatus === "cancelled",
       outcome: isDuplicate
         ? ("skipped" as const)
         : resultStatus === "ok"
@@ -1510,11 +1514,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
 
   const markRunActive = useCallback(() => {
     runStartedAtRef.current = Date.now()
-    updateProcessingState({ bulkStop: undefined, perItemProgress: [...remainingPlanProgress.current, ...validQueueItems.map(item => ({
-      id: item.id, status: "processing" as const, progressPercent: 0,
-      currentStage: "Waiting for server result", estimatedRemaining: 0,
+    updateProcessingState({ bulkStop: undefined, perItemProgress: [...remainingPlanProgress.current, ...validQueueItems.map<ItemProgress>(item => ({
+      id: item.id, status: oneScreen ? "queued" : "processing", progressPercent: 0,
+      currentStage: oneScreen ? "" : "Waiting for server result", estimatedRemaining: 0,
     }))] })
-  }, [updateProcessingState, validQueueItems])
+  }, [oneScreen, updateProcessingState, validQueueItems])
 
   const handleRuntimeMessage = useCallback(
     (message: QuickIngestRuntimeMessage) => {
@@ -2041,6 +2045,14 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     setQueueItems(queueItems.map(item => item.id === id ? restoreQueueFile(item, file, "upload", mismatch) : item))
   }, [operation, qi, queueItems, setQueueItems])
 
+  const handleStartNewAttempt = useCallback((id: string) => {
+    if (!operation.isCurrent() || !isOnlineForIngest || isCheckingConnection) return
+    const item = resultsRef.current.find(result => result.id === id)
+    if (item && canStartNewAttempt(item, queueItems, session.tracking?.durableMode === "durable_collection")) {
+      beginRetry([id])
+    }
+  }, [beginRetry, isCheckingConnection, isOnlineForIngest, operation, queueItems, session.tracking?.durableMode])
+
   const handleCorrectItems = useCallback((ids: string[], repairSource = false) => {
     if (!operation.isCurrent()) return
     if (repairSource) {
@@ -2409,6 +2421,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
             onOpenWorkspace={handleOpenWorkspace}
             onOpenCollection={handleOpenCollection}
             onRetryItems={handleRetryItems}
+            onStartNewAttempt={oneScreen && !interruption && isOnlineForIngest && !isCheckingConnection ? handleStartNewAttempt : undefined}
             onCorrectItems={handleCorrectItems}
             onReattach={handleReattach}
             onReviewSavedItems={handleReviewSavedItems}
@@ -2440,6 +2453,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     handleOpenMedia,
     handleOpenCollection,
     handleRetryItems,
+    handleStartNewAttempt,
     handleCorrectItems,
     handleReattach,
     handleReviewSavedItems,

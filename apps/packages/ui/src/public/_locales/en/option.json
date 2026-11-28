@@ -7296,7 +7296,13 @@
     "message": "AI analysis needs a provider"
   },
   "quickIngest_web_chooseProvider": {
-    "message": "Choose analysis provider"
+    "message": "Choose provider"
+  },
+  "quickIngest_web_importActions": {
+    "message": "Import actions"
+  },
+  "quickIngest_web_checkingServer": {
+    "message": "Checking server connection…"
   },
   "quickIngest_web_replaceTitle": {
     "message": "Review replacements"
@@ -7346,6 +7352,9 @@
   "quickIngest_web_addSourceHint": {
     "message": "Add a source to continue."
   },
+  "quickIngest_web_includeSourceHint": {
+    "message": "Include a source to continue."
+  },
   "quickIngest_web_readyOnly": {
     "message": "Only ready sources will run."
   },
@@ -7388,6 +7397,15 @@
   "quickIngest_web_resultExtracted": {
     "message": "{{count}} extracted"
   },
+  "quickIngest_web_resultRepeated": {
+    "message": "Repeated in this import"
+  },
+  "quickIngest_web_resultInMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_web_skippedSources": {
+    "message": "Skipped sources ({{count}})"
+  },
   "quickIngest_web_resultFailed": {
     "message": "{{count}} failed"
   },
@@ -7402,6 +7420,15 @@
   },
   "quickIngest_web_retrySources": {
     "message": "Retry {{count}} failed sources"
+  },
+  "quickIngest_web_startAttempt": {
+    "message": "Start a new attempt"
+  },
+  "quickIngest_web_startAttemptFor": {
+    "message": "Start a new attempt for {{name}}"
+  },
+  "quickIngest_web_onlyRestartSource": {
+    "message": "Only this source will run again."
   },
   "quickIngest_web_openDrafts": {
     "message": "Open drafts"
@@ -7535,6 +7562,9 @@
   "quickIngest_oneScreen_preset": {
     "message": "Processing preset"
   },
+  "quickIngest_oneScreen_presetChangedDestination": {
+    "message": "This preset changed the destination to {{destination}}."
+  },
   "quickIngest_source_pasteAgain": {
     "message": "Paste again"
   },
@@ -7549,6 +7579,51 @@
   },
   "quickIngest_widget_unknownCount": {
     "message": "{{count}} awaiting status"
+  },
+  "quickIngest_playlistPreview_items": {
+    "message": "{count, plural, one {# item} other {# items}}"
+  },
+  "quickIngest_playlistPreview_add": {
+    "message": "Add {{count}} selected"
+  },
+  "quickIngest_playlistPreview_addWithLinks": {
+    "message": "Add {selected} selected and {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_addLinks": {
+    "message": "Add {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_skipHelp": {
+    "message": "Duplicates are left out of the import."
+  },
+  "quickIngest_playlistPreview_overwriteHelp": {
+    "message": "Selected duplicates can replace matching Media when saved."
+  },
+  "quickIngest_playlistPreview_metadataHelp": {
+    "message": "Selected duplicates update collection metadata where supported."
+  },
+  "quickIngest_playlistPreview_includeHelp": {
+    "message": "Include existing items in the collection without processing them again."
+  },
+  "quickIngest_playlistPreview_inMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_playlistPreview_repeated": {
+    "message": "Repeated in playlist"
+  },
+  "quickIngest_processing_sourcesFinished": {
+    "message": "{{done}} of {{total}} finished"
+  },
+  "quickIngest_processing_waitingForStatus": {
+    "message": "Waiting for source status"
+  },
+  "quickIngest_processing_activeCount": {
+    "message": "{{count}} active"
+  },
+  "quickIngest_processing_queuedCount": {
+    "message": "{{count}} queued"
+  },
+  "quickIngest_processing_trackingDetails": {
+    "message": "Tracking details"
   },
   "quickIngest_processing_stopRequested": {
     "message": "Stop requested. Waiting for the server to confirm each outcome."

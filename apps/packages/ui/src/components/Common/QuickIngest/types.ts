@@ -21,11 +21,15 @@ export type ResultItem = {
   id: string
   status: "ok" | "error"
   outcome?: ResultOutcome
+  /** The server reported a terminal cancellation for this source. */
+  cancellationConfirmed?: boolean
   url?: string
   fileName?: string
   type: string
   data?: unknown
   error?: string
+  /** HTTP status returned when a direct processing or submission request failed. */
+  httpStatus?: number
   warning?: string
   /** Whether the original file was persisted during this ingest run. */
   persisted?: boolean

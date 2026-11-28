@@ -1,5 +1,6 @@
 import { browser } from "wxt/browser";
 import type { BgUploadInit } from "@/services/background-proxy";
+import { readHttpStatus } from "@/services/notification-lifecycle";
 import { assertQuickIngestRequestCurrent, scopedQuickIngestRequest, scopedQuickIngestUpload, type QuickIngestRequestContext } from "./quick-ingest-request-scope";
 import {
   getProcessPathForType,
@@ -130,11 +131,13 @@ type QuickIngestBatchResult = {
   title?: string;
   status: "ok" | "error";
   outcome?: "skipped" | "submit_failed" | "failed" | "cancelled";
+  cancellationConfirmed?: boolean;
   url?: string;
   fileName?: string;
   type: string;
   data?: unknown;
   error?: string;
+  httpStatus?: number;
   message?: string;
   persisted?: boolean;
   mediaId?: string | number | null;
@@ -888,11 +891,18 @@ const dispatchJobs = async (input: QuickIngestRequestContext, options: Omit<BgUp
   }), planned, "jobs");
 };
 
+const hasServerRejection = (error: unknown, status: number, code: string): boolean => {
+  const rejection = error as { status?: number; details?: { detail?: { code?: string } } } | null;
+  return rejection?.status === status && rejection.details?.detail?.code === code;
+};
+
+const accountLockData = (error: unknown) =>
+  hasServerRejection(error, 423, "account_locked") ? { code: "account_locked" } : undefined;
+
 const canFallback = (error: unknown, planned?: PlannedConferenceCollectionItem) => {
   if (!planned?.record) return shouldFallbackToPersistentAdd(error);
   if (error instanceof PlanFallbackReady) return true;
-  const rejection = error as { status?: number; details?: { detail?: { code?: string } } } | null;
-  return rejection?.status === 429 && rejection.details?.detail?.code === "plan_jobs_quota_rejected";
+  return hasServerRejection(error, 429, "plan_jobs_quota_rejected");
 };
 
 const updateConferenceCollectionItem = async (
@@ -1207,6 +1217,9 @@ const runDirectQuickIngestBatch = async (
         const reason = error instanceof Error ? error.message : String(error);
         const status = (error as { status?: number } | null)?.status;
         const setupCanResume = input.planKey && (!status || status === 408 || status === 429 || status >= 500);
+        const lock = accountLockData(error);
+        const failureData = setupCanResume ? { code: UNDISPATCHED_PLAN_SOURCE }
+          : status && (input.planKey || lock) ? { plan_setup_http_status: status, ...lock } : undefined;
         for (const source of sources) {
           const existing = "playlist" in source && !resolveConferenceDuplicatePolicy(
             source.playlist?.duplicateStatus, source.conferenceOverride?.duplicatePolicy, source.processAgain,
@@ -1214,8 +1227,7 @@ const runDirectQuickIngestBatch = async (
           const retry = input.conferenceRetry?.items.find(item => item.resultId === source.id);
           recordResult({
             id: source.id, type: source.type, status: "error", outcome: "submit_failed",
-            ...(setupCanResume ? { data: { code: UNDISPATCHED_PLAN_SOURCE } } :
-              input.planKey && status ? { data: { plan_setup_http_status: status } } : {}),
+            data: failureData,
             ...(retry ? { collectionItemId: retry.collectionItemId, retryAttempt: retry.retryAttempt - 1 } : {}),
             ...("fileName" in source ? { fileName: source.fileName } : { url: source.url }),
             error: `Could not save collection metadata. ${status ? `HTTP ${status}. ` : ""}${reason}${existing ? " Its existing Media record was preserved." : ""}`,
@@ -1309,8 +1321,9 @@ const runDirectQuickIngestBatch = async (
       const recordEntryFailure = async (error: unknown) => {
         assertQuickIngestRequestCurrent(input, error);
         if (!jobSubmitted && await reconcileDispatchFailure(error, entry.id, resolvedType, plannedConferenceItem)) return;
+        const lock = accountLockData(error);
         const outcome =
-          jobSubmitted || localProcessingAttempted ? "failed" : "submit_failed";
+          jobSubmitted || (localProcessingAttempted && !lock) ? "failed" : "submit_failed";
         if (!isIngestConflict(error)) {
           await patchConferenceCollectionItem(input, plannedConferenceItem, {
             status: outcome,
@@ -1324,6 +1337,8 @@ const runDirectQuickIngestBatch = async (
           outcome,
           url,
           type: resolvedType,
+          httpStatus: readHttpStatus(error) ?? undefined,
+          data: lock,
           error:
             error instanceof Error
               ? error.message
@@ -1370,6 +1385,7 @@ const runDirectQuickIngestBatch = async (
           continue;
         }
 
+        input.onJobProgress?.(entry.id, { status: "processing" });
         if (resolvedType === "html") {
           localProcessingAttempted = true;
           data = await processWebScrape(input, {
@@ -1459,6 +1475,7 @@ const runDirectQuickIngestBatch = async (
                   id: entry.id,
                   status: "error",
                   outcome: "cancelled",
+                  cancellationConfirmed: true,
                   url,
                   type: resolvedType,
                   error: pollResult.error,
@@ -1601,15 +1618,19 @@ const runDirectQuickIngestBatch = async (
         assertQuickIngestRequestCurrent(input, error);
         if (!jobAcknowledged && await reconcileDispatchFailure(error, id, mediaType, planned)) return;
         const message = error instanceof Error ? error.message : String(error || "Upload failed");
-        const outcome = jobAcknowledged || fallbackAttempted ? "failed" : "submit_failed";
+        const lock = accountLockData(error);
+        const outcome = jobAcknowledged || (fallbackAttempted && !lock) ? "failed" : "submit_failed";
         if (!isIngestConflict(error)) await patchConferenceCollectionItem(input, planned, { status: outcome, error_summary: message });
         recordResult({
           id,
           status: "error",
           fileName,
           type: "file",
+          httpStatus: readHttpStatus(error) ?? undefined,
+          data: lock,
           error: message,
-          ...(planned ? { outcome, ...receipt } : {}),
+          outcome: planned || lock ? outcome : undefined,
+          ...(planned ? receipt : {}),
         });
       };
 
@@ -1618,6 +1639,7 @@ const runDirectQuickIngestBatch = async (
         const sizeError = getQuickIngestFileSizeError({ name: fileName, type: mimeType, size });
         if (sizeError) throw new Error(sizeError);
 
+        input.onJobProgress?.(id, { status: "uploading" });
         const fields = buildFields({
           rawType: mediaType,
           defaults:
@@ -1670,6 +1692,7 @@ const runDirectQuickIngestBatch = async (
                   ...receipt,
                   status: "error",
                   outcome: "cancelled",
+                  cancellationConfirmed: true,
                   fileName,
                   type: mediaType,
                   error: pollResult.error,
