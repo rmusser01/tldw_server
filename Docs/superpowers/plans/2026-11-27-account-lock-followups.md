@@ -570,3 +570,11 @@ The owner signs in (`login(client, route, OWNER_PASSWORD)`) before the blocker s
   - Minors: the expected error is `RuntimeError: coroutine raised StopIteration`; the planner test's exact-dict assert is listed; the needed imports are named; the second half of the repo test uses the returned `valid_after` instead of the wall clock, which removes the slew risk instead of accepting it; the unchanged-address skip stays and is a known limit (Task 4, Decisions); SSO stays.
   - Anchors: `command_service.py:164-172`, `update_service.py:311` (branch `:323-341`), `test_auth_service_backend_agnostic.py:169-183,255-273`.
   - Owner questions: Q1 names the reviewer's alternative code; the four silent choices are under "Decisions the owner should see".
+
+## Changes during execution
+
+- Task 3 (fix round, `43802cb087`): an unlock's `credentials_valid_after` became `max(floor(now), floor(lock)) + 1s`, the second after both the lock's second and the clear's own, for every unlock and take-back (it was `max(floor(now), floor(lock) + 1s)`). A take-back stamps its fresh lock before the lock's UPDATE commits, so a sign-in could read the pre-take-back row in the second after the stamp and, when the clear ran in that same second, still pass the old rule. This closes TASK-15685 criterion 1; the cost is that every unlock waits up to a second, and a sign-in in that second is refused once (ADR 104 Known limits).
+- Task 3 found and deferred a gap: `federation_callback` writes the SSO identity link after it resolved the user, so a take-back's link sweep that lands between the two leaves the intruder's link written again. That callback gets no session, but the next SSO sign-in through the link does (TASK-15685).
+- Task 5: the wait query gained `AND query LIKE '%FOR NO KEY UPDATE%'`, and the change-password and email-change cases send a refused warm-up request first, because the first authenticated request's CREATE INDEX on `users` queued behind the blocker and otherwise ended the wait early.
+- Task 1 (`d1e214c72b`): the pin that migration 110 is registered last was loosened to "110 is registered", so later migrations do not break it.
+- Task 6 Step 2 was replaced: no new Backlog task. TASK-15685 took the open token and SSO link races and a pin on the SSO callback's read time as criteria, with criterion 1 checked.
