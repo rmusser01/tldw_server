@@ -207,11 +207,14 @@ class ProfileUpdateCommand:
     expected_version: datetime | None = field(default=None, repr=False)
     active_org_id: int | None = None
     active_team_id: int | None = None
+    current_password: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _scope_identifiers(self.actor_user_id, self.target_user_id, self.active_org_id, self.active_team_id)
         if type(self.dry_run) is not bool:
             raise ValueError("Invalid profile dry-run state")
+        if self.current_password is not None and type(self.current_password) is not str:
+            raise TypeError("Invalid profile credential")
         updates = []
         for update in _sequence(self.updates):
             pair = _sequence(update)
@@ -545,6 +548,20 @@ PlanDecision: TypeAlias = PlanAccepted | PlanRejected
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class EmailChangeReceipt:
+    """The two stored addresses used for a notice after confirmed commit."""
+
+    previous_email: str = field(repr=False)
+    new_email: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _text(self.previous_email)
+        _text(self.new_email)
+        if self.previous_email.strip().lower() == self.new_email.strip().lower():
+            raise ValueError("Unchanged email does not need a notice")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ProfileCommandResult:
     """Domain result; only confirmed success can report applied keys."""
 
@@ -555,6 +572,7 @@ class ProfileCommandResult:
     rejections: tuple[ProfileRejection, ...] = field(default=(), repr=False)
     failure_code: ProfileFailureCode | None = None
     retry_after_seconds: int | None = None
+    email_change: EmailChangeReceipt | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.outcome) is not ProfileOutcome:
@@ -573,6 +591,12 @@ class ProfileCommandResult:
                 raise ValueError("Committed profile keys must match accepted keys")
         elif applied:
             raise ValueError("Uncommitted profile result cannot contain applied keys")
+        if self.email_change is not None and (
+            type(self.email_change) is not EmailChangeReceipt
+            or self.outcome is not ProfileOutcome.SUCCESS
+            or "identity.email" not in applied
+        ):
+            raise ValueError("Invalid profile email change receipt")
         fixed_codes = {
             ProfileOutcome.VERSION_CONFLICT: ProfileFailureCode.VERSION_MISMATCH,
             ProfileOutcome.CONCURRENCY_CONFLICT: ProfileFailureCode.CONCURRENCY_CONFLICT,

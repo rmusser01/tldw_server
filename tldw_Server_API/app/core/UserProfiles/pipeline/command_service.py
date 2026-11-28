@@ -18,7 +18,15 @@ from tldw_Server_API.app.core.exceptions import (
     RollbackSignal,
 )
 
-from .contracts import LockoutConfiguration, PlanAccepted, PlanRejected, ProfileCommandResult, ProfileUpdateCommand
+from .contracts import (
+    EmailChangeReceipt,
+    LockoutConfiguration,
+    PlanAccepted,
+    PlanRejected,
+    ProfileCommandResult,
+    ProfileUpdateCommand,
+    UserFieldMutation,
+)
 from .effects import Observation, RequiredEffectFailed, discard_observation, record
 from .error_mapping import ProfileFailureCode, ProfileOutcome
 from .executor import ProfileExecutionError
@@ -168,9 +176,10 @@ class ProfileCommandService:
             )
         phase = "entry"
 
-        async def execute(conn: Any) -> datetime:
+        async def execute(conn: Any) -> tuple[datetime, EmailChangeReceipt | None]:
             nonlocal phase
             phase = "body"
+            email_receipt = None
             try:
                 users_locked = await self._executors.lock_membership_users(conn, plan)
                 before = await self._versions.read_in_transaction(
@@ -178,11 +187,28 @@ class ProfileCommandService:
                 )
                 if command.expected_version is not None and before != command.expected_version:
                     raise _ProfileRollback(self._mismatch(before, plan.accepted_keys))
+                previous_email = None
+                if command.actor_user_id == command.target_user_id and "identity.email" in plan.accepted_keys:
+                    new_emails = tuple(
+                        mutation.value
+                        for mutation in plan.mutations
+                        if type(mutation) is UserFieldMutation and mutation.column == "email"
+                    )
+                    previous_email = await self._executors.authorize_own_email_change(
+                        conn,
+                        user_id=command.target_user_id,
+                        new_emails=new_emails,
+                        current_password=command.current_password,
+                    )
                 memberships = await self._executors.prepare_memberships(conn, plan, operation_time=operation_time)
                 if plan.mutations:
                     state = await self._executors.execute_non_touch(
                         conn, plan, operation_time=operation_time, memberships=memberships
                     )
+                    if previous_email:
+                        new_email = await self._executors.read_email(conn, command.target_user_id)
+                        if new_email and previous_email.strip().lower() != new_email.strip().lower():
+                            email_receipt = EmailChangeReceipt(previous_email=previous_email, new_email=new_email)
                     after = await self._versions.read_in_transaction(conn, command.target_user_id, lock_user=False)
                     floor = max(before, after, state.floor_for(command.target_user_id) or before)
                     touch = max(operation_time, floor + timedelta(microseconds=1))
@@ -198,10 +224,10 @@ class ProfileCommandService:
                     raise
                 raise _ProfileRollback(self._failure(error, accepted_keys=plan.accepted_keys)) from None
             phase = "commit"
-            return version
+            return version, email_receipt
 
         try:
-            version = await self._transactions.run(execute)
+            version, email_receipt = await self._transactions.run(execute)
         except _ProfileRollback as rollback:
             self._observe_failure(rollback.failure, "body", rollback=True)
             return rollback.failure
@@ -217,6 +243,7 @@ class ProfileCommandService:
             profile_version=version,
             accepted_keys=plan.accepted_keys,
             applied_keys=plan.accepted_keys,
+            email_change=email_receipt,
         )
         await self._effects.run_best_effort(plan)
         return result

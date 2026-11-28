@@ -73,7 +73,6 @@ class TestUserEndpoints:
     async def test_update_user_profile(self, monkeypatch, test_db_pool, test_user, valid_access_token):
         """Test updating user profile."""
         from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-        from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
         from tldw_Server_API.app.core.AuthNZ import database
         from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
         from tldw_Server_API.app.core.AuthNZ.repos import users_repo

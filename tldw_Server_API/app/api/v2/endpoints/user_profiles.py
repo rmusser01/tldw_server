@@ -15,18 +15,19 @@ from tldw_Server_API.app.api.v1.endpoints.users import (
     _USERS_AUDIT_EXCEPTIONS,
     _emit_user_profile_audit_event,
     _notify_email_change,
-    _requested_email,
     _require_principal_active_verified,
 )
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileUpdateRequest,
 )
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import normalize_profile_version
 from tldw_Server_API.app.core.UserProfiles.pipeline.command_service import ProfileCommandService
 from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode
 from tldw_Server_API.app.core.UserProfiles.response_mappers import map_v2_self_update
 
 router = APIRouter()
@@ -64,13 +65,17 @@ async def update_current_user_profile_v2(
         updates=tuple((entry.key, entry.value) for entry in payload.updates),
         roles=("user",),
         dry_run=payload.dry_run,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
         expected_version=(
             normalize_profile_version(payload.profile_version, allow_naive=True)
             if payload.profile_version is not None
             else None
         ),
     )
-    result = map_v2_self_update(await command_service.apply(command))
+    command_result = await command_service.apply(command)
+    if command_result.failure_code is ProfileFailureCode.ACCOUNT_LOCKED:
+        raise AccountSecurityLockedError()
+    result = map_v2_self_update(command_result)
     if result.use_global_error_handler:
         raise RuntimeError("Profile update failed")
     if result.status_code != status.HTTP_200_OK:
@@ -89,8 +94,8 @@ async def update_current_user_profile_v2(
             else None,
         )
 
-    if not payload.dry_run and "identity.email" in result.applied:
-        await _notify_email_change(http_request, user_context, _requested_email(payload))
+    if command_result.email_change is not None:
+        await _notify_email_change(http_request, user_context, command_result.email_change)
     if not payload.dry_run:
         try:
             await _emit_user_profile_audit_event(

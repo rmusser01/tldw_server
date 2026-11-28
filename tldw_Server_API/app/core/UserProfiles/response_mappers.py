@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from tldw_Server_API.app.core.AuthNZ.email_change import EMAIL_CHANGE_REFUSAL_DETAILS
+
 from .pipeline.contracts import FrozenValue, ProfileCommandResult, freeze_value
 from .pipeline.error_mapping import ProfileErrorCode, ProfileFailureCode, ProfileOutcome
 
@@ -65,6 +67,7 @@ class DeprecatedEmailDecision:
     detail: str | None = None
     retry_after_seconds: int | None = None
     apply_deprecation_headers: bool = False
+    error_code: str | None = None
 
 
 _BUSY_DETAIL = "Authentication database is busy. Please retry shortly."
@@ -100,6 +103,14 @@ def _map_legacy_update(result: ProfileCommandResult) -> LegacyUpdateDecision:
         )
     if result.failure_code is ProfileFailureCode.EXECUTION_FAILED:
         return LegacyUpdateDecision(status_code=500, use_global_error_handler=True)
+
+    if (detail := EMAIL_CHANGE_REFUSAL_DETAILS.get(result.failure_code.value)) is not None:
+        return LegacyUpdateDecision(
+            status_code=403,
+            error_code=result.failure_code.value,
+            detail=detail,
+            skipped=({"key": "identity.email", "message": result.failure_code.value},),
+        )
 
     status_code, detail = _FAILURE_POLICY[result.failure_code]
     reasons = {item.code for item in result.rejections}
@@ -158,6 +169,10 @@ def map_deprecated_email_update(result: ProfileCommandResult) -> DeprecatedEmail
     """Preserve email-only sanitized failures and success-only deprecation."""
     if result.outcome is ProfileOutcome.SUCCESS:
         return DeprecatedEmailDecision(apply_deprecation_headers=True)
+    if result.failure_code is not None and (
+        detail := EMAIL_CHANGE_REFUSAL_DETAILS.get(result.failure_code.value)
+    ) is not None:
+        return DeprecatedEmailDecision(status_code=403, error_code=result.failure_code.value, detail=detail)
     if result.failure_code is ProfileFailureCode.DATABASE_BUSY:
         return DeprecatedEmailDecision(
             status_code=503,

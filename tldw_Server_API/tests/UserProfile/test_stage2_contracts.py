@@ -95,14 +95,17 @@ def test_command_has_no_transport_or_connection_fields(c):
         "expected_version",
         "active_org_id",
         "active_team_id",
+        "current_password",
     }
     command = c.ProfileUpdateCommand(
         actor_user_id=1,
         target_user_id=2,
         updates=(),
         roles=[" ADMIN ", "admin", "USER"],
+        current_password=SUBMITTED_VALUE,
     )
     assert command.roles == ("admin", "user")
+    assert SUBMITTED_VALUE not in repr(command)
 
 
 @dataclass(frozen=True)
@@ -456,6 +459,11 @@ def test_domain_outcomes_and_codes_have_stable_values(taxonomy):
         "profile_update_forbidden",
         "profile_update_not_found",
         "profile_version_mismatch",
+        "account_locked",
+        "email_change_requires_admin",
+        "current_password_required",
+        "current_password_invalid",
+        "email_recently_released",
         "profile_update_concurrency_conflict",
         "database_busy",
         "profile_update_dependency_unavailable",
@@ -579,7 +587,28 @@ def test_result_separates_accepted_and_committed_keys_and_bounds_retry(c, taxono
         "rejections",
         "failure_code",
         "retry_after_seconds",
+        "email_change",
     }
+
+
+def test_email_receipt_is_private_and_requires_confirmed_email_apply(c, taxonomy):
+    receipt = c.EmailChangeReceipt(previous_email="old@example.com", new_email="new@example.com")
+    result = c.ProfileCommandResult(
+        outcome=taxonomy.ProfileOutcome.SUCCESS,
+        accepted_keys=("identity.email",),
+        applied_keys=("identity.email",),
+        email_change=receipt,
+    )
+
+    assert result.email_change is receipt
+    assert "example.com" not in repr(receipt)
+    assert "example.com" not in repr(result)
+    with pytest.raises(ValueError, match="Invalid profile email change receipt"):
+        c.ProfileCommandResult(
+            outcome=taxonomy.ProfileOutcome.DRY_RUN_ACCEPTED,
+            accepted_keys=("identity.email",),
+            email_change=receipt,
+        )
 
 
 @pytest.mark.parametrize(

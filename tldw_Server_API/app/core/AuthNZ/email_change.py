@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from types import MappingProxyType
 from typing import Any
 
 import jinja2
@@ -14,6 +15,18 @@ from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import email_recently_released_by_another_user
 
 _NOTICE_NONCRITICAL_EXCEPTIONS = (OSError, RuntimeError, ValueError, TypeError, KeyError, jinja2.TemplateError)
+EMAIL_CHANGE_REFUSAL_DETAILS = MappingProxyType(
+    {
+        "email_change_requires_admin": "This account has no password. Ask an administrator to change its email address.",
+        "current_password_required": "Enter your current password to change your email address.",
+        "current_password_invalid": (
+            "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one first."
+        ),
+        "email_recently_released": (
+            "This address left another account in the last 7 days and cannot be used yet. Try again later."
+        ),
+    }
+)
 
 
 class EmailChangeRefused(Exception):
@@ -25,9 +38,9 @@ class EmailChangeRefused(Exception):
         self.detail = detail
 
 
-def _refuse(user_id: int, code: str, detail: str) -> EmailChangeRefused:
+def _refuse(user_id: int, code: str) -> EmailChangeRefused:
     logger.info("Self-service email change refused for user {}: {}", user_id, code)
-    return EmailChangeRefused(code, detail)
+    return EmailChangeRefused(code, EMAIL_CHANGE_REFUSAL_DETAILS[code])
 
 
 async def authorize_own_email_change(
@@ -59,27 +72,15 @@ async def authorize_own_email_change(
     if all(str(value).strip().lower() == stored for value in new_emails):
         return
     if not password_hash:
-        raise _refuse(
-            user_id,
-            "email_change_requires_admin",
-            "This account has no password. Ask an administrator to change its email address.",
-        )
+        raise _refuse(user_id, "email_change_requires_admin")
     if not current_password:
-        raise _refuse(user_id, "current_password_required", "Enter your current password to change your email address.")
+        raise _refuse(user_id, "current_password_required")
     if not password_service.verify_password(current_password, password_hash)[0]:
-        raise _refuse(
-            user_id,
-            "current_password_invalid",
-            "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one first.",
-        )
+        raise _refuse(user_id, "current_password_invalid")
     # Another account's owner can take its previous address back for 7 days (TASK-15679, Decision 18).
     changed = [value for value in new_emails if str(value).strip().lower() != stored]
     if await email_recently_released_by_another_user(db_conn, changed, user_id=user_id, is_postgres=is_postgres):
-        raise _refuse(
-            user_id,
-            "email_recently_released",
-            "This address left another account in the last 7 days and cannot be used yet. Try again later.",
-        )
+        raise _refuse(user_id, "email_recently_released")
 
 
 async def notify_previous_address(

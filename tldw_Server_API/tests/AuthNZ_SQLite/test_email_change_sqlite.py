@@ -16,9 +16,16 @@ from tldw_Server_API.app.core.AuthNZ import migrations
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.pipeline.composition import (
+    get_initialized_profile_service,
+    initialize_profile_pipeline,
+)
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode, ProfileOutcome
 from tldw_Server_API.app.core.UserProfiles.update_service import UserProfileUpdateService
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
@@ -47,8 +54,15 @@ def test_migration_108_skips_without_users_table(tmp_path) -> None:
 
 
 @pytest.fixture
-async def owner_db(tmp_path, monkeypatch, fresh_services):
-    monkeypatch.setenv("AUTH_MODE", "multi_user")
+def auth_mode() -> str:
+    return "multi_user"
+
+
+@pytest.fixture
+async def owner_db(tmp_path, monkeypatch, fresh_services, auth_mode):
+    monkeypatch.setenv("AUTH_MODE", auth_mode)
+    if auth_mode == "single_user":
+        monkeypatch.setenv("SINGLE_USER_API_KEY", "single-user-key-for-regression-tests-only-0123456789")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users.db'}")
     monkeypatch.setenv("JWT_SECRET_KEY", "synthetic-signing-key-for-regression-tests-only")
     monkeypatch.setenv("REDIS_URL", "")
@@ -144,6 +158,9 @@ def principal_email() -> str:
 
 @pytest.fixture
 async def email_api(owner_db, monkeypatch, principal_email):
+    await AuthnzRateLimitsRepo(owner_db.pool).ensure_schema()
+    await initialize_profile_pipeline(owner_db.pool)
+
     async def _principal():
         return AuthPrincipal(
             kind="user", user_id=owner_db.user_id, username="owner", email=principal_email, roles=["user"]
@@ -166,6 +183,50 @@ async def email_api(owner_db, monkeypatch, principal_email):
 
 
 EMAIL_UPDATE = {"updates": [{"key": "identity.email", "value": "new@example.com"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PUT", "/api/v1/users/me", {"email": "new@example.com"}),
+        ("PATCH", "/api/v1/users/me/profile", EMAIL_UPDATE),
+        ("PATCH", "/api/v2/users/me/profile", EMAIL_UPDATE),
+    ],
+)
+async def test_email_write_rechecks_account_lock_after_authentication(owner_db, email_api, method, path, body):
+    # The fixture supplies a principal already accepted by the auth dependency.
+    _raw(owner_db, "UPDATE users SET security_locked_at = CURRENT_TIMESTAMP WHERE id = ?")
+    response = await email_api.request(method, path, json={**body, "current_password": OWNER_PASSWORD})
+
+    assert response.status_code == 423
+    assert response.json()["detail"]["code"] == "account_locked"
+    assert await _columns(owner_db) == (OWNER_EMAIL, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("editing_own_account", [True, False], ids=["admin-self", "admin-other"])
+async def test_admin_email_edit_requires_password_only_for_the_actors_email(owner_db, email_api, editing_own_account):
+    actor = owner_db.user_id
+    if not editing_own_account:
+        actor = await create_authnz_test_user(
+            owner_db.pool, username="profile-admin", email="admin@example.com", is_verified=True
+        )
+    service = get_initialized_profile_service(owner_db.pool)
+    result = await service.apply(ProfileUpdateCommand(
+        actor_user_id=actor,
+        target_user_id=owner_db.user_id,
+        roles=("platform_admin", "user"),
+        updates=(("identity.email", "new@example.com"),),
+    ))
+
+    if editing_own_account:
+        assert result.failure_code is ProfileFailureCode.CURRENT_PASSWORD_REQUIRED
+        assert await _columns(owner_db) == (OWNER_EMAIL, None, None)
+    else:
+        assert result.outcome is ProfileOutcome.SUCCESS
+        assert (await _columns(owner_db))[:2] == ("new@example.com", None)
+    assert result.email_change is None
 
 
 @pytest.mark.asyncio
@@ -368,10 +429,8 @@ async def test_notice_goes_to_the_stored_address_not_the_token_email(
 
 
 @pytest.mark.asyncio
-async def test_single_user_mode_keeps_and_notifies_the_previous_address(owner_db, email_api, sent_notices, monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "single_user")
-    monkeypatch.setenv("SINGLE_USER_API_KEY", "single-user-key-for-regression-tests-only-0123456789")
-    reset_settings()
+@pytest.mark.parametrize("auth_mode", ["single_user"])
+async def test_single_user_mode_keeps_and_notifies_the_previous_address(owner_db, email_api, sent_notices):
     response = await email_api.put("/api/v1/users/me", json={"email": "new@example.com"})
     assert response.status_code == 200, response.text
     with sqlite3.connect(owner_db.pool.db_path) as conn:

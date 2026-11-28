@@ -110,7 +110,7 @@ Official isolated PostgreSQL controls are qualified separately; no SQLite run
 is claimed as PostgreSQL evidence.
 
 ADR assessment: this removal adds no durable decision. Accepted ADR064/085 and
-Proposed [ADR089](../../../../Docs/ADR/089-userprofiles-typed-transaction-pipeline.md)/
-[ADR090](../../../../Docs/ADR/090-evaluations-config-generation-and-worker-ownership.md)
+Proposed [ADR-107](../../../../Docs/ADR/107-userprofiles-typed-transaction-pipeline.md)/
+[ADR-108](../../../../Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md)
 remain unchanged. Task18 privacy/release qualification and later authoritative
 dev integration are separate gates, not claims made by these module notes.

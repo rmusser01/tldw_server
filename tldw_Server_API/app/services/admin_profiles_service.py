@@ -27,6 +27,7 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileUpdateResponse,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import UserNotFoundError
@@ -54,6 +55,7 @@ from tldw_Server_API.app.core.UserProfiles.contracts import (
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import OrgProfileOverridesRepo, TeamProfileOverridesRepo
 from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode
 from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyUpdateDecision,
@@ -819,6 +821,7 @@ async def update_user_profile(
         updates=tuple((entry.key, entry.value) for entry in payload.updates),
         roles=tuple(sorted(roles)),
         dry_run=payload.dry_run,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
         expected_version=(
             normalize_profile_version(payload.profile_version, allow_naive=True)
             if payload.profile_version is not None
@@ -828,6 +831,8 @@ async def update_user_profile(
         active_team_id=principal.active_team_id,
     )
     result = await get_initialized_profile_service(db_pool).apply(command)
+    if result.failure_code is ProfileFailureCode.ACCOUNT_LOCKED:
+        raise AccountSecurityLockedError()
     response = _legacy_profile_command_response(map_admin_single_update(result))
     if isinstance(response, JSONResponse):
         return (

@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ import email_change
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
     AnchorOwnership,
@@ -23,6 +25,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     normalize_profile_version,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import read_user_email, update_user_email
 from tldw_Server_API.app.core.exceptions import (
     MembershipAuthorizationError,
     MembershipParentRequired,
@@ -308,6 +311,32 @@ class MutationExecutorRegistry:
                     break
             raise _failure(exc, failed) from None
 
+    async def authorize_own_email_change(
+        self, conn: Any, *, user_id: int, new_emails: tuple[str, ...], current_password: str | None
+    ) -> str | None:
+        """Apply the AuthNZ identity gate on the existing write transaction."""
+        try:
+            await email_change.authorize_own_email_change(
+                db_conn=conn,
+                is_postgres=self._backend == "postgres",
+                user_id=user_id,
+                new_emails=new_emails,
+                current_password=current_password,
+            )
+        except AccountSecurityLockedError:
+            raise ProfileExecutionError(ProfileFailureCode.ACCOUNT_LOCKED) from None
+        except email_change.EmailChangeRefused as error:
+            raise ProfileExecutionError(ProfileFailureCode(error.code)) from None
+        except Exception as error:  # noqa: BLE001 - map after the command rolls back
+            raise _failure(error, None) from None
+        return await self.read_email(conn, user_id)
+
+    async def read_email(self, conn: Any, user_id: int) -> str | None:
+        try:
+            return await read_user_email(conn, backend=self._backend, user_id=user_id)
+        except Exception as error:  # noqa: BLE001 - translate without backend exception text
+            raise _failure(error, None) from None
+
     async def execute_non_touch(
         self,
         conn: Any,
@@ -399,6 +428,16 @@ class MutationExecutorRegistry:
         gateway = VersionedUserWriteGateway(
             self._backend, profile_version_gateway=self._versions, clock=lambda: operation_time
         )
+        if mutation.column == "email" and plan.context.actor_user_id == plan.context.target_user_id:
+            result = await update_user_email(
+                conn,
+                backend=self._backend,
+                user_id=plan.context.target_user_id,
+                email=mutation.value,
+                gateway=gateway,
+                ownership=UserVersionOwnership.CALLER_OWNS_ANCHOR,
+            )
+            return result.version_floor
         result = await gateway.execute_update(
             conn,
             user_id=plan.context.target_user_id,

@@ -1,4 +1,4 @@
-# ADR-089: Typed UserProfiles command owns the update transaction
+# ADR-107: Typed UserProfiles command owns the update transaction
 
 **Status:** Proposed
 **Date:** 2026-11-02

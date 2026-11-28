@@ -1,4 +1,4 @@
-# ADR-090: Evaluations configuration generations and worker ownership
+# ADR-108: Evaluations configuration generations and worker ownership
 
 **Status:** Proposed
 **Date:** 2026-11-02

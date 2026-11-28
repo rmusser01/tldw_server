@@ -41,6 +41,12 @@ class ProfileFailureCode(_DomainCode):
     NOT_FOUND = "profile_update_not_found"
     VERSION_MISMATCH = "profile_version_mismatch"
 
+    ACCOUNT_LOCKED = "account_locked"
+    EMAIL_CHANGE_REQUIRES_ADMIN = "email_change_requires_admin"
+    CURRENT_PASSWORD_REQUIRED = "current_password_required"
+    CURRENT_PASSWORD_INVALID = "current_password_invalid"
+    EMAIL_RECENTLY_RELEASED = "email_recently_released"
+
     CONCURRENCY_CONFLICT = "profile_update_concurrency_conflict"
     DATABASE_BUSY = "database_busy"
     REQUIRED_EFFECT_FAILED = "profile_update_dependency_unavailable"

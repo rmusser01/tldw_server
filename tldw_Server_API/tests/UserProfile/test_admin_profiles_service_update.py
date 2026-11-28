@@ -108,6 +108,7 @@ def test_admin_profile_update_delegates_to_command_service(monkeypatch) -> None:
     assert command.expected_version == version
     assert command.active_org_id == 11
     assert command.active_team_id == 22
+    assert command.current_password == "admin-own-pass"
     assert not hasattr(command, "contract_mode")
 
     assert response.profile_version == version

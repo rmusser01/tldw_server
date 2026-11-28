@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
     get_current_session_id,
@@ -82,8 +82,8 @@ from tldw_Server_API.app.core.UserProfiles.contracts import (
     ProfileReadRequest,
 )
 from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
-from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
-from tldw_Server_API.app.core.UserProfiles.pipeline.update_policy import normalize_email
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import EmailChangeReceipt, ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode
 from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyUpdateDecision,
@@ -321,33 +321,16 @@ async def _require_principal_active_verified(
     return user_context
 
 
-def _requested_email(payload: UserProfileUpdateRequest) -> str | None:
-    """Return the address the last ``identity.email`` value in a profile update stores, or None if invalid."""
-    values = [entry.value for entry in payload.updates if entry.key == "identity.email"]
-    if not values or values[-1] is None:
-        return None
-    try:
-        return normalize_email(values[-1])
-    except ValueError:
-        return None
-
-
 async def _notify_email_change(
     http_request: Request | None,
     user_context: dict[str, Any],
-    new_email: str | None,
+    change: EmailChangeReceipt,
 ) -> None:
-    """Notify the previous address when ``new_email`` differs from ``user_context["email"]``.
-
-    Call before ``user_context["email"]`` is overwritten; the notice goes out after commit.
-    """
-    old_email = str(user_context.get("email") or "").strip()
-    if not old_email or not new_email or new_email.strip().lower() == old_email.lower():
-        return
+    """Use the address displaced by the committed write, not the earlier user read."""
     await _email_change.notify_previous_address(
         user_id=int(user_context["id"]),
-        old_email=old_email,
-        new_email=new_email.strip().lower(),
+        old_email=change.previous_email.strip(),
+        new_email=change.new_email,
         username=str(user_context["username"]),
         ip_address=resolve_client_ip(http_request) or "unknown",
     )
@@ -561,6 +544,7 @@ async def update_current_user_profile(
         updates=tuple((entry.key, entry.value) for entry in payload.updates),
         roles=("user",),
         dry_run=payload.dry_run,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
         expected_version=(
             normalize_profile_version(payload.profile_version, allow_naive=True)
             if payload.profile_version is not None
@@ -568,11 +552,13 @@ async def update_current_user_profile(
         ),
     )
     result = await get_initialized_profile_service(db_pool).apply(command)
+    if result.failure_code is ProfileFailureCode.ACCOUNT_LOCKED:
+        raise account_lock.AccountSecurityLockedError()
     response = _legacy_profile_command_response(map_v1_self_update(result))
     if isinstance(response, JSONResponse):
         return response
-    if not payload.dry_run and "identity.email" in response.applied:
-        await _notify_email_change(http_request, user_context, _requested_email(payload))
+    if result.email_change is not None:
+        await _notify_email_change(http_request, user_context, result.email_change)
     with contextlib.suppress(_USERS_AUDIT_EXCEPTIONS):
         if not payload.dry_run:
             await _emit_user_profile_audit_event(
@@ -672,9 +658,19 @@ async def update_user_profile(
                 target_user_id=user_id,
                 roles=("user",),
                 updates=(("identity.email", request.email.lower()),),
+                current_password=request.current_password.get_secret_value() if request.current_password else None,
             )
         )
+        if result.failure_code is ProfileFailureCode.ACCOUNT_LOCKED:
+            raise account_lock.AccountSecurityLockedError()
         decision = map_deprecated_email_update(result)
+        if decision.error_code is not None:
+            return _profile_error_response(
+                status_code=decision.status_code,
+                error_code=decision.error_code,
+                detail=decision.detail,
+                errors=[UserProfileErrorDetail(key="email", message=decision.error_code)],
+            )
         if decision.status_code != status.HTTP_200_OK:
             raise HTTPException(
                 status_code=decision.status_code,
@@ -683,8 +679,8 @@ async def update_user_profile(
                 if decision.retry_after_seconds is not None
                 else None,
             )
-        if "identity.email" in result.applied_keys:
-            await _notify_email_change(http_request, user_context, request.email)
+        if result.email_change is not None:
+            await _notify_email_change(http_request, user_context, result.email_change)
         user_context["email"] = request.email.lower()
         logger.info("User profile email updated")
 

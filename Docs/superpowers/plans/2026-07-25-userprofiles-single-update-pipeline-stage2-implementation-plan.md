@@ -1224,8 +1224,8 @@ mapping. These rulings govern Tasks 9-18 where their original examples conflict.
     cancellation. No `to_thread` timeout substitutes for killable writers.
 
 ADR check: required, proposed
-`Docs/ADR/089-userprofiles-typed-transaction-pipeline.md` and
-`Docs/ADR/090-evaluations-config-generation-and-worker-ownership.md` record the
+`Docs/ADR/107-userprofiles-typed-transaction-pipeline.md` and
+`Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md` record the
 two distinct durable decisions. They do not claim unimplemented WP3 behavior
 already exists or rewrite accepted ADR064/085 rationale.
 
@@ -2532,3 +2532,35 @@ remote CI or release. The retained limits above remain binding.
 - [x] Public status/body/header/OpenAPI contracts are unchanged except the approved non-200 rollback correction.
 - [x] Privacy tests prove no submitted value, identity string, secret, raw exception, or absolute path leaks below or above the command service.
 - [x] SQLite and PostgreSQL gates, structural boundaries, compile checks, Bandit, and final independent review pass.
+
+## November 28 Current-Dev Integration
+
+This release pass uses TASK-13001.5. It does not reopen WP1/WP2 or change the
+verification-only closeout. The original local source `729228d74a` is preserved;
+the separate runtime branch replays its 45 commits on `6ced097df2`.
+
+**ADR check:** No new decision is needed to preserve upstream email-change and
+account-lock behavior. ADR-104 and the existing accepted Stage 2 dependencies
+remain binding. The two Stage 2 proposals are now ADR-107 and ADR-108. Both
+remain Proposed, with source and published mirrors in agreement. Old 089/090
+references in dated evidence describe their identifiers at those checkpoints.
+
+- [x] Pin GitHub dev, replay WP3-WP5, and resolve the textual conflicts.
+- [x] Port upstream security behavior to the typed command. Test refusals and
+  the fresh lock on the owned write connection before implementation. Preserve
+  recovery history, confirmed-commit notices, and the Chatbooks exclusion.
+- [ ] Check changed paths against both inputs; reconcile the proposed ADR
+  identities and any current-dev test consumers without weakening assertions.
+- [ ] Run the Task 18 backend, privacy, contract, OpenAPI, security and quality
+  checks and obtain independent review of the integrated source.
+- [ ] Open one runtime draft only after release qualification. The human
+  summary and fresh hosted checks still gate any later merge.
+
+The focused RED run reproduced five missing guards or refusals in the mechanical
+replay. The typed authorization now runs after the locked version check and
+before writes. The DB-owned self-email writer retains the recovery address;
+the command returns a repr-hidden notice receipt only after confirmed commit.
+The earlier focused suite passed 346 tests with one failing single-user fixture
+that switched mode after its pool had been published. Initializing that fixture
+in single-user mode passes. Both real typed admin cases and both one-slot
+PostgreSQL controls pass; five PostgreSQL endpoint controls pass separately.

@@ -59,9 +59,9 @@ their contracts; narrowly scoped internal handles may convey actual ownership.
 ADR required: no additional record for this bounded defect reconciliation.
 Apply `Docs/ADR/021-services-lifecycle-startup-and-shutdown.md`'s focused
 Services helpers, explicit handles, bounded cleanup and canonical container
-rules, with Proposed ADR089's verified profile capability. This does not turn
+rules, with Proposed ADR-107's verified profile capability. This does not turn
 ADR021 into a general external-worker policy. Accepted ADR064/085 and Proposed
-ADR089/090 retain their status and rationale; no acceptance or supersession.
+ADR-107/108 retain their status and rationale; no acceptance or supersession.
 
 ## Acceptance
 

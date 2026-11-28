@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
-from pydantic import EmailStr, TypeAdapter
 
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
@@ -131,11 +130,6 @@ class _CallerOwnedAnchor:
 def _is_postgres_backend_for_pool(db_pool: Any) -> bool:
     """Derive backend from DatabasePool state without probing connection methods."""
     return bool(getattr(db_pool, "pool", None))
-
-
-def normalize_profile_email(value: Any) -> str:
-    """Return the address an ``identity.email`` value stores; raise ``ValidationError`` when it is invalid."""
-    return str(TypeAdapter(EmailStr).validate_python(value)).lower()
 
 
 class UserProfileUpdateService:

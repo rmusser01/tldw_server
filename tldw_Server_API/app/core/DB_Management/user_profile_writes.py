@@ -114,6 +114,15 @@ async def read_lock_state_for_identity_write(connection: Any, *, backend: str, u
     return {"security_locked_at": row[0], "credentials_valid_after": row[1]}
 
 
+async def read_user_email(connection: Any, *, backend: str, user_id: int) -> str | None:
+    """Read the address on the transaction that owns the identity write."""
+    if backend == "postgres":
+        return await connection.fetchval("SELECT email FROM users WHERE id = $1", user_id)
+    cursor = await connection.execute("SELECT email FROM users WHERE id = ?", (user_id,))
+    row = await cursor.fetchone()
+    return row[0] if row else None
+
+
 async def email_recently_released_by_another_user(
     db_conn: Any, emails: Sequence[str], *, user_id: int, is_postgres: bool
 ) -> bool:
