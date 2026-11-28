@@ -41,7 +41,7 @@
   "tldw_Server_API.app.api.v1.endpoints.sandbox:start_run": {"lines": 393, "params": 5, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.sandbox:stream_run_logs": {"lines": 355, "params": 2, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.sync:_safe_sync_v2_http_error": {"lines": 372, "params": 2, "reason": null},
-  "tldw_Server_API.app.api.v1.endpoints.watchlists:create_output": {"lines": 910, "params": 6, "reason": null},
+  "tldw_Server_API.app.api.v1.endpoints.watchlists:create_output": {"lines": 905, "params": 6, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.workflows:_validate_definition_payload": {"lines": 312, "params": 1, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.workflows:list_step_types": {"lines": 393, "params": 0, "reason": null},
   "tldw_Server_API.app.api.v1.router_groups.content:iter_content_router_specs": {"lines": 886, "params": 0, "reason": null},

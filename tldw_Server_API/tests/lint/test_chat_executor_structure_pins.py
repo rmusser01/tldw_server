@@ -476,6 +476,7 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Chat/completion_preparation.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
+    "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected
 NOT_INJECTED: dict[str, dict[str, str]] = {
@@ -766,3 +767,54 @@ def test_the_attribute_check_is_vacuous_until_the_proxy_and_class_exist(tmp_path
     (tmp_path / "core").mkdir()
     (tmp_path / "core" / "m.py").write_text("def f(deps, state, st):\n    return deps.x, state.y, st.z, st.deps.w\n")
     assert attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/m.py",)}, DEPS_PROXIES, {}) == []
+
+
+# TASK-13950.26 PR C: the watchlists outputs purge runs through core, not the DB handle.
+WATCHLISTS_ENDPOINT = APP_ROOT / "api" / "v1" / "endpoints" / "watchlists.py"
+PURGE_HANDLERS = frozenset(
+    {"create_output", "list_outputs", "get_output", "download_output", "get_output_evidence", "get_output_readiness"}
+)
+
+
+def purge_calls(tree: ast.AST) -> list[tuple[str, str]]:
+    """``(enclosing function, receiver name)`` for every ``<x>.purge_expired_outputs(`` call."""
+    found: list[tuple[str, str]] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "purge_expired_outputs"
+            ):
+                recv = node.func.value
+                found.append((fn.name, recv.id if isinstance(recv, ast.Name) else ast.dump(recv)))
+    return found
+
+
+def purge_violations(calls: list[tuple[str, str]]) -> list[str]:
+    bad = [f"{fn}: receiver {recv}" for fn, recv in calls if recv != "_output_policy" or fn not in PURGE_HANDLERS]
+    if len(calls) != 10:
+        bad.append(f"expected 10 purge calls, found {len(calls)}")
+    return bad
+
+
+def test_watchlists_outputs_purge_through_core() -> None:
+    from tldw_Server_API.tests.lint._ast_cache import parse_tree
+
+    tree = parse_tree(APP_ROOT)[WATCHLISTS_ENDPOINT.resolve()]
+    assert purge_violations(purge_calls(tree)) == []
+
+
+def test_a_direct_purge_call_is_reported() -> None:
+    src = textwrap.dedent(
+        """
+        def list_outputs(collections_db):
+            collections_db.purge_expired_outputs()
+        """
+    )
+    assert purge_violations(purge_calls(ast.parse(src))) == [
+        "list_outputs: receiver collections_db",
+        "expected 10 purge calls, found 1",
+    ]
