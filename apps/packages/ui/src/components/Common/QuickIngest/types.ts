@@ -338,6 +338,8 @@ export type ErrorClassification =
  * Extended result item with error classification for the wizard.
  */
 export type WizardResultItem = ResultItem & {
+  /** The source's destination when submitted, even after a peer changes settings. */
+  reviewBeforeStorage?: boolean
   /** Readable extract-only payloads stay in memory for the current WebUI run. */
   omitDataOnReload?: boolean
   /** Classification of the error, if status is "error". */
