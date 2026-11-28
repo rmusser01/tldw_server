@@ -75,14 +75,14 @@ async def test_auto_routing_discovery_runs_off_event_loop(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("surface", "context_keys"),
+    ("surface", "context_keys", "scope"),
     [
-        ("chat", {"stream", "response_format"}),
-        ("character_chat", {"stream", "include_character_context", "directed_character_id"}),
+        ("chat", {"stream", "response_format"}, None),
+        ("character_chat", {"stream", "include_character_context", "directed_character_id"}, "synthetic"),
     ],
 )
 async def test_auto_routing_calls_select_auto_route(
-    monkeypatch: pytest.MonkeyPatch, surface: str, context_keys: set[str],
+    monkeypatch: pytest.MonkeyPatch, surface: str, context_keys: set[str], scope: str | None,
 ) -> None:
     module = chat if surface == "chat" else character_chat_sessions
     seen: dict[str, Any] = {}
@@ -98,3 +98,5 @@ async def test_auto_routing_calls_select_auto_route(
     assert seen["surface"] == surface
     assert seen["route_model_fn"] is module.route_model
     assert set(seen["routing_context"]) == context_keys
+    assert seen["scope"] == scope  # conversation_id (chat) / chat_id (character)
+    assert seen["server_default_provider"] == "openai"  # the listing's default, per surface formula

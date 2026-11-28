@@ -135,9 +135,6 @@ async def test_select_auto_route_reads_no_provider_store(monkeypatch):
     assert decision is not None
 
 
-_IMPLS = {"auto_select": auto_select.extract_routing_requested_capabilities}
-_LATEST = {"auto_select": auto_select.extract_latest_user_turn_text}
-
 _CAP_CASES = {
     "tools": (SimpleNamespace(tools=[{"x": 1}]), "tools", True),
     "image-dict-part": (SimpleNamespace(messages=[{"role": "user", "content": [{"type": "image_url"}]}]), "vision", True),
@@ -154,11 +151,10 @@ _CAP_CASES = {
 }
 
 
-@pytest.mark.parametrize("impl", list(_IMPLS))
 @pytest.mark.parametrize("case", list(_CAP_CASES))
-def test_extract_routing_requested_capabilities(case, impl):
+def test_extract_routing_requested_capabilities(case):
     request, key, expected = _CAP_CASES[case]
-    assert _IMPLS[impl](request)[key] is expected
+    assert auto_select.extract_routing_requested_capabilities(request)[key] is expected
 
 
 _TURN_CASES = {
@@ -177,8 +173,7 @@ _TURN_CASES = {
 }
 
 
-@pytest.mark.parametrize("impl", list(_LATEST))
 @pytest.mark.parametrize("case", list(_TURN_CASES))
-def test_extract_latest_user_turn_text(case, impl):
+def test_extract_latest_user_turn_text(case):
     messages, expected = _TURN_CASES[case]
-    assert _LATEST[impl](messages) == expected
+    assert auto_select.extract_latest_user_turn_text(messages) == expected
