@@ -629,7 +629,7 @@ describe("RunDetailDrawer stream lifecycle", () => {
     mocks.getRunDetailsMock.mockResolvedValueOnce(baseRunDetails)
       .mockResolvedValueOnce({ ...baseRunDetails, status: "cancelled", log_text: "Collection cancelled after the first item" })
     mocks.fetchScrapedItemsMock.mockResolvedValueOnce({ items: [], total: 0 })
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         items: [{ id: 1, title: "Item collected before cancel", url: "https://example.org/article", source_id: 1 }],
         total: 1
       })
@@ -640,6 +640,103 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(await screen.findByText("Collection cancelled after the first item")).toBeInTheDocument()
     expect(await screen.findByText("Item collected before cancel")).toBeInTheDocument()
     expect(mocks.getRunDetailsMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("refreshes the worker's final details and items after a hosted cancellation acknowledgement", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "hosted")
+    vi.useFakeTimers()
+    const acknowledged = {
+      ...baseRunDetails,
+      status: "cancelled",
+      finished_at: new Date().toISOString(),
+      error_msg: "cancelled_by_user",
+      log_text: "Cancellation acknowledged"
+    }
+    mocks.getRunDetailsMock.mockResolvedValueOnce(baseRunDetails)
+      .mockResolvedValueOnce(acknowledged)
+      .mockRejectedValueOnce(new Error("Temporarily unavailable"))
+      .mockResolvedValue({
+        ...acknowledged,
+        stats: { ...acknowledged.stats, source_statuses: [] },
+        log_text: "Worker saved the final run"
+      })
+    mocks.fetchScrapedItemsMock.mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValue({
+        items: [{ id: 2, title: "Final scraped item", url: "https://example.org/article", source_id: 1 }],
+        total: 1
+      })
+
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(screen.getByText("Cancellation acknowledged")).toBeInTheDocument()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(screen.getByText("Worker saved the final run")).toBeInTheDocument()
+    expect(screen.getByText("Final scraped item")).toBeInTheDocument()
+    expect(mocks.getRunDetailsMock).toHaveBeenCalledTimes(4)
+  })
+
+  it("stops retrying an unfinished cancellation and leaves a manual refresh", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "hosted")
+    vi.useFakeTimers()
+    const acknowledged = {
+      ...baseRunDetails,
+      status: "cancelled",
+      finished_at: new Date().toISOString(),
+      error_msg: "cancelled_by_user"
+    }
+    mocks.getRunDetailsMock.mockResolvedValue(acknowledged)
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(125_000) })
+    const count = mocks.getRunDetailsMock.mock.calls.length
+    expect(count).toBeGreaterThan(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(mocks.getRunDetailsMock).toHaveBeenCalledTimes(count)
+
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...acknowledged, stats: { ...acknowledged.stats, source_statuses: [] }, log_text: "Final run log"
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(screen.getByText("Final run log")).toBeInTheDocument()
+  })
+
+  it("keeps the terminal Activity row when an in-flight list read returns old status", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "hosted")
+    vi.useFakeTimers()
+    let finishListRead!: (run: RunDetailResponse) => void
+    const staleListRead = new Promise<RunDetailResponse>((resolve) => {
+      finishListRead = resolve
+    })
+    const completed = { ...baseRunDetails, status: "succeeded" }
+    mocks.getRunDetailsMock.mockResolvedValueOnce(baseRunDetails).mockResolvedValue(completed)
+    const readList = vi.fn().mockResolvedValueOnce(baseRunDetails).mockReturnValueOnce(staleListRead)
+    const Activity = () => {
+      const list = useWatchlistsQuery("runs", { page: 1, size: 20 }, async ({ signal }) => ({
+        items: [await readList(signal)], total: 1
+      }))
+      return <>
+        <button onClick={() => void list.refetch()}>Refresh activity</button>
+        <span data-testid="activity-status">{list.data?.items[0]?.status}</span>
+      </>
+    }
+
+    render(<><Activity /><RunDetailDrawer open runId={10} onClose={vi.fn()} /></>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    fireEvent.click(screen.getByRole("button", { name: "Refresh activity" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_002) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(screen.getByTestId("activity-status")).toHaveTextContent("succeeded")
+    await act(async () => {
+      finishListRead(baseRunDetails)
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(screen.getByTestId("activity-status")).toHaveTextContent("succeeded")
   })
 
   it("preserves a terminal list row when an older active hosted snapshot arrives", async () => {

@@ -83,6 +83,17 @@ type StreamConnectionState =
 
 const SOURCE_LOOKUP_LIMIT = 200
 const RUN_DETAILS_POLL_INTERVAL_MS = 5_000
+const CANCELLATION_REFRESH_WINDOW_MS = 120_000
+
+const awaitingCancelledRunStats = (run?: RunDetailResponse): boolean =>
+  run?.status === "cancelled" && run.error_msg === "cancelled_by_user" &&
+  !Array.isArray(run.stats?.source_statuses)
+
+const shouldPollRunDetails = (run?: RunDetailResponse): boolean =>
+  isWatchlistRunActive(run?.status) ||
+  // The API marks cancellation immediately. The worker adds source_statuses when it saves its results.
+  (awaitingCancelledRunStats(run) &&
+    Math.abs(Date.now() - Date.parse(run?.finished_at ?? "")) < CANCELLATION_REFRESH_WINDOW_MS)
 
 /** Maps failure kind → [i18n key, fallback] pairs for the "Common causes" section */
 const COMMON_CAUSES_BY_KIND: Record<string, [string, string][]> = {
@@ -159,7 +170,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const manuallyClosedRef = useRef(false)
   const currentStatusRef = useRef<string | null>(null)
   const runViewRef = useRef<symbol | null>(null)
-  const lastHostedRunRef = useRef<{ id: number; status: string; generation: number } | null>(null)
+  const lastHostedRunRef = useRef<{
+    id: number
+    status: string
+    generation: number
+    awaitingCancellationStats: boolean
+  } | null>(null)
   const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
@@ -180,12 +196,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const detailsQuery = useWatchlistsQuery("run-detail", runId, ({ signal }) => getRunDetails(runId!, signal), {
     enabled: runOpen,
     refetchInterval: (query) =>
-      hostedLiveUpdates && isWatchlistRunActive(query.state.data?.status)
+      hostedLiveUpdates && shouldPollRunDetails(query.state.data)
         ? RUN_DETAILS_POLL_INTERVAL_MS
         : false
   })
   const data = runOpen ? detailsQuery.data : undefined
   const loading = runOpen && detailsQuery.isLoading
+  const refreshingDetails = detailsQuery.isFetching
   const detailsError = detailsQuery.error ? mapWatchlistsError(detailsQuery.error, {
     t,
     context: t("watchlists:runs.detail.context", "run details"),
@@ -223,6 +240,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const setData = useCallback((update: (previous: RunDetailResponse | undefined) => RunDetailResponse | undefined) => {
     setQueryData<RunDetailResponse>("run-detail", runId, update)
   }, [runId, setQueryData])
+
+  const refreshHostedRunSnapshot = async (id: number) => {
+    await refreshWatchlistsQuery("run-detail", id)
+    await refreshWatchlistsQuery("items", { run_id: id }, { exact: false })
+  }
 
   const audioTaskId = useMemo(() => {
     const stats = data?.stats as Record<string, unknown> | null | undefined
@@ -393,7 +415,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     }
   }, [open, runId])
 
-  const pollingRunDetails = hostedLiveUpdates && isWatchlistRunActive(data?.status)
+  const pollingRunDetails = hostedLiveUpdates && shouldPollRunDetails(data)
   useEffect(() => {
     if (!pollingRunDetails || runId == null) return
     return () => {
@@ -407,9 +429,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       return
     }
     const previousRun = lastHostedRunRef.current
-    lastHostedRunRef.current = { id: runId, status: data.status, generation: accountGeneration }
-    const statusChanged = previousRun?.id === runId &&
-      previousRun.generation === accountGeneration && previousRun.status !== data.status
+    const sameRun = previousRun?.id === runId && previousRun.generation === accountGeneration
+    const awaitingCancellationStats = awaitingCancelledRunStats(data)
+    lastHostedRunRef.current = {
+      id: runId, status: data.status, generation: accountGeneration, awaitingCancellationStats
+    }
+    const statusChanged = sameRun && previousRun.status !== data.status
     patchRunLists(data.id, {
       status: data.status as RunStatus,
       started_at: data.started_at,
@@ -418,7 +443,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       error_msg: data.error_msg,
       log_path: data.log_path
     }, { statusChanged })
-    if (statusChanged && isWatchlistRunActive(previousRun.status) && isWatchlistRunTerminal(data.status)) {
+    if (sameRun && !awaitingCancellationStats && isWatchlistRunTerminal(data.status) &&
+      (isWatchlistRunActive(previousRun.status) || previousRun.awaitingCancellationStats)) {
       void refreshWatchlistsQuery("items", { run_id: runId, page: itemsPage, size: itemsPageSize })
     }
   }, [accountGeneration, data, hostedLiveUpdates, itemsPage, itemsPageSize, patchRunLists, refreshWatchlistsQuery, runId])
@@ -677,10 +703,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         error_msg: "cancelled_by_user"
       })
       void invalidateWatchlists("runs", "jobs", "overview")
-      if (hostedMode) {
-        void refreshWatchlistsQuery("run-detail", runId)
-        void refreshWatchlistsQuery("items", { run_id: runId }, { exact: false })
-      }
+      if (hostedMode) void refreshHostedRunSnapshot(runId)
       if (!isCurrentRun()) return
       setCancelState("idle")
       message.success(t("watchlists:runs.cancelRunSuccess", "Run cancelled"))
@@ -1452,7 +1475,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {hostedMode ? (
-                hostedLiveUpdates && !detailsError && isWatchlistRunActive(data?.status) && (
+                pollingRunDetails && !detailsError && (
                   <Tag color="green">{t("watchlists:runs.autoRefreshing", "Auto-refreshing")}</Tag>
                 )
               ) : (
@@ -1609,7 +1632,16 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           {hostedMode && detailsError && (
             <Alert variant="warning" className="mb-3" title={detailsError.title}>
               {detailsError.description}
+              <Button size="small" loading={refreshingDetails} onClick={() => void refreshHostedRunSnapshot(data.id)}>
+                {t("watchlists:errors.retry", "Retry")}
+              </Button>
             </Alert>
+          )}
+          {hostedMode && !detailsError && !pollingRunDetails && awaitingCancelledRunStats(data) && (
+            <Button size="small" className="mb-3" loading={refreshingDetails}
+              onClick={() => void refreshHostedRunSnapshot(data.id)}>
+              {t("common:refresh", "Refresh")}
+            </Button>
           )}
           <Tabs items={tabItems} />
         </>
