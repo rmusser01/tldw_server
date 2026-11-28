@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from types import MappingProxyType
 from typing import Any
 
 import jinja2
@@ -13,20 +12,9 @@ from tldw_Server_API.app.core.AuthNZ import account_lock, password_service, sett
 from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import email_recently_released_by_another_user
+from tldw_Server_API.app.core.email_change_contract import EMAIL_CHANGE_REFUSAL_DETAILS
 
 _NOTICE_NONCRITICAL_EXCEPTIONS = (OSError, RuntimeError, ValueError, TypeError, KeyError, jinja2.TemplateError)
-EMAIL_CHANGE_REFUSAL_DETAILS = MappingProxyType(
-    {
-        "email_change_requires_admin": "This account has no password. Ask an administrator to change its email address.",
-        "current_password_required": "Enter your current password to change your email address.",
-        "current_password_invalid": (
-            "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one first."
-        ),
-        "email_recently_released": (
-            "This address left another account in the last 7 days and cannot be used yet. Try again later."
-        ),
-    }
-)
 
 
 class EmailChangeRefused(Exception):

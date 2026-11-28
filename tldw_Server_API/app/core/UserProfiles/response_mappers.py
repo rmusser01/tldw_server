@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from tldw_Server_API.app.core.AuthNZ.email_change import EMAIL_CHANGE_REFUSAL_DETAILS
+from tldw_Server_API.app.core.email_change_contract import EMAIL_CHANGE_REFUSAL_DETAILS
 
 from .pipeline.contracts import FrozenValue, ProfileCommandResult, freeze_value
 from .pipeline.error_mapping import ProfileErrorCode, ProfileFailureCode, ProfileOutcome
