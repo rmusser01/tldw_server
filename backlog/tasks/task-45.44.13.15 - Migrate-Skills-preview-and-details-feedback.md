@@ -33,6 +33,7 @@ ADR assessment: no new ADR is required. This slice adopts existing Alert and Bad
 Verification used remote dev df45581da9. The frontend tree matches the earlier test base. The four updated assertions failed on the original notices. The Skills, Alert, and verifier unit suites passed 206 tests. Shared UI typecheck, scoped ESLint, and diff checks passed. Bandit reported zero Python lines in the touched TypeScript scope. Independent code review reported no findings.
 The product-state verifier removed exactly the four findings in SkillDetailsDrawer and SkillPreview. Blocked findings fell from 26 to 22 for #1670 and from 97 to 93 across the shared UI. The global command reports the remaining 93 blocked findings and 28 stale baseline entries.
 Before and after browser checks passed for /skills at 1440×900 and 390×844 in the WebUI and options.html#/skills at 1440×900 in the packaged Chrome extension. The warning badge and error text were readable. Preview wrapped at phone width with both actions visible. Details Retry showed a visible focus ring, measured at least 44px high, and recovered with Enter. Fixtures intentionally returned 400 for Details and 500 for preview. The preview request used dry_run, and the checks reported no uncaught page errors. Local Playwright fixtures, logs, and screenshots remain in /private/tmp/tldw-tracker-1670-skills.zNyuWx.
+Pull request for this slice: https://github.com/rmusser01/tldw_server/pull/3688
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
