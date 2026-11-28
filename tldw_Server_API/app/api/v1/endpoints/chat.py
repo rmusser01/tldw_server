@@ -17,13 +17,11 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict, deque
-from dataclasses import dataclass
+from collections import OrderedDict, deque
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
 from unittest.mock import Mock
-from weakref import WeakKeyDictionary
 
 from fastapi import (
     APIRouter,
@@ -151,7 +149,6 @@ from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector i
 )
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
-    ChatAPIError,
     ChatAuthenticationError,
     ChatBadRequestError,
     ChatConfigurationError,
@@ -309,12 +306,6 @@ from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
-from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import (
-    assemble_persona_exemplar_prompt,
-)
-from tldw_Server_API.app.core.Persona.exemplar_runtime import (
-    append_persona_exemplar_sections,
-)
 from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
@@ -325,7 +316,6 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
     ProviderCredentialRuntime,
     configured_provider_model_from_snapshot,
     mark_provider_credential_used,
@@ -350,42 +340,49 @@ from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_
 from . import chat_dictionaries, chat_documents, chat_grammars
 from .llm_providers import get_configured_providers
 
-_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS = (
-    asyncio.TimeoutError,
-    AssertionError,
-    AttributeError,
-    ConnectionError,
-    FileNotFoundError,
-    IndexError,
-    KeyError,
-    LookupError,
-    OSError,
-    PermissionError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    ValueError,
-    UnicodeDecodeError,
-    json.JSONDecodeError,
-    ChatAPIError,
-    HTTPException,
-    ChatModuleException,
-    ChatDatabaseError,
-    CharactersRAGDBError,
-    ConflictError,
-    InputError,
+from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+    _ChatMacroJobsUnavailableError,
+    _RECENT_CALLS_MIN_CONCURRENT,
+    _RECENT_CALLS_WINDOW_SEC,
+    _active_request_counts,
+    _active_request_guard,
+    _active_request_locks,
+    _decrement_active_request,
+    _find_enabled_chat_macro,
+    _get_active_request_lock,
+    _increment_active_request,
+    _mandatory_audit_unavailable_detail,
+    _maybe_rg_shadow_chat_decision,
+    _recent_calls_by_user,
 )
-
-
-def _derive_endpoint_provenance(
-    credentials: ProviderCallCredentials,
-    *,
-    request_override: bool,
-) -> str:
-    """Return the URL-free ownership class for a resolved provider endpoint."""
-    if request_override:
-        return "request_override"
-    return credentials.endpoint_provenance
+from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PERSONA_ID_ALIAS_REMOVAL_DATE,
+    _build_persona_alias_deprecation_headers,
+    _build_test_mode_chat_response,
+    _build_test_mode_markdown_table_response,
+    _build_test_mode_mermaid_response,
+    _client_asked_for_stream_usage,
+    _extract_assistant_text_from_completion_payload,
+    _extract_text_from_message_content,
+    _get_message_content,
+    _get_message_role,
+)
+from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR,
+    _SystemMessageLockEntry,
+    _assemble_persona_runtime_guidance,
+    _derive_endpoint_provenance,
+    _format_persona_exemplar_guidance,
+    _get_system_message_lock,
+    _normalize_string_list,
+    _persist_system_message_if_needed,
+    _release_system_message_lock,
+    _request_has_endpoint_override,
+    _resolve_persona_strategy,
+    _system_message_guard,
+    _system_message_locks,
+)
 
 
 async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, billing_org_id: Any) -> bool | None:
@@ -459,15 +456,6 @@ async def _the_hosted_plan_refuses(billing_org_id: Any, estimated_tokens: int) -
     return False
 
 
-def _request_has_endpoint_override(request_data: Any) -> bool:
-    """Return whether parsed request data contains an explicit endpoint override."""
-    return any(
-        isinstance(getattr(request_data, field, None), str)
-        and bool(getattr(request_data, field, None).strip())
-        for field in ("base_url", "api_base_url")
-    )
-
-
 #######################################################################################################################
 #
 # ---------------------------------------------------------------------------
@@ -513,14 +501,6 @@ delete_chat_grammar = chat_grammars.delete_chat_grammar
 def _chat_connectors_enabled() -> bool:
     """Feature flag for chat connectors v2 (email/issue/wiki exports)."""
     return _shared_env_flag_enabled("CHAT_CONNECTORS_V2_ENABLED")
-
-
-def _mandatory_audit_unavailable_detail() -> dict[str, str]:
-    """Return the standardized chat-module payload for mandatory audit failures."""
-    return {
-        "error_code": "mandatory_audit_unavailable",
-        "message": "Mandatory audit persistence is currently unavailable",
-    }
 
 
 # Load configuration values from config
@@ -740,17 +720,8 @@ else:
                 auto_save_default = None
         DEFAULT_SAVE_TO_DB = _to_bool(auto_save_default) if auto_save_default is not None else False
 
-# Test-mode only: lightweight recent-call tracker to heuristically detect
-# concurrent bursts in integration tests and avoid suite-order flakiness
-_RECENT_CALLS_WINDOW_SEC = 0.25
-_RECENT_CALLS_MIN_CONCURRENT = 3
-_recent_calls_by_user: dict[str, deque] = defaultdict(lambda: deque(maxlen=16))
-_active_request_counts: dict[str, int] = defaultdict(int)
-_active_request_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
-_active_request_guard = threading.Lock()
 
 _PERSONA_EXEMPLAR_DEFAULT_BUDGET = _resolve_persona_default_budget_tokens(_chat_config)
-_PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR = 280
 _PERSONA_IOO_ALERT_THRESHOLD = 0.30
 _PERSONA_IOR_LOW_ALERT_THRESHOLD = 0.10
 _PERSONA_IOR_HIGH_ALERT_THRESHOLD = 0.60
@@ -764,73 +735,8 @@ _PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR = _resolve_persona_ioo_budget_auto_red
 _PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS = _resolve_persona_ioo_budget_auto_min_tokens(_chat_config)
 _PERSONA_ID_ALIAS_DEPRECATION_START_DATE = date(2026, 2, 9)
 _PERSONA_ID_ALIAS_SUNSET_DATE = date(2026, 6, 30)
-_PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
 _persona_ioo_windows: OrderedDict[str, deque[int]] = OrderedDict()
 _persona_alert_guard = threading.Lock()
-
-
-@dataclass
-class _SystemMessageLockEntry:
-    lock: asyncio.Lock
-    ref_count: int = 0
-
-
-_system_message_locks: WeakKeyDictionary[
-    asyncio.AbstractEventLoop,
-    dict[str, _SystemMessageLockEntry],
-] = WeakKeyDictionary()
-_system_message_guard = threading.Lock()
-
-
-def _get_active_request_lock() -> asyncio.Lock:
-    """
-    Return an asyncio.Lock scoped to the current event loop.
-    Using a WeakKeyDictionary avoids retaining locks for closed loops.
-    """
-    loop = asyncio.get_running_loop()
-    with _active_request_guard:
-        lock = _active_request_locks.get(loop)
-        if lock is None:
-            lock = asyncio.Lock()
-            _active_request_locks[loop] = lock
-    return lock
-
-
-def _get_system_message_lock(conversation_id: str) -> asyncio.Lock:
-    """Return an asyncio.Lock scoped to the current loop + conversation_id.
-
-    Callers must pair this with `_release_system_message_lock` once done.
-    """
-    loop = asyncio.get_running_loop()
-    with _system_message_guard:
-        per_loop = _system_message_locks.get(loop)
-        if per_loop is None:
-            per_loop = {}
-            _system_message_locks[loop] = per_loop
-        entry = per_loop.get(conversation_id)
-        if entry is None:
-            entry = _SystemMessageLockEntry(lock=asyncio.Lock())
-            per_loop[conversation_id] = entry
-        entry.ref_count += 1
-    return entry.lock
-
-
-def _release_system_message_lock(conversation_id: str) -> None:
-    """Release a system-message lock reference and prune cache entries."""
-    loop = asyncio.get_running_loop()
-    with _system_message_guard:
-        per_loop = _system_message_locks.get(loop)
-        if not per_loop:
-            return
-        entry = per_loop.get(conversation_id)
-        if entry is None:
-            return
-        if entry.ref_count > 0:
-            entry.ref_count -= 1
-        if entry.ref_count == 0 and not entry.lock.locked():
-            per_loop.pop(conversation_id, None)
-        if not per_loop:
-            _system_message_locks.pop(loop, None)
 
 
 def _schedule_audit_background_task(awaitable: Any, *, task_name: str) -> asyncio.Task[Any] | None:
@@ -883,101 +789,6 @@ def _build_chat_error_audit_metadata(
         "provider": provider,
         "model": model,
     }
-
-
-def _extract_text_from_message_content(content: Any) -> str:
-    """Extract text content from OpenAI-style message payload content."""
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        text_parts: list[str] = []
-        for part in content:
-            if isinstance(part, dict):
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val.strip())
-                continue
-            part_type = getattr(part, "type", None)
-            if part_type == "text":
-                text_val = getattr(part, "text", None)
-                if isinstance(text_val, str) and text_val.strip():
-                    text_parts.append(text_val.strip())
-        return "\n".join(text_parts).strip()
-    return ""
-
-
-def _build_test_mode_mermaid_response() -> str:
-    """Return deterministic Mermaid content for workspace-style mind map prompts."""
-    return (
-        "mindmap\n"
-        "  root((Research Workspace))\n"
-        "    Governance\n"
-        "      Review Board\n"
-        "      Escalation Paths\n"
-        "    Evidence Review\n"
-        "      Citations\n"
-        "      Freshness Checks\n"
-        "    Delivery\n"
-        "      Milestones\n"
-        "      Rollout Plan\n"
-    )
-
-
-def _build_test_mode_markdown_table_response(user_text: str) -> str:
-    """Return deterministic markdown table content for workspace table prompts."""
-    source_hint = "Program Alpha"
-    if "beta" in user_text.lower():
-        source_hint = "Program Alpha and Program Beta"
-    return (
-        "| Topic | Detail | Source |\n"
-        "| --- | --- | --- |\n"
-        f"| Governance | Review board, named owners, and escalation paths | {source_hint} |\n"
-        f"| Evidence | Citations, contradiction checks, and freshness reviews | {source_hint} |\n"
-        f"| Delivery | Milestones, staged rollout checkpoints, and operator training | {source_hint} |\n"
-    )
-
-
-def _get_message_role(message: Any) -> Any:
-    """Return message role for dict and object payloads."""
-    if isinstance(message, dict):
-        return message.get("role")
-    return getattr(message, "role", None)
-
-
-def _get_message_content(message: Any) -> Any:
-    """Return message content for dict and object payloads."""
-    if isinstance(message, dict):
-        return message.get("content")
-    return getattr(message, "content", None)
-
-
-def _build_test_mode_chat_response(
-    messages_payload: list[Any],
-    *,
-    system_message: str | None = None,
-) -> str:
-    """Return deterministic content for test-mode mock provider calls."""
-    system_parts: list[str] = []
-    if isinstance(system_message, str) and system_message.strip():
-        system_parts.append(system_message.strip())
-    system_parts.extend(
-        _extract_text_from_message_content(_get_message_content(msg))
-        for msg in messages_payload
-        if _get_message_role(msg) == "system"
-    )
-    system_text = "\n".join(part for part in system_parts if part).lower()
-    user_text = _extract_latest_user_turn_text(messages_payload)
-
-    if "mermaid mindmap syntax" in system_text or "mind map generator" in system_text:
-        return _build_test_mode_mermaid_response()
-
-    if "markdown table" in system_text and "pipe delimiters" in system_text:
-        return _build_test_mode_markdown_table_response(user_text)
-
-    if user_text:
-        return f"Mock response: {user_text}"
-    return "Mock response from test mode"
 
 
 async def _build_context_and_messages_compat(
@@ -1912,131 +1723,9 @@ async def _resolve_auto_chat_routing_decision(
     )
 
 
-def _normalize_string_list(value: Any) -> list[str]:
-    """Normalize mixed payload list/string values into list[str]."""
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
-    if isinstance(value, str):
-        stripped = value.strip()
-        return [stripped] if stripped else []
-    normalized = str(value).strip()
-    return [normalized] if normalized else []
-
-
-def _format_persona_exemplar_guidance(
-    selected_exemplars: list[dict[str, Any]],
-    *,
-    max_chars_per_exemplar: int = _PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR,
-) -> str:
-    """Build persona exemplar instructions to append to the system layer."""
-    if not selected_exemplars:
-        return ""
-
-    lines = [
-        "[Persona Exemplars]",
-        "Use the following exemplars as style anchors for tone and cadence.",
-        "Do not copy verbatim. Synthesize the style while following policy and system constraints.",
-    ]
-
-    for idx, exemplar in enumerate(selected_exemplars, start=1):
-        raw_text = re.sub(r"\s+", " ", str(exemplar.get("text") or "")).strip()
-        if not raw_text:
-            continue
-        if len(raw_text) > max_chars_per_exemplar:
-            raw_text = f"{raw_text[:max_chars_per_exemplar].rstrip()}..."
-
-        emotion = str(exemplar.get("emotion") or "other").strip() or "other"
-        scenario = str(exemplar.get("scenario") or "other").strip() or "other"
-        rhetorical = ", ".join(_normalize_string_list(exemplar.get("rhetorical"))) or "unspecified"
-        lines.append(
-            f"{idx}. [{scenario} | {emotion} | {rhetorical}] {raw_text}"
-        )
-
-    return "\n".join(lines).strip()
-
-
-def _assemble_persona_runtime_guidance(
-    *,
-    system_message: str,
-    assistant_context: dict[str, Any] | None,
-    exemplars: list[dict[str, Any]],
-    requested_scenario_tags: list[str] | None = None,
-    requested_tone: str | None = None,
-    current_turn_text: str | None = None,
-    conflicting_capability_tags: list[str] | None = None,
-) -> dict[str, Any]:
-    """Append shared persona exemplar guidance for persona-backed ordinary chat."""
-    if not isinstance(assistant_context, dict):
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    if assistant_context.get("assistant_kind") != "persona":
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    persona_id = str(assistant_context.get("assistant_id") or "").strip()
-    if not persona_id:
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    assembly = assemble_persona_exemplar_prompt(
-        persona_id=persona_id,
-        exemplars=exemplars,
-        requested_scenario_tags=requested_scenario_tags,
-        requested_tone=requested_tone,
-        current_turn_text=current_turn_text,
-        conflicting_capability_tags=conflicting_capability_tags,
-    )
-
-    return {
-        "applied": bool(assembly.sections),
-        "system_message": append_persona_exemplar_sections(system_message, assembly.sections),
-        "sections": assembly.sections,
-        "selected_exemplars": assembly.selected_exemplars,
-        "rejected_exemplars": assembly.rejected_exemplars,
-    }
-
-
-def _resolve_persona_strategy(raw_strategy: str | None) -> str:
-    """Normalize persona exemplar strategy from request."""
-    normalized = (raw_strategy or "default").strip().lower()
-    allowed = {"off", "default", "hybrid", "embeddings"}
-    if normalized not in allowed:
-        return "default"
-    return normalized
-
-
 def _persona_alias_today() -> date:
     """Return current UTC date for persona alias policy checks."""
     return datetime.now(timezone.utc).date()
-
-
-def _build_persona_alias_deprecation_headers(alias_used: bool) -> dict[str, str]:
-    """Build response headers for deprecated `persona_id` alias usage."""
-    if not alias_used:
-        return {}
-    return {
-        "X-TLDW-Persona-ID-Alias-Deprecated": "true",
-        "X-TLDW-Persona-ID-Alias-Sunset-Date": _PERSONA_ID_ALIAS_REMOVAL_DATE.isoformat(),
-        "X-TLDW-Persona-ID-Alias-Replacement": "character_id",
-    }
 
 
 def _resolve_character_id_from_persona_alias(request_data: ChatCompletionRequest) -> bool:
@@ -2163,20 +1852,6 @@ def _resolve_effective_persona_budget_tokens(
     return max(1, base_budget), False, None
 
 
-def _extract_assistant_text_from_completion_payload(payload: dict[str, Any]) -> str:
-    """Extract first assistant message text from a non-stream completion payload."""
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return ""
-    message_block = first_choice.get("message")
-    if not isinstance(message_block, dict):
-        return ""
-    return _extract_text_from_message_content(message_block.get("content"))
-
-
 def _build_chat_macro_service(
     *,
     current_user: User,
@@ -2194,20 +1869,6 @@ def _build_chat_macro_service(
         storage=ChatMacroStorage(user_base_dir),
         repository=repository,
         core_commands=command_router.reserved_core_command_names(),
-    )
-
-
-def _find_enabled_chat_macro(
-    service: ChatMacrosService,
-    command: str,
-) -> ChatMacroCatalogItem | None:
-    """Return the enabled macro bound to a slash command, if one exists."""
-    normalized = str(command or "").strip().lower()
-    if not normalized:
-        return None
-    return next(
-        (item for item in service.list_macros() if item.enabled and item.command == normalized),
-        None,
     )
 
 
@@ -2304,10 +1965,6 @@ def _chat_macro_error_payload(
             "error": public_error,
         },
     )
-
-
-class _ChatMacroJobsUnavailableError(RuntimeError):
-    """Raised when a macro run cannot be dispatched because Jobs is unavailable."""
 
 
 def _create_chat_macro_run_payload(
@@ -2542,157 +2199,6 @@ def _record_persona_telemetry_hooks(
             and sum(window) >= _PERSONA_IOO_SUSTAIN_MIN_HITS
         ):
             _metrics_logger.log_counter("chat_persona_ioo_sustained_alert_total", labels=labels)
-
-
-async def _increment_active_request(user_id: str) -> int:
-    """Increment the active request counter for a user and return the new count.
-
-    Note: Uses only asyncio.Lock for synchronization. The threading.Lock
-    (_active_request_guard) is only used for lazy initialization of the
-    per-loop asyncio lock, not for protecting the counter dict operations.
-    This avoids deadlock risk from nested sync/async locking.
-    """
-    lock = _get_active_request_lock()
-    async with lock:
-        _active_request_counts[user_id] += 1
-        return _active_request_counts[user_id]
-
-
-async def _decrement_active_request(user_id: str) -> None:
-    """Decrement the active request counter for a user.
-
-    Note: Uses only asyncio.Lock for synchronization. See _increment_active_request
-    for rationale on avoiding nested sync/async locking.
-    """
-    lock = _get_active_request_lock()
-    async with lock:
-        current = _active_request_counts.get(user_id, 0)
-        if current <= 1:
-            _active_request_counts.pop(user_id, None)
-        else:
-            _active_request_counts[user_id] = current - 1
-
-
-async def _maybe_rg_shadow_chat_decision(
-    request: Request | None,
-    limiter_user_id: str,
-    limiter_conversation_id: str | None,  # noqa: ARG001 - intentionally unused (reserved for future use)
-    estimated_tokens: int,
-    legacy_allowed: bool,
-) -> None:
-    """
-    Optional shadow-mode comparison between the legacy ConversationRateLimiter and
-    the shared ResourceGovernor for chat completions.
-
-    When RG_SHADOW_CHAT=1 and RG_ENABLED is true, this helper evaluates the same
-    request against the governor (policy chat.default) and emits a
-    rg_shadow_decision_mismatch_total metric when the allow/deny decisions differ.
-
-    Control flow always follows the legacy limiter; RG is observability-only for
-    *enforcement* in this path. The shadow decision uses the same governor
-    instance but only issues a read-only ``check`` call, so it does not reserve
-    or commit units and therefore does not consume quota or mutate governor
-    windows/concurrency state. This avoids double-counting when other RG
-    enforcement paths are enabled for chat.
-    """
-    if request is None:
-        return
-
-    try:
-        if not _shared_is_truthy(os.getenv("RG_SHADOW_CHAT", "") or ""):
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive: RG shadow must not affect control flow
-        logger.debug("RG shadow: env flag check failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: rg_enabled import failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        if not bool(_rg_enabled_flag(True)):  # type: ignore[arg-type]
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: rg_enabled check failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        gov = getattr(request.app.state, "rg_governor", None)
-        if gov is None:
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: governor lookup failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        entity = derive_entity_key(request)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: entity derivation failed, falling back to limiter_user_id: {}", exc)
-        entity = f"user:{limiter_user_id}"
-
-    path = request.url.path or "/api/v1/chat/completions"
-
-    # Build RG request mirroring chat policy (requests + optional tokens)
-    cats: dict[str, dict[str, int]] = {"requests": {"units": 1}}
-    try:
-        est_tokens = int(estimated_tokens or 0)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: estimated_tokens cast failed, treating as 0: {}", exc)
-        est_tokens = 0
-    if est_tokens > 0:
-        cats["tokens"] = {"units": est_tokens}
-
-    policy_id = "chat.default"
-    try:
-        loader = getattr(request.app.state, "rg_policy_loader", None)
-        if loader is not None:
-            snap = loader.get_snapshot()
-            route_map = dict(getattr(snap, "route_map", {}) or {})
-            by_path = dict(route_map.get("by_path") or {})
-            for pat, pol in by_path.items():
-                s = str(pat)
-                if s.endswith("*"):
-                    if path.startswith(s[:-1]):
-                        policy_id = str(pol)
-                        break
-                elif path == s:
-                    policy_id = str(pol)
-                    break
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: policy lookup failed, defaulting to chat.default: {}", exc)
-        policy_id = "chat.default"
-
-    try:
-        dec = await gov.check(
-            RGRequest(
-                entity=entity,
-                categories=cats,
-                tags={"policy_id": policy_id, "endpoint": path},
-            )
-        )
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: check failed, skipping shadow comparison: {}", exc)
-        return
-
-    legacy_dec = "allow" if legacy_allowed else "deny"
-    rg_dec = "allow" if getattr(dec, "allowed", False) else "deny"
-
-    if legacy_dec != rg_dec:
-        try:
-            from tldw_Server_API.app.core.Resource_Governance.metrics_rg import record_shadow_mismatch
-
-            record_shadow_mismatch(
-                module="chat",
-                route=path,
-                policy_id=policy_id,
-                legacy=legacy_dec,
-                rg=rg_dec,
-            )
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-            # Metrics must never affect control flow
-            logger.debug("RG shadow: mismatch metric recording failed: {}", exc)
 
 
 # ------------------------------------------------------------------------------------
@@ -3416,63 +2922,6 @@ async def _save_message_turn_to_db(
         )
         error.log(level="critical")
         return None
-
-
-async def _persist_system_message_if_needed(
-    *,
-    db: CharactersRAGDB,
-    conversation_id: str,
-    system_message: str | None,
-    save_message_fn: Callable[..., Any],
-    loop: asyncio.AbstractEventLoop,
-) -> str | None:
-    if not system_message or not system_message.strip():
-        return None
-    lock = _get_system_message_lock(conversation_id)
-    try:
-        async with lock:
-            try:
-                # Best-effort guard; serialize within a process to avoid duplicates.
-                has_system = await loop.run_in_executor(
-                    None,
-                    db.has_system_message_for_conversation,
-                    conversation_id,
-                )
-            except (CharactersRAGDBError, RuntimeError) as exc:
-                logger.debug(
-                    'System message presence check failed for conv={}: {}',
-                    conversation_id,
-                    exc,
-                )
-                has_system = False
-            if has_system:
-                return None
-            try:
-                conv_created_at = None
-                try:
-                    conv = await loop.run_in_executor(None, db.get_conversation_by_id, conversation_id)
-                    if conv:
-                        conv_created_at = conv.get("created_at")
-                except (CharactersRAGDBError, RuntimeError):
-                    conv_created_at = None
-                system_payload: dict[str, Any] = {"role": "system", "content": system_message.strip()}
-                if conv_created_at:
-                    system_payload["timestamp"] = conv_created_at
-                return await save_message_fn(
-                    db,
-                    conversation_id,
-                    system_payload,
-                    use_transaction=True,
-                )
-            except (CharactersRAGDBError, InputError, ConflictError, RuntimeError) as exc:
-                logger.warning(
-                    'Failed to persist system message for conv={}: {}',
-                    conversation_id,
-                    exc,
-                )
-                return None
-    finally:
-        _release_system_message_lock(conversation_id)
 
 
 @router.post(
@@ -6490,21 +5939,6 @@ async def get_chat_queue_activity(
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("Chat queue activity inspection failed")
         return {"enabled": True, "error": "Queue activity unavailable"}
-
-
-def _client_asked_for_stream_usage(request_data: Any) -> bool:
-    """Whether the client asked for a stream's usage chunk (OpenAI's ``stream_options.include_usage``).
-
-    The OpenAI SDKs send ``stream_options`` at the top level of the body; other clients may put it in ``extra_body``.
-    """
-    extra_body = getattr(request_data, "extra_body", None)
-    for options in (
-        (getattr(request_data, "model_extra", None) or {}).get("stream_options"),
-        extra_body.get("stream_options") if isinstance(extra_body, dict) else None,
-    ):
-        if isinstance(options, dict) and options.get("include_usage") is True:
-            return True
-    return False
 
 
 def _build_streaming_commit_cb(

@@ -470,7 +470,12 @@ def test_every_cs_attribute_a_chat_module_reads_exists_on_chat_service() -> None
 # endpoint (app-relative) -> modules holding code moved from it; later PRs insert in sorted position
 HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
     "api/v1/endpoints/character_chat_sessions.py": ("core/LLM_Calls/routing/auto_select.py",),
-    "api/v1/endpoints/chat.py": ("core/LLM_Calls/routing/auto_select.py",),
+    "api/v1/endpoints/chat.py": (
+        "core/Chat/completion_admission.py",
+        "core/Chat/completion_execution.py",
+        "core/Chat/completion_preparation.py",
+        "core/LLM_Calls/routing/auto_select.py",
+    ),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected
 NOT_INJECTED: dict[str, dict[str, str]] = {
