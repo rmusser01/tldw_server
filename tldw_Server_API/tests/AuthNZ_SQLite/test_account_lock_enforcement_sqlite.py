@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist, reset_token_blacklist
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
+from tldw_Server_API.app.services import auth_service
 from tldw_Server_API.app.services.auth_service import store_password_reset_token
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     assert_locked,
@@ -39,8 +40,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     unlock_user,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login, session_id_of
-from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import PASSWORD as MFA_PASSWORD
-from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import _mfa_user
+from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import PASSWORD as MFA_PASSWORD, _mfa_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -212,6 +212,31 @@ async def test_password_sign_in_that_read_the_account_before_a_take_back_gets_no
     async with (await get_db_pool()).transaction() as conn:  # alice@example.com becomes the previous address
         await update_user_email(conn, backend="sqlite", user_id=ctx.alice_id, email="alice-new@example.com")
     took_back = take_back_before_the_next_session(monkeypatch, ctx.alice_id, "alice@example.com")
+    response = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
+    assert took_back[0] is not None
+    assert response.status_code == 401 and response.json() == {"detail": "Incorrect username or password"}
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert await _live_sessions(ctx.alice_id) == []
+
+
+async def test_password_sign_in_whose_account_read_was_followed_by_a_take_back_gets_no_session(
+    two_user_client, monkeypatch
+) -> None:
+    """The take-back completes right after the sign-in read the account, before its password is verified: the
+    sign-in's time must be taken before that read, not anywhere after it."""
+    ctx = two_user_client
+    async with (await get_db_pool()).transaction() as conn:  # alice@example.com becomes the previous address
+        await update_user_email(conn, backend="sqlite", user_id=ctx.alice_id, email="alice-new@example.com")
+    real_read = auth_service.fetch_user_by_login_identifier
+    took_back: list = []
+
+    async def _take_back_after_the_read(*args, **kwargs):
+        user = await real_read(*args, **kwargs)  # the row still has alice's password and no lock
+        if not took_back:
+            took_back.append(await clear_lock(ctx.alice_id, take_back="alice@example.com"))
+        return user
+
+    monkeypatch.setattr(auth_service, "fetch_user_by_login_identifier", _take_back_after_the_read)
     response = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
     assert took_back[0] is not None
     assert response.status_code == 401 and response.json() == {"detail": "Incorrect username or password"}

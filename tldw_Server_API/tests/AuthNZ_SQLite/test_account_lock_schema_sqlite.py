@@ -452,6 +452,32 @@ async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(loc
     assert await _live_session_count(lock_db) == 1
 
 
+async def test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second(
+    lock_db, monkeypatch
+) -> None:
+    """The take-back stamps its lock in second B-1 and the write lands in second B (it waited, as it does on a
+    concurrent insert's FOR SHARE or SQLite's write lock); a sign-in reads the still-unlocked account in second B just
+    before it lands, and the clear runs in second B too."""
+    force = AuthnzUsersRepo.force_security_lock
+    sign_in: list = []
+
+    async def _lock_lands_in_the_next_second(self, user_id, *, now):
+        if not sign_in:
+            await asyncio.sleep(1.01 - time.time() % 1)  # `now` stays in the previous second
+            checked_at = int(time.time())  # the sign-in reads the account
+            sign_in.append((checked_at, (await _row(lock_db))["security_locked_at"]))
+        await force(self, user_id, now=now)
+
+    monkeypatch.setattr(AuthnzUsersRepo, "force_security_lock", _lock_lands_in_the_next_second)
+    await _move_email(lock_db, NEW)
+    assert await clear_lock(lock_db.user_id, take_back=OLD) is not None
+    checked_at, lock_seen_by_the_sign_in = sign_in[0]
+    assert lock_seen_by_the_sign_in is None  # its own lock check passed
+    with pytest.raises(StaleCredentialError):
+        await _capped_session(lock_db, "boundary", checked_at=checked_at)
+    assert await _live_session_count(lock_db) == 0
+
+
 async def test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing(lock_db, monkeypatch) -> None:
     """The other link runs to completion inside the take-back's first sweep and clears its fresh lock; the
     intruder then makes a key, an SSO link and a session just before the take-back's compare-and-set."""

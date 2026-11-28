@@ -267,13 +267,15 @@ async def _clear_once(
         await _take_address_back(users, user_id, take_back, since)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 6. a key made meanwhile
 
-    # 7. Every token minted up to the lock second is older than valid_after.
+    # 7. valid_after is the second after both the lock's second and this clear's: every token minted up to the lock,
+    #    and every sign-in that read the account before this clear (even one whose read beat a lock stamped in the
+    #    previous second), is older than it.
     lock_time = parse_iso_utc(lock_value) or now
-    valid_after = max(_whole_second(datetime.now(timezone.utc)), _whole_second(lock_time) + timedelta(seconds=1))
+    valid_after = max(_whole_second(datetime.now(timezone.utc)), _whole_second(lock_time)) + timedelta(seconds=1)
     if not await users.clear_security_lock(user_id, locked_at=lock_value, valid_after=valid_after):
         return None
 
-    # 8. Return once valid_after has begun, so the caller's new tokens are not older than it.
+    # 8. Return once valid_after has begun (up to a second), so the caller's new tokens are not older than it.
     wait = (valid_after - datetime.now(timezone.utc)).total_seconds()
     await asyncio.sleep(min(1.0, max(0.0, wait)))
     logger.info("Account security lock cleared for user {} (take-back: {})", user_id, take_back is not None)

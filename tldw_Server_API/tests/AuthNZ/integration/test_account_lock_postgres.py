@@ -26,6 +26,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     OWNER_PASSWORD,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_capped_insert_refuses_a_credential_checked_before_a_take_back,
+    test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second,
     test_clear_lock_on_an_unlocked_account_does_nothing,
     test_clear_lock_suspends_only_keys_created_in_the_last_seven_days,
     test_email_change_back_to_your_own_previous_address_is_allowed,

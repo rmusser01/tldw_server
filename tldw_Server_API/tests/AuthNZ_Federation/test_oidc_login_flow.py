@@ -603,17 +603,14 @@ def test_federation_callback_refuses_a_locked_account_before_linking_it(
     assert asyncio.run(_links()) == []
 
 
-def test_federation_callback_that_resolved_before_a_take_back_gets_no_session(
-    federation_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TASK-15681: the callback links the intruder's address, then a take-back completes before its session."""
+def _sso_sign_in_of_a_user_who_changed_address(federation_client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    """Alice moved from alice@example.com to new@example.com; an IdP that links by email answers as new@example.com.
+
+    Returns alice's id and the callback URL of a started SSO sign-in.
+    """
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
-    from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
-    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
     from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
-    from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import take_back_before_the_next_session
     from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
     async def _seed_user_who_changed_address() -> int:
@@ -648,18 +645,66 @@ def test_federation_callback_that_resolved_before_a_take_back_gets_no_session(
         return {"sub": "external-subject-123", "email": "new@example.com", "iss": "https://issuer.example.com"}
 
     monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
+    return user_id, f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123"
+
+
+def _sessions_and_links(user_id: int) -> tuple[list[dict], list[dict]]:
+    """Alice's live sessions and SSO links."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+
+    async def _read() -> tuple[list[dict], list[dict]]:
+        pool = await get_db_pool()
+        sessions = await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id)
+        return sessions, await FederatedIdentityRepo(db_pool=pool).list_for_user(user_id=user_id)
+
+    return asyncio.run(_read())
+
+
+_SIGN_IN_EXPIRED = {"detail": "Sign-in expired. Please sign in again."}
+
+
+def test_federation_callback_that_resolved_before_a_take_back_gets_no_session(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15681: the callback links the intruder's address, then a take-back completes before its session."""
+    from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import take_back_before_the_next_session
+
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
     took_back = take_back_before_the_next_session(monkeypatch, user_id, "alice@example.com")
-    response = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+    response = federation_client.get(callback)
     assert took_back[0] is not None
-    assert response.status_code == 401 and response.json() == {"detail": "Sign-in expired. Please sign in again."}
+    assert response.status_code == 401 and response.json() == _SIGN_IN_EXPIRED
+    assert _sessions_and_links(user_id) == ([], [])  # the take-back dropped the new link
 
-    async def _live_sessions() -> list[dict]:
-        return await AuthnzSessionsRepo(await get_db_pool()).get_active_sessions_for_user(user_id)
 
-    async def _links() -> list[dict]:
-        return await FederatedIdentityRepo(db_pool=await get_db_pool()).list_for_user(user_id=user_id)
+def test_federation_callback_whose_link_was_followed_by_a_take_back_gets_no_session(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15681: the take-back completes right after the callback resolved the account and wrote its link (the
+    earliest point after the account read whose link the take-back still drops): the callback's time must be taken
+    before that read."""
+    from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 
-    assert asyncio.run(_live_sessions()) == [] and asyncio.run(_links()) == []  # the take-back dropped the new link
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+    real_upsert = FederationProvisioningService.upsert_identity_link
+    took_back: list = []
+
+    async def _take_back_after_the_link(self, **kwargs: Any) -> dict:
+        link = await real_upsert(self, **kwargs)
+        if not took_back:
+            took_back.append(await clear_lock(user_id, take_back="alice@example.com"))
+        return link
+
+    monkeypatch.setattr(FederationProvisioningService, "upsert_identity_link", _take_back_after_the_link)
+    response = federation_client.get(callback)
+    assert took_back[0] is not None
+    assert response.status_code == 401 and response.json() == _SIGN_IN_EXPIRED
+    assert _sessions_and_links(user_id) == ([], [])
 
 
 def test_federation_callback_jit_creates_user_when_policy_allows(
