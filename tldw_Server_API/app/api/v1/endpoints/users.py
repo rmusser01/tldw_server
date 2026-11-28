@@ -92,6 +92,7 @@ from tldw_Server_API.app.core.UserProfiles.response_mappers import (
 )
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
+from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.app.services.storage_quota_service import (
     StorageQuotaService,
     quota_view,
@@ -648,16 +649,35 @@ async def update_user_profile(
         user_context = await _resolve_user_context(principal, allow_missing=False)
         _require_active_verified_user(user_context)
         user_id = int(user_context["id"])
-        if not request.email or request.email.lower() == str(user_context.get("email") or "").lower():
+        new_email = request.email.lower() if request.email else ""
+        if not new_email or new_email == str(user_context.get("email") or "").lower():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
 
-        db_pool = await _database.get_db_pool()
+        # Reuse the resolved quota snapshot; a second lookup could mask identity errors.
+        result_response = DeprecatedUserResponse(
+            warning="deprecated_endpoint",
+            successor=successor,
+            id=user_context["id"],
+            uuid=user_context.get("uuid") or None,
+            username=user_context["username"],
+            email=new_email,
+            role=user_context.get("role", "user"),
+            is_active=user_context.get("is_active", True),
+            is_verified=user_context.get("is_verified", False),
+            created_at=user_context.get("created_at", datetime.utcnow()),
+            last_login=user_context.get("last_login"),
+            storage_quota_mb=user_context["storage_quota_mb"],
+            storage_used_mb=round(user_context["storage_used_mb"], 2),
+        )
+        deprecation_headers = build_deprecation_headers(successor) if response is not None else {}
+        services = getattr(http_request.app.state, "services", None) if http_request is not None else None
+        db_pool = (services if services is not None else app_services()).db_pool
         result = await get_initialized_profile_service(db_pool).apply(
             ProfileUpdateCommand(
                 actor_user_id=user_id,
                 target_user_id=user_id,
                 roles=("user",),
-                updates=(("identity.email", request.email.lower()),),
+                updates=(("identity.email", new_email),),
                 current_password=request.current_password.get_secret_value() if request.current_password else None,
             )
         )
@@ -681,29 +701,9 @@ async def update_user_profile(
             )
         if result.email_change is not None:
             await _notify_email_change(http_request, user_context, result.email_change)
-        user_context["email"] = request.email.lower()
         logger.info("User profile email updated")
-
-        # Return updated user info
-        storage_service = await _storage_quota_service.get_storage_service()
-        storage_status = await storage_service.user_quota_status(user_id)
-        result_response = DeprecatedUserResponse(
-            warning="deprecated_endpoint",
-            successor=successor,
-            id=user_context["id"],
-            uuid=user_context.get("uuid") or None,
-            username=user_context["username"],
-            email=user_context.get("email") or "",
-            role=user_context.get("role", "user"),
-            is_active=user_context.get("is_active", True),
-            is_verified=user_context.get("is_verified", False),
-            created_at=user_context.get("created_at", datetime.utcnow()),
-            last_login=user_context.get("last_login"),
-            storage_quota_mb=storage_status["quota_mb"],
-            storage_used_mb=storage_status["used_mb"],
-        )
         if response is not None and decision.apply_deprecation_headers:
-            response.headers.update(build_deprecation_headers(successor))
+            response.headers.update(deprecation_headers)
         return result_response
 
     except HTTPException:

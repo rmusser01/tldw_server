@@ -1,8 +1,11 @@
 """Translate historical transport fixtures to typed results, not production policy."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult, ProfileRejection
 from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import (
@@ -10,6 +13,47 @@ from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import (
     ProfileFailureCode,
     ProfileOutcome,
 )
+
+
+def profile_service_pool(service):
+    """Expose an adapter double through the real published capability accessor."""
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import ProfilePipelineComposition
+
+    pool = SimpleNamespace(_initialized=True, pool=None)
+    root = ProfilePipelineComposition(pool, None, None, None)
+    root.service = service
+    root.ready = True
+    pool._profile_pipeline_root = root
+    return pool
+
+
+@contextmanager
+def profile_service_on_app(app, monkeypatch, service):
+    """Replace the request's service view without altering the lifespan owner."""
+    with monkeypatch.context() as patch:
+        patch.setattr(app.state, "services", replace(app.state.services, db_pool=profile_service_pool(service)))
+        yield
+
+
+def stub_profile_user(monkeypatch, user):
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.services import storage_quota_service
+
+    repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value=user))
+    monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(
+        storage_quota_service, "resolved_storage_quota_mb", AsyncMock(return_value=user.get("storage_quota_mb"))
+    )
+    quota = SimpleNamespace(native_usage=AsyncMock(return_value={"bytes": 0}))
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", AsyncMock(return_value=quota))
+
+
+def stub_profile_audit_sink(monkeypatch, log_event):
+    from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
+
+    factory = AsyncMock(return_value=SimpleNamespace(log_event=log_event))
+    monkeypatch.setattr(Audit_DB_Deps, "get_or_create_audit_service_for_user_id", factory)
+    return factory
 
 
 @dataclass(frozen=True)

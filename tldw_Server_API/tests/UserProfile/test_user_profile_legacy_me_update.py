@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.endpoints import users
 from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult
 from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode, ProfileOutcome
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import profile_service_on_app
 
 
 def _active_user_context():
@@ -23,6 +24,8 @@ def _active_user_context():
         "is_active": True,
         "is_verified": True,
         "created_at": datetime.now(timezone.utc),
+        "storage_quota_mb": 5120,
+        "storage_used_mb": 0.0,
     }
 
 
@@ -69,7 +72,6 @@ def test_deprecated_email_apply_only_policy(auth_headers, monkeypatch, outcome, 
             )
 
     monkeypatch.setattr(users, "_resolve_user_context", AsyncMock(return_value=_active_user_context()))
-    monkeypatch.setattr(users, "get_initialized_profile_service", lambda _: Service(), raising=False)
     prior = dict(app.dependency_overrides)
 
     async def no_request_transaction():
@@ -79,7 +81,8 @@ def test_deprecated_email_apply_only_policy(auth_headers, monkeypatch, outcome, 
     app.dependency_overrides[get_db_transaction] = no_request_transaction
     try:
         with TestClient(app) as client:
-            response = client.put("/api/v1/users/me", headers=auth_headers, json={"email": "UPDATED@EXAMPLE.COM"})
+            with profile_service_on_app(app, monkeypatch, Service()):
+                response = client.put("/api/v1/users/me", headers=auth_headers, json={"email": "UPDATED@EXAMPLE.COM"})
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(prior)
@@ -105,9 +108,9 @@ def test_deprecated_email_apply_only_policy(auth_headers, monkeypatch, outcome, 
 def test_deprecated_email_external_guards_do_not_apply(auth_headers, monkeypatch, request_json, status):
     monkeypatch.setattr(users, "_resolve_user_context", AsyncMock(return_value=_active_user_context()))
     service = SimpleNamespace(apply=AsyncMock(side_effect=AssertionError("guard called command")))
-    monkeypatch.setattr(users, "get_initialized_profile_service", lambda _: service, raising=False)
     with TestClient(app) as client:
-        response = client.put("/api/v1/users/me", headers=auth_headers, json=request_json)
+        with profile_service_on_app(app, monkeypatch, service):
+            response = client.put("/api/v1/users/me", headers=auth_headers, json=request_json)
     assert response.status_code == status
     assert "Deprecation" not in response.headers
     service.apply.assert_not_awaited()

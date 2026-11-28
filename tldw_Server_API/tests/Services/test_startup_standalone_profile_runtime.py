@@ -3,6 +3,9 @@
 import asyncio
 import contextvars
 import importlib
+import os
+import runpy
+import sys
 
 import pytest
 
@@ -299,10 +302,10 @@ async def test_actual_pollers_reject_unready_without_constructing_job_manager(
                         pytest.fail("Borrower adopted stale readiness")
 
 
-@pytest.mark.parametrize("entrypoint", ["core", "sdk"])
+@pytest.mark.parametrize("entrypoint", ["core", "sdk", "legacy"])
 async def test_real_process_entrypoints_hold_owner_through_actual_poller(fresh_services, monkeypatch, entrypoint):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
-    from tldw_Server_API.app.services import core_jobs_worker
+    from tldw_Server_API.app.services import chatbooks_jobs_worker, core_jobs_worker
 
     evidence = []
 
@@ -324,8 +327,19 @@ async def test_real_process_entrypoints_hold_owner_through_actual_poller(fresh_s
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", Manager)
     monkeypatch.setattr(jobs_worker, "_jobs_manager", Manager)
+
+    def exec_module(executable, argv):
+        assert executable == sys.executable
+        assert argv == [executable, "-m", chatbooks_jobs_worker.__name__]
+        runpy.run_path(chatbooks_jobs_worker.__file__, run_name="__main__")
+
     with pytest.raises(StopPolling):
-        await (core_jobs_worker.main() if entrypoint == "core" else jobs_worker.main())
+        if entrypoint == "legacy":
+            monkeypatch.setattr(os, "execv", exec_module)
+            # The replacement entrypoint must open and close its own event loop.
+            await asyncio.to_thread(runpy.run_path, jobs_worker.__file__, run_name="__main__")
+        else:
+            await (core_jobs_worker.main() if entrypoint == "core" else chatbooks_jobs_worker.main())
     assert len(evidence) == 1
     pool, root, task = evidence[0]
     assert task is not None and task.done() and not pool._initialized and not root.ready

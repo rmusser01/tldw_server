@@ -189,11 +189,15 @@ class ProfileCommandService:
                     raise _ProfileRollback(self._mismatch(before, plan.accepted_keys))
                 previous_email = None
                 if command.actor_user_id == command.target_user_id and "identity.email" in plan.accepted_keys:
-                    new_emails = tuple(
-                        mutation.value
+                    normalized_emails = tuple(
+                        str(mutation.value)
                         for mutation in plan.mutations
                         if type(mutation) is UserFieldMutation and mutation.column == "email"
                     )
+                    # Preserve the submitted-form reauthentication rule and check
+                    # the actual write addresses against recovery reservations.
+                    submitted_emails = (str(value) for key, value in command.updates if key == "identity.email")
+                    new_emails = tuple(dict.fromkeys((*submitted_emails, *normalized_emails)))
                     previous_email = await self._executors.authorize_own_email_change(
                         conn,
                         user_id=command.target_user_id,

@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.UserProfiles.transaction_gateway import ProfileTra
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.tests.UserProfile import _stage2_executor_helpers as helpers
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import stub_profile_audit_sink
 
 TIME = helpers.TIME
 stage2_storage = helpers.stage2_storage
@@ -221,7 +222,7 @@ async def test_early_membership_lock_failure_preserves_mapping_and_rollback(
 
     import aiosqlite
     import asyncpg
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Request
     from loguru import logger
 
     from tldw_Server_API.app.api.v1.endpoints.admin import admin_profiles
@@ -278,7 +279,8 @@ async def test_early_membership_lock_failure_preserves_mapping_and_rollback(
     monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=AuthnzUsersRepo(pool)))
     monkeypatch.setattr(admin.admin_scope_service, "enforce_admin_user_scope", AsyncMock())
     audit = AsyncMock()
-    monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: audit)
+    audit_factory = stub_profile_audit_sink(monkeypatch, audit)
+    request = Request({"type": "http", "method": "PATCH", "path": f"/api/v1/admin/users/{target}/profile", "headers": []})
     payload = UserProfileUpdateRequest(
         updates=[
             {"key": "preferences.ui.theme", "value": private},
@@ -310,7 +312,7 @@ async def test_early_membership_lock_failure_preserves_mapping_and_rollback(
             native.setattr(aiosqlite.Connection, "_execute", native_execute)
             if isinstance(error, Exception):
                 with pytest.raises(HTTPException) as caught:
-                    await admin_profiles.admin_update_user_profile(target, payload, None, principal)
+                    await admin_profiles.admin_update_user_profile(target, payload, request, principal)
                 assert caught.value.status_code == 503
                 assert caught.value.detail == "Authentication database is busy. Please retry shortly."
                 assert caught.value.headers == {"Retry-After": "86401"}
@@ -326,13 +328,14 @@ async def test_early_membership_lock_failure_preserves_mapping_and_rollback(
                 ]
             else:
                 with pytest.raises(type(error)) as caught:
-                    await admin_profiles.admin_update_user_profile(target, payload, None, principal)
+                    await admin_profiles.admin_update_user_profile(target, payload, request, principal)
                 assert caught.value is error
                 assert results == observations == []
     finally:
         logger.remove(sink)
     assert hits == [actor] and late == []
     assert lifecycle.count("rollback") == 1 and "commit" not in lifecycle and "close" in lifecycle
+    audit_factory.assert_not_awaited()
     audit.assert_not_awaited()
     exposed = repr(results) + repr(observations) + "".join(logs) + caplog.text
     if isinstance(error, Exception):

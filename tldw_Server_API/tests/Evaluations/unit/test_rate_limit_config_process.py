@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from threading import Event
 
 import pytest
 
@@ -135,7 +136,7 @@ async def test_unconfirmed_reap_removes_readiness_and_invokes_fatal(tmp_path, mo
     def start(*args, **kwargs):
         return Unconfirmed(child_factory(script, children)(*args, **kwargs))
 
-    monkeypatch.setattr(workers, "_worker_ready", True)
+    monkeypatch.setattr(workers, "_UNREAPED_WORKER", Event())
     runner = workers.ConfigProcessRunner(
         timeout=0.3,
         terminate_timeout=0.1,
@@ -284,7 +285,7 @@ async def test_signal_errors_still_require_fatal_handling_if_child_is_not_reaped
     def start(*args, **kwargs):
         return SignalFailure(child_factory("import time;time.sleep(30)", children)(*args, **kwargs))
 
-    monkeypatch.setattr(workers, "_worker_ready", True)
+    monkeypatch.setattr(workers, "_UNREAPED_WORKER", Event())
     runner = workers.ConfigProcessRunner(
         timeout=0.1,
         terminate_timeout=0.1,

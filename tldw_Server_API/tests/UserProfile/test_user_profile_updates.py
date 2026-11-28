@@ -44,7 +44,11 @@ from tldw_Server_API.app.core.UserProfiles.pipeline.executor import MutationExec
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import (
+    TransportResult,
+    domain_fixture,
+    profile_service_pool,
+)
 
 _BOOTSTRAP_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
     trusted_reason=TrustedMembershipReason.BOOTSTRAP,
@@ -1519,7 +1523,7 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
         }
 
     async def _fake_pool():
-        return object()
+        return profile_service_pool(_CommandService())
 
     class _CommandService:
         async def apply(self, command):
@@ -1540,7 +1544,6 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_pool)
-    monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _CommandService())
     monkeypatch.setattr(
         update_service_module,
         "UserProfileUpdateService",
@@ -1596,7 +1599,7 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
         return {"id": 7, "is_active": True, "is_verified": True}
 
     async def _fake_pool():
-        return object()
+        return profile_service_pool(_CommandService())
 
     class _CommandService:
         async def apply(self, command):
@@ -1614,7 +1617,6 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_pool)
-    monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _CommandService())
     monkeypatch.setattr(users_endpoints, "_emit_user_profile_audit_event", _audit)
 
     response = await users_endpoints.update_current_user_profile(

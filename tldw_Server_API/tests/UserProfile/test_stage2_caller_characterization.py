@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -28,7 +28,14 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import ValidationError as ChatbookValidationError
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services import admin_profiles_service
-from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import TransportResult, domain_fixture
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import (
+    TransportResult,
+    domain_fixture,
+    profile_service_on_app,
+    profile_service_pool,
+    stub_profile_audit_sink,
+    stub_profile_user,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -661,18 +668,13 @@ class CallerHarness:
             return _user_context()
 
         async def _pool():
-            return object()
+            return profile_service_pool(self._command_service_type(case, calls)())
 
         async def _audit(*_args, **kwargs):
             audits.append(kwargs)
 
         self._monkeypatch.setattr(users_endpoints, "_resolve_user_context", _resolve)
         self._monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _pool)
-        self._monkeypatch.setattr(
-            users_endpoints,
-            "get_initialized_profile_service",
-            lambda _: self._command_service_type(case, calls)(),
-        )
         self._monkeypatch.setattr(users_endpoints, "_emit_user_profile_audit_event", _audit)
         try:
             response = await users_endpoints.update_current_user_profile(
@@ -700,19 +702,12 @@ class CallerHarness:
         calls: list[Any] = []
         audits: list[dict[str, Any]] = []
 
-        async def _active(_principal):
-            return _user_context()
-
         async def _audit(*_args, **kwargs):
             audits.append(kwargs)
 
         service = self._command_service_type(case, calls)()
-        self._monkeypatch.setattr(
-            v2_profiles,
-            "_require_principal_active_verified",
-            _active,
-        )
-        self._monkeypatch.setattr(v2_profiles, "_emit_user_profile_audit_event", _audit)
+        stub_profile_user(self._monkeypatch, _user_context())
+        stub_profile_audit_sink(self._monkeypatch, _audit)
         try:
             response = await v2_profiles.update_current_user_profile_v2(
                 payload=UserProfileUpdateRequest(
@@ -720,7 +715,7 @@ class CallerHarness:
                     dry_run=case.dry_run,
                     profile_version=case.expected_profile_version,
                 ),
-                http_request=SimpleNamespace(),
+                http_request=Request({"type": "http", "method": "PATCH", "path": "/api/v2/users/me/profile", "headers": []}),
                 principal=_principal(),
                 command_service=service,
             )
@@ -858,13 +853,9 @@ class CallerHarness:
         quota_user_ids: list[int] = []
 
         class _StorageService:
-            """Quota read boundary for the isolated deprecated-email caller."""
-
-            async def user_quota_status(self, user_id: int) -> dict[str, int | float]:
-                """Return the characterized authoritative quota for exactly the synthetic user."""
-                assert user_id == 7
+            async def user_quota_status(self, user_id: int):
                 quota_user_ids.append(user_id)
-                return {"quota_mb": 5120, "used_mb": 0.0}
+                raise RuntimeError("the caller already resolved the user's quota")
 
         async def _storage_service() -> _StorageService:
             """Declare the storage dependency independently of the fake email transaction."""
@@ -916,7 +907,6 @@ class CallerHarness:
         )
         self._monkeypatch.setattr(users_endpoints, "_resolve_user_context", _resolve)
         self._monkeypatch.setattr("tldw_Server_API.app.services.storage_quota_service.get_storage_service", _storage_service)
-        self._monkeypatch.setattr(users_endpoints, "get_initialized_profile_service", lambda _: _Service())
         dependency_overrides = {get_auth_principal: _auth_principal}
         request_body = {
             "email": next(
@@ -928,7 +918,8 @@ class CallerHarness:
             request_body = {}
         with _dependency_override_scope(dependency_overrides):
             with TestClient(app, raise_server_exceptions=False) as client:
-                response = client.put("/api/v1/users/me", json=request_body)
+                with profile_service_on_app(app, self._monkeypatch, _Service()):
+                    response = client.put("/api/v1/users/me", json=request_body)
         headers = {
             key: response.headers[key] for key in (*DEPRECATION_HEADERS, "Retry-After") if key in response.headers
         }
@@ -968,7 +959,7 @@ async def test_stage2_caller_contract_is_characterized(
     assert observed.headers == case.headers
     assert observed.audit_count == case.audit_count
     if case.caller == "deprecated_email":
-        assert observed.quota_user_ids == ((7,) if case.status_code == 200 else ())
+        assert observed.quota_user_ids == ()
     if case.email_execute_count is not None:
         assert observed.email_execute_count == case.email_execute_count
     if case.email_transaction_exit_count is not None:

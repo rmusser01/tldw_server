@@ -21,6 +21,11 @@ from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import (
     ProfileOutcome,
 )
 from tldw_Server_API.app.services import admin_profiles_service as admin
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import (
+    profile_service_pool,
+    stub_profile_audit_sink,
+    stub_profile_user,
+)
 
 pytestmark = pytest.mark.unit
 VERSION = datetime(2026, 7, 25, tzinfo=timezone.utc)
@@ -44,22 +49,10 @@ def transport(monkeypatch):
 
     app.dependency_overrides[auth_deps.get_db_transaction] = transaction_trap
     context = {"id": 7, "is_active": True, "is_verified": True}
-    monkeypatch.setattr(users, "_resolve_user_context", AsyncMock(return_value=context))
-    monkeypatch.setattr(v2, "_require_principal_active_verified", AsyncMock(return_value=context))
+    stub_profile_user(monkeypatch, context)
     monkeypatch.setattr(admin.admin_scope_service, "enforce_admin_user_scope", AsyncMock())
-    monkeypatch.setattr(
-        admin.AuthnzUsersRepo,
-        "from_pool",
-        AsyncMock(return_value=SimpleNamespace(get_user_by_id=AsyncMock(return_value=context))),
-    )
-    pool = object()
-    app.dependency_overrides[v2.get_db_pool] = lambda: pool
-    for module in (users, admin):
-        monkeypatch.setattr(module, "get_db_pool", AsyncMock(return_value=pool))
     audits = AsyncMock()
-    monkeypatch.setattr(users, "_emit_user_profile_audit_event", audits)
-    monkeypatch.setattr(v2, "_emit_user_profile_audit_event", audits)
-    monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: audits)
+    stub_profile_audit_sink(monkeypatch, audits)
     state = SimpleNamespace(result=None, commands=[], audits=audits)
 
     class StrictService:
@@ -67,14 +60,10 @@ def transport(monkeypatch):
             state.commands.append(command)
             return state.result
 
-    service = StrictService()
-    for module in (users, v2, admin):
-
-        def accessor(p):
-            assert p is pool
-            return service
-
-        monkeypatch.setattr(module, "get_initialized_profile_service", accessor)
+    pool = profile_service_pool(StrictService())
+    app.dependency_overrides[v2.get_db_pool] = lambda: pool
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(admin, "get_db_pool", AsyncMock(return_value=pool))
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, state
 

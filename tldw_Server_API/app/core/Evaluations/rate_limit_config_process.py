@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from threading import Event
 from typing import Any
 
 from tldw_Server_API.app.core.Evaluations.rate_limit_config_models import (
@@ -21,7 +22,7 @@ from tldw_Server_API.app.core.Evaluations.rate_limit_config_models import (
     StaleConfigWriteError,
 )
 
-_worker_ready = True
+_UNREAPED_WORKER = Event()
 
 
 class ConfigProcessError(ConfigStoreError):
@@ -34,7 +35,7 @@ class ConfigWorkerUnreaped(BaseException):
 
 def workers_ready() -> bool:
     """Expose fatal worker readiness to the composition owner."""
-    return _worker_ready
+    return not _UNREAPED_WORKER.is_set()
 
 
 def fatal_worker_exit() -> None:
@@ -82,7 +83,6 @@ class ConfigProcessRunner:
 
     async def _stop(self, process: Any) -> None:
         """Escalate termination, then fail fatally if reap is unconfirmed."""
-        global _worker_ready
         try:
             process.terminate()
         except OSError:
@@ -95,7 +95,7 @@ class ConfigProcessRunner:
             pass
         if await self._wait(process, self.kill_timeout):
             return
-        _worker_ready = False
+        _UNREAPED_WORKER.set()
         self._fatal_callback()
         raise ConfigWorkerUnreaped("Evaluations worker reap unconfirmed")
 

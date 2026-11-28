@@ -18,6 +18,8 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
 
 pytestmark = pytest.mark.integration
 
@@ -147,7 +149,8 @@ async def test_failed_import_jobs_retain_partial_counts_and_diagnostics(world_ar
 
         watcher = asyncio.create_task(stop_when_terminal())
         try:
-            await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
+            async with fresh_app_services(), standalone_profile_runtime():
+                await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
         finally:
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)

@@ -76,7 +76,7 @@ async def test_actual_cold_worker_upgrades_nondefault_evaluations_before_polling
 ):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
     from tldw_Server_API.app.core.Utils.app_services import app_services
-    from tldw_Server_API.app.services import core_jobs_worker
+    from tldw_Server_API.app.services import chatbooks_jobs_worker, core_jobs_worker
 
     roots = []
 
@@ -98,7 +98,7 @@ async def test_actual_cold_worker_upgrades_nondefault_evaluations_before_polling
     monkeypatch.setattr(core_jobs_worker, "JobManager", Manager)
     monkeypatch.setattr(jobs_worker, "_jobs_manager", Manager)
     with pytest.raises(StopPolling):
-        await (core_jobs_worker.main() if entrypoint == "core" else jobs_worker.main())
+        await (core_jobs_worker.main() if entrypoint == "core" else chatbooks_jobs_worker.main())
     assert len(roots) == 1 and not roots[0].ready and not roots[0]._pool._initialized
     assert app_services().db_pool is None
 
@@ -229,14 +229,28 @@ async def test_chatbooks_real_restore_rolls_back_and_cancellation_stays_cancella
     root = await composition.initialize_profile_pipeline(pool)
     before = await ProfileVersionGateway(pool).read(target)
     service = SimpleNamespace(user_id_int=target)
-    with pytest.raises(ValidationError, match="^Destination rejected one or more account profile/settings values$"):
-        await ChatbookService._restore_account_state_payloads(
-            service,
-            {
-                "account_profile": {"profile": {"identity.email": "private-invalid"}},
-                "account_settings": {"overrides": {"preferences.ui.theme": "private-theme"}},
-            },
-        )
+    upsert = UserProfileOverridesRepo.upsert_override_on_connection
+    writes = []
+
+    async def fail_after_write(repo, conn, **values):
+        await upsert(repo, conn, **values)
+        writes.append((values["user_id"], values["key"]))
+        raise RuntimeError("injected failure after restoring an override")
+
+    # Upstream intentionally ignores archive profile email. Fault the real settings writer instead.
+    with monkeypatch.context() as fault:
+        fault.setattr(UserProfileOverridesRepo, "upsert_override_on_connection", fail_after_write)
+        with pytest.raises(
+            ValidationError, match="^Destination rejected one or more account profile/settings values$"
+        ):
+            await ChatbookService._restore_account_state_payloads(
+                service,
+                {
+                    "account_profile": {"profile": {"identity.email": "private-invalid"}},
+                    "account_settings": {"overrides": {"preferences.ui.theme": "private-theme"}},
+                },
+            )
+    assert writes == [(target, "preferences.ui.theme")]
     assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []
     assert await ProfileVersionGateway(pool).read(target) == before
     monkeypatch.setattr(root.service, "apply", AsyncMock(side_effect=asyncio.CancelledError()))

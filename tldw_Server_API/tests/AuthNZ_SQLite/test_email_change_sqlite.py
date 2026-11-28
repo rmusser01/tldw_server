@@ -257,6 +257,77 @@ async def test_put_email_change_with_the_owners_password_succeeds(owner_db, emai
 
 
 @pytest.mark.asyncio
+async def test_put_does_not_commit_or_notify_if_account_quota_snapshot_fails(
+    owner_db, email_api, sent_notices, monkeypatch
+):
+    class _UnavailableQuota(_FixedStorage):
+        async def native_usage(self, user_id):
+            raise RuntimeError("account quota snapshot unavailable")
+
+    async def _storage():
+        return _UnavailableQuota()
+
+    monkeypatch.setattr("tldw_Server_API.app.services.storage_quota_service.get_storage_service", _storage)
+    response = await email_api.put(
+        "/api/v1/users/me", json={"email": "new@example.com", "current_password": OWNER_PASSWORD}
+    )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Failed to update profile"}
+    assert await _columns(owner_db) == (OWNER_EMAIL, None, None)
+    assert sent_notices == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "expected_status"), [("authorized", 200), ("no-password", 403), ("locked", 423)])
+async def test_put_uses_account_quota_snapshot_without_second_lookup(
+    owner_db, email_api, sent_notices, monkeypatch, state, expected_status
+):
+    from tldw_Server_API.app.services import storage_quota_service
+
+    native_reads = []
+
+    class _SnapshotStorage(_FixedStorage):
+        async def native_usage(self, user_id):
+            native_reads.append(user_id)
+            return {"bytes": 1310720}
+
+        async def user_quota_status(self, user_id):
+            raise RuntimeError("second quota lookup unavailable")
+
+    async def _storage():
+        return _SnapshotStorage()
+
+    async def _resolved_quota(user_id):
+        assert user_id == owner_db.user_id
+        return 5120
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", _storage)
+    monkeypatch.setattr(storage_quota_service, "resolved_storage_quota_mb", _resolved_quota)
+    _raw(owner_db, "UPDATE users SET storage_used_mb = 2.347 WHERE id = ?")
+    if state == "locked":
+        _raw(owner_db, "UPDATE users SET security_locked_at = CURRENT_TIMESTAMP WHERE id = ?")
+    request = {"email": "new@example.com"}
+    if state != "no-password":
+        request["current_password"] = OWNER_PASSWORD
+
+    response = await email_api.put("/api/v1/users/me", json=request)
+
+    assert response.status_code == expected_status, response.text
+    assert native_reads == [owner_db.user_id]
+    body = response.json()
+    if state == "authorized":
+        assert (body["storage_quota_mb"], body["storage_used_mb"]) == (5120, 3.6)
+        assert (await _columns(owner_db))[:2] == ("new@example.com", OWNER_EMAIL)
+        assert [notice["to_email"] for notice in sent_notices] == [OWNER_EMAIL]
+    else:
+        code = body["error_code"] if state == "no-password" else body["detail"]["code"]
+        assert code == ("current_password_required" if state == "no-password" else "account_locked")
+        assert await _columns(owner_db) == (OWNER_EMAIL, None, None)
+        assert sent_notices == []
+
+
+@pytest.mark.asyncio
 async def test_patch_v1_email_change_requires_the_owners_password(owner_db, email_api):
     refused = await email_api.patch("/api/v1/users/me/profile", json=EMAIL_UPDATE)
     assert (refused.status_code, refused.json()["error_code"]) == (403, "current_password_required")
@@ -371,8 +442,9 @@ async def test_profile_email_change_notifies_the_previous_address(owner_db, emai
         (EMAIL_UPDATE, 403),
         ({**EMAIL_UPDATE, "dry_run": True}, 200),
         ({"updates": [{"key": "identity.email", "value": OWNER_EMAIL.upper()}]}, 200),
+        ({"updates": [{"key": "identity.email", "value": f"Owner <{OWNER_EMAIL}>"}]}, 403),
     ],
-    ids=["refused", "dry-run", "unchanged"],
+    ids=["refused", "dry-run", "unchanged", "display-form-needs-password"],
 )
 async def test_no_notice_without_a_committed_change(owner_db, email_api, sent_notices, path, body, expected_status):
     response = await email_api.patch(path, json=body)

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_profiles
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initializ
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
 from tldw_Server_API.app.services import admin_profiles_service
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import stub_profile_audit_sink
 from tldw_Server_API.tests.UserProfile._stage2_executor_helpers import TIME
 from tldw_Server_API.tests.UserProfile._stage2_executor_helpers import (
     stage2_storage as stage2_storage,
@@ -213,7 +214,8 @@ async def test_admin_rolled_back_real_write_cannot_emit_success_audit(
     pool, principal, target, _org, _team = admin_storage
     before = await ProfileVersionGateway(pool).read(target)
     emit = AsyncMock()
-    monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: emit)
+    audit_factory = stub_profile_audit_sink(monkeypatch, emit)
+    request = Request({"type": "http", "method": "PATCH", "path": f"/api/v1/admin/users/{target}/profile", "headers": []})
     original = UserProfileOverridesRepo.upsert_override_on_connection
     written = []
 
@@ -234,11 +236,12 @@ async def test_admin_rolled_back_real_write_cannot_emit_success_audit(
                     }
                 ]
             ),
-            http_request=object(),
+            http_request=request,
             principal=principal,
         )
     assert written == [target]
-    assert emit.await_count == 0
+    audit_factory.assert_not_awaited()
+    emit.assert_not_awaited()
     assert await UserProfileOverridesRepo(pool).list_overrides_for_user(target) == []
     assert await ProfileVersionGateway(pool).read(target) == before
 

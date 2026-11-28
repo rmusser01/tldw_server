@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersion
 from tldw_Server_API.app.services import admin_profiles_service as admin
 from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
 from tldw_Server_API.tests.UserProfile import _stage2_executor_helpers as helpers
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import stub_profile_audit_sink
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -145,18 +146,11 @@ async def test_lower_fault_to_adapter_is_private_and_metrics_are_closed(
     async def audit(*args, **kwargs):
         audits.append(kwargs)
 
-    async def context(*args, **kwargs):
-        return {"id": target, "is_active": True, "is_verified": True, "email": "old@example.invalid"}
-
     async def scope(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(users, "_resolve_user_context", context)
-    monkeypatch.setattr(v2, "_require_principal_active_verified", context)
     monkeypatch.setattr(admin.admin_scope_service, "enforce_admin_user_scope", scope)
-    monkeypatch.setattr(users, "_emit_user_profile_audit_event", audit)
-    monkeypatch.setattr(v2, "_emit_user_profile_audit_event", audit)
-    monkeypatch.setattr(admin_profiles, "_get_emit_admin_audit_event", lambda: audit)
+    audit_factory = stub_profile_audit_sink(monkeypatch, audit)
     principal = AuthPrincipal(
         kind="user",
         user_id=actor if adapter == "admin" else target,
@@ -175,6 +169,7 @@ async def test_lower_fault_to_adapter_is_private_and_metrics_are_closed(
     db = UsersDB(pool)
     await db.initialize(ensure_schema=False)
     await db.update_user(actor, role="admin")
+    await db.update_user(target, is_verified=True)
     if fault == "unique":
         await db.update_user(actor, email=private[0])
     before = await snapshot(pool, target)
@@ -268,6 +263,7 @@ async def test_lower_fault_to_adapter_is_private_and_metrics_are_closed(
     assert await snapshot(pool, target) == before
     if fault not in {"busy", "unexpected"}:
         assert "rollback" in lifecycle and lifecycle[-1] == "close"
+    audit_factory.assert_not_awaited()
     assert audits == []
     assert events == EXPECTED_METRICS[fault]
     samples = [
