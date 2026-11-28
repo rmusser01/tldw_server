@@ -205,3 +205,48 @@ class StreamCall:
         if name in type(self).__slots__:
             raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+CHAT_COMPLETION_PARAMS: tuple[str, ...] = (
+    "request",
+    "request_data",
+    "scope_type",
+    "workspace_id",
+    "chat_db",
+    "routing_decision_store",
+    "current_user",
+    "Authorization",
+    "Token",
+    "X_API_KEY",
+    "audit_service",
+    "usage_log",
+    "billing_org_id",
+    "job_manager",
+)
+
+CHAT_COMPLETION_LOCALS: tuple[str, ...] = ()
+
+
+class ChatCompletionCall:
+    """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
+
+    The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
+    prologue builds it with ``from_call_locals(locals())``, which sets only the parameters.
+    """
+
+    PARAMS = CHAT_COMPLETION_PARAMS
+    LOCALS = CHAT_COMPLETION_LOCALS
+    __slots__ = (*CHAT_COMPLETION_PARAMS, *CHAT_COMPLETION_LOCALS, "__weakref__")
+
+    @classmethod
+    def from_call_locals(cls, values: Mapping[str, Any], /) -> ChatCompletionCall:
+        """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
+        self = cls()
+        for name in CHAT_COMPLETION_PARAMS:
+            setattr(self, name, values[name])
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        if name in type(self).__slots__:
+            raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
