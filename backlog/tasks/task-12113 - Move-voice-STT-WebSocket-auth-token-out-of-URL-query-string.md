@@ -43,4 +43,5 @@ The client currently authenticates **only** via the URL token (no subprotocol 2n
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Narrow replacement for #2630. Manual Speech Playground TTS sends the existing auth frame before the prompt. The quickstart cookie session uses its existing handshake and the WebSocket URL carries no credentials. Extension transcription reports failed auth/config sends and closes instead of reporting open. Tests reproduced the failures, then 89 focused UI tests, 28 server audio contract tests, and UI typecheck passed. ADR-011 (Docs/ADR/011-audio-api-semantics.md) governs the existing audio auth protocol. No new ADR is required. Task remains in progress for live audio and Persona acceptance.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

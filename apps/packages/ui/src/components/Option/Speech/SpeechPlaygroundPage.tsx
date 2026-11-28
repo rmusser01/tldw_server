@@ -1595,6 +1595,13 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
 
+    const reportConnectionError = () => {
+      if (wsRef.current !== ws) return
+      const classified = classifyAudioError("Streaming connection error")
+      setStreamStatus("error")
+      setStreamErrorSafe(classified.recovery)
+    }
+
     ws.onopen = () => {
       if (wsRef.current !== ws) return
       void (async () => {
@@ -1641,9 +1648,16 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           lang_code: langCode || undefined,
           extra_params: extraParams
         }
+        try {
+          if (!cookieSession) ws.send(JSON.stringify({ type: "auth", token }))
+          ws.send(JSON.stringify(payload))
+        } catch {
+          reportConnectionError()
+          ws.close()
+          return
+        }
         streamStart(format, true)
         setStreamStatus("streaming")
-        ws.send(JSON.stringify(payload))
       })()
     }
 
@@ -1669,12 +1683,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       }
     }
 
-    ws.onerror = () => {
-      if (wsRef.current !== ws) return
-      const classified = classifyAudioError("Streaming connection error")
-      setStreamStatus("error")
-      setStreamErrorSafe(classified.recovery)
-    }
+    ws.onerror = reportConnectionError
 
     ws.onclose = () => {
       if (wsRef.current !== ws) return

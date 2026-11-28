@@ -537,7 +537,7 @@ vi.mock("@/services/tldw/tts-provider-keys", () => ({
 import SpeechPlaygroundPage from "../SpeechPlaygroundPage"
 
 describe("SpeechPlaygroundPage", () => {
-  it("retires a streaming socket and ignores its queued callbacks after navigation away", async () => {
+  it.each(["single-user", "multi-user", "cookie-session"] as const)("starts a %s TTS socket and retires queued callbacks on navigation", async (auth) => {
     const sockets: TestSocket[] = []
     class TestSocket {
       binaryType = "arraybuffer"
@@ -547,19 +547,39 @@ describe("SpeechPlaygroundPage", () => {
       onerror: (() => void) | null = null
       close = vi.fn()
       send = vi.fn()
-      constructor() { sockets.push(this) }
+      constructor(readonly url: string) { sockets.push(this) }
     }
     vi.stubGlobal("WebSocket", TestSocket)
     ttsSettingsRef.current = { ...ttsSettingsRef.current, ttsProvider: "tldw", tldwTtsStreaming: true }
     inferTldwProviderFromModelMock.mockReturnValue("kokoro")
     ttsProviderDataRef.current.providersInfo = { providers: { kokoro: { supports_streaming: true, formats: ["mp3"] } }, voices: { kokoro: [{ id: "Bella", name: "Bella" }] } }
     try {
+      if (auth === "cookie-session") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: window.location.origin,
+          authMode: "single-user",
+          authSource: "cookie-session",
+        }
+      } else if (auth === "multi-user") {
+        tldwConfigRef.current = {
+          serverUrl: "http://127.0.0.1:8000",
+          authMode: "multi-user",
+          accessToken: "test-access-token",
+        }
+      }
       const view = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
       fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Speech that is still streaming." } })
       await waitFor(() => expect(screen.getByTestId("tts-play-button")).toBeEnabled())
       fireEvent.click(screen.getByTestId("tts-play-button"))
       await waitFor(() => expect(sockets).toHaveLength(1))
       await act(async () => { sockets[0].onopen?.(); await Promise.resolve() })
+      const frames = sockets[0].send.mock.calls.map(([frame]) => JSON.parse(frame))
+      expect(new URL(sockets[0].url).search).toBe("")
+      expect(frames.map(({ type }) => type)).toEqual(auth === "cookie-session" ? ["prompt"] : ["auth", "prompt"])
+      if (auth !== "cookie-session") {
+        expect(frames[0]).toEqual({ type: "auth", token: auth === "single-user" ? "test-key" : "test-access-token" })
+      }
       const lateMessage = sockets[0].onmessage
       const lateClose = sockets[0].onclose
       view.unmount()
@@ -568,7 +588,10 @@ describe("SpeechPlaygroundPage", () => {
       act(() => { lateMessage?.({ data: new ArrayBuffer(100) }); lateClose?.() })
       expect(streamAppendMock).not.toHaveBeenCalled()
       expect(streamFinishMock).not.toHaveBeenCalled()
-    } finally { vi.unstubAllGlobals() }
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
   })
 
   beforeEach((): void => {
