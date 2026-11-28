@@ -333,6 +333,7 @@ describe("SkillDrawer authoring", () => {
 
   it("recovers an unsaved draft within the browser session", () => {
     const first = renderDrawer()
+    const initialDescription = (screen.getByLabelText("Description") as HTMLInputElement).value
     fireEvent.change(screen.getByLabelText("Description"), {
       target: { value: "Recovered description" }
     })
@@ -340,10 +341,17 @@ describe("SkillDrawer authoring", () => {
 
     renderDrawer()
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Recovered your unsaved draft from this session."
-    )
+    const notice = screen.getByRole("alert")
+    expect(notice).toHaveTextContent("Recovered your unsaved draft from this session.")
+    expect(notice.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     expect(screen.getByLabelText("Description")).toHaveValue("Recovered description")
+
+    const discard = screen.getByRole("button", { name: "Discard recovered draft" })
+    expect(notice).not.toContainElement(discard)
+    fireEvent.click(discard)
+    expect(notice).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Description")).toHaveValue(initialDescription)
+    expect(window.sessionStorage.length).toBe(0)
   })
 
   it("requires conflict review when a recovered edit draft has an older base version", async () => {
@@ -425,9 +433,13 @@ describe("SkillDrawer authoring", () => {
     tldwClientMock.updateSkill
       .mockRejectedValueOnce(Object.assign(new Error("HTTP 409"), { status: 409 }))
       .mockResolvedValueOnce({ name: "test-skill" })
-    tldwClientMock.getSkill.mockResolvedValueOnce(makeSkill({
+    const latest = makeSkill({
       version: 4,
       raw_content: "---\nname: test-skill\nremote-change: true\n---\n\nRemote body"
+    })
+    let resolveLatest: (skill: SkillResponse) => void = () => {}
+    tldwClientMock.getSkill.mockImplementationOnce(() => new Promise<SkillResponse>((resolve) => {
+      resolveLatest = resolve
     }))
     renderDrawer({ skill: makeSkill({ raw_content: null }) })
 
@@ -436,20 +448,31 @@ describe("SkillDrawer authoring", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(
       "This skill changed elsewhere. Review the latest version before choosing whether to overwrite it."
     )
+    expect(alert.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     expect(screen.getByLabelText("Description")).toHaveValue("My local changes")
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
 
-    fireEvent.click(screen.getByRole("button", { name: "Review latest" }))
+    const review = screen.getByRole("button", { name: "Review latest" })
+    expect(alert).not.toContainElement(review)
+    fireEvent.click(review)
     await waitFor(() => expect(tldwClientMock.getSkill).toHaveBeenCalledWith("test-skill"))
-    expect(confirmSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
+    await waitFor(() => expect(review).toHaveAttribute("aria-busy", "true"))
+    expect(review).not.toBeDisabled()
+    fireEvent.click(review)
+    expect(confirmSpy).not.toHaveBeenCalled()
+
+    act(() => resolveLatest(latest))
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
         title: "Overwrite the latest server version?",
         okText: "Keep draft and overwrite"
-      })
-    )
+      }))
+    })
+    expect(tldwClientMock.getSkill).toHaveBeenCalledTimes(1)
     const confirmConfig = confirmSpy.mock.calls.at(-1)?.[0] as {
       content?: React.ReactNode
       onOk?: () => void
