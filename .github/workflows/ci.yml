@@ -1779,6 +1779,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
               tldw_Server_API/tests/Watchlists/test_output_enrichment_scheduler.py
+              tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
@@ -3545,6 +3546,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
               tldw_Server_API/tests/Watchlists/test_output_enrichment_scheduler.py
+              tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
@@ -5113,6 +5115,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
               tldw_Server_API/tests/Watchlists/test_output_enrichment_scheduler.py
+              tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
@@ -6591,6 +6594,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
               tldw_Server_API/tests/Watchlists/test_output_enrichment_scheduler.py
+              tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
@@ -8060,6 +8064,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
               tldw_Server_API/tests/Watchlists/test_output_enrichment_scheduler.py
+              tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
