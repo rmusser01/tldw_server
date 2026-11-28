@@ -707,6 +707,32 @@ def test_federation_callback_whose_link_was_followed_by_a_take_back_gets_no_sess
     assert _sessions_and_links(user_id) == ([], [])
 
 
+def test_federation_callback_whose_account_read_was_followed_by_a_take_back_gets_no_session(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15681: the take-back completes right after the callback read the account, before its lock check: the
+    callback's time must be taken before that read, not after it. The link it writes afterwards is a known limit."""
+    from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+    real_resolve = FederationProvisioningService.resolve_user_for_login
+    took_back: list = []
+
+    async def _take_back_after_the_read(self, **kwargs: Any) -> dict | None:
+        user = await real_resolve(self, **kwargs)  # the row still has the intruder's address and no lock
+        if not took_back:
+            took_back.append(await clear_lock(user_id, take_back="alice@example.com"))
+        return user
+
+    monkeypatch.setattr(FederationProvisioningService, "resolve_user_for_login", _take_back_after_the_read)
+    response = federation_client.get(callback)
+    assert took_back[0] is not None
+    assert response.status_code == 401 and response.json() == _SIGN_IN_EXPIRED
+    assert _sessions_and_links(user_id)[0] == []
+
+
 def test_federation_callback_jit_creates_user_when_policy_allows(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
