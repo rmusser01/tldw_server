@@ -2,7 +2,7 @@
 
 Backlog design task: `TASK-15414`
 
-Status: Approved by requester on 2026-11-02, together with ADR-105 (then ADR-086). Approval
+Status: Approved by requester on 2026-11-02, together with ADR-107 (then ADR-086). Approval
 authorizes implementation planning; execution still requires plan review and
 an execution-method choice.
 
@@ -422,7 +422,7 @@ additional public modes, an executor hierarchy or speculative abstractions.
   confirmed that all three revisions address their risks and returned
   "nothing important left". No material planning questions remain from that
   check. The review does not substitute for requester design/ADR approval.
-- Requester approval of this revised document and ADR-105 (then ADR-086): received on
+- Requester approval of this revised document and ADR-107 (then ADR-086): received on
   2026-11-02 after the review found no further actionable issues.
 - Implementation planning: authorized and tracked in TASK-15415.
 - Product/test edits and execution: not started; plan review and an execution
