@@ -116,7 +116,8 @@
         "sample": "Exempelobjekt",
         "readyItem": "Klar",
         "filteredItem": "Filtrerad",
-        "untitled": "Objekt utan titel"
+        "untitled": "Objekt utan titel",
+        "empty": "Källan kan nås men returnerade inga uppdateringar. Kontrollera att URL:en pekar på ett flöde eller en listsida."
       },
       "fields": {
         "sources": "Källor",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "briefing: {{date}}.",
-        "manual": "Inte startad. Testa nu."
+        "manual": "Ingen briefing har skapats ännu. Kör bevakningen när du är redo."
       },
       "generatedAt": "Skapad {{date}}",
       "untitled": "briefing {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "Granska körning",
         "inspectAria": "Granska körning {{runId}}: {{name}}",
         "viewReports": "Visa alla rapporter",
-        "testNow": "Testa nu",
+        "testNow": "Kör nu",
         "downloadAudio": "Hämta ljud",
         "downloadAudioAria": "Hämta ljud: {{name}}",
         "retryExactAria": "Försök igen {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}: rapport klar.",
         "readyWithAudio": "{{name}}: Klar. ljud / programanteckningar.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Testa nu: i kö."
+        "testQueued": "Körningen är köad. Förloppet visas i den senaste briefingen."
       },
       "retryError": "Försök igen misslyckades. Granska körning.",
       "regenerateError": "Återskapa ljud: misslyckades.",
-      "testError": "Testa nu: misslyckades.",
+      "testError": "Körningen kunde inte startas.",
       "status": {
         "ready": "Klar",
         "failed": "Misslyckades",

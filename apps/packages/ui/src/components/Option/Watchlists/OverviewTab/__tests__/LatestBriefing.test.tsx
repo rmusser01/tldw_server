@@ -423,17 +423,48 @@ describe("LatestBriefing", () => {
     expect(section).not.toHaveAttribute("style")
   })
 
-  it("offers one Test now action for the earliest active monitor and its exact schedule when no occurrence exists", async () => {
+  it("offers one Run now action for the earliest active monitor and its exact schedule when no occurrence exists", async () => {
     const user = userEvent.setup()
     const callbacks = actions()
     render(<LatestBriefing projection={null} emptyJobId={7} nextRunAt="2026-07-12T18:00:00-07:00" timezone="America/Los_Angeles" {...callbacks} />)
 
     expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-    await user.click(screen.getByRole("button", { name: "Test now" }))
+    await user.click(screen.getByRole("button", { name: "Run now" }))
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
     expect(callbacks.onTestNow).toHaveBeenCalledWith(7)
     expect(callbacks.onViewReports).not.toHaveBeenCalled()
+  })
+
+  it("leads to setup, not a run, when no monitor exists yet", async () => {
+    const user = userEvent.setup()
+    const callbacks = actions()
+    render(<LatestBriefing projection={null} {...callbacks} />)
+
+    expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument()
+    expect(screen.getByText(/Choose sources, a schedule and a format/)).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Set up briefing" }))
+    expect(callbacks.onTestNow).toHaveBeenCalledWith(undefined)
+  })
+
+  it("adds the reader's local time when the schedule uses another timezone", () => {
+    const readerZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const otherZone = readerZone === "Asia/Tokyo" ? "America/Los_Angeles" : "Asia/Tokyo"
+    const { rerender } = render(
+      <LatestBriefing
+        projection={readyEpisode({ next_run_at: "2026-07-12T18:00:00Z", timezone: otherZone })}
+        {...actions()}
+      />
+    )
+    expect(screen.getByText(/your time$/)).toBeVisible()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({ next_run_at: "2026-07-12T18:00:00Z", timezone: readerZone })}
+        {...actions()}
+      />
+    )
+    expect(screen.queryByText(/your time$/)).not.toBeInTheDocument()
   })
 
   it("routes a failed stage to its exact recovery callback", async () => {
@@ -451,12 +482,12 @@ describe("LatestBriefing", () => {
     expect(callbacks.onRetryStage).toHaveBeenCalledWith(123, "persist_text" satisfies WatchlistBriefingRetryStage)
   })
 
-  it("starts a new test occurrence for the same monitor", async () => {
+  it("starts a new run for the same monitor", async () => {
     const user = userEvent.setup()
     const callbacks = actions()
     render(<LatestBriefing projection={readyEpisode()} {...callbacks} />)
 
-    await user.click(screen.getByRole("button", { name: "Test now: Purple and Gold Weekly" }))
+    await user.click(screen.getByRole("button", { name: "Run now: Purple and Gold Weekly" }))
     expect(callbacks.onTestNow).toHaveBeenCalledWith(7)
   })
 

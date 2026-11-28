@@ -5,6 +5,7 @@ import {
   Empty,
   List,
   message,
+  Modal,
   Space,
   Spin,
   Statistic,
@@ -18,6 +19,7 @@ import {
   Rss,
   Workflow
 } from "lucide-react"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import {
   useAssertCurrentWatchlistsAccount,
@@ -31,6 +33,7 @@ import {
   createWatchlistSource,
   fetchWatchlistRuns,
   fetchWatchlistSources,
+  getWatchlistJob,
   getWatchlistTemplate,
   getWatchlistRunBriefing,
   previewWatchlistSchedule,
@@ -70,10 +73,11 @@ import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
+import { normalizeLegacyBriefingContract } from "../shared/briefing-contract"
 import { isWatchlistRunSuccessful } from "../shared/runStatus"
 import { normalizeWatchlistTemplateName } from "../shared/templateNames"
 import { trackWatchlistsOnboardingTelemetry } from "@/utils/watchlists-onboarding-telemetry"
-import type { WatchlistSource } from "@/types/watchlists"
+import type { WatchlistJob, WatchlistSource } from "@/types/watchlists"
 import type {
   WatchlistBriefingProjection,
   WatchlistBriefingRetryStage
@@ -138,6 +142,22 @@ export const extractPipelineErrorMessage = (error: unknown): string => {
   return error instanceof Error && error.message.trim().length > 0
     ? error.message.trim()
     : ""
+}
+
+const externalDeliveryLabels = (job: WatchlistJob, t: TFunction): string[] => {
+  const { delivery } = normalizeLegacyBriefingContract(job.output_prefs, {
+    scheduled: Boolean(job.schedule_expr)
+  }).contract
+  const labels: string[] = []
+  if (delivery.email.enabled) {
+    labels.push(t("watchlists:overview.pipelineSetup.receipt.destinations.email", "Email: {{recipients}}", {
+      recipients: (delivery.email.recipients ?? []).join(", ")
+    }))
+  }
+  if (delivery.chatbook.enabled) {
+    labels.push(t("watchlists:overview.pipelineSetup.fields.chatbookDelivery", "Chatbook"))
+  }
+  return labels
 }
 
 export const OverviewTab: React.FC = () => {
@@ -447,19 +467,48 @@ export const OverviewTab: React.FC = () => {
       openPipelineSetup()
       return
     }
-    try {
-      await triggerWatchlistRun(jobId)
-      explicitPoliteAnnouncementRef.current = true
-      setPoliteAnnouncement(t(
-        "watchlists:overview.latest.announcements.testQueued",
-        "Test run queued. Progress will appear in the latest briefing."
-      ))
-      void invalidate("overview", "runs")
-    } catch (err) {
-      if ((err as { name?: string } | null)?.name === "AbortError") return
-      console.error("Failed to start watchlists briefing test:", err)
-      message.error(t("watchlists:overview.latest.testError", "Could not start the test run."))
+    const run = async () => {
+      try {
+        await triggerWatchlistRun(jobId)
+        explicitPoliteAnnouncementRef.current = true
+        setPoliteAnnouncement(t(
+          "watchlists:overview.latest.announcements.testQueued",
+          "Run queued. Progress will appear in the latest briefing."
+        ))
+        void invalidate("overview", "runs")
+      } catch (err) {
+        if ((err as { name?: string } | null)?.name === "AbortError") return
+        console.error("Failed to start watchlists briefing run:", err)
+        message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      }
     }
+    let destinations: string[]
+    try {
+      destinations = externalDeliveryLabels(await getWatchlistJob(jobId), t)
+    } catch (err) {
+      console.error("Failed to check watchlists delivery settings before running:", err)
+      message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      return
+    }
+    if (destinations.length === 0) {
+      await run()
+      return
+    }
+    // A run is live: it sends to every configured destination.
+    Modal.confirm({
+      title: t("watchlists:overview.runNow.confirmTitle", "Run and deliver this briefing?"),
+      content: (
+        <>
+          <p>{t("watchlists:overview.runNow.confirmBody", "This run will also be sent to:")}</p>
+          <ul className="list-disc ps-5">
+            {destinations.map((destination) => <li key={destination}>{destination}</li>)}
+          </ul>
+        </>
+      ),
+      okText: t("watchlists:overview.runNow.confirm", "Run and deliver"),
+      cancelText: t("common:cancel", "Cancel"),
+      onOk: run
+    })
   }, [invalidate, openPipelineSetup, t])
 
   const closePipelineSetup = useCallback(() => {
@@ -845,22 +894,6 @@ export const OverviewTab: React.FC = () => {
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}
         />
-      )}
-
-      {data && data.sources.total > 0 && data.jobs.total === 0 && (
-        <DesignSystemAlert
-          variant="info"
-          title={t("watchlists:overview.noBriefing.title", "Ready for a briefing schedule")}
-          action={{
-            label: t("watchlists:overview.noBriefing.setup", "Set up briefing"),
-            onClick: openPipelineSetup
-          }}
-        >
-          {t(
-            "watchlists:overview.noBriefing.description",
-            "Your feeds are ready. Choose cadence, format, audio, and delivery in the same setup flow."
-          )}
-        </DesignSystemAlert>
       )}
 
       {error && (

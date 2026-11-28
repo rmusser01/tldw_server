@@ -4302,22 +4302,22 @@
     "message": "Your first briefing is scheduled for {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Not started. Test now."
+    "message": "No briefing has been generated yet. Run the monitor when you are ready."
   },
   "overview_latest_generatedAt": {
     "message": "Generated {{date}}"
   },
   "overview_latest_untitled": {
-    "message": "briefing {{runId}}"
+    "message": "Run {{runId}}"
   },
   "overview_latest_artifacts": {
-    "message": "report / audio"
+    "message": "Artifact status"
   },
   "overview_latest_audio": {
-    "message": "audio"
+    "message": "Audio"
   },
   "overview_latest_audioFailed": {
-    "message": "audio failed"
+    "message": "Audio failed"
   },
   "overview_latest_ready": {
     "message": "Ready"
@@ -4329,10 +4329,10 @@
     "message": "Waiting"
   },
   "overview_latest_script": {
-    "message": "audio report"
+    "message": "Audio script"
   },
   "overview_latest_stageWithStatus": {
-    "message": "{{stage}}: {{status}}"
+    "message": "{{stage}} {{status}}"
   },
   "overview_latest_noUpdates": {
     "message": "No qualifying updates were found. A status {{noun}} was saved."
@@ -4341,10 +4341,10 @@
     "message": "Next run: {{date}}"
   },
   "overview_latest_nextRunRelative": {
-    "message": "Next run: {{relative}}"
+    "message": "Starts {{relative}}"
   },
   "overview_latest_counts": {
-    "message": "briefing: Included, Unread, New"
+    "message": "Briefing counts"
   },
   "overview_latest_count_included": {
     "message": "Included {{count}}"
@@ -4377,13 +4377,13 @@
     "message": "{{count}} tracked sources"
   },
   "overview_latest_delivery_reports": {
-    "message": "View all reports"
+    "message": "Reports"
   },
   "overview_latest_delivery_retryAria": {
-    "message": "Retry {{adapter}}: {{name}}"
+    "message": "Retry {{adapter}} delivery for {{name}}"
   },
   "overview_latest_delivery_retryUnknownAria": {
-    "message": "Outcome unknown. Retry {{adapter}}: {{name}}"
+    "message": "Review and retry {{adapter}} delivery for {{name}}"
   },
   "overview_latest_delivery_reviewRetry": {
     "message": "Review and retry"
@@ -4392,7 +4392,7 @@
     "message": "The provider did not confirm {{adapter}} delivery to {{destination}}. Retrying may send a duplicate."
   },
   "overview_latest_playback_region": {
-    "message": "audio: {{name}}"
+    "message": "Audio playback for {{name}}"
   },
   "overview_latest_playback_playAria": {
     "message": "Play {{name}}"
@@ -4404,13 +4404,13 @@
     "message": "Resume {{name}}"
   },
   "overview_latest_playback_seekAria": {
-    "message": "audio: {{name}}"
+    "message": "Seek {{name}}"
   },
   "overview_latest_playback_loading": {
     "message": "Loading audio"
   },
   "overview_latest_playback_error": {
-    "message": "audio failed. Open report / Regenerate audio."
+    "message": "Audio could not be played. Open the report or regenerate audio."
   },
   "overview_latest_playback_play": {
     "message": "Play"
@@ -4422,19 +4422,19 @@
     "message": "Resume"
   },
   "overview_latest_actions_label": {
-    "message": "Latest briefing"
+    "message": "Latest briefing actions"
   },
   "overview_latest_actions_openReport": {
     "message": "Open {{report}}"
   },
   "overview_latest_actions_openReportAria": {
-    "message": "Open {{report}}: {{name}}"
+    "message": "Open {{report}} for {{name}}"
   },
   "overview_latest_actions_regenerateAudio": {
     "message": "Regenerate audio"
   },
   "overview_latest_actions_regenerateAudioAria": {
-    "message": "Regenerate {{style}} {{noun}} audio: {{name}}"
+    "message": "Regenerate {{style}} {{noun}} audio for {{name}}"
   },
   "overview_latest_actions_retry": {
     "message": "Retry"
@@ -4446,52 +4446,52 @@
     "message": "Retry report: {{name}}"
   },
   "overview_latest_actions_retryStage": {
-    "message": "Retry: {{stage}}"
+    "message": "Retry {{stage}}"
   },
   "overview_latest_actions_inspect": {
     "message": "Inspect run"
   },
   "overview_latest_actions_inspectAria": {
-    "message": "Inspect run {{runId}}: {{name}}"
+    "message": "Inspect run {{runId}} for {{name}}"
   },
   "overview_latest_actions_viewReports": {
     "message": "View all reports"
   },
   "overview_latest_actions_testNow": {
-    "message": "Test now"
+    "message": "Run now"
   },
   "overview_latest_announcements_blockingFailure": {
-    "message": "{{name}} failed. Inspect run {{runId}}."
+    "message": "{{name}} failed. Inspect run {{runId}} to recover it."
   },
   "overview_latest_announcements_delivered": {
-    "message": "{{name}}: delivered."
+    "message": "{{name}} was delivered."
   },
   "overview_latest_announcements_nextRunUpdated": {
-    "message": "{{name}}: next run."
+    "message": "{{name}} next run was updated."
   },
   "overview_latest_announcements_partialAudioFailure": {
-    "message": "{{name}}: show notes ready, audio failed."
+    "message": "{{name}} show notes are ready, but audio failed."
   },
   "overview_latest_announcements_readyText": {
-    "message": "{{name}}: report ready."
+    "message": "{{name}} is ready. The report is available."
   },
   "overview_latest_announcements_readyWithAudio": {
-    "message": "{{name}}: Ready. audio / show notes."
+    "message": "{{name}} is ready. Audio and show notes are available."
   },
   "overview_latest_announcements_stageProgress": {
-    "message": "{{name}}: {{stage}} {{status}}."
+    "message": "{{name}}: {{stage}} is {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Test now: queued."
+    "message": "Run queued. Progress will appear in the latest briefing."
   },
   "overview_latest_retryError": {
-    "message": "Retry failed. Inspect run."
+    "message": "Could not retry this briefing stage. Inspect the run for details."
   },
   "overview_latest_regenerateError": {
-    "message": "Regenerate audio: failed."
+    "message": "Could not regenerate audio. Inspect the run for details."
   },
   "overview_latest_testError": {
-    "message": "Test now: failed."
+    "message": "Could not start the run."
   },
   "overview_latest_status_ready": {
     "message": "Ready"
@@ -4530,22 +4530,22 @@
     "message": "Sending"
   },
   "overview_latest_stages_renderText": {
-    "message": "report"
+    "message": "Text report"
   },
   "overview_latest_stages_persistText": {
-    "message": "Saved report"
+    "message": "Save report in Reports"
   },
   "overview_latest_stages_composeScript": {
-    "message": "audio report"
+    "message": "Audio script"
   },
   "overview_latest_stages_persistScript": {
-    "message": "Saved audio report"
+    "message": "Save audio script"
   },
   "overview_latest_stages_generateAudio": {
-    "message": "audio"
+    "message": "Audio"
   },
   "overview_latest_stages_persistAudio": {
-    "message": "Saved audio"
+    "message": "Save audio"
   },
   "overview_latest_nouns_briefing": {
     "message": "briefing"
@@ -5551,5 +5551,29 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Generate a successful audio sample or full test before activation."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
+  },
+  "templates_versionOption": {
+    "message": "v{{version}}"
+  },
+  "notifications_stalledHint": {
+    "message": "Open Activity to inspect logs, then cancel or retry."
+  },
+  "overview_firstBriefing_help": {
+    "message": "Choose sources, a schedule and a format to get your first briefing."
+  },
+  "overview_nextRunReaderTime": {
+    "message": "{{time}} your time"
+  },
+  "overview_runNow_confirmTitle": {
+    "message": "Run and deliver this briefing?"
+  },
+  "overview_runNow_confirmBody": {
+    "message": "This run will also be sent to:"
+  },
+  "overview_runNow_confirm": {
+    "message": "Run and deliver"
   }
 }

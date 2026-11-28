@@ -116,7 +116,8 @@
         "sample": "샘플 항목",
         "readyItem": "준비됨",
         "filteredItem": "필터링됨",
-        "untitled": "제목 없는 항목"
+        "untitled": "제목 없는 항목",
+        "empty": "소스에 연결할 수 있지만 업데이트가 없습니다. URL이 피드 또는 목록 페이지를 가리키는지 확인하세요."
       },
       "fields": {
         "sources": "소스",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "브리핑: {{date}}.",
-        "manual": "시작 안 함. 지금 테스트."
+        "manual": "아직 생성된 브리핑이 없습니다. 준비되면 모니터를 실행하세요."
       },
       "generatedAt": "생성됨 {{date}}",
       "untitled": "브리핑 {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "실행 검사",
         "inspectAria": "실행 검사 {{runId}}: {{name}}",
         "viewReports": "모든 보고서 보기",
-        "testNow": "지금 테스트",
+        "testNow": "지금 실행",
         "downloadAudio": "다운로드 오디오",
         "downloadAudioAria": "다운로드 오디오: {{name}}",
         "retryExactAria": "다시 시도 {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}: 보고서 준비됨.",
         "readyWithAudio": "{{name}}: 준비됨. 오디오 / 쇼 노트.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "지금 테스트: 대기열."
+        "testQueued": "실행이 대기열에 추가되었습니다. 진행 상황은 최신 브리핑에 표시됩니다."
       },
       "retryError": "다시 시도 실패. 실행 검사.",
       "regenerateError": "재생성 오디오: 실패.",
-      "testError": "지금 테스트: 실패.",
+      "testError": "실행을 시작할 수 없습니다.",
       "status": {
         "ready": "준비됨",
         "failed": "실패",

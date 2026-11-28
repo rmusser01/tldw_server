@@ -705,7 +705,7 @@
     "message": "Il tuo primo briefing è programmato per {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Non avviato. Prova ora."
+    "message": "Nessun briefing ancora generato. Esegui il monitor quando vuoi."
   },
   "overview_latest_generatedAt": {
     "message": "Generato {{date}}"
@@ -861,7 +861,7 @@
     "message": "Vedi tutti i rapporti"
   },
   "overview_latest_actions_testNow": {
-    "message": "Prova ora"
+    "message": "Esegui ora"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} non riuscito. Ispeziona esecuzione {{runId}}."
@@ -885,7 +885,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Prova ora: in coda."
+    "message": "Esecuzione in coda. L'avanzamento apparirà nell'ultimo briefing."
   },
   "overview_latest_retryError": {
     "message": "Riprova non riuscito. Ispeziona esecuzione."
@@ -894,7 +894,7 @@
     "message": "Rigenera audio: non riuscito."
   },
   "overview_latest_testError": {
-    "message": "Prova ora: non riuscito."
+    "message": "Impossibile avviare l'esecuzione."
   },
   "overview_latest_status_ready": {
     "message": "Pronto"
@@ -1147,5 +1147,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Genera correttamente un campione audio o un test completo prima dell’attivazione."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "La fonte è raggiungibile ma non ha restituito aggiornamenti. Verifica che l'URL punti a un feed o a una pagina di elenco."
   }
 }

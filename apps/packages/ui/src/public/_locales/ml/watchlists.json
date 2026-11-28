@@ -696,7 +696,7 @@
     "message": "സംക്ഷിപ്തം: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "ആരംഭിച്ചിട്ടില്ല. ഇപ്പോൾ പരീക്ഷിക്കുക."
+    "message": "ഇതുവരെ ബ്രീഫിംഗ് സൃഷ്ടിച്ചിട്ടില്ല. തയ്യാറാകുമ്പോൾ മോണിറ്റർ പ്രവർത്തിപ്പിക്കുക."
   },
   "overview_latest_generatedAt": {
     "message": "സൃഷ്ടിച്ചത് {{date}}"
@@ -852,7 +852,7 @@
     "message": "എല്ലാ റിപ്പോർട്ടുകളും കാണുക"
   },
   "overview_latest_actions_testNow": {
-    "message": "ഇപ്പോൾ പരീക്ഷിക്കുക"
+    "message": "ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} പരാജയം. റൺ പരിശോധിക്കുക {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "ഇപ്പോൾ പരീക്ഷിക്കുക: ക്യൂവിൽ."
+    "message": "റൺ ക്യൂവിലാണ്. പുരോഗതി ഏറ്റവും പുതിയ ബ്രീഫിംഗിൽ കാണാം."
   },
   "overview_latest_retryError": {
     "message": "വീണ്ടും ശ്രമിക്കുക പരാജയം. റൺ പരിശോധിക്കുക."
@@ -885,7 +885,7 @@
     "message": "വീണ്ടും സൃഷ്ടിക്കുക ഓഡിയോ: പരാജയം."
   },
   "overview_latest_testError": {
-    "message": "ഇപ്പോൾ പരീക്ഷിക്കുക: പരാജയം."
+    "message": "റൺ ആരംഭിക്കാനായില്ല."
   },
   "overview_latest_status_ready": {
     "message": "തയ്യാർ"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "സജീവമാക്കുന്നതിന് മുമ്പ് വിജയകരമായ ശബ്ദ സാമ്പിൾ അല്ലെങ്കിൽ പൂർണ്ണ പരിശോധന സൃഷ്ടിക്കുക."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "ഉറവിടം ലഭ്യമാണ്, പക്ഷേ അപ്ഡേറ്റുകളൊന്നും ലഭിച്ചില്ല. URL ഒരു ഫീഡിലേക്കോ ലിസ്റ്റ് പേജിലേക്കോ ആണെന്ന് ഉറപ്പാക്കുക."
   }
 }

@@ -116,7 +116,8 @@
         "sample": "Éléments d’exemple",
         "readyItem": "Prête",
         "filteredItem": "Filtré",
-        "untitled": "Élément sans titre"
+        "untitled": "Élément sans titre",
+        "empty": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste."
       },
       "fields": {
         "sources": "Sources",
@@ -341,7 +342,7 @@
       },
       "empty": {
         "scheduled": "Votre premier briefing est prévu pour le {{date}}.",
-        "manual": "Non démarré. Tester maintenant."
+        "manual": "Aucun briefing n'a encore été généré. Lancez le moniteur quand vous êtes prêt."
       },
       "generatedAt": "Généré {{date}}",
       "untitled": "briefing {{runId}}",
@@ -418,7 +419,7 @@
         "inspect": "Inspecter l’exécution",
         "inspectAria": "Inspecter l’exécution {{runId}}: {{name}}",
         "viewReports": "Voir tous les rapports",
-        "testNow": "Tester maintenant",
+        "testNow": "Exécuter maintenant",
         "downloadAudio": "Télécharger audio",
         "downloadAudioAria": "Télécharger audio: {{name}}",
         "retryExactAria": "Réessayer {{stage}}: {{name}}",
@@ -433,11 +434,11 @@
         "readyText": "{{name}}: rapport prêt.",
         "readyWithAudio": "{{name}}: Prêt. audio / notes d’émission.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Tester maintenant: en file."
+        "testQueued": "Exécution en file d'attente. La progression apparaîtra dans le dernier briefing."
       },
       "retryError": "Réessayer échec. Inspecter l’exécution.",
       "regenerateError": "Régénérer audio: échec.",
-      "testError": "Tester maintenant: échec.",
+      "testError": "Impossible de démarrer l'exécution.",
       "status": {
         "ready": "Prêt",
         "failed": "Échec",

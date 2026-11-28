@@ -47,10 +47,13 @@ interface HealthBarProps {
 export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, onNavigate }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [expanded, setExpanded] = useState(readHealthBarExpanded)
-  const { data, isLoading: loading, isRefetching: refreshing } =
-    useWatchlistsQuery("overview", {}, ({ signal }) => fetchWatchlistsOverviewData({}, signal), {
-      refetchInterval: HEALTH_BAR_REFRESH_MS
-    })
+  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const { data, isLoading: loading, isRefetching: refreshing } = useWatchlistsQuery(
+    "overview",
+    { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal),
+    { enabled: selectedWatchlistId != null, refetchInterval: HEALTH_BAR_REFRESH_MS }
+  )
   const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const overviewHealth = data?.health
   const goToTab = onNavigate ?? storeSetActiveTab

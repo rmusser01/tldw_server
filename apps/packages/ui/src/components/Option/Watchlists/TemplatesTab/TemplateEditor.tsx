@@ -819,7 +819,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
                     value: entry.version,
                     label: entry.is_current
                       ? t("watchlists:templates.versionCurrent", "v{{version}} (current)", { version: entry.version })
-                      : t("watchlists:templates.versionLabel", "v{{version}}", { version: entry.version })
+                      : t("watchlists:templates.versionOption", "v{{version}}", { version: entry.version })
                   }))}
                 />
                 <Button onClick={handleLoadSelectedVersion} disabled={!selectedVersion} loading={loadingVersion}>

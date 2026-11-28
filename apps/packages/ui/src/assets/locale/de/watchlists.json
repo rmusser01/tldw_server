@@ -116,7 +116,8 @@
         "sample": "Beispielelemente",
         "readyItem": "Bereit",
         "filteredItem": "Gefiltert",
-        "untitled": "Element ohne Titel"
+        "untitled": "Element ohne Titel",
+        "empty": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist."
       },
       "fields": {
         "sources": "Quellen",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "Ihr erstes Briefing ist für {{date}} geplant.",
-        "manual": "Nicht gestartet. Jetzt testen."
+        "manual": "Es wurde noch kein Briefing erstellt. Starte den Monitor, wenn du bereit bist."
       },
       "generatedAt": "Erstellt {{date}}",
       "untitled": "Übersicht {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "Lauf prüfen",
         "inspectAria": "Lauf prüfen {{runId}}: {{name}}",
         "viewReports": "Alle Berichte anzeigen",
-        "testNow": "Jetzt testen",
+        "testNow": "Jetzt ausführen",
         "downloadAudio": "Herunterladen Audio",
         "downloadAudioAria": "Herunterladen Audio: {{name}}",
         "retryExactAria": "Erneut versuchen {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}: Bericht bereit.",
         "readyWithAudio": "{{name}}: Bereit. Audio / Shownotizen.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Jetzt testen: eingereiht."
+        "testQueued": "Lauf eingereiht. Der Fortschritt erscheint im neuesten Briefing."
       },
       "retryError": "Erneut versuchen fehlgeschlagen. Lauf prüfen.",
       "regenerateError": "Neu erzeugen Audio: fehlgeschlagen.",
-      "testError": "Jetzt testen: fehlgeschlagen.",
+      "testError": "Der Lauf konnte nicht gestartet werden.",
       "status": {
         "ready": "Bereit",
         "failed": "Fehlgeschlagen",

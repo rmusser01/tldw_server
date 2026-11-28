@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   deleteWatchlistJobMock: vi.fn(),
   deleteWatchlistSourceMock: vi.fn(),
   triggerWatchlistRunMock: vi.fn(),
+  getWatchlistJobMock: vi.fn(),
   retryWatchlistBriefingStageMock: vi.fn(),
   createWatchlistOutputMock: vi.fn(),
   getWatchlistTemplateMock: vi.fn(),
@@ -77,6 +78,7 @@ vi.mock("@/services/watchlists", () => ({
   deleteWatchlistJob: (...args: unknown[]) => mocks.deleteWatchlistJobMock(...args),
   deleteWatchlistSource: (...args: unknown[]) => mocks.deleteWatchlistSourceMock(...args),
   triggerWatchlistRun: (...args: unknown[]) => mocks.triggerWatchlistRunMock(...args),
+  getWatchlistJob: (...args: unknown[]) => mocks.getWatchlistJobMock(...args),
   retryWatchlistBriefingStage: (...args: unknown[]) =>
     mocks.retryWatchlistBriefingStageMock(...args),
   createWatchlistOutput: (...args: unknown[]) => mocks.createWatchlistOutputMock(...args),
@@ -176,6 +178,8 @@ const createOverviewPayload = (overrides?: Partial<Record<string, unknown>>) => 
 
 describe("OverviewTab alert and health summary", () => {
   beforeEach(() => {
+    mocks.triggerWatchlistRunMock.mockReset()
+    mocks.getWatchlistJobMock.mockReset().mockResolvedValue({ id: 1, name: "Monitor", output_prefs: {} })
     vi.clearAllMocks()
     mocks.fetchOverviewMock.mockReset()
     mocks.selectedWatchlistId = 42
@@ -381,12 +385,68 @@ describe("OverviewTab alert and health summary", () => {
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 
-    fireEvent.click(within(latest).getByRole("button", { name: "Test now" }))
+    fireEvent.click(within(latest).getByRole("button", { name: "Run now" }))
     await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
     expect(container).toBeInTheDocument()
   })
 
-  it("preserves the queued Test announcement through an unchanged poll until a real transition", async () => {
+  it("confirms before a run that delivers outside Reports", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: {
+        total: 1,
+        active: 1,
+        nextRunAt: null,
+        nextActiveJob: { id: 19, nextRunAt: null, timezone: "UTC" },
+        attention: 0
+      }
+    }))
+    mocks.getWatchlistJobMock.mockResolvedValue({
+      id: 19,
+      name: "Morning sweep",
+      output_prefs: {
+        briefing_pipeline: {
+          version: 1,
+          delivery: {
+            email: { enabled: true, recipients: ["a@example.com", "b@example.com"] },
+            chatbook: { enabled: true }
+          }
+        }
+      }
+    })
+    mocks.triggerWatchlistRunMock.mockResolvedValue({ id: 99 })
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Email: a@example.com, b@example.com")
+    expect(dialog).toHaveTextContent("Chatbook")
+    expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run and deliver" }))
+    await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
+  })
+
+  it("does not run when delivery settings cannot be checked", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: {
+        total: 1,
+        active: 1,
+        nextRunAt: null,
+        nextActiveJob: { id: 19, nextRunAt: null, timezone: "UTC" },
+        attention: 0
+      }
+    }))
+    mocks.getWatchlistJobMock.mockRejectedValue(new Error("offline"))
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+
+    await waitFor(() => expect(mocks.getWatchlistJobMock).toHaveBeenCalledWith(19))
+    expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+  })
+
+  it("preserves the queued run announcement through an unchanged poll until a real transition", async () => {
     const running = {
       occurrence_id: 31,
       run_id: 123,
@@ -418,10 +478,10 @@ describe("OverviewTab alert and health summary", () => {
       render(<OverviewTab />)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-      fireEvent.click(screen.getByRole("button", { name: "Test now: Signal Check" }))
+      fireEvent.click(screen.getByRole("button", { name: "Run now: Signal Check" }))
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent(
-        "Test run queued. Progress will appear in the latest briefing."
+        "Run queued. Progress will appear in the latest briefing."
       )
 
       await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })

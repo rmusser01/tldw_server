@@ -696,7 +696,7 @@
     "message": "اولین خلاصهٔ شما برای {{date}} برنامه‌ریزی شده است."
   },
   "overview_latest_empty_manual": {
-    "message": "شروع‌نشده. اکنون آزمایش کن."
+    "message": "هنوز گزارشی ساخته نشده است. هر زمان آماده بودید پایشگر را اجرا کنید."
   },
   "overview_latest_generatedAt": {
     "message": "تولیدشده {{date}}"
@@ -852,7 +852,7 @@
     "message": "مشاهده همه گزارش‌ها"
   },
   "overview_latest_actions_testNow": {
-    "message": "اکنون آزمایش کن"
+    "message": "اجرای اکنون"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} ناموفق. بررسی اجرا {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "اکنون آزمایش کن: در صف."
+    "message": "اجرا در صف قرار گرفت. پیشرفت در آخرین گزارش نمایش داده می‌شود."
   },
   "overview_latest_retryError": {
     "message": "تلاش دوباره ناموفق. بررسی اجرا."
@@ -885,7 +885,7 @@
     "message": "تولید دوباره صدا: ناموفق."
   },
   "overview_latest_testError": {
-    "message": "اکنون آزمایش کن: ناموفق."
+    "message": "اجرا آغاز نشد."
   },
   "overview_latest_status_ready": {
     "message": "آماده"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "پیش از فعال‌سازی، یک نمونه صوتی یا آزمون کامل موفق تولید کنید."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "منبع در دسترس است اما هیچ به‌روزرسانی‌ای برنگرداند. بررسی کنید که نشانی به یک خوراک یا صفحهٔ فهرست اشاره کند."
   }
 }

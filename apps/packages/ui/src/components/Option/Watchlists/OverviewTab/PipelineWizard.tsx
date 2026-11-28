@@ -52,6 +52,18 @@ export interface PipelineWizardTestOptions {
   signal: AbortSignal
 }
 
+interface SourceTestMessage {
+  tone: "success" | "warning" | "danger" | "muted"
+  text: string
+}
+
+const SOURCE_TEST_TONE_CLASS: Record<SourceTestMessage["tone"], string> = {
+  success: "text-success",
+  warning: "text-warn",
+  danger: "text-danger",
+  muted: "text-text-muted"
+}
+
 export interface PipelineWizardActionResult {
   jobId?: number
   runId?: number
@@ -248,7 +260,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
-  const [sourceTestMessage, setSourceTestMessage] = useState<string | null>(null)
+  const [sourceTestMessage, setSourceTestMessage] = useState<SourceTestMessage | null>(null)
   const [sourceTestResult, setSourceTestResult] = useState<JobPreviewResult | null>(null)
   const [inactiveJobId, setInactiveJobId] = useState<number | undefined>()
   const [testProjection, setTestProjection] = useState<WatchlistBriefingProjection | null>(null)
@@ -622,7 +634,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 stage,
                 runId: observedOutcome.runId
               })
-            : actionResult?.message || t("watchlists:overview.pipelineSetup.test.failed", "Test failed. Your draft is saved."))
+            : actionResult?.message || t("watchlists:overview.pipelineSetup.test.failed", "Test failed. Your draft is saved. {{message}}", { message: "" }).trim())
       } else if (resultStatus === "cancelled") {
         const stage = briefingStageLabel(observedOutcome?.stage)
         setActionMessage(observedOutcome?.code
@@ -634,12 +646,11 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             ? t("watchlists:overview.pipelineSetup.test.cancelledStage", "{{stage}} was cancelled. Your draft is saved.", { stage })
             : actionResult?.message || t("watchlists:overview.pipelineSetup.test.cancelled", "Test cancelled. Your draft is saved."))
       } else if (resultStatus === "running") {
-        setActionMessage(observedOutcome
-          ? t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
-              runId: observedOutcome.runId,
-              stage: briefingStageLabel(observedOutcome.stage)
-            })
-          : actionResult?.message || t("watchlists:overview.pipelineSetup.test.running", "Test is still running. Monitor it from Overview."))
+        setActionMessage((!observedOutcome && actionResult?.message) ||
+          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
+            runId: observedOutcome?.runId ?? actionResult?.runId ?? "",
+            stage: briefingStageLabel(observedOutcome?.stage)
+          }))
       } else {
         setActionMessage(t("watchlists:overview.pipelineSetup.test.ready", "Test completed. Your briefing is ready. This draft stays inactive until you activate its schedule."))
       }
@@ -705,22 +716,40 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     try {
       const result = await onTestSource?.(draftRef.current)
       if (generation !== requestGenerationRef.current) return
-      setSourceTestResult(result && result.sourceTest ? result.sourceTest : null)
-      setSourceTestMessage(
-        result && result.status === "cancelled"
-          ? t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Source test cancelled.")
-          : result && result.sourceTest
-            ? t(
-                "watchlists:overview.pipelineSetup.sourceTest.summary",
-                "{{ingestable}} ready, {{filtered}} filtered from {{total}} items.",
-                {
-                  ingestable: result.sourceTest.ingestable,
-                  filtered: result.sourceTest.filtered,
-                  total: result.sourceTest.total
-                }
-              )
-          : t("watchlists:overview.pipelineSetup.sourceTest.ready", "Source is ready.")
-      )
+      const sourceTest = result && result.sourceTest ? result.sourceTest : null
+      setSourceTestResult(sourceTest)
+      const fetchError = sourceTest?.diagnostics?.fetch_error
+      if (result && result.status === "cancelled") {
+        setSourceTestMessage({
+          tone: "muted",
+          text: t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Source test cancelled.")
+        })
+      } else if (fetchError) {
+        setSourceTestMessage({
+          tone: "danger",
+          text: t("watchlists:overview.pipelineSetup.sourceTest.failed", "Source test failed. {{message}}", {
+            message: fetchError
+          })
+        })
+      } else if (sourceTest && sourceTest.ingestable === 0) {
+        setSourceTestMessage({
+          tone: "warning",
+          text: t(
+            "watchlists:overview.pipelineSetup.sourceTest.empty",
+            "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
+          )
+        })
+      } else {
+        setSourceTestMessage({
+          tone: "success",
+          text: sourceTest
+            ? t("watchlists:overview.pipelineSetup.sourceTest.summary", "{{ready}} ready, {{filtered}} filtered", {
+                ready: sourceTest.ingestable,
+                filtered: sourceTest.filtered
+              })
+            : t("watchlists:overview.pipelineSetup.sourceTest.ready", "Source is ready.")
+        })
+      }
     } catch (error) {
       if (generation === requestGenerationRef.current) {
         setActionError(
@@ -1079,7 +1108,14 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               <Button className="min-h-11 w-full whitespace-normal sm:w-auto" onClick={() => void testSource()} loading={actionBusy}>
                 {t("watchlists:overview.pipelineSetup.sourceTest.action", "Test source")}
               </Button>
-              {sourceTestMessage && <p className="text-sm text-success">{sourceTestMessage}</p>}
+              {sourceTestMessage && (
+                <p
+                  className={`text-sm ${SOURCE_TEST_TONE_CLASS[sourceTestMessage.tone]}`}
+                  role={sourceTestMessage.tone === "danger" ? "alert" : "status"}
+                >
+                  {sourceTestMessage.text}
+                </p>
+              )}
             </div>
             {sourceTestResult && sourceTestResult.items.length > 0 && (
               <ul className="space-y-1 text-sm" aria-label={t("watchlists:overview.pipelineSetup.sourceTest.sample", "Source test sample")}>

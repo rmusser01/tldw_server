@@ -116,7 +116,8 @@
         "sample": "示例项目",
         "readyItem": "已就绪",
         "filteredItem": "已筛选",
-        "untitled": "无标题项目"
+        "untitled": "无标题项目",
+        "empty": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。"
       },
       "fields": {
         "sources": "来源",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "首份简报计划于{{date}}生成。",
-        "manual": "尚未开始。立即测试。"
+        "manual": "尚未生成简报。准备好后运行监控。"
       },
       "generatedAt": "生成于 {{date}}",
       "untitled": "简报 {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "检查运行",
         "inspectAria": "检查运行 {{runId}}: {{name}}",
         "viewReports": "查看所有报告",
-        "testNow": "立即测试",
+        "testNow": "立即运行",
         "downloadAudio": "下载音频",
         "downloadAudioAria": "下载音频：{{name}}",
         "retryExactAria": "重试 {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}：报告已就绪。",
         "readyWithAudio": "{{name}}：音频和节目说明已就绪。",
         "stageProgress": "{{name}}：{{stage}}{{status}}。",
-        "testQueued": "测试已排队。"
+        "testQueued": "运行已排队。进度将显示在最新简报中。"
       },
       "retryError": "重试 失败. 检查运行.",
       "regenerateError": "重新生成 音频: 失败.",
-      "testError": "立即测试: 失败.",
+      "testError": "无法开始运行。",
       "status": {
         "ready": "就绪",
         "failed": "失败",

@@ -23,6 +23,15 @@ describe("Watchlists selected container scoping contract", () => {
     expect(source).toContain("watchlist_id: selectedWatchlistId ?? undefined")
   })
 
+  it.each(["WatchlistsPlaygroundPage.tsx", "shared/WatchlistsHealthBar.tsx"])(
+    "%s reads health for the selected Watchlist, never all of them",
+    (relativePath) => {
+      const source = readWatchlistsFile(relativePath)
+
+      expect(source).not.toContain("fetchWatchlistsOverviewData({}, signal)")
+    }
+  )
+
   it("creation forms attach newly created feeds and monitors to the selected Watchlist", () => {
     const sourcesTab = readWatchlistsFile("SourcesTab/SourcesTab.tsx")
     const jobForm = readWatchlistsFile("JobsTab/JobFormModal.tsx")
@@ -40,5 +49,7 @@ describe("Watchlists selected container scoping contract", () => {
 
     expect(page).toContain('data-testid="watchlists-tab-content-shell"')
     expect(page).toContain("overflow-x-auto")
+    // w-screen ignores the app sidebar and made the whole page scroll sideways.
+    expect(page).not.toContain("w-screen")
   })
 })

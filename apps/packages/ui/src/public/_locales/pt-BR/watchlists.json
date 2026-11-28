@@ -705,7 +705,7 @@
     "message": "resumo: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Não iniciado. Testar agora."
+    "message": "Nenhum briefing foi gerado ainda. Execute o monitor quando quiser."
   },
   "overview_latest_generatedAt": {
     "message": "Gerado {{date}}"
@@ -861,7 +861,7 @@
     "message": "Ver todos os relatórios"
   },
   "overview_latest_actions_testNow": {
-    "message": "Testar agora"
+    "message": "Executar agora"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} falhou. Inspecionar execução {{runId}}."
@@ -885,7 +885,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Testar agora: na fila."
+    "message": "Execução na fila. O progresso aparecerá no briefing mais recente."
   },
   "overview_latest_retryError": {
     "message": "Tentar novamente falhou. Inspecionar execução."
@@ -894,7 +894,7 @@
     "message": "Regenerar áudio: falhou."
   },
   "overview_latest_testError": {
-    "message": "Testar agora: falhou."
+    "message": "Não foi possível iniciar a execução."
   },
   "overview_latest_status_ready": {
     "message": "Pronto"
@@ -1147,5 +1147,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Gere com sucesso uma amostra de áudio ou um teste completo antes de ativar."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista."
   }
 }

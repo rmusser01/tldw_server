@@ -696,7 +696,7 @@
     "message": "Ihr erstes Briefing ist für {{date}} geplant."
   },
   "overview_latest_empty_manual": {
-    "message": "Nicht gestartet. Jetzt testen."
+    "message": "Es wurde noch kein Briefing erstellt. Starte den Monitor, wenn du bereit bist."
   },
   "overview_latest_generatedAt": {
     "message": "Erstellt {{date}}"
@@ -852,7 +852,7 @@
     "message": "Alle Berichte anzeigen"
   },
   "overview_latest_actions_testNow": {
-    "message": "Jetzt testen"
+    "message": "Jetzt ausführen"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} fehlgeschlagen. Lauf prüfen {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Jetzt testen: eingereiht."
+    "message": "Lauf eingereiht. Der Fortschritt erscheint im neuesten Briefing."
   },
   "overview_latest_retryError": {
     "message": "Erneut versuchen fehlgeschlagen. Lauf prüfen."
@@ -885,7 +885,7 @@
     "message": "Neu erzeugen Audio: fehlgeschlagen."
   },
   "overview_latest_testError": {
-    "message": "Jetzt testen: fehlgeschlagen."
+    "message": "Der Lauf konnte nicht gestartet werden."
   },
   "overview_latest_status_ready": {
     "message": "Bereit"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Erzeugen Sie vor der Aktivierung erfolgreich eine Audioprobe oder einen vollständigen Test."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist."
   }
 }

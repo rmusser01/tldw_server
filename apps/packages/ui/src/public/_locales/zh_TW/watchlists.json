@@ -696,7 +696,7 @@
     "message": "首份簡報預定於{{date}}產生。"
   },
   "overview_latest_empty_manual": {
-    "message": "尚未開始。立即測試。"
+    "message": "尚未產生簡報。準備好後執行監控。"
   },
   "overview_latest_generatedAt": {
     "message": "產生於 {{date}}"
@@ -852,7 +852,7 @@
     "message": "查看所有報告"
   },
   "overview_latest_actions_testNow": {
-    "message": "立即測試"
+    "message": "立即執行"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}}失敗。請檢查執行{{runId}}。"
@@ -876,7 +876,7 @@
     "message": "{{name}}：{{stage}}{{status}}。"
   },
   "overview_latest_announcements_testQueued": {
-    "message": "測試已排入佇列。"
+    "message": "執行已排入佇列。進度會顯示在最新簡報中。"
   },
   "overview_latest_retryError": {
     "message": "重試 失敗. 檢查執行."
@@ -885,7 +885,7 @@
     "message": "重新產生 音訊: 失敗."
   },
   "overview_latest_testError": {
-    "message": "立即測試: 失敗."
+    "message": "無法開始執行。"
   },
   "overview_latest_status_ready": {
     "message": "就緒"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "啟用前，請成功產生音訊樣本或完整測試。"
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "可以連線到該來源，但沒有傳回任何更新。請確認該網址指向訂閱來源或列表頁面。"
   }
 }

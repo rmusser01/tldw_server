@@ -696,7 +696,7 @@
     "message": "Din første briefing er planlagt til {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Ikke startet. Test nu."
+    "message": "Der er endnu ikke oprettet en briefing. Kør overvågningen, når du er klar."
   },
   "overview_latest_generatedAt": {
     "message": "Genereret {{date}}"
@@ -852,7 +852,7 @@
     "message": "Se alle rapporter"
   },
   "overview_latest_actions_testNow": {
-    "message": "Test nu"
+    "message": "Kør nu"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} mislykket. Undersøg kørsel {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Test nu: i kø."
+    "message": "Kørslen er sat i kø. Fremdrift vises i den seneste briefing."
   },
   "overview_latest_retryError": {
     "message": "Prøv igen mislykket. Undersøg kørsel."
@@ -885,7 +885,7 @@
     "message": "Gendan lyd: mislykket."
   },
   "overview_latest_testError": {
-    "message": "Test nu: mislykket."
+    "message": "Kørslen kunne ikke startes."
   },
   "overview_latest_status_ready": {
     "message": "Klar"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Opret en vellykket lydprøve eller fuld test før aktivering."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Kilden kan nås, men returnerede ingen opdateringer. Kontrollér, at URL'en peger på et feed eller en listeside."
   }
 }

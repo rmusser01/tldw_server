@@ -116,7 +116,8 @@
         "sample": "Elementos de muestra",
         "readyItem": "Lista",
         "filteredItem": "Filtrado",
-        "untitled": "Elemento sin título"
+        "untitled": "Elemento sin título",
+        "empty": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado."
       },
       "fields": {
         "sources": "Fuentes",
@@ -341,7 +342,7 @@
       },
       "empty": {
         "scheduled": "Tu primer resumen está programado para {{date}}.",
-        "manual": "No iniciado. Probar ahora."
+        "manual": "Aún no se ha generado ningún informe. Ejecuta el monitor cuando quieras."
       },
       "generatedAt": "Generado {{date}}",
       "untitled": "resumen {{runId}}",
@@ -418,7 +419,7 @@
         "inspect": "Inspeccionar ejecución",
         "inspectAria": "Inspeccionar ejecución {{runId}}: {{name}}",
         "viewReports": "Ver todos los informes",
-        "testNow": "Probar ahora",
+        "testNow": "Ejecutar ahora",
         "downloadAudio": "Descargar audio",
         "downloadAudioAria": "Descargar audio: {{name}}",
         "retryExactAria": "Reintentar {{stage}}: {{name}}",
@@ -433,11 +434,11 @@
         "readyText": "{{name}}: informe listo.",
         "readyWithAudio": "{{name}}: Listo. audio / notas del programa.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Probar ahora: en cola."
+        "testQueued": "Ejecución en cola. El progreso aparecerá en el último informe."
       },
       "retryError": "Reintentar falló. Inspeccionar ejecución.",
       "regenerateError": "Regenerar audio: falló.",
-      "testError": "Probar ahora: falló.",
+      "testError": "No se pudo iniciar la ejecución.",
       "status": {
         "ready": "Listo",
         "failed": "Falló",

@@ -116,7 +116,8 @@
         "sample": "Eksempelelementer",
         "readyItem": "Klar",
         "filteredItem": "Filtrert",
-        "untitled": "Element uten tittel"
+        "untitled": "Element uten tittel",
+        "empty": "Kilden kan nås, men returnerte ingen oppdateringer. Kontroller at URL-en peker til en feed eller en listeside."
       },
       "fields": {
         "sources": "Kilder",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "orientering: {{date}}.",
-        "manual": "Ikke startet. Test nå."
+        "manual": "Ingen briefing er laget ennå. Kjør overvåkingen når du er klar."
       },
       "generatedAt": "Generert {{date}}",
       "untitled": "orientering {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "Undersøk kjøring",
         "inspectAria": "Undersøk kjøring {{runId}}: {{name}}",
         "viewReports": "Se alle rapporter",
-        "testNow": "Test nå",
+        "testNow": "Kjør nå",
         "downloadAudio": "Last ned lyd",
         "downloadAudioAria": "Last ned lyd: {{name}}",
         "retryExactAria": "Prøv igjen {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}: rapport klar.",
         "readyWithAudio": "{{name}}: Klar. lyd / shownotater.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Test nå: i kø."
+        "testQueued": "Kjøringen er i kø. Fremdriften vises i den siste briefingen."
       },
       "retryError": "Prøv igjen mislyktes. Undersøk kjøring.",
       "regenerateError": "Regenerer lyd: mislyktes.",
-      "testError": "Test nå: mislyktes.",
+      "testError": "Kjøringen kunne ikke startes.",
       "status": {
         "ready": "Klar",
         "failed": "Mislyktes",

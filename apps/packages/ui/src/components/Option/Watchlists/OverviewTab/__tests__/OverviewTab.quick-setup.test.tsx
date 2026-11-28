@@ -110,7 +110,7 @@ const readyPipelineAction = async (name: string) => {
   return button
 }
 
-const openPipelineWithSources = async (triggerName = "Test now") => {
+const openPipelineWithSources = async (triggerName = "Set up briefing") => {
   const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
   fireEvent.click(await screen.findByRole("button", { name: triggerName }))
   await screen.findByRole("dialog", { name: "Set up briefing" })
@@ -230,10 +230,10 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("watchlists-overview-cta-guided-setup")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-overview-cta-pipeline-builder")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "Test now" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "Set up briefing" })).toHaveLength(1)
     expect(latestHeading.compareDocumentPosition(screen.getByText("System healthy")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    const setupTrigger = screen.getByRole("button", { name: "Test now" })
+    const setupTrigger = screen.getByRole("button", { name: "Set up briefing" })
     const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
     setupTrigger.focus()
     fireEvent.click(setupTrigger)
@@ -380,7 +380,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("updates a persisted new source when its draft identity changes", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     fireEvent.click(pipeline().getByLabelText("Add a new source"))
 
     fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "Policy feed" } })
@@ -441,7 +441,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("rebinds a wizard-created source job to the current existing selection", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     fireEvent.click(pipeline().getByLabelText("Add a new source"))
     fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "New feed" } })
     fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })

@@ -458,13 +458,11 @@ const WatchlistsPage: React.FC = () => {
   const watchlistsError = containersQuery.isError
     ? t("watchlists:containers.fetchError", "Failed to load Watchlists")
     : null
-  const globalOverview = useWatchlistsQuery("overview", {}, ({ signal }) => fetchWatchlistsOverviewData({}, signal), {
-    enabled: watchlists.some((watchlist) => watchlist.id === selectedWatchlistId)
-  })
-  const scopedOverview = useWatchlistsQuery("overview", { watchlist_id: selectedWatchlistId },
-    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), { enabled: false })
-  const overviewHealth = (activeTab === "overview" ? scopedOverview.data?.health : undefined) ??
-    globalOverview.data?.health
+  const overviewQuery = useWatchlistsQuery("overview", { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), {
+      enabled: watchlists.some((watchlist) => watchlist.id === selectedWatchlistId)
+    })
+  const overviewHealth = overviewQuery.data?.health
   const setQueryData = useSetWatchlistsQueryData()
   const invalidate = useInvalidateWatchlists()
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
@@ -1386,7 +1384,7 @@ const WatchlistsPage: React.FC = () => {
             ? t("watchlists:notifications.runStalledDescription", "{{count}} runs appear stalled. {{hint}}", {
                 count: group.count,
                 hint: group.hint || t(
-                  "watchlists:notifications.failureHints.stalled",
+                  "watchlists:notifications.stalledHint",
                   "Open Activity to inspect logs, then cancel or retry."
                 )
               })
@@ -2116,7 +2114,7 @@ const WatchlistsPage: React.FC = () => {
       )}
       maxWidthClassName="max-w-[1920px]"
     >
-      <PageShell className="min-w-0 w-screen max-w-[100vw] overflow-x-hidden py-6" maxWidthClassName="max-w-[1920px]">
+      <PageShell className="min-w-0 w-full max-w-full overflow-x-hidden py-6" maxWidthClassName="max-w-[1920px]">
       <div className="mb-4 flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold text-text">
           {t("watchlists:title", "Watchlists")}

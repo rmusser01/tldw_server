@@ -116,7 +116,8 @@
         "sample": "عناصر نموذجية",
         "readyItem": "جاهز",
         "filteredItem": "مصفّى",
-        "untitled": "عنصر بلا عنوان"
+        "untitled": "عنصر بلا عنوان",
+        "empty": "يمكن الوصول إلى المصدر لكنه لم يُرجع أي تحديثات. تأكد من أن الرابط يشير إلى خلاصة أو صفحة قائمة."
       },
       "fields": {
         "sources": "المصادر",
@@ -350,7 +351,7 @@
       },
       "empty": {
         "scheduled": "سيتم إنشاء أول موجز لك في {{date}}.",
-        "manual": "لم يبدأ. اختبار الآن."
+        "manual": "لم يُنشأ أي موجز بعد. شغّل المراقب عندما تكون جاهزًا."
       },
       "generatedAt": "تم الإنشاء {{date}}",
       "untitled": "موجز {{runId}}",
@@ -427,7 +428,7 @@
         "inspect": "فحص التشغيل",
         "inspectAria": "فحص التشغيل {{runId}}: {{name}}",
         "viewReports": "عرض كل التقارير",
-        "testNow": "اختبار الآن",
+        "testNow": "تشغيل الآن",
         "downloadAudio": "تنزيل صوت",
         "downloadAudioAria": "تنزيل صوت: {{name}}",
         "retryExactAria": "إعادة محاولة {{stage}}: {{name}}",
@@ -442,11 +443,11 @@
         "readyText": "{{name}}: تقرير جاهز.",
         "readyWithAudio": "{{name}}: جاهز. صوت / ملاحظات العرض.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "اختبار الآن: في قائمة الانتظار."
+        "testQueued": "تمت جدولة التشغيل. سيظهر التقدم في أحدث موجز."
       },
       "retryError": "إعادة المحاولة فشل. فحص التشغيل.",
       "regenerateError": "إعادة الإنشاء صوت: فشل.",
-      "testError": "اختبار الآن: فشل.",
+      "testError": "تعذر بدء التشغيل.",
       "status": {
         "ready": "جاهز",
         "failed": "فشل",

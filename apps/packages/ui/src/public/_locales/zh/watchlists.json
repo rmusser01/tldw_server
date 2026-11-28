@@ -696,7 +696,7 @@
     "message": "首份简报计划于{{date}}生成。"
   },
   "overview_latest_empty_manual": {
-    "message": "尚未开始。立即测试。"
+    "message": "尚未生成简报。准备好后运行监控。"
   },
   "overview_latest_generatedAt": {
     "message": "生成于 {{date}}"
@@ -852,7 +852,7 @@
     "message": "查看所有报告"
   },
   "overview_latest_actions_testNow": {
-    "message": "立即测试"
+    "message": "立即运行"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}}失败。请检查运行{{runId}}。"
@@ -876,7 +876,7 @@
     "message": "{{name}}：{{stage}}{{status}}。"
   },
   "overview_latest_announcements_testQueued": {
-    "message": "测试已排队。"
+    "message": "运行已排队。进度将显示在最新简报中。"
   },
   "overview_latest_retryError": {
     "message": "重试 失败. 检查运行."
@@ -885,7 +885,7 @@
     "message": "重新生成 音频: 失败."
   },
   "overview_latest_testError": {
-    "message": "立即测试: 失败."
+    "message": "无法开始运行。"
   },
   "overview_latest_status_ready": {
     "message": "就绪"
@@ -1138,5 +1138,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "激活前，请成功生成音频样本或完整测试。"
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。"
   }
 }

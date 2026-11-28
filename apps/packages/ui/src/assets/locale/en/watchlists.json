@@ -415,7 +415,8 @@
         "sample": "Sample items",
         "readyItem": "Ready",
         "filteredItem": "Filtered",
-        "untitled": "Untitled item"
+        "untitled": "Untitled item",
+        "empty": "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
       },
       "fields": {
         "sources": "Sources",
@@ -675,22 +676,22 @@
       },
       "empty": {
         "scheduled": "Your first briefing is scheduled for {{date}}.",
-        "manual": "Not started. Test now."
+        "manual": "No briefing has been generated yet. Run the monitor when you are ready."
       },
       "generatedAt": "Generated {{date}}",
-      "untitled": "briefing {{runId}}",
-      "artifacts": "report / audio",
-      "audio": "audio",
-      "audioFailed": "audio failed",
+      "untitled": "Run {{runId}}",
+      "artifacts": "Artifact status",
+      "audio": "Audio",
+      "audioFailed": "Audio failed",
       "ready": "Ready",
       "saved": "Saved",
       "waiting": "Waiting",
-      "script": "audio report",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "Audio script",
+      "stageWithStatus": "{{stage}} {{status}}",
       "noUpdates": "No qualifying updates were found. A status {{noun}} was saved.",
       "nextRun": "Next run: {{date}}",
-      "nextRunRelative": "Next run: {{relative}}",
-      "counts": "briefing: Included, Unread, New",
+      "nextRunRelative": "Starts {{relative}}",
+      "counts": "Briefing counts",
       "count": {
         "included": "Included {{count}}",
         "unread": "Unread {{count}}",
@@ -706,9 +707,9 @@
         "sources_other": "{{count}} tracked sources"
       },
       "delivery": {
-        "reports": "View all reports",
-        "retryAria": "Retry {{adapter}}: {{name}}",
-        "retryUnknownAria": "Outcome unknown. Retry {{adapter}}: {{name}}",
+        "reports": "Reports",
+        "retryAria": "Retry {{adapter}} delivery for {{name}}",
+        "retryUnknownAria": "Review and retry {{adapter}} delivery for {{name}}",
         "reviewRetry": "Review and retry",
         "unknownConfirmation": "The provider did not confirm {{adapter}} delivery to {{destination}}. Retrying may send a duplicate.",
         "chatbookDestination": "Chatbook",
@@ -726,13 +727,13 @@
         "reviewTitle": "Review {{adapter}} delivery retry"
       },
       "playback": {
-        "region": "audio: {{name}}",
+        "region": "Audio playback for {{name}}",
         "playAria": "Play {{name}}",
         "pauseAria": "Pause {{name}}",
         "resumeAria": "Resume {{name}}",
-        "seekAria": "audio: {{name}}",
+        "seekAria": "Seek {{name}}",
         "loading": "Loading audio",
-        "error": "audio failed. Open report / Regenerate audio.",
+        "error": "Audio could not be played. Open the report or regenerate audio.",
         "play": "Play",
         "pause": "Pause",
         "resume": "Resume",
@@ -740,19 +741,19 @@
         "missing": "This audio artifact is no longer available."
       },
       "actions": {
-        "label": "Latest briefing",
+        "label": "Latest briefing actions",
         "openReport": "Open {{report}}",
-        "openReportAria": "Open {{report}}: {{name}}",
+        "openReportAria": "Open {{report}} for {{name}}",
         "regenerateAudio": "Regenerate audio",
-        "regenerateAudioAria": "Regenerate {{style}} {{noun}} audio: {{name}}",
+        "regenerateAudioAria": "Regenerate {{style}} {{noun}} audio for {{name}}",
         "retry": "Retry",
         "retrySaveAria": "Retry saved report: {{name}}",
         "retryTextAria": "Retry report: {{name}}",
-        "retryStage": "Retry: {{stage}}",
+        "retryStage": "Retry {{stage}}",
         "inspect": "Inspect run",
-        "inspectAria": "Inspect run {{runId}}: {{name}}",
+        "inspectAria": "Inspect run {{runId}} for {{name}}",
         "viewReports": "View all reports",
-        "testNow": "Test now",
+        "testNow": "Run now",
         "downloadAudio": "Download audio",
         "downloadAudioAria": "Download audio for {{name}}",
         "retryExactAria": "Retry {{stage}} for {{name}}",
@@ -760,18 +761,18 @@
         "reviewScriptAria": "Review script for {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} failed. Inspect run {{runId}}.",
-        "delivered": "{{name}}: delivered.",
-        "nextRunUpdated": "{{name}}: next run.",
-        "partialAudioFailure": "{{name}}: show notes ready, audio failed.",
-        "readyText": "{{name}}: report ready.",
-        "readyWithAudio": "{{name}}: Ready. audio / show notes.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Test now: queued."
+        "blockingFailure": "{{name}} failed. Inspect run {{runId}} to recover it.",
+        "delivered": "{{name}} was delivered.",
+        "nextRunUpdated": "{{name}} next run was updated.",
+        "partialAudioFailure": "{{name}} show notes are ready, but audio failed.",
+        "readyText": "{{name}} is ready. The report is available.",
+        "readyWithAudio": "{{name}} is ready. Audio and show notes are available.",
+        "stageProgress": "{{name}}: {{stage}} is {{status}}.",
+        "testQueued": "Run queued. Progress will appear in the latest briefing."
       },
-      "retryError": "Retry failed. Inspect run.",
-      "regenerateError": "Regenerate audio: failed.",
-      "testError": "Test now: failed.",
+      "retryError": "Could not retry this briefing stage. Inspect the run for details.",
+      "regenerateError": "Could not regenerate audio. Inspect the run for details.",
+      "testError": "Could not start the run.",
       "status": {
         "ready": "Ready",
         "failed": "Failed",
@@ -791,12 +792,12 @@
         "partial": "Partial"
       },
       "stages": {
-        "renderText": "report",
-        "persistText": "Saved report",
-        "composeScript": "audio report",
-        "persistScript": "Saved audio report",
-        "generateAudio": "audio",
-        "persistAudio": "Saved audio"
+        "renderText": "Text report",
+        "persistText": "Save report in Reports",
+        "composeScript": "Audio script",
+        "persistScript": "Save audio script",
+        "generateAudio": "Audio",
+        "persistAudio": "Save audio"
       },
       "nouns": {
         "briefing": "briefing",
@@ -815,6 +816,15 @@
         "generateAudio": "generating audio",
         "persistAudio": "saving audio"
       }
+    },
+    "firstBriefing": {
+      "help": "Choose sources, a schedule and a format to get your first briefing."
+    },
+    "nextRunReaderTime": "{{time}} your time",
+    "runNow": {
+      "confirmTitle": "Run and deliver this briefing?",
+      "confirmBody": "This run will also be sent to:",
+      "confirm": "Run and deliver"
     }
   },
   "guide": {
@@ -889,7 +899,8 @@
       "network": "Source could not be reached. Check connectivity and endpoint availability.",
       "unknownEmpty": "Open run details to inspect logs and retry.",
       "unknown": "Open run details to inspect logs and adjust source or filter settings."
-    }
+    },
+    "stalledHint": "Open Activity to inspect logs, then cancel or retry."
   },
   "errors": {
     "retry": "Retry",
@@ -2195,7 +2206,8 @@
       "description": "These variables are available in your Jinja2 template.",
       "sampleContextTitle": "Sample context payload",
       "hint": "Use Jinja2 syntax: {% for item in items %}, {{ item.title }}, {% if condition %}, etc."
-    }
+    },
+    "versionOption": "v{{version}}"
   },
   "settings": {
     "title": "Settings",

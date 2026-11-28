@@ -714,7 +714,7 @@
     "message": "дайджест: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Не начато. Проверить сейчас."
+    "message": "Сводка ещё не создана. Запустите монитор, когда будете готовы."
   },
   "overview_latest_generatedAt": {
     "message": "Создано {{date}}"
@@ -870,7 +870,7 @@
     "message": "Все отчёты"
   },
   "overview_latest_actions_testNow": {
-    "message": "Проверить сейчас"
+    "message": "Запустить сейчас"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} ошибка. Проверить запуск {{runId}}."
@@ -894,7 +894,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Проверить сейчас: в очереди."
+    "message": "Запуск поставлен в очередь. Ход выполнения появится в последней сводке."
   },
   "overview_latest_retryError": {
     "message": "Повторить ошибка. Проверить запуск."
@@ -903,7 +903,7 @@
     "message": "Создать заново аудио: ошибка."
   },
   "overview_latest_testError": {
-    "message": "Проверить сейчас: ошибка."
+    "message": "Не удалось начать запуск."
   },
   "overview_latest_status_ready": {
     "message": "Готово"
@@ -1156,5 +1156,8 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Перед активацией успешно создайте аудиообразец или полный тест."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Источник доступен, но не вернул обновлений. Убедитесь, что URL указывает на ленту или страницу со списком."
   }
 }

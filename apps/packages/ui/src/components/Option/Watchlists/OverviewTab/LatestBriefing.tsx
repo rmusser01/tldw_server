@@ -237,6 +237,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   const effectiveNextRun = projection?.next_run_at ?? nextRunAt
   const effectiveTimezone = projection?.timezone || timezone || "UTC"
   const nextRunLabel = formatWatchlistOccurrenceDate(effectiveNextRun, effectiveTimezone, locale)
+  const readerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const readerNextRun = effectiveNextRun && effectiveTimezone !== readerTimezone
+    ? new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit" })
+        .format(new Date(effectiveNextRun))
+    : null
   const projectedAudio = projection?.audio
   const scriptArtifact = projectedAudio?.script_artifact
   const scriptArtifactPath = stringValue(scriptArtifact?.download_url)
@@ -345,11 +350,15 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <p className="text-sm text-text-muted">
             {nextRunLabel
               ? t("watchlists:overview.latest.empty.scheduled", "Your first briefing is scheduled for {{date}}.", { date: nextRunLabel })
-              : t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run a safe test when you are ready.")}
+              : emptyJobId
+                ? t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run the monitor when you are ready.")
+                : t("watchlists:overview.firstBriefing.help", "Choose sources, a schedule and a format to get your first briefing.")}
           </p>
           <div className="flex flex-col gap-2 @lg:flex-row">
             <Button type="primary" className={ACTION_CLASS} onClick={() => onTestNow(emptyJobId)}>
-              {t("watchlists:overview.latest.actions.testNow", "Test now")}
+              {emptyJobId
+                ? t("watchlists:overview.latest.actions.testNow", "Run now")
+                : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
           </div>
         </div>
@@ -419,7 +428,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   )
   const generatedAt = formatWatchlistOccurrenceDate(
     stringValue(output.created_at),
-    effectiveTimezone,
+    readerTimezone,
     locale,
     true
   )
@@ -772,9 +781,14 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </p>
                 {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
                   <p className="text-xs">
-                    {t("watchlists:overview.latest.nextRunRelative", "Schedule timing: {{relative}}", {
+                    {t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
                       relative: relativeDate(effectiveNextRun, locale)
                     })}
+                  </p>
+                )}
+                {readerNextRun && (
+                  <p className="text-xs">
+                    {t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })}
                   </p>
                 )}
               </div>
@@ -858,10 +872,10 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <Button
             block
             className={ACTION_CLASS}
-            aria-label={`${t("watchlists:overview.latest.actions.testNow", "Test now")}: ${objectName}`}
+            aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
             onClick={() => onTestNow(projection.job_id)}
           >
-            {t("watchlists:overview.latest.actions.testNow", "Test now")}
+            {t("watchlists:overview.latest.actions.testNow", "Run now")}
           </Button>
           <Button block type="link" className={ACTION_CLASS} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}

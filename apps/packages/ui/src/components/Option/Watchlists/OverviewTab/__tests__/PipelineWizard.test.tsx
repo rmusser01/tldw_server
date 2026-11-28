@@ -501,13 +501,58 @@ describe("PipelineWizard", () => {
         })
       )
     })
-    expect(inDialog().getByText("2 ready, 1 filtered from 3 items.")).toBeInTheDocument()
+    expect(inDialog().getByText("2 ready, 1 filtered")).toBeInTheDocument()
     const sample = inDialog().getByRole("list", { name: "Source test sample" })
     const [readyItem, filteredItem] = within(sample).getAllByRole("listitem")
     expect(within(readyItem).getByText("Ready item")).toBeInTheDocument()
     expect(within(readyItem).getByText("Ready")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered item")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered")).toBeInTheDocument()
+  })
+
+  it("reports an unreachable source as a failure, not as ready", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Dead feed",
+        sourceUrl: "https://example.com/nope.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTest: {
+          total: 0,
+          ingestable: 0,
+          filtered: 0,
+          items: [],
+          diagnostics: { fetch_mode: "rss", fetch_status: 404, fetch_error: "HTTP 404" }
+        }
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+
+    expect(await inDialog().findByText("Source test failed. HTTP 404")).toBeInTheDocument()
+    expect(inDialog().queryByText(/ready/i)).not.toBeInTheDocument()
+  })
+
+  it("warns when a reachable source returned nothing to collect", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Empty feed",
+        sourceUrl: "https://example.com/empty.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTest: { total: 0, ingestable: 0, filtered: 0, items: [] }
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+
+    expect(
+      await inDialog().findByText(/reachable but returned no updates/i)
+    ).toBeInTheDocument()
   })
 
   it("keeps the draft after server failure and distinguishes explicit cancellation", async () => {

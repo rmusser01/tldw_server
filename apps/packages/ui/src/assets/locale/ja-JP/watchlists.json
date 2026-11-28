@@ -116,7 +116,8 @@
         "sample": "サンプル項目",
         "readyItem": "準備完了",
         "filteredItem": "除外",
-        "untitled": "無題の項目"
+        "untitled": "無題の項目",
+        "empty": "ソースには接続できましたが、更新が返されませんでした。URL がフィードまたは一覧ページを指しているか確認してください。"
       },
       "fields": {
         "sources": "ソース",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "最初のブリーフィングは{{date}}に予定されています。",
-        "manual": "まだ開始されていません。今すぐテストできます。"
+        "manual": "ブリーフィングはまだ作成されていません。準備ができたらモニターを実行してください。"
       },
       "generatedAt": "生成日時 {{date}}",
       "untitled": "ブリーフィング {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "実行を確認",
         "inspectAria": "実行を確認 {{runId}}: {{name}}",
         "viewReports": "すべてのレポートを表示",
-        "testNow": "今すぐテスト",
+        "testNow": "今すぐ実行",
         "downloadAudio": "音声をダウンロード",
         "downloadAudioAria": "音声をダウンロード：{{name}}",
         "retryExactAria": "再試行 {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}：レポートの準備ができました。",
         "readyWithAudio": "{{name}}：音声とショーノートの準備ができました。",
         "stageProgress": "{{name}}：{{stage}}は{{status}}です。",
-        "testQueued": "テストをキューに追加しました。"
+        "testQueued": "実行をキューに追加しました。進行状況は最新のブリーフィングに表示されます。"
       },
       "retryError": "再試行 失敗. 実行を確認.",
       "regenerateError": "再生成 音声: 失敗.",
-      "testError": "今すぐテスト: 失敗.",
+      "testError": "実行を開始できませんでした。",
       "status": {
         "ready": "準備完了",
         "failed": "失敗",

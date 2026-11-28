@@ -39,13 +39,14 @@ vi.mock("antd", () => ({
 }))
 
 vi.mock("@/services/watchlists-overview", () => ({
-  fetchWatchlistsOverviewData: () => healthBarMocks.fetchOverviewMock()
+  fetchWatchlistsOverviewData: (...args: unknown[]) => healthBarMocks.fetchOverviewMock(...args)
 }))
 
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      setActiveTab: healthBarMocks.setActiveTab
+      setActiveTab: healthBarMocks.setActiveTab,
+      selectedWatchlistId: 5
     })
 }))
 
@@ -163,6 +164,13 @@ describe("WatchlistsHealthBar", () => {
     expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeVisible()
     expect(screen.getByTestId("watchlists-health-setup-feeds")).toBeVisible()
     expect(screen.queryByTestId("watchlists-health-setup-monitors")).not.toBeInTheDocument()
+  })
+
+  it("reports on the selected Watchlist only", async () => {
+    render(<WatchlistsHealthBar />)
+
+    await screen.findByText("No watchlist data yet")
+    expect(healthBarMocks.fetchOverviewMock.mock.calls[0][0]).toEqual({ watchlist_id: 5 })
   })
 
   it("places failed run recovery next to the Activity health state", async () => {

@@ -116,7 +116,8 @@
         "sample": "範例項目",
         "readyItem": "已就緒",
         "filteredItem": "已篩選",
-        "untitled": "無標題項目"
+        "untitled": "無標題項目",
+        "empty": "可以連線到該來源，但沒有傳回任何更新。請確認該網址指向訂閱來源或列表頁面。"
       },
       "fields": {
         "sources": "來源",
@@ -338,7 +339,7 @@
       },
       "empty": {
         "scheduled": "首份簡報預定於{{date}}產生。",
-        "manual": "尚未開始。立即測試。"
+        "manual": "尚未產生簡報。準備好後執行監控。"
       },
       "generatedAt": "產生於 {{date}}",
       "untitled": "簡報 {{runId}}",
@@ -415,7 +416,7 @@
         "inspect": "檢查執行",
         "inspectAria": "檢查執行 {{runId}}: {{name}}",
         "viewReports": "查看所有報告",
-        "testNow": "立即測試",
+        "testNow": "立即執行",
         "downloadAudio": "下載音訊",
         "downloadAudioAria": "下載音訊：{{name}}",
         "retryExactAria": "重試 {{stage}}: {{name}}",
@@ -430,11 +431,11 @@
         "readyText": "{{name}}：報告已就緒。",
         "readyWithAudio": "{{name}}：音訊與節目說明已就緒。",
         "stageProgress": "{{name}}：{{stage}}{{status}}。",
-        "testQueued": "測試已排入佇列。"
+        "testQueued": "執行已排入佇列。進度會顯示在最新簡報中。"
       },
       "retryError": "重試 失敗. 檢查執行.",
       "regenerateError": "重新產生 音訊: 失敗.",
-      "testError": "立即測試: 失敗.",
+      "testError": "無法開始執行。",
       "status": {
         "ready": "就緒",
         "failed": "失敗",

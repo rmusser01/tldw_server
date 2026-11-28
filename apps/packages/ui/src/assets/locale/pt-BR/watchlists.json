@@ -116,7 +116,8 @@
         "sample": "Itens de exemplo",
         "readyItem": "Pronta",
         "filteredItem": "Filtrado",
-        "untitled": "Item sem título"
+        "untitled": "Item sem título",
+        "empty": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista."
       },
       "fields": {
         "sources": "Fontes",
@@ -341,7 +342,7 @@
       },
       "empty": {
         "scheduled": "resumo: {{date}}.",
-        "manual": "Não iniciado. Testar agora."
+        "manual": "Nenhum briefing foi gerado ainda. Execute o monitor quando quiser."
       },
       "generatedAt": "Gerado {{date}}",
       "untitled": "resumo {{runId}}",
@@ -418,7 +419,7 @@
         "inspect": "Inspecionar execução",
         "inspectAria": "Inspecionar execução {{runId}}: {{name}}",
         "viewReports": "Ver todos os relatórios",
-        "testNow": "Testar agora",
+        "testNow": "Executar agora",
         "downloadAudio": "Baixar áudio",
         "downloadAudioAria": "Baixar áudio: {{name}}",
         "retryExactAria": "Tentar novamente {{stage}}: {{name}}",
@@ -433,11 +434,11 @@
         "readyText": "{{name}}: relatório pronto.",
         "readyWithAudio": "{{name}}: Pronto. áudio / notas do programa.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Testar agora: na fila."
+        "testQueued": "Execução na fila. O progresso aparecerá no briefing mais recente."
       },
       "retryError": "Tentar novamente falhou. Inspecionar execução.",
       "regenerateError": "Regenerar áudio: falhou.",
-      "testError": "Testar agora: falhou.",
+      "testError": "Não foi possível iniciar a execução.",
       "status": {
         "ready": "Pronto",
         "failed": "Falhou",
