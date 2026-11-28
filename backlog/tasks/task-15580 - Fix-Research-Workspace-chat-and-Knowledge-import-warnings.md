@@ -30,12 +30,13 @@ ADR required: no. Reuse the existing configuration and verified session boundari
 Observed red failures for the healthy queue-off cases and valid hosted-cookie identity. Focused verification passed 83 backend and 86 WebUI tests. Bandit found no production findings and Ruff matched the touched-file baseline.
 Independent review traced both Knowledge handoff senders and Retry. Added verified-cookie opt-in only for those senders and preserved Retry across a transient session lookup failure. Both cases failed before the fix and the full focused WebUI suite now passes 91 tests.
 Moved queue resolution into the typed Chat section. Startup, the chat route, and both readiness readers share it. An explicitly blank environment override continues to disable the queue. Verified the original environment-read CI failure and first-lookup import failure before applying the fixes. The backend suites passed 171 tests and both new startup cases passed. All 88 focused UI tests and UI typecheck passed. Bandit reported zero findings and Ruff passed for the changed typed loader and new Python tests. ADR assessment: the existing Research Workspace shell (Docs/ADR/007-research-workspace-canonical-first-slice-shell.md) and owner verification remain authoritative. No new ADR is required.
+Follow-up review verified the actual Quickstart runtime supplies a verified single-user cookie configuration. The patch keeps its existing owner key, waits for the shared auth backoff, watches same-tab cookie publication, and preserves the most recent import error while an owned Retry awaits verification. Both new saved-handoff tests failed before the repair. All 88 focused UI tests and UI typecheck passed after the repair.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Restored queue-off chat readiness and verified-cookie Knowledge transfer. A single delayed session recheck recovers a saved handoff after the first lookup fails, and idle workspaces stay quiet.
+Restored chat readiness when the request queue is optional. Saved Knowledge handoffs retain the verified Quickstart owner key, recover after runtime authentication, and preserve the last actionable error while waiting to retry.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

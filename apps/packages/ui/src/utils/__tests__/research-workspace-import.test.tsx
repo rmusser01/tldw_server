@@ -1,4 +1,11 @@
 import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient";
+import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
+import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import {
+  cancelRuntimeAuthBootstrapRecovery,
+  recoverRuntimeAuthBootstrap,
+  setRuntimeAuthBootstrapRecovery,
+} from "@/services/tldw/runtime-bootstrap-recovery"
 import type { WorkspaceNote } from "@/types/workspace"
 import type { ResearchWorkspacePrefill } from "../research-workspace-prefill"
 import type { BgRequestInit } from "@/services/background-proxy"
@@ -50,9 +57,12 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   multiUser: false,
   cookieSession: false,
+  configAvailable: true,
+  initialize: vi.fn(),
   resolveScope: vi.fn(),
   useMilestoneScope: vi.fn(),
   values: new Map<string, unknown>(),
+  storageWatchers: new Map<string, Set<() => void>>(),
   upload: vi.fn(),
   details: vi.fn(),
   request: vi.fn(),
@@ -62,17 +72,18 @@ const mocks = vi.hoisted(() => ({
   writeError: false,
   readGate: null as Promise<void> | null,
 }));
-vi.mock("@/services/chat-surface-scope", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/services/chat-surface-scope")>()),
-  buildChatSurfaceScopeKeyFromConfig: (
-    config: TldwConfig,
-    options?: { userId?: string | number | null },
-  ) =>
-    config.serverUrl +
-    (config.authMode === "multi-user"
-      ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}`
-      : ""),
-}));
+vi.mock("@/services/chat-surface-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/chat-surface-scope")>()
+  return {
+    ...actual,
+    buildChatSurfaceScopeKeyFromConfig: (
+      config: TldwConfig,
+      options?: { userId?: string | number | null },
+    ) => config.authSource === "cookie-session"
+      ? actual.buildChatSurfaceScopeKeyFromConfig(config, options)
+      : config.serverUrl + (config.authMode === "multi-user" ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}` : ""),
+  }
+})
 vi.mock("@/utils/media-navigation-scope", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/utils/media-navigation-scope")>()
   return {
@@ -83,13 +94,17 @@ vi.mock("@/utils/media-navigation-scope", async (importOriginal) => {
 })
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getConfig: async () => ({
-      serverUrl: mocks.owner,
-      authMode: mocks.multiUser ? "multi-user" : "single-user",
-      authSource: mocks.cookieSession ? "cookie-session" : "manual",
-      hostedUserId: mocks.cookieSession ? "stale-local-user" : undefined,
-      accessToken: mocks.multiUser && !mocks.cookieSession ? "synthetic-user-a" : undefined,
-    }),
+    getConfig: async () => {
+      if (!mocks.configAvailable) await mocks.initialize()
+      if (!mocks.configAvailable) return null
+      return {
+        serverUrl: mocks.owner,
+        authMode: mocks.multiUser ? "multi-user" : "single-user",
+        authSource: mocks.cookieSession ? "cookie-session" : "manual",
+        accessToken: mocks.multiUser ? "synthetic-user-a" : undefined,
+      }
+    },
+    initialize: mocks.initialize,
     uploadMedia: (...args: unknown[]) => mocks.upload(...args),
     getMediaDetails: (...args: unknown[]) => mocks.details(...args),
   },
@@ -126,6 +141,18 @@ vi.mock("@/utils/safe-storage", () => ({
       return structuredClone(mocks.values.get(key));
     },
     getAll: async () => Object.fromEntries(mocks.values),
+    watch: (watchers: Record<string, () => void>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        const listeners = mocks.storageWatchers.get(key) ?? new Set()
+        listeners.add(listener)
+        mocks.storageWatchers.set(key, listeners)
+      }
+    },
+    unwatch: (watchers: Record<string, () => void>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        mocks.storageWatchers.get(key)?.delete(listener)
+      }
+    },
     remove: async (key: string) => {
       mocks.values.delete(key);
     },
@@ -227,7 +254,22 @@ const payload = () =>
       { id: "7", content: "Native excerpt", metadata: { source_type: "pdf" } },
     ],
   });
-afterEach(() => vi.unstubAllGlobals());
+const setQuickstartCookie = () => {
+  mocks.cookieSession = true
+  mocks.owner = window.location.origin
+  const config: TldwConfig = {
+    serverUrl: mocks.owner,
+    authMode: "single-user",
+    authSource: "cookie-session",
+  }
+  return buildChatSurfaceScopeKeyFromConfig(config)
+}
+
+afterEach(() => {
+  cancelRuntimeAuthBootstrapRecovery()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 beforeEach(() => {
   const tails = new Map<string, Promise<unknown>>();
   vi.stubGlobal(
@@ -252,6 +294,9 @@ beforeEach(() => {
   mocks.persistent = true;
   mocks.multiUser = false;
   mocks.cookieSession = false;
+  mocks.configAvailable = true
+  mocks.initialize.mockReset().mockResolvedValue(undefined)
+  mocks.storageWatchers.clear()
   mocks.useMilestoneScope.mockReset().mockImplementation(() => mocks.owner)
   mocks.resolveScope.mockReset().mockImplementation(async () => ({
     scopeKey: mocks.multiUser ? `${mocks.owner}:user-a` : mocks.owner,
@@ -305,19 +350,17 @@ const selectUnrelatedFolder = (sourceId: string) => {
 }
 describe("mounted Knowledge research import", () => {
   it.each([true, false])("opens an empty cookie-session workspace without an import error (verified=%s)", async (verified) => {
-    mocks.multiUser = true
-    mocks.cookieSession = true
-    if (!verified) mocks.resolveScope.mockRejectedValue(new Error("Session unavailable"))
+    setQuickstartCookie()
+    mocks.configAvailable = verified
     const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
 
-    await waitFor(() => expect(mocks.resolveScope).toHaveBeenCalledTimes(verified ? 1 : 2))
+    await act(async () => {})
     expect(view.result.current).toMatchObject({ attached: 0, pending: 0, failed: 0, error: null })
     expect(mocks.request).not.toHaveBeenCalled()
   })
 
   it.each(["answer", "review"])("stores the %s handoff for the verified cookie session owner", async (sender) => {
-    mocks.multiUser = true
-    mocks.cookieSession = true
+    const owner = setQuickstartCookie()
     const { useHomeMilestoneScope } = await vi.importActual<typeof import("@/hooks/useHomeMilestoneScope")>(
       "@/hooks/useHomeMilestoneScope",
     )
@@ -346,25 +389,24 @@ describe("mounted Knowledge research import", () => {
     fireEvent.click(button)
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("/research-workspace"))
-    expect(await consumeResearchWorkspacePrefill("alice:user-a")).toMatchObject({ ownerScope: "alice:user-a" })
+    expect(await consumeResearchWorkspacePrefill(owner)).toMatchObject({ ownerScope: owner })
     expect(await consumeResearchWorkspacePrefill("alice:stale-local-user")).toBeNull()
     caller.unmount()
   })
 
   it("keeps an owned unfinished handoff retryable after session verification fails", async () => {
-    mocks.multiUser = true
-    mocks.cookieSession = true
+    const owner = setQuickstartCookie()
     const handoff = payload()
-    await queueResearchWorkspacePrefill(handoff, "alice:user-a")
+    await queueResearchWorkspacePrefill(handoff, owner)
     mocks.writeError = true
     const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
     await waitFor(() => expect(view.result.current.error).toContain("could not be saved"))
 
-    mocks.resolveScope.mockRejectedValueOnce(new Error("Session unavailable"))
+    mocks.configAvailable = false
     await act(async () => { await view.result.current.retry() })
 
     expect(view.result.current.error).toContain("could not be saved")
-    expect((await consumeResearchWorkspacePrefill("alice:user-a"))?.id).toBe(handoff.id)
+    expect((await consumeResearchWorkspacePrefill(owner))?.id).toBe(handoff.id)
     expect(mocks.request).not.toHaveBeenCalled()
   })
 
@@ -823,11 +865,17 @@ describe("mounted Knowledge research import", () => {
     expect(await consumeResearchWorkspacePrefill("alice")).toBeNull()
     reopened.unmount()
   })
-  it("imports a saved handoff after the first cookie session verification fails", async () => {
-    mocks.multiUser = true
-    mocks.cookieSession = true
-    await queueResearchWorkspacePrefill(payload(), "alice:user-a")
-    mocks.resolveScope.mockRejectedValueOnce(new Error("Session temporarily unavailable"))
+  it("imports a saved quickstart handoff when runtime auth can retry after backoff", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+    mocks.configAvailable = false
+    const recover = vi.fn().mockResolvedValueOnce(undefined).mockImplementation(async () => {
+      mocks.configAvailable = true
+      cancelRuntimeAuthBootstrapRecovery()
+    })
+    setRuntimeAuthBootstrapRecovery(recover)
+    mocks.initialize.mockImplementation(recoverRuntimeAuthBootstrap)
     mocks.upload
       .mockResolvedValueOnce({ media_id: 101 })
       .mockResolvedValueOnce({ media_id: 102 })
@@ -836,14 +884,39 @@ describe("mounted Knowledge research import", () => {
       useResearchWorkspacePrefill("workspace-a", true),
     )
 
-    await waitFor(() => expect(view.result.current.attached).toBe(3))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(view.result.current.error).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    expect(recover).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(view.result.current.attached).toBe(3)
     expect(view.result.current.error).toBeNull()
     expect(mocks.upload).toHaveBeenCalledTimes(2)
   })
+  it("imports a saved handoff when verified cookie config is published in the current tab", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    mocks.configAvailable = false
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(view.result.current.attached).toBe(0)
+    expect(view.result.current.error).toBeNull()
+
+    mocks.configAvailable = true
+    await act(async () => {
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) listener()
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(view.result.current.attached).toBe(3)
+  })
   it.each([false, true])("imports a verified principal's handoff with a credential-free request scope (cookie=%s)", async (cookieSession) => {
-    mocks.multiUser = true
-    mocks.cookieSession = cookieSession
-    await queueResearchWorkspacePrefill(payload(), "alice:user-a")
+    mocks.multiUser = !cookieSession
+    const owner = cookieSession ? setQuickstartCookie() : "alice:user-a"
+    await queueResearchWorkspacePrefill(payload(), owner)
     mocks.upload
       .mockResolvedValueOnce({ media_id: 101 })
       .mockResolvedValueOnce({ media_id: 102 })
@@ -2528,7 +2601,13 @@ it.each([
   await waitFor(() => expect(view.result.current.error).not.toBeNull())
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.importing).toBe(false))
-  expect(view.result.current.error).not.toBeNull()
+  const previousError = view.result.current.error
+  expect(previousError).not.toBeNull()
+  mocks.configAvailable = false
+  await act(async () => { await view.result.current.retry() })
+  expect(view.result.current.error).toBe(previousError)
+  expect(writes).toHaveLength(2)
+  mocks.configAvailable = true
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.error).toBeNull())
   expect(writes).toHaveLength(3)
