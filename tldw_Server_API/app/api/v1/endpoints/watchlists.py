@@ -277,6 +277,7 @@ import tldw_Server_API.app.core.Watchlists.briefing_delivery as _briefing_delive
 import tldw_Server_API.app.core.Watchlists.briefing_fulfillment as _briefing_fulfillment
 import tldw_Server_API.app.core.Watchlists.fetchers as _fetchers
 import tldw_Server_API.app.core.Watchlists.output_enrichment_handler as _output_enrichment_handler
+import tldw_Server_API.app.core.Watchlists.output_policy as _output_policy
 import tldw_Server_API.app.core.Watchlists.pipeline as _pipeline
 import tldw_Server_API.app.core.Watchlists.watchlists_telemetry_metrics as _watchlists_telemetry_metrics
 import tldw_Server_API.app.services.outputs_service as _outputs_service
@@ -6789,7 +6790,7 @@ async def create_output(
     collections_db=Depends(get_collections_db_for_user),
     media_db=Depends(get_media_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         run = db.get_run(payload.run_id)
     except KeyError:
@@ -6888,20 +6889,16 @@ async def create_output(
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set
-    tts_brief_enabled = bool(tts_brief_defaults.get("enabled", False))
-    tts_brief_max_items = _safe_int(tts_brief_defaults.get("max_items"), DEFAULT_TTS_BRIEF_MAX_ITEMS)
-    if tts_brief_max_items < 0:
-        tts_brief_max_items = 0
-    effective_generate_tts = bool(payload.generate_tts)
-    tts_brief_auto = False
-    if (
-        not tts_generate_explicit
-        and tts_brief_enabled
-        and tts_brief_max_items > 0
-        and len(item_models) <= tts_brief_max_items
-    ):
-        effective_generate_tts = True
-        tts_brief_auto = True
+    _tts_brief = _output_policy.resolve_tts_brief(
+        enabled=bool(tts_brief_defaults.get("enabled", False)),
+        max_items=_safe_int(tts_brief_defaults.get("max_items"), DEFAULT_TTS_BRIEF_MAX_ITEMS),
+        generate_tts=bool(payload.generate_tts),
+        generate_tts_explicit=tts_generate_explicit,
+        item_count=len(item_models),
+    )
+    effective_generate_tts = _tts_brief.generate
+    tts_brief_auto = _tts_brief.auto
+    tts_brief_max_items = _tts_brief.max_items
 
     configured_tts_template_name = tts_brief_defaults.get("template_name")
     configured_tts_model = tts_brief_defaults.get("model")
@@ -7705,7 +7702,7 @@ async def list_outputs(
 ):
     limit = size
     offset = (page - 1) * limit
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     scoped_job_ids: list[int] | None = None
     if watchlist_id is not None:
         _ensure_watchlist_exists(db, watchlist_id)
@@ -7748,7 +7745,7 @@ async def get_output(
     current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         row = collections_db.get_output_artifact(output_id)
     except KeyError as exc:
@@ -7764,7 +7761,7 @@ async def get_output(
     )
     output = await _row_to_output(row, user_id=user_id)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     return output
 
@@ -7789,7 +7786,7 @@ async def download_output(
     current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         row = collections_db.get_output_artifact(output_id)
     except KeyError as exc:
@@ -7805,7 +7802,7 @@ async def download_output(
     )
     output = await _row_to_output(row, user_id=user_id)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     fmt = output.format or "md"
     filename = (output.title or f"watchlist-output-{output_id}").replace("/", "_")
@@ -7890,11 +7887,11 @@ async def get_output_evidence(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> dict[str, Any]:
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     row, metadata = _get_watchlist_output_row_or_404(collections_db, output_id)
     output = await _row_to_output(row)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     user_id = resolve_user_id_for_request(
         current_user,
@@ -7916,11 +7913,11 @@ async def get_output_readiness(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> dict[str, Any]:
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     row, metadata = _get_watchlist_output_row_or_404(collections_db, output_id)
     output = await _row_to_output(row)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     user_id = resolve_user_id_for_request(
         current_user,

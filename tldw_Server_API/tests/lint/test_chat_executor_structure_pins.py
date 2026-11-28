@@ -459,3 +459,54 @@ def test_every_cs_attribute_a_chat_module_reads_exists_on_chat_service() -> None
     }
     assert reads
     assert sorted(f"{m}: cs.{a}" for m, a in reads if not hasattr(cs, a)) == []
+
+
+# TASK-13950.26 PR C: the watchlists outputs purge runs through core, not the DB handle.
+WATCHLISTS_ENDPOINT = APP_ROOT / "api" / "v1" / "endpoints" / "watchlists.py"
+PURGE_HANDLERS = frozenset(
+    {"create_output", "list_outputs", "get_output", "download_output", "get_output_evidence", "get_output_readiness"}
+)
+
+
+def purge_calls(tree: ast.AST) -> list[tuple[str, str]]:
+    """``(enclosing function, receiver name)`` for every ``<x>.purge_expired_outputs(`` call."""
+    found: list[tuple[str, str]] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "purge_expired_outputs"
+            ):
+                recv = node.func.value
+                found.append((fn.name, recv.id if isinstance(recv, ast.Name) else ast.dump(recv)))
+    return found
+
+
+def purge_violations(calls: list[tuple[str, str]]) -> list[str]:
+    bad = [f"{fn}: receiver {recv}" for fn, recv in calls if recv != "_output_policy" or fn not in PURGE_HANDLERS]
+    if len(calls) != 10:
+        bad.append(f"expected 10 purge calls, found {len(calls)}")
+    return bad
+
+
+def test_watchlists_outputs_purge_through_core() -> None:
+    from tldw_Server_API.tests.lint._ast_cache import parse_tree
+
+    tree = parse_tree(APP_ROOT)[WATCHLISTS_ENDPOINT.resolve()]
+    assert purge_violations(purge_calls(tree)) == []
+
+
+def test_a_direct_purge_call_is_reported() -> None:
+    src = textwrap.dedent(
+        """
+        def list_outputs(collections_db):
+            collections_db.purge_expired_outputs()
+        """
+    )
+    assert purge_violations(purge_calls(ast.parse(src))) == [
+        "list_outputs: receiver collections_db",
+        "expected 10 purge calls, found 1",
+    ]
