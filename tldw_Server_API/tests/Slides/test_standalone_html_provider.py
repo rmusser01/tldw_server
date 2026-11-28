@@ -1153,7 +1153,7 @@ async def test_output_moderation_cancellation_returns_no_document(
     if cancel_at_deadline:
         with pytest.raises(provider_module.StandaloneHtmlProviderError) as exc_info:
             await task
-        assert exc_info.value.code == "standalone_html_provider_timeout"
+        assert exc_info.value.code == "llm_policy_refused"
     else:
         with pytest.raises(asyncio.CancelledError):
             await task
