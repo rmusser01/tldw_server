@@ -631,6 +631,23 @@ does not establish hosted test results or elapsed time.
 Keep the PR draft and unarmed. Do not alter required contexts, dispatch a
 required gate, change the merge queue, or change branch rules.
 
+## Windows VN Qualification Follow-Up (2026-11-28)
+
+- The Python 3.12 and 3.13 Windows AuthNZ `s-z` jobs on `7088acea63`
+  each failed 34 VN SQLite cases at `CreateProcess` with WinError 206.
+  The 32,985-character storage fixture takes 33,173 UTF-16 units with the
+  local executable and argument quoting, above the 32,767-unit limit.
+- Exercise the limit with a portable argv guard around a real child process
+  (RED: error 206). Pass the trusted source through a short, uniquely named
+  UTF-8 file in the existing private working directory, cleaned by its
+  context manager. Preserve the child environment, timeout, safe JSON result,
+  and every existing VN assertion. No new ADR: test fixture transport only.
+- Verify local runtime selection and its VN and Storage callers. Reconcile
+  the draft's conflicts with current dev so normal PR gates can run. Under
+  ADR-106, dev sanity checks and full Windows qualification are separate.
+  Verify both Windows shard test steps on the published SHA using the
+  existing non-publishing `CI` dispatch. Keep PR #3405 draft and unarmed.
+
 ## Final Verification Commands
 
 After runtime activation, run these from the isolated root; log complete output
