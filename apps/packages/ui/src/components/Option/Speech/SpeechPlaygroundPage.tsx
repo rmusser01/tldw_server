@@ -58,7 +58,7 @@ import {
   setResponseSplitting as persistResponseSplitting
 } from "@/services/tts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import { buildAuthenticatedAudioWebSocketUrl } from "@/services/tldw/voice-conversation"
+import { buildWebSocketBaseFromHttpOrigin } from "@/services/tldw/browser-networking"
 import { resolveCookieSessionWebSocketBase } from "@/services/tldw/browser-websocket"
 import { copyToClipboard } from "@/utils/clipboard"
 import { estimateTtsDurationSeconds, splitMessageContent } from "@/utils/tts"
@@ -1560,7 +1560,13 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     const config = await tldwClient.getConfig()
     if (streamRunRef.current !== run) return
     const serverUrl = String(config?.serverUrl || "").trim()
-    if (!serverUrl) {
+    const cookieBase = resolveCookieSessionWebSocketBase({
+      serverUrl,
+      authMode: config?.authMode,
+      authSource: config?.authSource
+    })
+    const socketBase = serverUrl && (cookieBase || buildWebSocketBaseFromHttpOrigin(serverUrl))
+    if (!socketBase) {
       const classified = classifyAudioError("tldw server not configured")
       setStreamStatus("error")
       setStreamErrorSafe(classified.recovery)
@@ -1570,28 +1576,14 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       config?.authMode === "multi-user"
         ? String(config?.accessToken || "").trim()
         : String(config?.apiKey || "").trim()
-    const cookieSession = Boolean(
-      resolveCookieSessionWebSocketBase({
-        serverUrl,
-        authMode: config?.authMode,
-        authSource: config?.authSource
-      })
-    )
-    if (!token && !cookieSession) {
+    if (!token && !cookieBase) {
       const classified = classifyAudioError("Missing authentication token")
       setStreamStatus("error")
       setStreamErrorSafe(classified.recovery)
       return
     }
 
-    const wsUrl = buildAuthenticatedAudioWebSocketUrl({
-      serverUrl,
-      token,
-      authMode: config?.authMode,
-      authSource: config?.authSource,
-      path: "/api/v1/audio/stream/tts"
-    })
-    const ws = new WebSocket(wsUrl)
+    const ws = new WebSocket(`${socketBase}/api/v1/audio/stream/tts`)
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
 
@@ -1602,8 +1594,21 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setStreamErrorSafe(classified.recovery)
     }
 
+    const sendFrame = (frame: object): boolean => {
+      try {
+        ws.send(JSON.stringify(frame))
+        return true
+      } catch {
+        reportConnectionError()
+        ws.close()
+        return false
+      }
+    }
+
     ws.onopen = () => {
       if (wsRef.current !== ws) return
+      // Authenticate before awaiting provider settings and preparing the prompt.
+      if (!cookieBase && !sendFrame({ type: "auth", token })) return
       void (async () => {
         const requestedFormat = (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
         const format = STREAMING_FORMATS.has(requestedFormat) ? requestedFormat : "mp3"
@@ -1648,14 +1653,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           lang_code: langCode || undefined,
           extra_params: extraParams
         }
-        try {
-          if (!cookieSession) ws.send(JSON.stringify({ type: "auth", token }))
-          ws.send(JSON.stringify(payload))
-        } catch {
-          reportConnectionError()
-          ws.close()
-          return
-        }
+        if (!sendFrame(payload)) return
         streamStart(format, true)
         setStreamStatus("streaming")
       })()

@@ -58,6 +58,7 @@ const {
   streamFinishMock,
   setTTSSettingsMock,
   inferTldwProviderFromModelMock,
+  resolveTtsProviderContextMock,
   isTimeoutLikeErrorMock,
   ttsSettingsRef,
   ttsProviderDataRef,
@@ -84,6 +85,7 @@ const {
     streamFinishMock: vi.fn(),
     setTTSSettingsMock: vi.fn(async () => undefined),
     inferTldwProviderFromModelMock: vi.fn(() => null),
+    resolveTtsProviderContextMock: vi.fn(async (text: string) => ({ utterance: text })),
     isTimeoutLikeErrorMock: vi.fn(() => false),
     ttsSettingsRef: {
       current: {
@@ -463,9 +465,7 @@ vi.mock("@/hooks/useMultiRenderState", () => ({
 
 vi.mock("@/services/tts-provider", () => ({
   inferTldwProviderFromModel: inferTldwProviderFromModelMock,
-  resolveTtsProviderContext: vi.fn(async (text: string) => ({
-    utterance: text,
-  })),
+  resolveTtsProviderContext: resolveTtsProviderContextMock,
 }))
 
 vi.mock("@/services/tts-providers", () => ({
@@ -537,7 +537,7 @@ vi.mock("@/services/tldw/tts-provider-keys", () => ({
 import SpeechPlaygroundPage from "../SpeechPlaygroundPage"
 
 describe("SpeechPlaygroundPage", () => {
-  it.each(["single-user", "multi-user", "cookie-session"] as const)("starts a %s TTS socket and retires queued callbacks on navigation", async (auth) => {
+  it.each(["single-user", "multi-user", "cookie-session", "quickstart-manual"] as const)("starts a %s TTS socket and retires queued callbacks on navigation", async (auth) => {
     const sockets: TestSocket[] = []
     class TestSocket {
       binaryType = "arraybuffer"
@@ -567,19 +567,33 @@ describe("SpeechPlaygroundPage", () => {
           authMode: "multi-user",
           accessToken: "test-access-token",
         }
+      } else if (auth === "quickstart-manual") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: "https://configured-api.example",
+          authMode: "single-user",
+          apiKey: "test-key",
+        }
       }
       const view = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
       fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Speech that is still streaming." } })
       await waitFor(() => expect(screen.getByTestId("tts-play-button")).toBeEnabled())
       fireEvent.click(screen.getByTestId("tts-play-button"))
       await waitFor(() => expect(sockets).toHaveLength(1))
-      await act(async () => { sockets[0].onopen?.(); await Promise.resolve() })
-      const frames = sockets[0].send.mock.calls.map(([frame]) => JSON.parse(frame))
       expect(new URL(sockets[0].url).search).toBe("")
-      expect(frames.map(({ type }) => type)).toEqual(auth === "cookie-session" ? ["prompt"] : ["auth", "prompt"])
-      if (auth !== "cookie-session") {
-        expect(frames[0]).toEqual({ type: "auth", token: auth === "single-user" ? "test-key" : "test-access-token" })
+      if (auth === "quickstart-manual") {
+        expect(new URL(sockets[0].url).origin).toBe("wss://configured-api.example")
       }
+      const context = createDeferred<{ utterance: string }>()
+      resolveTtsProviderContextMock.mockReturnValueOnce(context.promise)
+      await act(async () => { sockets[0].onopen?.() })
+      const sentFrames = () => sockets[0].send.mock.calls.map(([frame]) => JSON.parse(frame))
+      expect(sentFrames().map(({ type }) => type)).toEqual(auth === "cookie-session" ? [] : ["auth"])
+      if (auth !== "cookie-session") {
+        expect(sentFrames()[0]).toEqual({ type: "auth", token: auth === "multi-user" ? "test-access-token" : "test-key" })
+      }
+      await act(async () => { context.resolve({ utterance: "Prepared speech." }) })
+      expect(sentFrames().at(-1)).toMatchObject({ type: "prompt", text: "Prepared speech." })
       const lateMessage = sockets[0].onmessage
       const lateClose = sockets[0].onclose
       view.unmount()
@@ -612,6 +626,7 @@ describe("SpeechPlaygroundPage", () => {
     voicePickerPropsRef.current = null
     inferTldwProviderFromModelMock.mockReset()
     inferTldwProviderFromModelMock.mockReturnValue(null)
+    resolveTtsProviderContextMock.mockReset().mockImplementation(async (text: string) => ({ utterance: text }))
     isTimeoutLikeErrorMock.mockReset()
     isTimeoutLikeErrorMock.mockReturnValue(false)
     resetTtsProviderData()
