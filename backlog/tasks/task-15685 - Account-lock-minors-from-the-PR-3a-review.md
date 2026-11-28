@@ -17,7 +17,7 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The take-back's credentials_valid_after is past its own final second, so a session-less token minted in that second by a request that passed its check before the forced lock does not survive (ADR 104 known limit removed)
+- [x] #1 The take-back's credentials_valid_after is past its own final second, so a session-less token minted in that second by a request that passed its check before the forced lock does not survive (ADR 104 known limit removed)
 - [ ] #2 Registration, and magic-link auto-registration, refuse an address another account released in the last 7 days, without telling an anonymous caller why
 - [ ] #3 find_locked_user_by_previous_email no longer scans the users table on every anonymous magic-link request (index on both backends, or a cheaper lookup)
 - [ ] #4 No lock-mail audit event is written when no mail was sent, or the event says so in a way the security page can show
@@ -27,12 +27,18 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 - [ ] #8 A cancelled request cannot re-lock a take-back that already won its compare-and-set (the wait for credentials_valid_after moves out of the guarded block)
 - [ ] #9 The take-back hashes its replacement password before it deletes the SSO links, so the hashing time is not added to the window between the delete and the compare-and-set
 - [ ] #10 The MFA sign-in test for a locked account fails when the route's own lock check is removed (assert the challenge is not consumed or the code is never verified)
+- [ ] #11 A token without a session row (a virtual key or an impersonation token) minted after a take-back completed, by a request that passed its lock check before the take-back wrote its fresh lock, is refused when used, proven by a test
+- [ ] #12 An SSO callback that resolved the account before a take-back swept its SSO links cannot write an identity link after that sweep (guard the write with the lock rule, or write the link only after the session insert), proven by a test
+- [ ] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 From the re-review of the PR 3a fixes (2026-11-27): a persistent error deleting SSO links other than a missing PostgreSQL table (for example insufficient privilege) now blocks every take-back while the newer address can still unlock plainly; decide whether that should alert an administrator. Also: forgot-password response time already tells a known address from an unknown one on a healthy install (one SMTP send against none), which predates the lock.
+2026-11-28: criterion 1 was closed by the account-lock follow-up PR (TASK-15681, commit 43802cb087): credentials_valid_after is now the second after both the lock's second and the unlock's own.
+Observed while pinning the guard order on PostgreSQL: the first authenticated request after a process start runs a CREATE INDEX on users, which queues behind any open write on that table, a take-back in flight included. Existing behaviour; decide whether that DDL belongs on a request path.
+The sign-in refusal for a straddling password sign-in raises before the login error metric and the duration histogram; MFA's refusal goes through its outer handler, which records auth_mfa_login_http_error and the duration histogram; the SSO callback records no login metric on any path.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
