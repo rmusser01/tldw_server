@@ -672,7 +672,7 @@ def _child_physical_publisher(
         result = _publish(io, generation) if stage == "final" else _chunk(io, generation)
         channel.send(("completed", result))
     finally:
-        db.close_connection()
+        db.close_all_connections()
         channel.close()
 
 

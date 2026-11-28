@@ -648,6 +648,9 @@ async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypat
         db.append_event("default", run_id, "history", {"index": index})
     monkeypatch.setattr(wf_mod, "resolve_ws_principal", _owner_principal)
     event_sequences, probe_counts = [], []
+    loop = asyncio.get_running_loop()
+    tick = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: tick)
 
     async def receive():
         return {"type": "websocket.connect"}
@@ -671,4 +674,4 @@ async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypat
     )
     await asyncio.sleep(0)
     assert event_sequences == list(range(1, 501))
-    assert probe_counts and probe_counts[0] < 500, "History send monopolized the event loop"
+    assert probe_counts and probe_counts[0] <= 64, "History send monopolized the event loop"

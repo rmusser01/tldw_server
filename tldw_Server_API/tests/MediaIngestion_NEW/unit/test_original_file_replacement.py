@@ -133,6 +133,29 @@ async def test_overlapping_cleaners_are_idempotent(replacement: Replacement, mon
     assert len(db.get_media_files(media_id, include_deleted=True)) == 1
 
 
+async def test_original_disappearing_during_resolution_is_already_deleted(
+    replacement: Replacement, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tolerate Windows misresolving a file removed during path validation."""
+    db, storage, media_id = replacement
+    old_path = await _store_original(replacement, "old.pdf")
+    new_path = await _store_original(replacement, "new.pdf")
+    old_file = storage.base_path / old_path
+    resolve = Path.resolve
+
+    def resolve_during_delete(path: Path, *args, **kwargs) -> Path:
+        if path == old_file:
+            path.unlink()
+            return storage.base_path.parent / "old.pdf"
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_during_delete)
+
+    assert await cleanup_superseded_original_files(db, storage, media_id) == []
+    assert [row["storage_path"] for row in db.get_media_files(media_id, include_deleted=True)] == [new_path]
+    assert (storage.base_path / new_path).is_file()
+
+
 async def test_cleanup_snapshot_cannot_delete_a_later_registration(
     replacement: Replacement, monkeypatch: pytest.MonkeyPatch
 ) -> None:

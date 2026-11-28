@@ -8384,7 +8384,7 @@ jobs:
   full-suite-windows-313-release-shards:
     name: Release Full Suite shard (${{ matrix.os }} / Python 3.13 / ${{ matrix.shard.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     needs: *release_os_needs
     if: *release_os_condition
     strategy:

@@ -47,9 +47,15 @@ def scoped_routes(isolated_db, tmp_path, monkeypatch):
     )
     app.dependency_overrides[get_prompts_db_for_user] = lambda: library
     app.dependency_overrides[prompts.verify_prompts_user] = lambda: True
-    with TestClient(app) as client:
-        yield client, isolated_db, library, project["id"]
-    library.close_connection()
+    try:
+        with TestClient(app) as client:
+            try:
+                yield client, isolated_db, library, project["id"]
+            finally:
+                client.portal.call(isolated_db.close_connection)
+                client.portal.call(library.close_connection)
+    finally:
+        library.close_connection()
 
 
 @pytest.mark.parametrize(

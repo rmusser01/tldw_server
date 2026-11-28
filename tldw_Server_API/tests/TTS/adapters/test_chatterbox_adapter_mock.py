@@ -5,6 +5,8 @@
 import pytest
 pytestmark = pytest.mark.unit
 import asyncio
+import builtins
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 #
@@ -265,7 +267,7 @@ class TestChatterboxAdapterMock:
         adapter = ChatterboxAdapter({})
 
         # Mock import error for chatterbox-tts
-        with patch('builtins.__import__', side_effect=ImportError("chatterbox-tts not found")):
+        with patch.dict(sys.modules, {"chatterbox": None}):
             with patch(
                 'tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter._get_torch',
                 return_value=MagicMock(),
@@ -1082,13 +1084,19 @@ class TestChatterboxAdapterSanitizedLogs:
     async def test_initialization_failure_log_sanitizes_exception_text(self):
         raw_marker = "RAW_CHATTERBOX_INIT_SECRET_MARKER token=init-secret /tmp/chatterbox-init.wav"
         adapter = ChatterboxAdapter({})
+        real_import = builtins.__import__
+
+        def import_with_chatterbox_failure(name, *args, **kwargs):
+            if name == "chatterbox":
+                raise RuntimeError(raw_marker)
+            return real_import(name, *args, **kwargs)
 
         with _LogCapture() as messages:
             with patch(
                 "tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter._get_torch",
                 return_value=MagicMock(),
             ):
-                with patch("builtins.__import__", side_effect=RuntimeError(raw_marker)):
+                with patch("builtins.__import__", side_effect=import_with_chatterbox_failure):
                     success = await adapter.initialize()
 
         assert success is False

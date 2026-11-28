@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 
 import pytest
@@ -132,8 +133,6 @@ _GUARDED_SEAMS = {
 
 @pytest.fixture()
 def no_seams(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    import os
-
     for key in _PRODUCTION_KEYS + tuple(_GUARDED_SEAMS):
         monkeypatch.delenv(key, raising=False)
     for key in list(os.environ):
@@ -165,7 +164,9 @@ def test_guard_refuses_test_fallback_keys_for_every_production_marker(
     no_seams.setenv(key, "production")
     no_seams.setenv("TLDW_ALLOW_TEST_FALLBACK_KEYS", "1")
 
-    with pytest.raises(RuntimeError, match=f"production-like runtime \\({key}\\)"):
+    # Windows resolves either spelling through the first production flag alias.
+    source_key = "tldw_production" if os.name == "nt" and key == "TLDW_PRODUCTION" else key
+    with pytest.raises(RuntimeError, match=rf"production-like runtime \({source_key}\)"):
         validate_test_runtime_flags()
 
 

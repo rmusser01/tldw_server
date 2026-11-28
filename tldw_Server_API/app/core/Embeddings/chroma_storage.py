@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_from_bytes
 
 from chromadb.api.models.Collection import Collection
 from chromadb.api.types import validate_ids
@@ -302,12 +303,15 @@ class ExistingClient:
         required = {"allow_reset", "sqlite_db_config", "hnsw_cache_size", "persist_path"}
         if set(inspect.signature(bindings.Bindings).parameters) != required:
             raise ChromaStorageError("vector_unsupported_sdk", retryable=False)
+        # Chroma tries to create the supplied URI's parent as a filesystem path.
+        # Encode the native path so only SQLite interprets its separators.
+        filename = os.fsencode(self.session.path / "chroma.sqlite3")
         return bindings.Bindings(
             allow_reset=False,
             sqlite_db_config=bindings.SqliteDBConfig(
                 hash_type=bindings.MigrationHash.MD5,
                 migration_mode=bindings.MigrationMode.Validate,
-                url=(self.session.path / "chroma.sqlite3").as_uri() + "?mode=rw",
+                url=f"file:{quote_from_bytes(filename, safe='')}?mode=rw",
             ),
             hnsw_cache_size=5,
             persist_path=str(self.session.path),

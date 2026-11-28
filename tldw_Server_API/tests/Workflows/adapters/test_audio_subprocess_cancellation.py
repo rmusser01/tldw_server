@@ -3,8 +3,7 @@
 import ast
 import asyncio
 import contextlib
-import os
-import signal
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,46 +17,50 @@ _ADAPTERS_DIR = Path(tts_adapter.__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def slow_ffmpeg(tmp_path, monkeypatch):
-    """An "ffmpeg" that writes its pid, then runs until it is killed."""
-    pid_file = tmp_path / "ffmpeg.pid"
-    script = tmp_path / "ffmpeg"
-    script.write_text(f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 30\n')
-    script.chmod(0o755)
-    monkeypatch.setattr("shutil.which", lambda name: str(script) if name == "ffmpeg" else None)
-    yield pid_file
-    with contextlib.suppress(FileNotFoundError, ProcessLookupError, ValueError):
-        os.kill(int(pid_file.read_text()), signal.SIGKILL)  # dev leaves it running
+async def slow_ffmpeg(monkeypatch):
+    """Start a real, long-running Python child in place of ffmpeg."""
+    started = asyncio.get_running_loop().create_future()
+    spawn = asyncio.create_subprocess_exec
+
+    async def spawn_with_standin(executable, *args, **kwargs):
+        if executable != "ffmpeg":
+            return await spawn(executable, *args, **kwargs)
+        process = await spawn(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
+        started.set_result(process)
+        return process
+
+    monkeypatch.setattr("shutil.which", lambda name: "ffmpeg" if name == "ffmpeg" else None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_with_standin)
+    yield started
+    if started.done():
+        process = started.result()
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
 
 
-async def _cancel_once_ffmpeg_runs(step, pid_file: Path) -> int:
-    """Run the step until its ffmpeg has started, cancel it, and return ffmpeg's pid."""
+async def _cancel_once_ffmpeg_runs(
+    step, started: asyncio.Future[asyncio.subprocess.Process]
+) -> asyncio.subprocess.Process:
+    """Cancel the step when its child has started and return the process handle."""
     task = asyncio.create_task(step)
-    for _ in range(500):
-        if pid_file.exists() and pid_file.read_text().strip():
-            break
-        await asyncio.sleep(0.01)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    return int(pid_file.read_text())
-
-
-def _is_running(pid: int) -> bool:
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+        process = await asyncio.wait_for(asyncio.shield(started), timeout=10)
+        assert process.returncode is None
+        return process
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 async def test_a_cancelled_multi_voice_tts_step_kills_its_ffmpeg(slow_ffmpeg, tmp_path) -> None:
     """On dev the cancel left ffmpeg running to its end, past the step's timeout."""
-    pid = await _cancel_once_ffmpeg_runs(
+    process = await _cancel_once_ffmpeg_runs(
         multi_voice_tts._normalize_audio(tmp_path / "in.mp3", tmp_path / "out.mp3"), slow_ffmpeg
     )
 
-    assert not _is_running(pid)
+    assert process.returncode is not None
 
 
 async def test_a_cancelled_tts_step_kills_its_ffmpeg(slow_ffmpeg, tmp_path, monkeypatch) -> None:
@@ -80,9 +83,9 @@ async def test_a_cancelled_tts_step_kills_its_ffmpeg(slow_ffmpeg, tmp_path, monk
         "post_process": {"normalize": True},
     }
 
-    pid = await _cancel_once_ffmpeg_runs(tts_adapter.run_tts_adapter(config, {}), slow_ffmpeg)
+    process = await _cancel_once_ffmpeg_runs(tts_adapter.run_tts_adapter(config, {}), slow_ffmpeg)
 
-    assert not _is_running(pid)
+    assert process.returncode is not None
 
 
 _SPAWNS = {"create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell"}

@@ -73,10 +73,31 @@ def test_raw_collection_get_waits_for_writer_lifetime(config, seeded):
             assert future.result(timeout=10) == ["0"]
 
 
-def test_existing_only_reads_real_vectors(config, seeded):
+def test_existing_only_reads_real_vectors(config, seeded, tmp_path, monkeypatch):
+    working_dir = tmp_path / "working"
+    working_dir.mkdir()
+    monkeypatch.chdir(working_dir)
     with open_reader(config) as read:
         assert read is not None
         assert list(read(("0",))["0"]) == [1.0, 1.0]
+    assert "file:" not in {entry.name for entry in working_dir.iterdir()}
+
+
+def test_existing_native_open_does_not_recreate_a_removed_catalog(config, seeded, monkeypatch):
+    from tldw_Server_API.app.core.Embeddings.chroma_storage import ExistingClient
+
+    database = seeded / "chroma.sqlite3"
+    open_native = ExistingClient._factory
+
+    def remove_database_then_open(client):
+        database.unlink()
+        return open_native(client)
+
+    monkeypatch.setattr(ExistingClient, "_factory", remove_database_then_open)
+    with open_reader(config) as read:
+        with pytest.raises(ClusterRebuildStorageError, match="claims_cluster_vector_access"):
+            read(("0",))
+    assert not database.exists()
 
 
 @pytest.mark.parametrize("failure", [None, "budget", "identity", "sdk"])

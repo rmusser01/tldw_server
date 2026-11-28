@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.api.v1.endpoints import audio as audio_endpoints
@@ -75,9 +76,21 @@ async def test_transcription_endpoint(bypass_api_limits):
 
 
 @pytest.mark.asyncio
-async def test_transcription_with_parakeet(bypass_api_limits):
-    """Test transcription using Parakeet model."""
-    from tldw_Server_API.app.main import app
+async def test_transcription_with_parakeet(bypass_api_limits, monkeypatch):
+    """Check that a Parakeet request returns the backend transcript."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Nemo
+
+    app = FastAPI()
+    app.include_router(audio_endpoints.router, prefix="/api/v1/audio")
+    transcript = "Parakeet recognized this speech."
+
+    def transcribe(audio_data, sample_rate, variant, **_kwargs):
+        assert audio_data.size > 0
+        assert sample_rate == 16000
+        assert variant == "onnx"
+        return transcript
+
+    monkeypatch.setattr(Audio_Transcription_Nemo, "transcribe_with_parakeet", transcribe)
 
     # Create test audio
     audio_data, sample_rate = create_test_audio(duration=2.0)
@@ -95,7 +108,7 @@ async def test_transcription_with_parakeet(bypass_api_limits):
                 with open(tmp_path, 'rb') as f:
                     files = {'file': ('test.wav', f, 'audio/wav')}
                     data = {
-                        'model': 'parakeet',
+                        'model': 'parakeet-onnx',
                         'response_format': 'json',
                         'language': 'en'
                     }
@@ -108,13 +121,8 @@ async def test_transcription_with_parakeet(bypass_api_limits):
                         data=data
                     )
 
-                # Parakeet might not be available in test environment
-                if response.status_code == 200:
-                    result = response.json()
-                    assert 'text' in result
-                    print(f"Parakeet transcription: {result}")
-                else:
-                    print(f"Parakeet not available: {response.status_code}")
+                assert response.status_code == 200, response.text
+                assert response.json()["text"] == transcript
 
     finally:
         if os.path.exists(tmp_path):

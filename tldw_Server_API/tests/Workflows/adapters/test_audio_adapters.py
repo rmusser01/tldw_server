@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 from tldw_Server_API.tests.Workflows.adapters.conftest import patch_ffmpeg, setattr_ffmpeg
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1328,78 +1330,48 @@ async def test_audio_processing_adapters_sanitize_input_path_errors(
 # ============================================================================
 
 
+@pytest.fixture
+def diarization_pipeline(monkeypatch):
+    """Replace model loading with fixed Pyannote diarization turns."""
+    diarization = MagicMock()
+    diarization.itertracks.return_value = [
+        (SimpleNamespace(start=0.0, end=5.0), None, "SPEAKER_00"),
+        (SimpleNamespace(start=5.0, end=10.0), None, "SPEAKER_01"),
+        (SimpleNamespace(start=10.0, end=15.0), None, "SPEAKER_00"),
+    ]
+    pipeline = MagicMock(return_value=diarization)
+    mock_pyannote = MagicMock()
+    mock_pyannote.Pipeline.from_pretrained.return_value = pipeline
+    mock_torch = MagicMock()
+    mock_torch.cuda.is_available.return_value = False
+    monkeypatch.setitem(sys.modules, "pyannote", MagicMock())
+    monkeypatch.setitem(sys.modules, "pyannote.audio", mock_pyannote)
+    monkeypatch.setitem(sys.modules, "torch", mock_torch)
+    return pipeline
+
+
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_valid_config(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_valid_config(monkeypatch, tmp_path, diarization_pipeline):
     """Test audio diarize adapter with valid configuration."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
     monkeypatch.setenv("TEST_MODE", "1")
     monkeypatch.setenv("WORKFLOWS_FILE_BASE_DIR", str(tmp_path))
-
     audio_file = tmp_path / "interview.wav"
     audio_file.write_bytes(b"fake_audio_data")
+    config = {"audio_path": str(audio_file), "min_speakers": 2, "max_speakers": 5}
+    context = {"user_id": "test", "step_run_id": "step_diarize_1"}
 
-    # Mock pyannote pipeline
-    class MockTurn:
-        def __init__(self, start, end):
-            self.start = start
-            self.end = end
+    result = await run_audio_diarize_adapter(config, context)
 
-    class MockDiarization:
-        def itertracks(self, yield_label=True):
-            turns = [
-                (MockTurn(0.0, 5.0), None, "SPEAKER_00"),
-                (MockTurn(5.0, 10.0), None, "SPEAKER_01"),
-                (MockTurn(10.0, 15.0), None, "SPEAKER_00"),
-            ]
-            for turn, _, speaker in turns:
-                yield turn, _, speaker
-
-    class MockPipeline:
-        @classmethod
-        def from_pretrained(cls, model_name, use_auth_token=None):
-            return cls()
-
-        def to(self, device):
-            return self
-
-        def __call__(self, audio_path, num_speakers=None, min_speakers=None, max_speakers=None):
-            return MockDiarization()
-
-    # Mock pyannote.audio module
-    mock_pyannote = MagicMock()
-    mock_pyannote.Pipeline = MockPipeline
-
-    # Mock torch
-    mock_torch = MagicMock()
-    mock_torch.cuda.is_available.return_value = False
-
-    import sys
-
-    with patch.dict(
-        sys.modules,
-        {
-            "pyannote": MagicMock(),
-            "pyannote.audio": mock_pyannote,
-            "torch": mock_torch,
-        },
-    ):
-        # Force reimport to pick up mocked modules
-        with patch(
-            "tldw_Server_API.app.core.Workflows.adapters.audio.diarize.Pipeline",
-            MockPipeline,
-            create=True,
-        ):
-            config = {"audio_path": str(audio_file), "min_speakers": 2, "max_speakers": 5}
-            context = {"user_id": "test", "step_run_id": "step_diarize_1"}
-
-            result = await run_audio_diarize_adapter(config, context)
-
-            # Should either succeed or indicate diarization unavailable
-            if "error" not in result or result.get("error") != "diarization_unavailable":
-                if "segments" in result:
-                    assert isinstance(result.get("segments"), list)
-                    assert isinstance(result.get("speakers"), list)
+    diarization_pipeline.assert_called_once_with(str(audio_file.resolve()), min_speakers=2, max_speakers=5)
+    assert result["segments"] == [
+        {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00", "duration": 5.0},
+        {"start": 5.0, "end": 10.0, "speaker": "SPEAKER_01", "duration": 5.0},
+        {"start": 10.0, "end": 15.0, "speaker": "SPEAKER_00", "duration": 5.0},
+    ]
+    assert result["speakers"] == ["SPEAKER_00", "SPEAKER_01"]
+    assert result["total_duration"] == 15.0
 
 
 @pytest.mark.asyncio
@@ -1419,7 +1391,7 @@ async def test_audio_diarize_adapter_missing_audio_path(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path, diarization_pipeline):
     """Test audio diarize adapter with file URI."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1434,8 +1406,8 @@ async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable (pyannote not installed)
-    assert "segments" in result or "error" in result
+    diarization_pipeline.assert_called_once_with(str(audio_file.resolve()), min_speakers=1, max_speakers=10)
+    assert result["speakers"] == ["SPEAKER_00", "SPEAKER_01"]
 
 
 @pytest.mark.asyncio
@@ -1459,7 +1431,7 @@ async def test_audio_diarize_adapter_cancellation(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path, diarization_pipeline):
     """Test audio diarize adapter gets audio path from previous step."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1478,12 +1450,12 @@ async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable
-    assert "segments" in result or "error" in result
+    diarization_pipeline.assert_called_once_with(str(audio_file), min_speakers=1, max_speakers=10)
+    assert result["speakers"] == ["SPEAKER_00", "SPEAKER_01"]
 
 
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path, diarization_pipeline):
     """Test audio diarize adapter with fixed number of speakers."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1498,8 +1470,8 @@ async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable
-    assert "segments" in result or "error" in result
+    diarization_pipeline.assert_called_once_with(str(audio_file.resolve()), num_speakers=3)
+    assert result["speakers"] == ["SPEAKER_00", "SPEAKER_01"]
 
 
 @pytest.mark.asyncio
@@ -1524,8 +1496,6 @@ async def test_audio_diarize_adapter_fallback_whisper(monkeypatch, tmp_path):
         }
 
     # Make pyannote import fail
-    import sys
-
     with patch.dict(sys.modules, {"pyannote": None, "pyannote.audio": None}):
         with patch(
             "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.transcribe_audio_with_whisper",
@@ -1536,8 +1506,8 @@ async def test_audio_diarize_adapter_fallback_whisper(monkeypatch, tmp_path):
 
             result = await run_audio_diarize_adapter(config, context)
 
-            # Should indicate unavailable or work with fallback
-            assert "segments" in result or "error" in result
+    assert result["speakers"] == ["SPEAKER_0", "SPEAKER_1"]
+    assert [segment["text"] for segment in result["segments"]] == ["Hello", "Hi there"]
 
 
 @pytest.mark.asyncio
@@ -1599,8 +1569,6 @@ async def test_audio_diarize_adapter_sanitizes_backend_errors(monkeypatch, tmp_p
     mock_pyannote.Pipeline = FailingPipeline
     mock_torch = MagicMock()
     mock_torch.cuda.is_available.return_value = False
-
-    import sys
 
     with patch.dict(
         sys.modules,

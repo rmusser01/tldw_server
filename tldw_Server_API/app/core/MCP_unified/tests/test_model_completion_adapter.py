@@ -1059,6 +1059,9 @@ async def test_native_usage_self_cancel_after_paid_receipt_is_not_public_cancell
     h, native = harness, native_runtime
     native.phase = "usage"
     native.usage_cancel_kind = cancel_kind
+    if outcome == "paid":
+        # Deliver self-cancellation on the usage task's first turn.
+        native.finish.set()
 
     async def transport(request, credentials, *, on_receipt=None, on_native_ready=None):
         await on_native_ready()

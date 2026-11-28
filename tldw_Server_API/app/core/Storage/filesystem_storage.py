@@ -248,7 +248,20 @@ class FileSystemStorage(StorageBackend):
             True if the file was deleted, False if it didn't exist
         """
         full_path = self.base_path / path
-        self._validate_path(full_path)
+        try:
+            self._validate_path(full_path)
+        except StorageError:
+            # Resolving a file that another cleaner removed can fail containment on Windows.
+            if full_path.name == "..":
+                raise
+            try:
+                self._validate_path(full_path.parent)
+                full_path.lstat()
+            except FileNotFoundError:
+                return False
+            except (StorageError, OSError, ValueError):
+                pass  # Preserve the original validation error.
+            raise
 
         if not full_path.exists():
             logger.debug(f"File already deleted or not found: {path}")
