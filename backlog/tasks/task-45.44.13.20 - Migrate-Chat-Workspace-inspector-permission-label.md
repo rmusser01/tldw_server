@@ -32,6 +32,7 @@ Verified on remote dev 0ecb786563. The permission-denial assertion failed agains
 The exact verifier inventory cleared only the InspectorRail Permission denied finding. Blocked findings dropped from 26 to 25 for #1670 and from 97 to 96 globally. The full verifier reports 96 blocked findings and 28 stale entries.
 The source and regression test hunks merged cleanly in local three-way checks against open PR #3071. The resolved registry label is the same display string. Rendered inspector tests cover permission denial and a deleted Persona.
 Shared UI typecheck, scoped ESLint, and whitespace checks passed.
+Tracked in [PR #3699](https://github.com/rmusser01/tldw_server/pull/3699).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
