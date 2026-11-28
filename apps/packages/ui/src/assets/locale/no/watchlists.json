@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Opprett overvåkingsliste",
     "containerTitle": "Opprett overvåkingsliste",
-    "containerHelp": "Opprett prosjektbeholderen først. Kilder, frekvens, orientering, levering og test følger i én samlet oppsettsflyt.",
+    "containerHelp": "Gi den et navn, og velg kilder, tidsplan, format og levering. Ingenting lagres før du tester eller aktiverer.",
     "actions": {
-      "continue": "Fortsett til Kilder"
+      "continue": "Fortsett til Kilder",
+      "createOnly": "Opprett uten briefing"
     },
     "sections": {
       "preset": "Domeneforvalg"
@@ -103,7 +104,9 @@
         "fallback": "Kilde {{id}}"
       },
       "sources": {
-        "help": "Velg eksisterende kilder eller legg til en, og test deretter tilkoblingen."
+        "help": "Velg eksisterende kilder eller legg til en, og test deretter tilkoblingen.",
+        "urlsHelp": "Én per linje. Lim inn feedadresser, eller en hjemmeside og test den for å finne feeden.",
+        "nameOptional": "Valgfritt"
       },
       "sourcesLoading": "Laster inn kilder...",
       "sourcesError": "Kunne ikke laste inn strømmer for oppsettet.",
@@ -117,7 +120,9 @@
         "readyItem": "Klar",
         "filteredItem": "Filtrert",
         "untitled": "Element uten tittel",
-        "empty": "Kilden kan nås, men returnerte ingen oppdateringer. Kontroller at URL-en peker til en feed eller en listeside."
+        "empty": "Kilden kan nås, men returnerte ingen oppdateringer. Kontroller at URL-en peker til en feed eller en listeside.",
+        "results": "Resultater fra kildetest",
+        "useFeed": "Bruk {{url}}"
       },
       "fields": {
         "sources": "Kilder",
@@ -306,7 +311,8 @@
           "failed": "Mislyktes",
           "skipped": "Hoppet over",
           "cancelled": "Avbrutt"
-        }
+        },
+        "turnOffAudio": "Slå av lyd"
       },
       "activate": {
         "ready": "Tidsplan aktivert.",

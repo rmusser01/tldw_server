@@ -51,7 +51,7 @@
     "message": "Crea lista di controllo"
   },
   "setupWizard_containerHelp": {
-    "message": "Crea prima il contenitore del progetto. Fonti, cadenza, briefing, consegna e test proseguono in un unico flusso di configurazione."
+    "message": "Dalle un nome, poi scegli fonti, orario, formato e consegna. Nulla viene salvato finché non provi o attivi."
   },
   "setupWizard_actions_continue": {
     "message": "Continua a Fonti"
@@ -1150,5 +1150,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "La fonte è raggiungibile ma non ha restituito aggiornamenti. Verifica che l'URL punti a un feed o a una pagina di elenco."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Uno per riga. Incolla gli indirizzi dei feed, o la home page di un sito e provala per trovarne il feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Facoltativo"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Risultati del test delle fonti"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Usa {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Disattiva audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Crea senza briefing"
   }
 }

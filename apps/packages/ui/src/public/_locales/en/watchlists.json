@@ -4032,7 +4032,7 @@
     "message": "Create Watchlist"
   },
   "setupWizard_containerHelp": {
-    "message": "Create the project container first. Sources, cadence, briefing, delivery, and Test follow in one setup flow."
+    "message": "Name it, then choose sources, schedule, format and delivery. Nothing is saved until you test or activate."
   },
   "setupWizard_actions_continue": {
     "message": "Continue to Sources"
@@ -5683,5 +5683,23 @@
   },
   "commandPalette_commands_openAlerts": {
     "message": "Open Alerts"
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "One per line. Paste feed addresses, or a site's home page and test it to find its feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Optional"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Source test results"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Use {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Turn off audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Create without a briefing"
   }
 }

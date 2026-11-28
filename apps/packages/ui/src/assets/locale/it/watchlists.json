@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Crea lista di controllo",
     "containerTitle": "Crea lista di controllo",
-    "containerHelp": "Crea prima il contenitore del progetto. Fonti, cadenza, briefing, consegna e test proseguono in un unico flusso di configurazione.",
+    "containerHelp": "Dalle un nome, poi scegli fonti, orario, formato e consegna. Nulla viene salvato finché non provi o attivi.",
     "actions": {
-      "continue": "Continua a Fonti"
+      "continue": "Continua a Fonti",
+      "createOnly": "Crea senza briefing"
     },
     "sections": {
       "preset": "Preimpostazione del dominio"
@@ -103,7 +104,9 @@
         "fallback": "Fonte {{id}}"
       },
       "sources": {
-        "help": "Scegli fonti esistenti o aggiungine una, quindi verifica la connessione."
+        "help": "Scegli fonti esistenti o aggiungine una, quindi verifica la connessione.",
+        "urlsHelp": "Uno per riga. Incolla gli indirizzi dei feed, o la home page di un sito e provala per trovarne il feed.",
+        "nameOptional": "Facoltativo"
       },
       "sourcesLoading": "Caricamento fonti...",
       "sourcesError": "Impossibile caricare i feed per la configurazione.",
@@ -117,7 +120,9 @@
         "readyItem": "Pronta",
         "filteredItem": "Filtrato",
         "untitled": "Elemento senza titolo",
-        "empty": "La fonte è raggiungibile ma non ha restituito aggiornamenti. Verifica che l'URL punti a un feed o a una pagina di elenco."
+        "empty": "La fonte è raggiungibile ma non ha restituito aggiornamenti. Verifica che l'URL punti a un feed o a una pagina di elenco.",
+        "results": "Risultati del test delle fonti",
+        "useFeed": "Usa {{url}}"
       },
       "fields": {
         "sources": "Fonti",
@@ -309,7 +314,8 @@
           "failed": "Non riuscito",
           "skipped": "Ignorato",
           "cancelled": "Annullato"
-        }
+        },
+        "turnOffAudio": "Disattiva audio"
       },
       "activate": {
         "ready": "Pianificazione attivata.",

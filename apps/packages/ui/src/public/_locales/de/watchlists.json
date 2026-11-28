@@ -51,7 +51,7 @@
     "message": "Watchlist erstellen"
   },
   "setupWizard_containerHelp": {
-    "message": "Erstellen Sie zuerst den Projektcontainer. Quellen, Rhythmus, Briefing, Zustellung und Test folgen in einem gemeinsamen Einrichtungsablauf."
+    "message": "Benenne sie und wähle dann Quellen, Zeitplan, Format und Zustellung. Gespeichert wird erst beim Testen oder Aktivieren."
   },
   "setupWizard_actions_continue": {
     "message": "Weiter zu Quellen"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Eine pro Zeile. Füge Feed-Adressen ein oder die Startseite einer Website und teste sie, um ihren Feed zu finden."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Optional (freiwillig)"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Ergebnisse des Quellentests"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "{{url}} verwenden"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Audio ausschalten"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Ohne Briefing erstellen"
   }
 }

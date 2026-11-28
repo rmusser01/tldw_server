@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Créer une liste de veille",
     "containerTitle": "Créer une liste de veille",
-    "containerHelp": "Créez d’abord le conteneur du projet. Les sources, la cadence, le briefing, la diffusion et le test suivent dans un même parcours de configuration.",
+    "containerHelp": "Nommez-la, puis choisissez sources, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation.",
     "actions": {
-      "continue": "Continuer vers Sources"
+      "continue": "Continuer vers Sources",
+      "createOnly": "Créer sans briefing"
     },
     "sections": {
       "preset": "Préréglage du domaine"
@@ -103,7 +104,9 @@
         "fallback": "Source {{id}}"
       },
       "sources": {
-        "help": "Choisissez des sources existantes ou ajoutez-en une, puis testez la connexion."
+        "help": "Choisissez des sources existantes ou ajoutez-en une, puis testez la connexion.",
+        "urlsHelp": "Une par ligne. Collez des adresses de flux, ou la page d'accueil d'un site et testez-la pour trouver son flux.",
+        "nameOptional": "Facultatif"
       },
       "sourcesLoading": "Chargement des sources...",
       "sourcesError": "Impossible de charger les flux pour le configurateur.",
@@ -117,7 +120,9 @@
         "readyItem": "Prête",
         "filteredItem": "Filtré",
         "untitled": "Élément sans titre",
-        "empty": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste."
+        "empty": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste.",
+        "results": "Résultats du test des sources",
+        "useFeed": "Utiliser {{url}}"
       },
       "fields": {
         "sources": "Sources",
@@ -309,7 +314,8 @@
           "failed": "Échec",
           "skipped": "Ignoré",
           "cancelled": "Annulé"
-        }
+        },
+        "turnOffAudio": "Désactiver l'audio"
       },
       "activate": {
         "ready": "Planification activée.",

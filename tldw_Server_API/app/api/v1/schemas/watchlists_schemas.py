@@ -662,6 +662,10 @@ class SourcePreviewDiagnostics(BaseModel):
     non_unique_warnings: list[str] = Field(default_factory=list)
     fragile_selector_warnings: list[str] = Field(default_factory=list)
     dedupe_preview_key: str | None = None
+    suggested_feed_urls: list[str] = Field(
+        default_factory=list,
+        description="Feeds the tested web page advertises, when the URL is a page rather than a feed",
+    )
 
 
 class PreviewResponse(BaseModel):

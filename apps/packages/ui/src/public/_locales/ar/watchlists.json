@@ -51,7 +51,7 @@
     "message": "إنشاء قائمة مراقبة"
   },
   "setupWizard_containerHelp": {
-    "message": "أنشئ حاوية المشروع أولاً. ثم اضبط المصادر ودورية التشغيل والموجز والتسليم والاختبار ضمن مسار إعداد واحد."
+    "message": "سمِّها، ثم اختر المصادر والجدول والتنسيق والتسليم. لا يُحفظ شيء حتى تختبر أو تفعّل."
   },
   "setupWizard_actions_continue": {
     "message": "المتابعة إلى المصادر"
@@ -1177,5 +1177,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "يمكن الوصول إلى المصدر لكنه لم يُرجع أي تحديثات. تأكد من أن الرابط يشير إلى خلاصة أو صفحة قائمة."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "عنوان واحد في كل سطر. الصق عناوين الخلاصات، أو الصفحة الرئيسية لموقع ثم اختبرها للعثور على خلاصته."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "اختياري"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "نتائج اختبار المصادر"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "استخدام {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "إيقاف الصوت"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "إنشاء بدون موجز"
   }
 }

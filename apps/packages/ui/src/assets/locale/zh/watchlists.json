@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "创建监视列表",
     "containerTitle": "创建监视列表",
-    "containerHelp": "请先创建项目容器。随后在同一设置流程中配置来源、频率、简报、投递和测试。",
+    "containerHelp": "为其命名，然后选择来源、计划、格式和投递方式。在测试或激活之前不会保存任何内容。",
     "actions": {
-      "continue": "继续前往来源"
+      "continue": "继续前往来源",
+      "createOnly": "创建但不设简报"
     },
     "sections": {
       "preset": "领域预设"
@@ -103,7 +104,9 @@
         "fallback": "来源 {{id}}"
       },
       "sources": {
-        "help": "选择现有来源或添加一个新来源，然后测试连接。"
+        "help": "选择现有来源或添加一个新来源，然后测试连接。",
+        "urlsHelp": "每行一个。粘贴订阅源地址，或粘贴网站首页并测试以查找其订阅源。",
+        "nameOptional": "可选"
       },
       "sourcesLoading": "正在加载来源...",
       "sourcesError": "无法为设置工具加载订阅源。",
@@ -117,7 +120,9 @@
         "readyItem": "已就绪",
         "filteredItem": "已筛选",
         "untitled": "无标题项目",
-        "empty": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。"
+        "empty": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。",
+        "results": "来源测试结果",
+        "useFeed": "使用 {{url}}"
       },
       "fields": {
         "sources": "来源",
@@ -306,7 +311,8 @@
           "failed": "失败",
           "skipped": "已跳过",
           "cancelled": "已取消"
-        }
+        },
+        "turnOffAudio": "关闭音频"
       },
       "activate": {
         "ready": "计划已启用。",

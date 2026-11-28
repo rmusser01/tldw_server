@@ -15,7 +15,6 @@ import { useTranslation } from "react-i18next"
 import { Alert as DesignSystemAlert } from "@/components/ui"
 import { READY_STATE_LABEL } from "@/design-system"
 import type {
-  JobPreviewResult,
   WatchlistBriefingProjection,
   WatchlistProgramFormat,
   WatchlistSource
@@ -33,6 +32,7 @@ import { toPipelineJobCreatePayload } from "./pipeline-contract"
 import {
   mergePipelineWizardDraft,
   getPipelineWizardBriefingOutcome,
+  parseSourceUrls,
   projectPipelineWizardOccurrences,
   toBriefingPipelineDraft,
   type PipelineWizardAudioSpeakerDraft,
@@ -41,6 +41,7 @@ import {
   type PipelineWizardSourceMode,
   validatePipelineWizardDraft
 } from "./pipeline-wizard-state"
+import type { PipelineWizardSourceTest } from "./pipeline-wizard-sources"
 
 export type PipelineWizardStep = "sources" | "cadence" | "briefing" | "delivery" | "test"
 
@@ -52,16 +53,12 @@ export interface PipelineWizardTestOptions {
   signal: AbortSignal
 }
 
-interface SourceTestMessage {
-  tone: "success" | "warning" | "danger" | "muted"
-  text: string
-}
+type SourceTestTone = "success" | "warning" | "danger"
 
-const SOURCE_TEST_TONE_CLASS: Record<SourceTestMessage["tone"], string> = {
+const SOURCE_TEST_TONE_CLASS: Record<SourceTestTone, string> = {
   success: "text-success",
   warning: "text-warn",
-  danger: "text-danger",
-  muted: "text-text-muted"
+  danger: "text-danger"
 }
 
 export interface PipelineWizardActionResult {
@@ -70,7 +67,7 @@ export interface PipelineWizardActionResult {
   status?: "ready" | "running" | "failed" | "active" | "cancelled"
   message?: string
   briefing?: WatchlistBriefingProjection
-  sourceTest?: JobPreviewResult
+  sourceTests?: PipelineWizardSourceTest[]
 }
 
 export interface PipelineWizardSchedulePreviewResult {
@@ -139,7 +136,6 @@ const LAST_STEP = STEPS.length - 1
 const DEFAULT_SPEAKER_VOICES = ["alloy", "nova", "echo", "fable"]
 const TOUCH_TARGET_CLASS = "[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
 const FIELD_IDS: Partial<Record<string, string>> = {
-  sourceName: "pipeline-source-name",
   sourceUrl: "pipeline-source-url",
   monitorName: "pipeline-monitor-name",
   timezone: "pipeline-timezone",
@@ -260,8 +256,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
-  const [sourceTestMessage, setSourceTestMessage] = useState<SourceTestMessage | null>(null)
-  const [sourceTestResult, setSourceTestResult] = useState<JobPreviewResult | null>(null)
+  const [sourceTests, setSourceTests] = useState<PipelineWizardSourceTest[] | null>(null)
+  const [sourceTestCancelled, setSourceTestCancelled] = useState(false)
   const [inactiveJobId, setInactiveJobId] = useState<number | undefined>()
   const [testProjection, setTestProjection] = useState<WatchlistBriefingProjection | null>(null)
   const [audioTestPassed, setAudioTestPassed] = useState(false)
@@ -287,8 +283,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       setStepErrors([])
       setActionError(null)
       setActionMessage(null)
-      setSourceTestMessage(null)
-      setSourceTestResult(null)
+      setSourceTests(null)
+      setSourceTestCancelled(false)
       setInactiveJobId(undefined)
       setTestProjection(null)
       setAudioTestPassed(false)
@@ -421,7 +417,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     setStepErrors([])
     setActionError(null)
     setActionMessage(null)
-    setSourceTestResult(null)
+    setSourceTests(null)
+    setSourceTestCancelled(false)
     setTestProjection(null)
     setAudioTestPassed(false)
     const generation = ++saveGenerationRef.current
@@ -483,7 +480,6 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const validationMessage = (field: string): string => {
     const messages: Record<string, string> = {
       sourceIds: t("watchlists:overview.pipelineSetup.validation.sourcesRequired", "Choose at least one source before continuing."),
-      sourceName: t("watchlists:overview.pipelineSetup.validation.sourceNameRequired", "Enter a source name."),
       sourceUrl: t("watchlists:overview.pipelineSetup.validation.sourceUrlInvalid", "Enter a valid HTTP or HTTPS source URL."),
       monitorName: t("watchlists:overview.pipelineSetup.validation.monitorNameRequired", "Enter a monitor name."),
       timezone: t("watchlists:overview.pipelineSetup.validation.timezoneInvalid", "Enter a valid IANA timezone."),
@@ -508,7 +504,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const validateStep = (index = currentStep): boolean => {
     const validation = validatePipelineWizardDraft(draftRef.current)
     const stepFields = index === 0
-      ? draft.sourceMode === "new" ? ["sourceName", "sourceUrl"] : ["sourceIds"]
+      ? draft.sourceMode === "new" ? ["sourceUrl"] : ["sourceIds"]
       : index === 1
         ? [
             "monitorName",
@@ -551,7 +547,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     if (validation.valid) return true
     const first = validation.errors[0]
     setStepErrors(validation.errors)
-    if (["sourceIds", "sourceName", "sourceUrl"].includes(first)) setCurrentStep(0)
+    if (["sourceIds", "sourceUrl"].includes(first)) setCurrentStep(0)
     else if (["monitorName", "timezone", "scheduleIntervalValue", "scheduleHour", "scheduleMinute", "scheduleAdvancedCron", "scheduleAdvancedCronTooFrequent"].includes(first)) setCurrentStep(1)
     else if (["templateName", "audioSpeakers", "audioSpeakerVoices", "targetAudioMinutes"].includes(first)) setCurrentStep(2)
     else setCurrentStep(3)
@@ -712,44 +708,13 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     const generation = ++requestGenerationRef.current
     setActionBusy(true)
     setActionError(null)
-    setSourceTestMessage(null)
+    setSourceTests(null)
+    setSourceTestCancelled(false)
     try {
       const result = await onTestSource?.(draftRef.current)
       if (generation !== requestGenerationRef.current) return
-      const sourceTest = result && result.sourceTest ? result.sourceTest : null
-      setSourceTestResult(sourceTest)
-      const fetchError = sourceTest?.diagnostics?.fetch_error
-      if (result && result.status === "cancelled") {
-        setSourceTestMessage({
-          tone: "muted",
-          text: t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Source test cancelled.")
-        })
-      } else if (fetchError) {
-        setSourceTestMessage({
-          tone: "danger",
-          text: t("watchlists:overview.pipelineSetup.sourceTest.failed", "Source test failed. {{message}}", {
-            message: fetchError
-          })
-        })
-      } else if (sourceTest && sourceTest.ingestable === 0) {
-        setSourceTestMessage({
-          tone: "warning",
-          text: t(
-            "watchlists:overview.pipelineSetup.sourceTest.empty",
-            "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
-          )
-        })
-      } else {
-        setSourceTestMessage({
-          tone: "success",
-          text: sourceTest
-            ? t("watchlists:overview.pipelineSetup.sourceTest.summary", "{{ready}} ready, {{filtered}} filtered", {
-                ready: sourceTest.ingestable,
-                filtered: sourceTest.filtered
-              })
-            : t("watchlists:overview.pipelineSetup.sourceTest.ready", "Source is ready.")
-        })
-      }
+      setSourceTestCancelled(Boolean(result && result.status === "cancelled"))
+      setSourceTests((result && result.sourceTests) || null)
     } catch (error) {
       if (generation === requestGenerationRef.current) {
         setActionError(
@@ -766,6 +731,42 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     }
   }
 
+  const describeSourceTest = (test: PipelineWizardSourceTest): { tone: SourceTestTone; text: string } => {
+    const failure = test.error || test.result?.diagnostics?.fetch_error
+    if (failure || !test.result) {
+      return {
+        tone: "danger",
+        text: t("watchlists:overview.pipelineSetup.sourceTest.failed", "Source test failed. {{message}}", {
+          message: failure || ""
+        })
+      }
+    }
+    if (test.result.ingestable === 0) {
+      return {
+        tone: "warning",
+        text: t(
+          "watchlists:overview.pipelineSetup.sourceTest.empty",
+          "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
+        )
+      }
+    }
+    return {
+      tone: "success",
+      text: t("watchlists:overview.pipelineSetup.sourceTest.summary", "{{ready}} ready, {{filtered}} filtered", {
+        ready: test.result.ingestable,
+        filtered: test.result.filtered
+      })
+    }
+  }
+
+  const replaceSourceUrl = (testedUrl: string, feedUrl: string) => {
+    const { urls } = parseSourceUrls(draft.sourceUrl)
+    updateDraft({ sourceUrl: urls.map((url) => (url === testedUrl ? feedUrl : url)).join("\n") })
+  }
+
+  const newSourceCount = parseSourceUrls(draft.sourceUrl).urls.length
+  const sourceSamples = (sourceTests ?? []).flatMap((test) => test.result?.items ?? []).slice(0, 6)
+
   const occurrences = useMemo(
     () => draft.scheduleMode === "advanced"
       ? schedulePreview || projectPipelineWizardOccurrences(draft)
@@ -778,7 +779,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     if (!contract) return null
     return buildBriefingReceiptModel({
       contract,
-      sourceCount: draft.sourceMode === "new" ? 1 : draft.sourceIds.length,
+      sourceCount: draft.sourceMode === "new" ? parseSourceUrls(draft.sourceUrl).urls.length : draft.sourceIds.length,
       nextRunAt: occurrences.nextRunAt,
       followingRunAt: occurrences.followingRunAt,
       scheduled: draft.scheduleMode !== "manual",
@@ -1066,7 +1067,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               onChange={(event) => updateDraft({ sourceMode: event.target.value as PipelineWizardSourceMode })}
             >
               <Space orientation="vertical">
-                <Radio value="existing">{t("watchlists:overview.pipelineSetup.source.existing", "Use existing sources")}</Radio>
+                <Radio value="existing" disabled={!sourcesLoading && sources.length === 0}>{t("watchlists:overview.pipelineSetup.source.existing", "Use existing sources")}</Radio>
                 <Radio value="new">{t("watchlists:overview.pipelineSetup.source.new", "Add a new source")}</Radio>
               </Space>
             </Radio.Group>
@@ -1096,30 +1097,82 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               </Form>
             ) : (
               <Form layout="vertical">
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")} htmlFor="pipeline-source-name" validateStatus={stepErrors.includes("sourceName") ? "error" : undefined} help={fieldError("sourceName")}>
-                  <Input id="pipeline-source-name" aria-label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")} aria-invalid={stepErrors.includes("sourceName")} aria-describedby={stepErrors.includes("sourceName") ? "pipeline-source-name-error" : undefined} value={draft.sourceName} onChange={(event) => updateDraft({ sourceName: event.target.value })} />
+                <Form.Item
+                  label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")}
+                  htmlFor="pipeline-source-url"
+                  validateStatus={stepErrors.includes("sourceUrl") ? "error" : undefined}
+                  help={fieldError("sourceUrl")}
+                  extra={t(
+                    "watchlists:overview.pipelineSetup.sources.urlsHelp",
+                    "One per line. Paste feed addresses, or a site's home page and test it to find its feed."
+                  )}
+                >
+                  <Input.TextArea
+                    id="pipeline-source-url"
+                    autoSize={{ minRows: 2, maxRows: 8 }}
+                    aria-label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")}
+                    aria-invalid={stepErrors.includes("sourceUrl")}
+                    aria-describedby={stepErrors.includes("sourceUrl") ? "pipeline-source-url-error" : undefined}
+                    value={draft.sourceUrl}
+                    onChange={(event) => updateDraft({ sourceUrl: event.target.value })}
+                  />
                 </Form.Item>
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")} htmlFor="pipeline-source-url" validateStatus={stepErrors.includes("sourceUrl") ? "error" : undefined} help={fieldError("sourceUrl")}>
-                  <Input id="pipeline-source-url" aria-label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")} aria-invalid={stepErrors.includes("sourceUrl")} aria-describedby={stepErrors.includes("sourceUrl") ? "pipeline-source-url-error" : undefined} value={draft.sourceUrl} onChange={(event) => updateDraft({ sourceUrl: event.target.value })} />
-                </Form.Item>
+                {newSourceCount <= 1 && (
+                  <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")} htmlFor="pipeline-source-name">
+                    <Input
+                      id="pipeline-source-name"
+                      aria-label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")}
+                      placeholder={t("watchlists:overview.pipelineSetup.sources.nameOptional", "Optional")}
+                      value={draft.sourceName}
+                      onChange={(event) => updateDraft({ sourceName: event.target.value })}
+                    />
+                  </Form.Item>
+                )}
               </Form>
             )}
             <div className="flex flex-wrap items-center gap-3">
               <Button className="min-h-11 w-full whitespace-normal sm:w-auto" onClick={() => void testSource()} loading={actionBusy}>
                 {t("watchlists:overview.pipelineSetup.sourceTest.action", "Test source")}
               </Button>
-              {sourceTestMessage && (
-                <p
-                  className={`text-sm ${SOURCE_TEST_TONE_CLASS[sourceTestMessage.tone]}`}
-                  role={sourceTestMessage.tone === "danger" ? "alert" : "status"}
-                >
-                  {sourceTestMessage.text}
+              {sourceTestCancelled && (
+                <p className="text-sm text-text-muted" role="status">
+                  {t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Source test cancelled.")}
                 </p>
               )}
             </div>
-            {sourceTestResult && sourceTestResult.items.length > 0 && (
+            {sourceTests && sourceTests.length > 0 && (
+              <ul
+                className="space-y-2 text-sm"
+                role="list"
+                aria-live="polite"
+                aria-label={t("watchlists:overview.pipelineSetup.sourceTest.results", "Source test results")}
+              >
+                {sourceTests.map((test) => {
+                  const outcome = describeSourceTest(test)
+                  return (
+                    <li key={test.url} className="space-y-1">
+                      <p className={SOURCE_TEST_TONE_CLASS[outcome.tone]}>
+                        {sourceTests.length > 1 && <span className="font-medium">{test.name}: </span>}
+                        <span>{outcome.text}</span>
+                      </p>
+                      {draft.sourceMode === "new" && (test.result?.diagnostics?.suggested_feed_urls ?? []).map((feedUrl) => (
+                        <Button
+                          key={feedUrl}
+                          size="small"
+                          className="max-w-full whitespace-normal"
+                          onClick={() => replaceSourceUrl(test.url, feedUrl)}
+                        >
+                          {t("watchlists:overview.pipelineSetup.sourceTest.useFeed", "Use {{url}}", { url: feedUrl })}
+                        </Button>
+                      ))}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {sourceSamples.length > 0 && (
               <ul className="space-y-1 text-sm" aria-label={t("watchlists:overview.pipelineSetup.sourceTest.sample", "Source test sample")}>
-                {sourceTestResult.items.slice(0, 6).map((item, index) => (
+                {sourceSamples.map((item, index) => (
                   <li key={`${item.source_id}-${item.url || item.title || index}`} className="flex min-h-11 items-center justify-between gap-3 border-b border-border py-2">
                     <span>{item.title || item.url || t("watchlists:overview.pipelineSetup.sourceTest.untitled", "Untitled item")}</span>
                     <span className="text-text-muted">
@@ -1486,12 +1539,17 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               </Button>
             </div>
             {draft.audioEnabled && !audioTestPassed && (
-              <p className="text-sm text-text-muted" role="status">
-                {t(
-                  "watchlists:overview.pipelineSetup.test.audioTestRequired",
-                  "Generate a successful audio sample or full test before activation."
-                )}
-              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-sm text-text-muted" role="status">
+                  {t(
+                    "watchlists:overview.pipelineSetup.test.audioTestRequired",
+                    "Generate a successful audio sample or full test before activation."
+                  )}
+                </p>
+                <Button size="small" disabled={isBusy} onClick={() => updateDraft({ audioEnabled: false })}>
+                  {t("watchlists:overview.pipelineSetup.test.turnOffAudio", "Turn off audio")}
+                </Button>
+              </div>
             )}
           </section>
         )}

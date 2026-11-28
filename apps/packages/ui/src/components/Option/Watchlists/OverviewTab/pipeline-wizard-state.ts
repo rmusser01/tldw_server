@@ -4,8 +4,7 @@ import type {
   WatchlistAudioCast,
   WatchlistAudioCastSpeaker,
   WatchlistBriefingProjection,
-  WatchlistProgramFormat,
-  WatchlistSourceCreate
+  WatchlistProgramFormat
 } from "@/types/watchlists"
 import {
   buildCronFromPreset,
@@ -187,7 +186,8 @@ export const createDefaultPipelineWizardDraft = (): PipelineWizardDraft => ({
   emailRecipients: [],
   chatbookDeliveryEnabled: false,
   chatbookTitle: "",
-  audioEnabled: true,
+  // Audio needs a text-to-speech provider and a passing test before activation, so it is opt-in.
+  audioEnabled: false,
   audioSpeakers: [
     {
       id: "speaker_1",
@@ -224,6 +224,27 @@ export const mergePipelineWizardDraft = (
 
 const trim = (value: unknown): string => String(value || "").trim()
 
+/** Read pasted URLs, one per line; "example.com/feed" gets a scheme. */
+export const parseSourceUrls = (text: string): { urls: string[]; invalid: string[] } => {
+  const urls: string[] = []
+  const invalid: string[] = []
+  for (const entry of text.split(/[\s,]+/).filter(Boolean)) {
+    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(entry) ? entry : `https://${entry}`
+    let parsed: URL | null = null
+    try {
+      parsed = new URL(candidate)
+    } catch {
+      parsed = null
+    }
+    const isWebAddress = parsed != null &&
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname.includes(".") || parsed.hostname === "localhost")
+    if (!isWebAddress) invalid.push(entry)
+    else if (!urls.includes(candidate)) urls.push(candidate)
+  }
+  return { urls, invalid }
+}
+
 export const getPipelineWizardSourceSignature = (
   draft: Pick<
     PipelineWizardDraft,
@@ -233,7 +254,7 @@ export const getPipelineWizardSourceSignature = (
   ? JSON.stringify([
       "new",
       trim(draft.sourceName),
-      trim(draft.sourceUrl),
+      parseSourceUrls(draft.sourceUrl).urls,
       draft.sourceType || "rss"
     ])
   : JSON.stringify([
@@ -348,15 +369,6 @@ const normalizeEmails = (value: string[] | undefined): string[] =>
     ? value.map((entry) => trim(entry).toLowerCase()).filter(Boolean)
     : []
 
-const isHttpUrl = (value: string): boolean => {
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === "http:" || parsed.protocol === "https:"
-  } catch {
-    return false
-  }
-}
-
 export const validatePipelineWizardCron = (
   value: string
 ): PipelineWizardCronValidationError => {
@@ -402,13 +414,8 @@ export const validatePipelineWizardDraft = (
       errors.push("sourceIds")
     }
   } else {
-    if (!trim(draft.sourceName)) errors.push("sourceName")
-    const sourceUrl = trim(draft.sourceUrl)
-    if (!sourceUrl) {
-      errors.push("sourceUrl")
-    } else if (!isHttpUrl(sourceUrl)) {
-      errors.push("sourceUrl")
-    }
+    const { urls, invalid } = parseSourceUrls(draft.sourceUrl)
+    if (urls.length === 0 || invalid.length > 0) errors.push("sourceUrl")
   }
 
   if (!trim(draft.monitorName)) errors.push("monitorName")
@@ -475,24 +482,6 @@ export const validatePipelineWizardDraft = (
     valid: errors.length === 0,
     errors
   }
-}
-
-export const toPipelineWizardSourcePayload = (
-  draft: PipelineWizardDraft,
-  watchlistId?: number | null
-): WatchlistSourceCreate | null => {
-  if (draft.sourceMode !== "new") return null
-  const payload: WatchlistSourceCreate = {
-    name: trim(draft.sourceName),
-    url: trim(draft.sourceUrl),
-    source_type: draft.sourceType || "rss",
-    active: true
-  }
-  const normalizedWatchlistId = Number(watchlistId)
-  if (Number.isFinite(normalizedWatchlistId) && normalizedWatchlistId > 0) {
-    payload.watchlist_id = normalizedWatchlistId
-  }
-  return payload
 }
 
 export const buildPipelineWizardSchedule = (

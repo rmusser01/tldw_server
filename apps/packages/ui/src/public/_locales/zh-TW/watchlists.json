@@ -51,7 +51,7 @@
     "message": "建立監視清單"
   },
   "setupWizard_containerHelp": {
-    "message": "請先建立專案容器。接著在同一設定流程中設定來源、頻率、簡報、傳送和測試。"
+    "message": "為其命名，然後選擇來源、排程、格式和傳送方式。在測試或啟用之前不會儲存任何內容。"
   },
   "setupWizard_actions_continue": {
     "message": "繼續前往來源"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "可以連線到該來源，但沒有傳回任何更新。請確認該網址指向訂閱來源或列表頁面。"
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "每行一個。貼上訂閱來源網址，或貼上網站首頁並測試以尋找其訂閱來源。"
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "選填"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "來源測試結果"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "使用 {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "關閉音訊"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "建立但不設簡報"
   }
 }

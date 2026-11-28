@@ -51,7 +51,7 @@
     "message": "Создать список наблюдения"
   },
   "setupWizard_containerHelp": {
-    "message": "Сначала создайте контейнер проекта. Источники, периодичность, сводка, доставка и тест настраиваются в одном процессе."
+    "message": "Задайте название, затем выберите источники, расписание, формат и доставку. Ничего не сохраняется до проверки или активации."
   },
   "setupWizard_actions_continue": {
     "message": "Перейти к источникам"
@@ -1159,5 +1159,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "Источник доступен, но не вернул обновлений. Убедитесь, что URL указывает на ленту или страницу со списком."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "По одному в строке. Вставьте адреса лент или главную страницу сайта и проверьте её, чтобы найти ленту."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Необязательно"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Результаты проверки источников"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Использовать {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Выключить аудио"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Создать без сводки"
   }
 }

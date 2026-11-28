@@ -51,7 +51,7 @@
     "message": "创建监视列表"
   },
   "setupWizard_containerHelp": {
-    "message": "请先创建项目容器。随后在同一设置流程中配置来源、频率、简报、投递和测试。"
+    "message": "为其命名，然后选择来源、计划、格式和投递方式。在测试或激活之前不会保存任何内容。"
   },
   "setupWizard_actions_continue": {
     "message": "继续前往来源"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。"
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "每行一个。粘贴订阅源地址，或粘贴网站首页并测试以查找其订阅源。"
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "可选"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "来源测试结果"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "使用 {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "关闭音频"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "创建但不设简报"
   }
 }

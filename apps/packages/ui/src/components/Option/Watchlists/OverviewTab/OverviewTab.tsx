@@ -39,7 +39,6 @@ import {
   previewWatchlistSchedule,
   previewWatchlistTemplate,
   retryWatchlistBriefingStage,
-  testWatchlistSourceDraft,
   triggerWatchlistRun,
   updateWatchlistJob,
   updateWatchlistSource
@@ -63,12 +62,11 @@ import {
   buildPipelineWizardSchedule,
   toBriefingPipelineDraft,
   getPipelineWizardBriefingOutcome,
-  getPipelineWizardSourceSignature,
-  toPipelineWizardSourcePayload,
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft,
   waitForPipelineWizardBriefing
 } from "./pipeline-wizard-state"
+import { syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -447,6 +445,7 @@ export const OverviewTab: React.FC = () => {
     ))
   }, [pipelineSetupOpen, pipelineSourcesQuery.isError, t])
 
+  const hasSources = (data?.sources.total ?? 0) > 0
   const openPipelineSetup = useCallback(() => {
     pipelineSetupRestoreFocusTargetRef.current = getFocusableActiveElement()
     setPipelinePreviewError(null)
@@ -454,13 +453,13 @@ export const OverviewTab: React.FC = () => {
     setPipelinePreviewRunId(null)
     setPipelinePreviewWarnings([])
     setPipelineSetupError(null)
-    setPipelineInitialDraft(undefined)
+    setPipelineInitialDraft(hasSources ? undefined : { sourceMode: "new" })
     pipelinePersistedJobIdRef.current = null
     pipelineSourceBindingRef.current = null
     setPipelineSessionKey((value) => value + 1)
     setPipelineSetupOpen(true)
     void trackWatchlistsOnboardingTelemetry({ type: "pipeline_setup_opened" })
-  }, [])
+  }, [hasSources])
 
   const handleTestLatest = useCallback(async (jobId?: number) => {
     if (!jobId) {
@@ -651,56 +650,21 @@ export const OverviewTab: React.FC = () => {
     testOptions?: PipelineWizardTestOptions
   ) => {
     assertCurrentAccount(testOptions?.signal)
-    const signature = getPipelineWizardSourceSignature(wizardDraft)
-    const sourcePayload = toPipelineWizardSourcePayload(
-      wizardDraft,
-      selectedWatchlistId ?? undefined
-    )
-    let sourceIds = wizardDraft.sourceIds
-    if (wizardDraft.sourceMode === "new" && sourcePayload) {
-      const binding = pipelineSourceBindingRef.current
-      const ownsBoundSource = binding?.mode === "new" &&
-        binding.createdByWizard &&
-        binding.sessionKey === pipelineSessionKey &&
-        binding.ids.length === 1
-      if (ownsBoundSource && binding.signature !== signature) {
-        const updatePayload = { ...sourcePayload }
-        delete updatePayload.watchlist_id
-        await updateWatchlistSource(binding.ids[0], updatePayload)
-        void invalidate("overview", "sources")
-        sourceIds = binding.ids
-        pipelineSourceBindingRef.current = {
-          mode: "new",
-          signature,
-          ids: sourceIds,
-          createdByWizard: true,
-          sessionKey: pipelineSessionKey
-        }
-      } else if (ownsBoundSource && binding.signature === signature) {
-        sourceIds = binding.ids
-      } else {
-        const source = await createWatchlistSource(sourcePayload)
-        void invalidate("overview", "sources")
-        sourceIds = [source.id]
-        pipelineSourceBindingRef.current = {
-          mode: "new",
-          signature,
-          ids: sourceIds,
-          createdByWizard: true,
-          sessionKey: pipelineSessionKey
-        }
-      }
-    } else if (wizardDraft.sourceMode === "new") {
-      if (!sourcePayload) throw new Error("Source details are incomplete.")
-    } else {
-      pipelineSourceBindingRef.current = {
-        mode: "existing",
-        signature,
-        ids: sourceIds,
-        createdByWizard: false,
-        sessionKey: pipelineSessionKey
-      }
-    }
+    const binding = await syncPipelineWizardSources({
+      draft: wizardDraft,
+      watchlistId: selectedWatchlistId,
+      sessionKey: pipelineSessionKey,
+      binding: pipelineSourceBindingRef.current,
+      create: async (payloads) => {
+        const ids: number[] = []
+        for (const payload of payloads) ids.push((await createWatchlistSource(payload)).id)
+        return ids
+      },
+      update: updateWatchlistSource
+    })
+    if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
+    pipelineSourceBindingRef.current = binding
+    const sourceIds = binding.ids
 
     assertCurrentAccount(testOptions?.signal)
     const draft = toBriefingPipelineDraft(wizardDraft, sourceIds)
@@ -791,36 +755,10 @@ export const OverviewTab: React.FC = () => {
     }
   }, [assertCurrentAccount, closePipelineSetup, invalidate, persistInactivePipeline, setActiveTab])
 
-  const testPipelineSource = useCallback(async (wizardDraft: PipelineWizardDraft) => {
-    if (wizardDraft.sourceMode === "new") {
-      const result = await testWatchlistSourceDraft({
-        url: wizardDraft.sourceUrl,
-        source_type: wizardDraft.sourceType
-      }, { limit: 6 })
-      return { status: "ready" as const, sourceTest: result }
-    } else {
-      const selectedSources = pipelineSources.filter((source) =>
-        wizardDraft.sourceIds.includes(source.id)
-      )
-      const results = await Promise.all(
-        selectedSources.map((source) =>
-          testWatchlistSourceDraft(
-            { url: source.url, source_type: source.source_type },
-            { limit: 6 }
-          )
-        )
-      )
-      return {
-        status: "ready" as const,
-        sourceTest: {
-          total: results.reduce((total, result) => total + result.total, 0),
-          ingestable: results.reduce((total, result) => total + result.ingestable, 0),
-          filtered: results.reduce((total, result) => total + result.filtered, 0),
-          items: results.flatMap((result) => result.items).slice(0, 6)
-        }
-      }
-    }
-  }, [pipelineSources])
+  const testPipelineSource = useCallback(
+    (wizardDraft: PipelineWizardDraft) => testPipelineWizardSources(wizardDraft, pipelineSources),
+    [pipelineSources]
+  )
 
   const overviewBadges = getOverviewTabBadges(data?.health)
 

@@ -51,7 +51,7 @@
     "message": "Opprett overvåkingsliste"
   },
   "setupWizard_containerHelp": {
-    "message": "Opprett prosjektbeholderen først. Kilder, frekvens, orientering, levering og test følger i én samlet oppsettsflyt."
+    "message": "Gi den et navn, og velg kilder, tidsplan, format og levering. Ingenting lagres før du tester eller aktiverer."
   },
   "setupWizard_actions_continue": {
     "message": "Fortsett til Kilder"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "Kilden kan nås, men returnerte ingen oppdateringer. Kontroller at URL-en peker til en feed eller en listeside."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Én per linje. Lim inn feedadresser, eller en hjemmeside og test den for å finne feeden."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Valgfritt"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultater fra kildetest"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Bruk {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Slå av lyd"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Opprett uten briefing"
   }
 }

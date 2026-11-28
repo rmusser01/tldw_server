@@ -51,7 +51,7 @@
     "message": "ایجاد فهرست پایش"
   },
   "setupWizard_containerHelp": {
-    "message": "ابتدا محفظهٔ پروژه را ایجاد کنید. سپس منابع، تناوب، گزارش، تحویل و آزمون را در یک جریان راه‌اندازی تنظیم کنید."
+    "message": "نام‌گذاری کنید، سپس منابع، زمان‌بندی، قالب و تحویل را انتخاب کنید. تا زمان آزمایش یا فعال‌سازی چیزی ذخیره نمی‌شود."
   },
   "setupWizard_actions_continue": {
     "message": "ادامه به منابع"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "منبع در دسترس است اما هیچ به‌روزرسانی‌ای برنگرداند. بررسی کنید که نشانی به یک خوراک یا صفحهٔ فهرست اشاره کند."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "هر نشانی در یک خط. نشانی خوراک‌ها یا صفحهٔ اصلی یک سایت را بچسبانید و آزمایش کنید تا خوراکش پیدا شود."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "اختیاری"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "نتایج آزمایش منبع"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "استفاده از {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "خاموش کردن صدا"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "ایجاد بدون گزارش"
   }
 }

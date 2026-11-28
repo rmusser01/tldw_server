@@ -51,7 +51,7 @@
     "message": "Criar lista de monitoramento"
   },
   "setupWizard_containerHelp": {
-    "message": "Crie primeiro o contêiner do projeto. Fontes, frequência, briefing, entrega e teste seguem em um único fluxo de configuração."
+    "message": "Dê um nome e escolha fontes, agenda, formato e entrega. Nada é salvo até você testar ou ativar."
   },
   "setupWizard_actions_continue": {
     "message": "Continuar para Fontes"
@@ -1150,5 +1150,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Uma por linha. Cole endereços de feeds ou a página inicial de um site e teste para encontrar o feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Opcional"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultados do teste de fontes"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Usar {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Desativar áudio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Criar sem briefing"
   }
 }

@@ -51,7 +51,7 @@
     "message": "Створити список спостереження"
   },
   "setupWizard_containerHelp": {
-    "message": "Спочатку створіть контейнер проєкту. Джерела, періодичність, зведення, доставка й тест налаштовуються в одному процесі."
+    "message": "Назвіть його, потім виберіть джерела, розклад, формат і доставку. Нічого не зберігається, доки ви не перевірите чи не активуєте."
   },
   "setupWizard_actions_continue": {
     "message": "Перейти до джерел"
@@ -1159,5 +1159,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "Джерело доступне, але не повернуло оновлень. Переконайтеся, що URL вказує на стрічку або сторінку зі списком."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "По одному в рядку. Вставте адреси стрічок або головну сторінку сайту й перевірте її, щоб знайти стрічку."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Необов'язково"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Результати перевірки джерел"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Використати {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Вимкнути аудіо"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Створити без зведення"
   }
 }

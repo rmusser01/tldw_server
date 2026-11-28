@@ -146,6 +146,9 @@ const reachTestStep = async () => {
   fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Morning Brief" } })
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Delivery" })).toBeInTheDocument())
+  // Audio is opt-in; these tests cover the audio path.
+  const audio = pipeline().getByRole("switch", { name: "Audio" })
+  if (audio.getAttribute("aria-checked") !== "true") fireEvent.click(audio)
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Test" })).toBeInTheDocument())
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
@@ -241,7 +244,9 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     await waitFor(() =>
       expect(mocks.fetchSources).toHaveBeenCalledTimes(sourceFetchesBeforeOpen + 1)
     )
-    expect(pipeline().getByLabelText("Use existing sources")).toBeChecked()
+    // With no feeds yet there is nothing to reuse.
+    expect(pipeline().getByLabelText("Add a new source")).toBeChecked()
+    expect(pipeline().getByLabelText("Use existing sources")).not.toBeChecked()
     expect(screen.queryByRole("dialog", { name: "Add initial collection" })).not.toBeInTheDocument()
 
     fireEvent.click(pipeline().getByRole("button", { name: "Cancel" }))
@@ -390,7 +395,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
     fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
@@ -399,7 +404,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateSource).toHaveBeenCalledWith(
       501,
@@ -450,7 +455,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
     fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
@@ -460,7 +465,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateJob).toHaveBeenCalledWith(
       303,

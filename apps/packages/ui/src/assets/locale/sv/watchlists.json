@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Skapa bevakningslista",
     "containerTitle": "Skapa bevakningslista",
-    "containerHelp": "Skapa projektbehållaren först. Källor, frekvens, briefing, leverans och test följer i ett gemensamt konfigurationsflöde.",
+    "containerHelp": "Namnge den och välj sedan källor, schema, format och leverans. Inget sparas förrän du testar eller aktiverar.",
     "actions": {
-      "continue": "Fortsätt till Källor"
+      "continue": "Fortsätt till Källor",
+      "createOnly": "Skapa utan briefing"
     },
     "sections": {
       "preset": "Domänförval"
@@ -103,7 +104,9 @@
         "fallback": "Källa {{id}}"
       },
       "sources": {
-        "help": "Välj befintliga källor eller lägg till en och testa sedan anslutningen."
+        "help": "Välj befintliga källor eller lägg till en och testa sedan anslutningen.",
+        "urlsHelp": "En per rad. Klistra in flödesadresser, eller en webbplats startsida och testa den för att hitta flödet.",
+        "nameOptional": "Valfritt"
       },
       "sourcesLoading": "Läser in källor...",
       "sourcesError": "Det gick inte att läsa in flöden för konfigurationen.",
@@ -117,7 +120,9 @@
         "readyItem": "Klar",
         "filteredItem": "Filtrerad",
         "untitled": "Objekt utan titel",
-        "empty": "Källan kan nås men returnerade inga uppdateringar. Kontrollera att URL:en pekar på ett flöde eller en listsida."
+        "empty": "Källan kan nås men returnerade inga uppdateringar. Kontrollera att URL:en pekar på ett flöde eller en listsida.",
+        "results": "Resultat av källtest",
+        "useFeed": "Använd {{url}}"
       },
       "fields": {
         "sources": "Källor",
@@ -306,7 +311,8 @@
           "failed": "Misslyckades",
           "skipped": "Överhoppat",
           "cancelled": "Avbrutet"
-        }
+        },
+        "turnOffAudio": "Stäng av ljud"
       },
       "activate": {
         "ready": "Schemat aktiverades.",

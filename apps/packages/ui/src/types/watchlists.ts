@@ -1251,6 +1251,8 @@ export interface SourcePreviewDiagnostics {
   non_unique_warnings?: string[]
   fragile_selector_warnings?: string[]
   dedupe_preview_key?: string | null
+  /** Feeds the tested page advertises, when the URL is a page rather than a feed. */
+  suggested_feed_urls?: string[]
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

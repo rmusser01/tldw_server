@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Crear lista de seguimiento",
     "containerTitle": "Crear lista de seguimiento",
-    "containerHelp": "Crea primero el contenedor del proyecto. Las fuentes, la cadencia, el informe, la entrega y la prueba continúan en un único flujo de configuración.",
+    "containerHelp": "Ponle nombre y elige fuentes, horario, formato y entrega. No se guarda nada hasta que pruebes o actives.",
     "actions": {
-      "continue": "Continuar a Fuentes"
+      "continue": "Continuar a Fuentes",
+      "createOnly": "Crear sin informe"
     },
     "sections": {
       "preset": "Preajuste de dominio"
@@ -103,7 +104,9 @@
         "fallback": "Fuente {{id}}"
       },
       "sources": {
-        "help": "Elige fuentes existentes o añade una y después prueba la conexión."
+        "help": "Elige fuentes existentes o añade una y después prueba la conexión.",
+        "urlsHelp": "Una por línea. Pega direcciones de feeds o la página principal de un sitio y pruébala para encontrar su feed.",
+        "nameOptional": "Opcional"
       },
       "sourcesLoading": "Cargando fuentes...",
       "sourcesError": "No se pudieron cargar las fuentes para el configurador.",
@@ -117,7 +120,9 @@
         "readyItem": "Lista",
         "filteredItem": "Filtrado",
         "untitled": "Elemento sin título",
-        "empty": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado."
+        "empty": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado.",
+        "results": "Resultados de la prueba de fuentes",
+        "useFeed": "Usar {{url}}"
       },
       "fields": {
         "sources": "Fuentes",
@@ -309,7 +314,8 @@
           "failed": "Fallida",
           "skipped": "Omitida",
           "cancelled": "Cancelada"
-        }
+        },
+        "turnOffAudio": "Desactivar audio"
       },
       "activate": {
         "ready": "Programación activada.",

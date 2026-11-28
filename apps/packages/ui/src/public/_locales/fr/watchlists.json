@@ -51,7 +51,7 @@
     "message": "Créer une liste de veille"
   },
   "setupWizard_containerHelp": {
-    "message": "Créez d’abord le conteneur du projet. Les sources, la cadence, le briefing, la diffusion et le test suivent dans un même parcours de configuration."
+    "message": "Nommez-la, puis choisissez sources, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation."
   },
   "setupWizard_actions_continue": {
     "message": "Continuer vers Sources"
@@ -1150,5 +1150,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Une par ligne. Collez des adresses de flux, ou la page d'accueil d'un site et testez-la pour trouver son flux."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Facultatif"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Résultats du test des sources"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Utiliser {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Désactiver l'audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Créer sans briefing"
   }
 }

@@ -51,7 +51,7 @@
     "message": "Crear lista de seguimiento"
   },
   "setupWizard_containerHelp": {
-    "message": "Crea primero el contenedor del proyecto. Las fuentes, la cadencia, el informe, la entrega y la prueba continúan en un único flujo de configuración."
+    "message": "Ponle nombre y elige fuentes, horario, formato y entrega. No se guarda nada hasta que pruebes o actives."
   },
   "setupWizard_actions_continue": {
     "message": "Continuar a Fuentes"
@@ -1150,5 +1150,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Una por línea. Pega direcciones de feeds o la página principal de un sitio y pruébala para encontrar su feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Opcional"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultados de la prueba de fuentes"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Usar {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Desactivar audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Crear sin informe"
   }
 }

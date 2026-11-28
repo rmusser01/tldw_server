@@ -51,7 +51,7 @@
     "message": "നിരീക്ഷണപ്പട്ടിക സൃഷ്ടിക്കുക"
   },
   "setupWizard_containerHelp": {
-    "message": "ആദ്യം പ്രോജക്റ്റ് കണ്ടെയ്‌നർ സൃഷ്ടിക്കുക. ഉറവിടങ്ങൾ, ആവൃത്തി, സംക്ഷിപ്തം, വിതരണം, പരിശോധന എന്നിവ ഒരൊറ്റ സജ്ജീകരണ പ്രവാഹത്തിൽ തുടരും."
+    "message": "പേരിടുക, തുടർന്ന് ഉറവിടങ്ങൾ, ഷെഡ്യൂൾ, ഫോർമാറ്റ്, ഡെലിവറി എന്നിവ തിരഞ്ഞെടുക്കുക. പരിശോധിക്കുകയോ സജീവമാക്കുകയോ ചെയ്യുന്നതുവരെ ഒന്നും സേവ് ചെയ്യില്ല."
   },
   "setupWizard_actions_continue": {
     "message": "ഉറവിടങ്ങളിലേക്ക് തുടരുക"
@@ -1141,5 +1141,23 @@
   },
   "overview_pipelineSetup_sourceTest_empty": {
     "message": "ഉറവിടം ലഭ്യമാണ്, പക്ഷേ അപ്ഡേറ്റുകളൊന്നും ലഭിച്ചില്ല. URL ഒരു ഫീഡിലേക്കോ ലിസ്റ്റ് പേജിലേക്കോ ആണെന്ന് ഉറപ്പാക്കുക."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "ഓരോ വരിയിലും ഒന്ന്. ഫീഡ് വിലാസങ്ങൾ ഒട്ടിക്കുക, അല്ലെങ്കിൽ ഒരു സൈറ്റിന്റെ ഹോം പേജ് ഒട്ടിച്ച് പരിശോധിച്ച് ഫീഡ് കണ്ടെത്തുക."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "ഐച്ഛികം"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "ഉറവിട പരിശോധനാ ഫലങ്ങൾ"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "{{url}} ഉപയോഗിക്കുക"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "ഓഡിയോ ഓഫാക്കുക"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "ബ്രീഫിംഗ് ഇല്ലാതെ സൃഷ്ടിക്കുക"
   }
 }

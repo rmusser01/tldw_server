@@ -90,9 +90,10 @@
   "setupWizard": {
     "title": "Create Watchlist",
     "containerTitle": "Create Watchlist",
-    "containerHelp": "Create the project container first. Sources, cadence, briefing, delivery, and Test follow in one setup flow.",
+    "containerHelp": "Name it, then choose sources, schedule, format and delivery. Nothing is saved until you test or activate.",
     "actions": {
-      "continue": "Continue to Sources"
+      "continue": "Continue to Sources",
+      "createOnly": "Create without a briefing"
     },
     "sections": {
       "preset": "Domain preset"
@@ -402,7 +403,9 @@
         "fallback": "Source {{id}}"
       },
       "sources": {
-        "help": "Choose existing sources or add one, then test the connection."
+        "help": "Choose existing sources or add one, then test the connection.",
+        "urlsHelp": "One per line. Paste feed addresses, or a site's home page and test it to find its feed.",
+        "nameOptional": "Optional"
       },
       "sourcesLoading": "Loading sources...",
       "sourcesError": "Failed to load feeds for the pipeline builder.",
@@ -416,7 +419,9 @@
         "readyItem": "Ready",
         "filteredItem": "Filtered",
         "untitled": "Untitled item",
-        "empty": "The source is reachable but returned no updates. Check that the URL points to a feed or list page."
+        "empty": "The source is reachable but returned no updates. Check that the URL points to a feed or list page.",
+        "results": "Source test results",
+        "useFeed": "Use {{url}}"
       },
       "fields": {
         "sources": "Sources",
@@ -605,7 +610,8 @@
           "failed": "Failed",
           "skipped": "Skipped",
           "cancelled": "Cancelled"
-        }
+        },
+        "turnOffAudio": "Turn off audio"
       },
       "activate": {
         "ready": "Schedule activated.",

@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Criar lista de monitoramento",
     "containerTitle": "Criar lista de monitoramento",
-    "containerHelp": "Crie primeiro o contêiner do projeto. Fontes, frequência, briefing, entrega e teste seguem em um único fluxo de configuração.",
+    "containerHelp": "Dê um nome e escolha fontes, agenda, formato e entrega. Nada é salvo até você testar ou ativar.",
     "actions": {
-      "continue": "Continuar para Fontes"
+      "continue": "Continuar para Fontes",
+      "createOnly": "Criar sem briefing"
     },
     "sections": {
       "preset": "Predefinição de domínio"
@@ -103,7 +104,9 @@
         "fallback": "Fonte {{id}}"
       },
       "sources": {
-        "help": "Escolha fontes existentes ou adicione uma e teste a conexão."
+        "help": "Escolha fontes existentes ou adicione uma e teste a conexão.",
+        "urlsHelp": "Uma por linha. Cole endereços de feeds ou a página inicial de um site e teste para encontrar o feed.",
+        "nameOptional": "Opcional"
       },
       "sourcesLoading": "Carregando fontes...",
       "sourcesError": "Não foi possível carregar os feeds para a configuração.",
@@ -117,7 +120,9 @@
         "readyItem": "Pronta",
         "filteredItem": "Filtrado",
         "untitled": "Item sem título",
-        "empty": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista."
+        "empty": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista.",
+        "results": "Resultados do teste de fontes",
+        "useFeed": "Usar {{url}}"
       },
       "fields": {
         "sources": "Fontes",
@@ -309,7 +314,8 @@
           "failed": "Falhou",
           "skipped": "Ignorado",
           "cancelled": "Cancelado"
-        }
+        },
+        "turnOffAudio": "Desativar áudio"
       },
       "activate": {
         "ready": "Agendamento ativado.",

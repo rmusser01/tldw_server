@@ -502,7 +502,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
 
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(await screen.findByTestId("watchlists-create-container"))
     const wizard = within(screen.getByRole("dialog", { name: "Create Watchlist" }))
     fireEvent.change(wizard.getByLabelText("Domain preset"), { target: { value: "news" } })
@@ -510,7 +509,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     fireEvent.change(wizard.getByLabelText("Objective"), {
       target: { value: "Track source diversity and recency" }
     })
-    fireEvent.click(wizard.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(wizard.getByRole("button", { name: "Create without a briefing" }))
 
     await waitFor(() =>
       expect(mocks.createWatchlistMock).toHaveBeenCalledWith(
@@ -524,9 +523,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
         })
       )
     )
-    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.click(pipeline.getAllByRole("button", { name: "Cancel" }).at(-1)!)
-
     await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(77))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
   })
@@ -546,7 +542,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
 
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(await screen.findByTestId("watchlists-create-container"))
     const wizard = within(screen.getByRole("dialog", { name: "Create Watchlist" }))
     fireEvent.change(wizard.getByLabelText("Domain preset"), { target: { value: "cti_osint" } })
@@ -556,7 +551,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     fireEvent.change(wizard.getByLabelText("Objective"), {
       target: { value: "Find ransomware reports affecting hospitals" }
     })
-    fireEvent.click(wizard.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(wizard.getByRole("button", { name: "Create without a briefing" }))
 
     await waitFor(() =>
       expect(mocks.createWatchlistMock).toHaveBeenCalledWith(
@@ -569,9 +564,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
         })
       )
     )
-    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.click(pipeline.getAllByRole("button", { name: "Cancel" }).at(-1)!)
-
     await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(88))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
   })

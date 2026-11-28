@@ -2704,7 +2704,10 @@ async def _build_source_preview_response(
                 if isinstance(status, int):
                     diagnostics.fetch_status = status
                     if status // 100 != 2 and status != 304:
-                        diagnostics.fetch_error = f"HTTP {status}"
+                        diagnostics.fetch_error = (
+                            _format_fetch_diagnostic_error(res.get("error")) or f"HTTP {status}"
+                        )
+                diagnostics.suggested_feed_urls = list(res.get("feed_links") or [])
             items = res.get("items", []) if isinstance(res, dict) else []
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"watchlists.test_source: rss fetch failed: {exc}")

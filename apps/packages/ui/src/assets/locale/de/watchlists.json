@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Watchlist erstellen",
     "containerTitle": "Watchlist erstellen",
-    "containerHelp": "Erstellen Sie zuerst den Projektcontainer. Quellen, Rhythmus, Briefing, Zustellung und Test folgen in einem gemeinsamen Einrichtungsablauf.",
+    "containerHelp": "Benenne sie und wähle dann Quellen, Zeitplan, Format und Zustellung. Gespeichert wird erst beim Testen oder Aktivieren.",
     "actions": {
-      "continue": "Weiter zu Quellen"
+      "continue": "Weiter zu Quellen",
+      "createOnly": "Ohne Briefing erstellen"
     },
     "sections": {
       "preset": "Domänenvorlage"
@@ -103,7 +104,9 @@
         "fallback": "Quelle {{id}}"
       },
       "sources": {
-        "help": "Wählen Sie vorhandene Quellen oder fügen Sie eine hinzu und testen Sie dann die Verbindung."
+        "help": "Wählen Sie vorhandene Quellen oder fügen Sie eine hinzu und testen Sie dann die Verbindung.",
+        "urlsHelp": "Eine pro Zeile. Füge Feed-Adressen ein oder die Startseite einer Website und teste sie, um ihren Feed zu finden.",
+        "nameOptional": "Optional (freiwillig)"
       },
       "sourcesLoading": "Quellen werden geladen...",
       "sourcesError": "Feeds für den Einrichtungsassistenten konnten nicht geladen werden.",
@@ -117,7 +120,9 @@
         "readyItem": "Bereit",
         "filteredItem": "Gefiltert",
         "untitled": "Element ohne Titel",
-        "empty": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist."
+        "empty": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist.",
+        "results": "Ergebnisse des Quellentests",
+        "useFeed": "{{url}} verwenden"
       },
       "fields": {
         "sources": "Quellen",
@@ -306,7 +311,8 @@
           "failed": "Fehlgeschlagen",
           "skipped": "Übersprungen",
           "cancelled": "Abgebrochen"
-        }
+        },
+        "turnOffAudio": "Audio ausschalten"
       },
       "activate": {
         "ready": "Zeitplan aktiviert.",
