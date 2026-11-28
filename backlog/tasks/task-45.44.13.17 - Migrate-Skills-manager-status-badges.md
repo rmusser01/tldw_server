@@ -33,6 +33,7 @@ No new ADR is needed. The existing Badge and state registry govern these local S
 Verified on remote dev 4aba6aca67. All six new badge assertions failed on the original component. The Skills, state registry, and product-state guard suites passed 210 tests after migration. Shared UI typecheck, scoped ESLint, and whitespace checks passed. Bandit found zero Python files in the touched TypeScript scope. Independent review returned no findings.
 The exact verifier inventory removed the three Ant Design Tag findings and the canonical Ready label finding in Skills Manager. The #1670 block count went from 26 to 22 and the global count from 97 to 93. The full command reports the remaining 93 blocked findings and 28 stale baseline entries.
 Before and after browser checks passed for /skills in Chromium at 1440×900 and 390×844 and for options.html#/skills in the packaged Chrome extension at 1440×900. The desktop runtime warning and both Trash badges are legible, and the disabled Restore action retains its accessible archive explanation. Ready enables submission, Conflict blocks submission pending overwrite, and Needs fixes keeps the validation detail and review action. The previews fit the tested widths without horizontal overflow. The fixture sent zero import writes and reported no uncaught page errors. Local screenshots, logs, and browser fixtures are in /private/tmp/tldw-tracker-1670-manager.vH2tfK.
+Tracked in [PR #3694](https://github.com/rmusser01/tldw_server/pull/3694).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
