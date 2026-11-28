@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -191,7 +191,10 @@ describe("NotesManagerPage NL-16 server unavailable", { timeout: 60_000 }, () =>
     renderPage()
 
     const banner = await screen.findByTestId("notes-server-unavailable-banner", undefined, { timeout: 10_000 })
-    expect(banner).toHaveTextContent("Notes server unavailable")
+    expect(banner).toHaveAttribute("data-ds-component", "RecoveryCallout")
+    expect(banner).toHaveAttribute("role", "status")
+    expect(banner).toHaveAttribute("aria-live", "polite")
+    expect(within(banner).getByRole("heading", { name: "Notes server unavailable" })).toBeVisible()
     expect(banner).toHaveTextContent("kept on this device")
   })
 
