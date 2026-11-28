@@ -33,6 +33,7 @@ No ADR is required. This applies the existing Alert component in the Content Rul
 Verified against remote dev at ce7c39adf45726e6d45b7cfa839a04a4ab60d58d. The #1670 path map went from 26 to 24 blockers, all from the two Model classification Alert findings. The repository-wide verifier still exits 1 with 95 other blockers and 28 stale entries.
 All 309 focused Vitest tests passed across 25 files. TypeScript and scoped ESLint passed. Bandit found no Python files in the checked scope. Classification tests cover retired accounts, saved-request retry, and empty and cached remote-only model catalogs. Review confirmed that the alert region carries the notice text and Reload models is separately navigable.
 Verified the Content Rules Model classification tab with an empty catalog fixture in 1440×900 and 390×844 Chromium and the packaged Chrome extension. The notice wraps at phone width without page overflow. Reload models is keyboard reachable, shows a focus indicator, and makes a fresh catalog request. The classification button stays disabled until a model is available.
+Pull request https://github.com/rmusser01/tldw_server/pull/3681
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
