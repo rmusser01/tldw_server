@@ -8,6 +8,7 @@ labels:
 - bug
 references:
 - Docs/superpowers/specs/2026-07-15-standalone-html-presentations-design.md
+- https://github.com/rmusser01/tldw_server/pull/3682
 ---
 
 ## Description
