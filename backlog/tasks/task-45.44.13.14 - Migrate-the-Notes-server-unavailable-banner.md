@@ -33,6 +33,7 @@ No ADR is required. This uses the existing visual recovery primitive for the Not
 Verified against remote dev at 1ad009d2569e55c710789e6ea85f9b8ec1c7d88b. The #1670 path map went from 26 to 25 blockers. The repository-wide verifier still exits 1 with 96 other blockers and 28 stale entries.
 All 264 focused Notes, offline drafting, and guard tests passed. TypeScript and scoped ESLint passed. Bandit found zero Python files in the checked scope. Review confirmed the translated copy, polite atomic status markup, and separate permission-error handling.
 Captured the Notes outage banner before and after on the shared Notes route at 1440×900 and 390×844 in Chromium. The recovery card wraps on phone width with editor controls visible. The packaged Chrome extension showed the same notice during a local 503 response.
+Pull request https://github.com/rmusser01/tldw_server/pull/3685
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
