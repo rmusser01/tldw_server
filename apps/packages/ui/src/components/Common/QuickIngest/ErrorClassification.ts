@@ -46,6 +46,13 @@ const AUTH_CATEGORY: ErrorCategory = {
   suggestion: "Check your API key or server configuration.",
 }
 
+const ACCOUNT_LOCKED_CATEGORY: ErrorCategory = {
+  ...AUTH_CATEGORY,
+  badgeLabel: "Account locked",
+  userMessage: "Your account is locked.",
+  suggestion: "Use the unlock link in your email, then sign in again.",
+}
+
 const CONFIG_CATEGORY: ErrorCategory = {
   classification: "auth",
   retryable: false,
@@ -201,6 +208,9 @@ export function classifyError(error: string | undefined, data?: unknown, httpSta
   const result = data && typeof data === "object" ? data as Record<string, unknown> : null
   const payload = result?.result && typeof result.result === "object"
     ? result.result as Record<string, unknown> : result
+  if (payload?.code === "account_locked" && (httpStatus === 423 || payload.plan_setup_http_status === 423)) {
+    return ACCOUNT_LOCKED_CATEGORY
+  }
   if (payload?.plan_setup_http_status === 401 || payload?.plan_setup_http_status === 403) return AUTH_CATEGORY
   if (payload?.code === UNDISPATCHED_PLAN_SOURCE) return NOT_SUBMITTED_CATEGORY
   const failures = payload?.extraction_failures

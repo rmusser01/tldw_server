@@ -34,6 +34,7 @@ import {
   startQuickIngestSession as startBatch,
   submitQuickIngestBatch as submitBatch
 } from "@/services/tldw/quick-ingest-batch"
+import { classifyError } from "@/components/Common/QuickIngest/ErrorClassification"
 import { DUPLICATE_SKIP_MESSAGE } from "@/components/Common/QuickIngest/constants"
 
 const requestScope = { config: { serverUrl: "https://server-a.test", authMode: "single-user" as const, expectedSingleUserApiKeyScope: "synthetic-scope" }, userId: null }
@@ -637,6 +638,46 @@ describe("submitQuickIngestBatch", () => {
     mocks.sendMessage.mockReset()
     mocks.bgRequest.mockReset()
     mocks.bgUpload.mockReset()
+  })
+
+  it.each([
+    ["account_locked", "auth"],
+    ["resource_locked", "unknown"],
+    [undefined, "unknown"],
+  ])("identifies the account unlock step only for a confirmed plan rejection (%s)", async (code, classification) => {
+    mocks.bgRequest.mockRejectedValue(Object.assign(new Error("Locked"), {
+      status: 423, details: { detail: code ? { code } : "Locked" },
+    }))
+
+    const { results } = await submitQuickIngestBatch(keyedInput)
+    expect(results).toHaveLength(1)
+    const [item] = results
+    expect(item.outcome).toBe("submit_failed")
+    const category = classifyError(item.error, item.data, item.httpStatus)
+    expect(category).toMatchObject({ classification, retryable: false })
+    if (code === "account_locked") expect(category.suggestion).toMatch(/email.*sign in/i)
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it.each(["url", "file"])("explains a confirmed account lock for a single %s without submitting again", async (source) => {
+    const error = Object.assign(new Error("Locked"), {
+      status: 423, details: { detail: { code: "account_locked" } },
+    })
+    mocks.bgRequest.mockRejectedValue(error)
+    mocks.bgUpload.mockRejectedValue(error)
+    const { results } = await submitQuickIngestBatch({
+      entries: source === "url" ? [{ id: "page", type: "html", url: "https://example.test/article" }] : [],
+      files: source === "file" ? [{ id: "note", name: "note.txt", type: "text/plain", data: [65] }] : [],
+      storeRemote: true, processOnly: false,
+    })
+    expect(results).toHaveLength(1)
+    const [item] = results
+    expect(item.outcome).toBe("submit_failed")
+    expect(classifyError(item.error, item.data, item.httpStatus)).toMatchObject({
+      classification: "auth", retryable: false, suggestion: expect.stringMatching(/email.*sign in/i),
+    })
+    expect(mocks.bgRequest.mock.calls.length + mocks.bgUpload.mock.calls.length).toBe(1)
   })
 
   it("rejects an unowned legacy batch and cancellation before any dispatch", async () => {

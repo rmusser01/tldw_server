@@ -127,6 +127,20 @@ describe("WizardResultsStep navigation buttons", () => {
     expect(review).toHaveBeenCalledWith([42, 8])
   })
 
+  it("shows account unlock instructions outside the details and keeps resubmission unavailable", () => {
+    const url = "https://example.org/article"
+    wizardHarness.results = [{
+      id: "locked", type: "html", url, status: "error", outcome: "submit_failed", error: "Locked",
+      data: { code: "account_locked", plan_setup_http_status: 423 },
+    }]
+    wizardHarness.queueItems = [{ id: "locked", url, validation: { valid: true } }]
+    render(<WizardResultsStep oneScreen onClose={vi.fn()} onRetryItems={vi.fn()} onCorrectItems={vi.fn()} />)
+
+    const instructions = screen.getByText(/use the unlock link in your email, then sign in again/i)
+    expect(instructions.closest("details")).toBeNull()
+    expect(screen.queryByRole("button", { name: /retry failed source|start a new attempt|edit link/i })).toBeNull()
+  })
+
   it("offers the source repair action for a structured HTTP rejection with arbitrary detail", () => {
     const correct = vi.fn()
     const url = "https://example.org/archive"

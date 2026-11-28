@@ -101,6 +101,32 @@ for (const [device, width, height] of [
 
     if (device === 'narrow') return;
 
+    test('explains a confirmed account lock on the source receipt', async ({ page }, info) => {
+      const fixture = await installBrowserFixture(page, { webUrl });
+      let submissions = 0;
+      await page.route('**/api/v1/media/process-web-scraping', route => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        submissions++;
+        return route.fulfill({
+          status: 423, headers: crossOrigin,
+          json: { detail: { code: 'account_locked', message: 'This account is locked. Use the link sent to its email address to unlock it.' } },
+        });
+      });
+      const dialog = await openIngest(page);
+      await fillLinks(dialog, [saved]);
+      await dialog.getByRole('button', { name: /add urls/i }).click();
+      await quickPreset(dialog);
+      await dialog.getByRole('button', { name: 'Save 1 source', exact: true }).click();
+
+      const guidance = dialog.getByRole('region', { name: 'Not submitted items' }).getByText(/Use the unlock link in your email, then sign in again/i);
+      await expect(guidance).toBeVisible();
+      await expect(dialog.getByRole('button', { name: /retry failed source|start a new attempt|edit link/i })).toHaveCount(0);
+      expect(submissions).toBe(1);
+      expect(fixture.jobs.size).toBe(0);
+      await guidance.scrollIntoViewIfNeeded();
+      await screenshot(page, info, 'account-locked-' + device);
+    });
+
     test('starts a new attempt for just the server-cancelled source', async ({ page }, info) => {
       const fixture = await installBrowserFixture(page, { webUrl, processingPolls: 100 });
       const stopped = 'https://example.org/estuary/cancelled.pdf';
