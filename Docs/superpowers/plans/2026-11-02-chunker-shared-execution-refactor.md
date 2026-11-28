@@ -10,9 +10,9 @@
 
 **Spec:** [Approved design](../specs/2026-11-02-chunker-shared-execution-refactor-design.md).
 
-**ADR:** [Accepted ADR-105](../../ADR/105-chunker-execution-live-context-boundary.md)
-(ADR-086 became ADR-096 on 2026-11-07, then ADR-105 on 2026-11-27;
-accepted decision unchanged).
+**ADR:** [Accepted ADR-107](../../ADR/107-chunker-execution-live-context-boundary.md)
+(ADR-086 became ADR-096 on 2026-11-07, ADR-105 on 2026-11-27, and
+ADR-107 on 2026-11-28; accepted decision unchanged).
 
 **Tracking:** Implementation `TASK-15416`; completed planning `TASK-15415`; approved design `TASK-15414` (renumbered from colliding TASK-15413). Implementation links this exact plan, spec and ADR rather than executing under a completed planning task.
 
@@ -610,8 +610,8 @@ to the old head. The newer tests already on dev are preserved.
   ADR-105, preserve the accepted decision and rationale, and refresh
   published docs with the standard generator. The ADR links the same
   immutable spec and plan blobs through their rebased, reachable commit.
-  **ADR required: no** new decision; [ADR-105](../../ADR/105-chunker-execution-live-context-boundary.md)
-  continues to govern the extraction.
+  **ADR required: no** new decision; the accepted Chunker boundary
+  continued to govern the extraction (numbered ADR-105 on that head).
 - Verify the full Chunking suite, Workspaces, workload ownership, env-read
   ratchets, and published docs locally before publication. Verify exact-head
   required checks separately through normal PR CI. Dev PRs use light CI
@@ -647,6 +647,19 @@ required gate, change the merge queue, or change branch rules.
   ADR-106, dev sanity checks and full Windows qualification are separate.
   Verify both Windows shard test steps on the published SHA using the
   existing non-publishing `CI` dispatch. Keep PR #3405 draft and unarmed.
+- Merge the pinned dev commit `6ced097df2` into the draft branch, preserving
+  its existing commits. Keep dev's ADR-105 entry. Regenerate the two
+  conflicted WebScraping inventory artifacts from the merged tree because
+  dev's inventory check reproduces on unchanged inputs (17 shifted import
+  anchors and one new upstream test import). No scanner or source changed.
+  Renumber only the Chunker decision to ADR-107 and refresh its public
+  mirror; rationale and the immutable spec and plan source links are unchanged.
+- Keep the Workspaces test command, failure enforcement and matrix
+  assignments. Its backend-required step follows the dependency setup
+  condition: full backend runs, not the new dev sanity-only lane.
+- The broader docs mirror probe exposed a separate stale Media Ingest Jobs
+  API mirror already present on pinned dev. Leave those two unrelated files
+  unchanged; do not claim the broader docs probe passed.
 
 ## Final Verification Commands
 
