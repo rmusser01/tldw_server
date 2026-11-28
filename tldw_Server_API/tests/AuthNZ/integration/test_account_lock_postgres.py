@@ -25,6 +25,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     OLD,
     OWNER_PASSWORD,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
+    test_a_take_back_cancelled_during_its_wait_stays_unlocked,
     test_capped_insert_refuses_a_credential_checked_before_a_take_back,
     test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second,
     test_clear_lock_on_an_unlocked_account_does_nothing,
@@ -35,6 +36,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_email_in_use_check_ignores_letter_case,
     test_plain_unlock_racing_a_take_back_of_a_locked_account_does_not_win,
     test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing,
+    test_plain_unlock_valid_after_is_after_the_unlocks_own_second,
     test_previous_address_lookup_refuses_an_ambiguous_match,
     test_recently_released_address_is_refused_in_any_letter_case,
     test_set_lock_is_first_writer_wins,
@@ -50,6 +52,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_that_never_wins_its_compare_and_set_gives_up_with_the_account_locked,
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
     test_two_unlocks_of_one_lock_only_one_wins,
+    test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
 )
 

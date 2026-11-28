@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
-from tldw_Server_API.app.core.AuthNZ import api_key_audit, migrations
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, migrations
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     AccountSecurityLockedError,
     StaleCredentialError,
@@ -280,6 +280,59 @@ async def test_valid_after_is_strictly_later_than_the_lock_second_and_already_be
     locked_at = await set_lock(lock_db.user_id)
     valid_after = await clear_lock(lock_db.user_id)
     assert int(valid_after.timestamp()) > int(locked_at.timestamp()) and valid_after <= datetime.now(timezone.utc)
+
+
+async def test_plain_unlock_valid_after_is_after_the_unlocks_own_second(lock_db) -> None:
+    """The lock is in an earlier second than the unlock: valid_after is the second after the unlock's own, not the
+    second after the lock's (TASK-15681)."""
+    await set_lock(lock_db.user_id)
+    await asyncio.sleep(1.01 - time.time() % 1)  # the next second has just begun
+    before = int(time.time())
+    valid_after = await clear_lock(lock_db.user_id)
+    assert valid_after is not None and int(valid_after.timestamp()) > before
+
+
+async def test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early(
+    lock_db, monkeypatch
+) -> None:
+    """An event loop with a coarse clock can wake a sleep early; the unlock checks the clock again (TASK-15681)."""
+    real_sleep = asyncio.sleep
+
+    async def _wakes_early(delay, *args, **kwargs):
+        await real_sleep(delay / 10, *args, **kwargs)
+
+    await set_lock(lock_db.user_id)
+    monkeypatch.setattr(account_lock.asyncio, "sleep", _wakes_early)
+    valid_after = await clear_lock(lock_db.user_id)
+    assert valid_after is not None and datetime.now(timezone.utc) >= valid_after
+
+
+async def test_a_take_back_cancelled_during_its_wait_stays_unlocked(lock_db, monkeypatch) -> None:
+    """The take-back has won its compare-and-set; a cancellation while it waits for valid_after to begin leaves the
+    account as the completed take-back left it, not locked again (TASK-15685 criterion 8)."""
+    compare_and_set, real_sleep = AuthnzUsersRepo.clear_security_lock, asyncio.sleep
+    state = {"won": False, "cancelled": False}
+
+    async def _record_the_win(self, user_id, **kwargs):
+        state["won"] = await compare_and_set(self, user_id, **kwargs)
+        return state["won"]
+
+    async def _cancelled_while_waiting(delay, *args, **kwargs):
+        if state["won"] and not state["cancelled"]:
+            state["cancelled"] = True
+            raise asyncio.CancelledError()
+        await real_sleep(delay, *args, **kwargs)
+
+    await _move_email(lock_db, NEW)
+    await set_lock(lock_db.user_id)
+    await asyncio.sleep(1.01 - time.time() % 1)  # so the compare-and-set does not end in valid_after's second
+    monkeypatch.setattr(AuthnzUsersRepo, "clear_security_lock", _record_the_win)
+    monkeypatch.setattr(account_lock.asyncio, "sleep", _cancelled_while_waiting)
+    with pytest.raises(asyncio.CancelledError):
+        await clear_lock(lock_db.user_id, take_back=OLD)
+    row = await _row(lock_db)
+    assert state["cancelled"] and row["security_locked_at"] is None and row["email"] == OLD
+    assert parse_iso_utc(row["credentials_valid_after"]) is not None
 
 
 async def test_two_unlocks_of_one_lock_only_one_wins(lock_db) -> None:
