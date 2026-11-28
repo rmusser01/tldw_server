@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import MediaAnalysisQuotaDeniedBeforeSave
 from tldw_Server_API.app.api.v1.endpoints.media import add, ingest_jobs, process_web_scraping
-from tldw_Server_API.app.api.v1.endpoints.media.collections import _item_response
+from tldw_Server_API.app.api.v1.endpoints.media.collections import _item_response, _recover_plan_job
 from tldw_Server_API.app.api.v1.schemas.media_collections import (
     MediaCollectionItemResponse,
     PlanKey,
@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.exceptions import (
     WebAnalysisRefusedBeforeSave,
     WebCrawlFailedBeforeSave,
 )
+from tldw_Server_API.app.core.Jobs.manager import MediaUploadCancelled
 
 
 @dataclass(frozen=True)
@@ -206,6 +207,11 @@ async def receive(
             finish(status="failed", error_summary="The web crawl failed before any Media was saved.")
         raise
     except HTTPException as exc:
+        if transport == "jobs" and isinstance(exc.__cause__, MediaUploadCancelled):
+            # Stop belongs to this upload nonce. A previous nonce may have published the logical job.
+            current = _recover_plan_job(db, *slot, item, job_manager_factory=lambda: inputs["jm"])
+            if not current.latest_job_id and current.dispatch_state == "jobs":
+                finish(status="cancelled")
         if transport == "jobs" and isinstance(exc.__cause__, BadRequestError):
             if exc.status_code == 429 and "concurrent job limit" in str(exc.__cause__).lower():
                 finish(status="fallback_ready")

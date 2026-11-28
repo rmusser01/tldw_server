@@ -28,6 +28,34 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
+test('stops a pending multipart upload before the browser receives its job acknowledgement', async ({ page }) => {
+  await installBrowserFixture(page, { webUrl });
+  let uploadedToken: string | undefined;
+  let cancelledToken: string | null = null;
+  await page.route('**/api/v1/media/ingest/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    uploadedToken = route.request().postData()?.match(/name="upload_batch_id"\r?\n\r?\n([a-f0-9-]{36})/)?.[1];
+    // Hold the acknowledgement so the browser has no server job ID when Stop is clicked.
+  });
+  await page.route('**/api/v1/media/ingest/jobs/cancel?*', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    cancelledToken = new URL(route.request().url()).searchParams.get('upload_batch_id');
+    return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { success: true, failed: 0 } });
+  });
+  const dialog = await openIngest(page);
+  await dialog.getByTestId('qi-file-input').setInputFiles({
+    name: 'source.txt', mimeType: 'text/plain', buffer: Buffer.from('An upload still awaiting acknowledgement.'),
+  });
+  await useQuickPreset(dialog);
+  await dialog.getByRole('button', { name: 'Save 1 source', exact: true }).click();
+  await expect.poll(() => uploadedToken).toBeTruthy();
+  await dialog.getByRole('button', { name: 'Cancel All', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Stop the remaining import?' })
+    .getByRole('button', { name: 'Stop remaining sources' }).click();
+  await expect(dialog.getByRole('region', { name: 'Cancelled items' })).toContainText('source.txt');
+  expect(cancelledToken).toBe(uploadedToken);
+});
+
 for (const [device, width, height] of [['desktop', 1280, 800], ['mobile', 390, 844]] as const) {
   test(`preserves the draft through playlist replacement review and Undo on ${device}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
