@@ -537,12 +537,12 @@ vi.mock("@/services/tldw/tts-provider-keys", () => ({
 import SpeechPlaygroundPage from "../SpeechPlaygroundPage"
 
 describe("SpeechPlaygroundPage", () => {
-  it.each(["single-user", "multi-user", "cookie-session", "quickstart-manual"] as const)("starts a %s TTS socket and retires queued callbacks on navigation", async (auth) => {
+  it.each(["single-user", "multi-user", "cookie-session", "quickstart-manual", "auth-rejected"] as const)("handles TTS socket startup and navigation for %s", async (auth) => {
     const sockets: TestSocket[] = []
     class TestSocket {
       binaryType = "arraybuffer"
       onopen: (() => void) | null = null
-      onmessage: ((event: { data: ArrayBuffer }) => void) | null = null
+      onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null
       onclose: (() => void) | null = null
       onerror: (() => void) | null = null
       close = vi.fn()
@@ -592,8 +592,18 @@ describe("SpeechPlaygroundPage", () => {
       if (auth !== "cookie-session") {
         expect(sentFrames()[0]).toEqual({ type: "auth", token: auth === "multi-user" ? "test-access-token" : "test-key" })
       }
+      if (auth === "auth-rejected") {
+        act(() => sockets[0].onmessage?.({
+          data: JSON.stringify({ type: "error", message: "Authentication failed" })
+        }))
+      }
       await act(async () => { context.resolve({ utterance: "Prepared speech." }) })
-      expect(sentFrames().at(-1)).toMatchObject({ type: "prompt", text: "Prepared speech." })
+      if (auth === "auth-rejected") {
+        expect(sentFrames().map(({ type }) => type)).toEqual(["auth"])
+        expect(streamStartMock).not.toHaveBeenCalled()
+      } else {
+        expect(sentFrames().at(-1)).toMatchObject({ type: "prompt", text: "Prepared speech." })
+      }
       const lateMessage = sockets[0].onmessage
       const lateClose = sockets[0].onclose
       view.unmount()

@@ -1636,7 +1636,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         } catch {
           // fallback to markdownToText
         }
-        if (wsRef.current !== ws) return
+        if (wsRef.current !== ws || streamErrorRef.current !== null) return
         streamMetaRef.current = {
           provider: "tldw",
           model,
