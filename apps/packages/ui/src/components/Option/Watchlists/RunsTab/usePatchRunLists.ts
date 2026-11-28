@@ -39,7 +39,7 @@ export const usePatchRunLists = () => {
         continue
       }
       if (isWatchlistRunActive(run.status) && isWatchlistRunTerminal(patch.status)) {
-        void client.cancelQueries({ queryKey: key, exact: true }, { revert: false })
+        void client.cancelQueries({ queryKey: key, exact: true })
       }
       setQueryData<PaginatedResponse<WatchlistRun>>("runs", key[3], () => ({
         ...page,

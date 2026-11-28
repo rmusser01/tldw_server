@@ -723,6 +723,7 @@ describe("RunDetailDrawer stream lifecycle", () => {
       return <>
         <button onClick={() => void list.refetch()}>Refresh activity</button>
         <span data-testid="activity-status">{list.data?.items[0]?.status}</span>
+        {list.error && <span data-testid="activity-error">{list.error.message}</span>}
       </>
     }
 
@@ -737,6 +738,7 @@ describe("RunDetailDrawer stream lifecycle", () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(screen.getByTestId("activity-status")).toHaveTextContent("succeeded")
+    expect(screen.queryByTestId("activity-error")).not.toBeInTheDocument()
   })
 
   it("preserves a terminal list row when an older active hosted snapshot arrives", async () => {
