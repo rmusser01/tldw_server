@@ -6,6 +6,7 @@ written; never edit one to make a move pass. The LLM is stubbed at ``gateway._ge
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -57,9 +58,18 @@ _LADDER = [
     ("module_too_long", lambda: _chat(ChatErrorCode.VAL_MESSAGE_TOO_LONG)),
     ("module_provider_error", lambda: _chat(ChatErrorCode.EXT_PROVIDER_ERROR)),
     ("module_configuration", lambda: _chat(ChatErrorCode.INT_CONFIGURATION_ERROR)),
+    ("module_invalid_request_default", lambda: ChatModuleException(ChatErrorCode.VAL_INVALID_REQUEST, "internal detail")),
+    ("module_invalid_token_default", lambda: ChatModuleException(ChatErrorCode.AUTH_INVALID_TOKEN, "internal detail")),
+    ("module_forbidden_default", lambda: ChatModuleException(ChatErrorCode.AUTH_INSUFFICIENT_PERMISSIONS, "internal detail")),
+    ("module_not_found_default", lambda: ChatModuleException(ChatErrorCode.DB_NOT_FOUND, "internal detail")),
+    ("module_rate_limit_default", lambda: ChatModuleException(ChatErrorCode.RATE_LIMIT_EXCEEDED, "internal detail")),
+    ("module_too_long_default", lambda: ChatModuleException(ChatErrorCode.VAL_MESSAGE_TOO_LONG, "internal detail")),
+    ("module_provider_error_default", lambda: ChatModuleException(ChatErrorCode.EXT_PROVIDER_ERROR, "internal detail")),
+    ("module_configuration_default", lambda: ChatModuleException(ChatErrorCode.INT_CONFIGURATION_ERROR, "internal detail")),
     ("mandatory_audit", lambda: MandatoryAuditWriteError("audit down")),
     ("value_error", lambda: ValueError("boom")),
 ]
+_DEFAULT_MESSAGE = "An error occurred processing your request"  # the constructor-default user_message
 _SERVER_ERROR = "An unexpected internal server error occurred."
 _CREDENTIAL = {"error_code": "provider_configuration_invalid", "message": "The selected provider configuration is invalid."}
 EXPECTED = {
@@ -88,6 +98,14 @@ EXPECTED = {
     "module_too_long": (413, _SERVER_ERROR),
     "module_provider_error": (502, _SERVER_ERROR),
     "module_configuration": (503, _SERVER_ERROR),
+    "module_invalid_request_default": (400, _DEFAULT_MESSAGE),
+    "module_invalid_token_default": (401, _DEFAULT_MESSAGE),
+    "module_forbidden_default": (403, _DEFAULT_MESSAGE),
+    "module_not_found_default": (404, _DEFAULT_MESSAGE),
+    "module_rate_limit_default": (429, _DEFAULT_MESSAGE),
+    "module_too_long_default": (413, _DEFAULT_MESSAGE),
+    "module_provider_error_default": (502, _DEFAULT_MESSAGE),
+    "module_configuration_default": (503, _DEFAULT_MESSAGE),
     "mandatory_audit": (503, {
         "error_code": "mandatory_audit_unavailable",
         "message": "Mandatory audit persistence is currently unavailable",
@@ -113,8 +131,6 @@ def stub_registry(monkeypatch):
             'data: {"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":12,"total_tokens":42}}\n\n',
             "data: [DONE]\n\n",
         ])
-
-    from types import SimpleNamespace
 
     adapter = SimpleNamespace(chat=chat, stream=stream, capabilities=lambda: {})
     registry = SimpleNamespace(get_adapter=lambda name: adapter, get_audited_call_policy_transport=lambda name: None)
@@ -191,9 +207,9 @@ def test_stream_and_non_stream_return_the_same_reply_and_persist_once(
         response = authenticated_client.post("/api/v1/chat/completions", json=body)
         assert response.status_code == 200, response.text
         texts[stream] = _stream_text(response) if stream else response.json()["choices"][0]["message"]["content"]
+        assert len(recorded_usage) == len(texts)  # one usage row per call
 
     assert texts[False] == texts[True] == "provider reply"
     for cid in ids.values():
         roles = [m["sender"] for m in mock_chacha_db.get_messages_for_conversation(cid)]
         assert roles.count("assistant") == 1
-    assert len(recorded_usage) == 2
