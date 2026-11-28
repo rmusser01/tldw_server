@@ -72,6 +72,44 @@ def test_pg_create_acquire_complete_idempotent():
     assert ok
 
 
+def test_pg_pdf_save_guard_preserves_admitted_progress():
+    """Only the live worker can admit a save, after which cancellation is too late."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
+    from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate
+
+    jm = _new_pg_manager()
+    row = jm.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
+                        payload={"options": {"media_type": "pdf"}}, owner_user_id="1")
+    job_id = int(row["id"])
+    acquired = jm.acquire_next_job(domain="media_ingest", queue="default", lease_seconds=60, worker_id="pdf-worker")
+    assert acquired and acquired["id"] == job_id
+    lease_id = acquired["lease_id"]
+    assert jm.owns_live_lease(job_id, lease_id)
+    assert not jm.update_job_progress(job_id, lease_id="stale", progress_percent=PDF_SAVE_PROGRESS_PERCENT)
+    assert jm.update_job_progress(job_id, lease_id=lease_id, progress_percent=PDF_SAVE_PROGRESS_PERCENT,
+                                  progress_message="Saving media")
+    assert jm.update_job_progress(job_id, lease_id=lease_id, progress_percent=5, progress_message="prepare",
+                                  preserve_progress_at=PDF_SAVE_PROGRESS_PERCENT)
+    with pytest.raises(JobCancellationTooLate):
+        jm.cancel_job(job_id, expected_uuid=row["uuid"], cancel_before_progress=PDF_SAVE_PROGRESS_PERCENT)
+    saved = jm.get_job(job_id)
+    assert (saved["status"], saved["progress_percent"], saved["progress_message"]) == (
+        "processing", PDF_SAVE_PROGRESS_PERCENT, "Saving media",
+    )
+
+    conn = jm._connect()
+    try:
+        with conn, jm._pg_cursor(conn) as cursor:
+            cursor.execute("UPDATE jobs SET leased_until=NOW() - interval '1 minute' WHERE id=%s", (job_id,))
+    finally:
+        conn.close()
+    jm.recover_expired_lease(job_id, "stale")
+    assert jm.get_job(job_id)["status"] == "processing"
+    jm.recover_expired_lease(job_id, lease_id)
+    recovered = jm.get_job(job_id)
+    assert (recovered["status"], recovered["retry_count"]) == ("queued", 1)
+
+
 def test_pg_exact_scoped_idempotency_lookup_is_active_first_and_archive_aware(monkeypatch):
     monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "1")
     monkeypatch.setenv("JOBS_ALLOWED_QUEUES_NOTES", "graph-suggestions")
@@ -842,3 +880,26 @@ def test_pg_reschedule_persists_updates():
     assert after is None
     acq = jm.acquire_next_job(domain="chatbooks", queue="default", lease_seconds=5, worker_id="w-resched")
     assert acq and int(acq["id"]) == int(job["id"])
+
+
+@pytest.mark.parametrize("acquired", [False, True])
+def test_pg_cancel_calls_queued_cleanup_after_commit(acquired):
+    """A separately connected callback sees only committed pre-claim cancellations."""
+    from uuid import uuid4
+
+    manager = _new_pg_manager()
+    upload_uuid = uuid4()
+    job = manager.create_job(
+        domain="media_ingest", queue="default", job_type="media_ingest_item",
+        payload={"source_kind": "file"}, owner_user_id="1", job_uuid=upload_uuid,
+    )
+    if acquired:
+        manager.acquire_next_job(domain="media_ingest", queue="default", worker_id="ingest", lease_seconds=120)
+    observed = []
+
+    def after_queued_cancel():
+        row = _new_pg_manager().get_job(job["id"])
+        observed.append((row["uuid"], row["status"]))
+
+    assert manager.cancel_job(job["id"], expected_uuid=str(upload_uuid), on_queued_cancel=after_queued_cancel)
+    assert observed == ([] if acquired else [(str(upload_uuid), "cancelled")])

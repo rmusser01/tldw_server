@@ -142,6 +142,7 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
         get_media_by_id,
     )
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
     source = (
@@ -167,6 +168,15 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
         "media_collection_id": str(collection.id), "media_collection_item_id": str(item.id),
         "idempotency_key": f"conference-retry-{item.id}-1",
     }
+    staged_dirs = []
+    save_uploaded_files = input_sourcing.save_uploaded_files
+
+    async def record_staged_files(*args, **kwargs):
+        saved, errors = await save_uploaded_files(*args, **kwargs)
+        staged_dirs.extend(Path(upload["path"]).parent for upload in saved)
+        return saved, errors
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", record_staged_files)
     files = [("files", ("F-SOURCE.txt", source, "text/plain"))]
     response = media_ingest_jobs_client.post("/api/v1/media/ingest/jobs", data=data, files=files, headers=auth_headers)
     assert response.status_code == 200, response.text  # nosec B101 # pytest regression assertion.
@@ -175,6 +185,9 @@ async def test_uploaded_txt_worker_and_detail_preserve_exact_source(
     try:
         replay = media_ingest_jobs_client.post("/api/v1/media/ingest/jobs", data=data, files=files, headers=auth_headers)
         assert replay.json() == response.json()
+        original_dir, replay_dir = staged_dirs
+        assert original_dir.is_dir()
+        assert not replay_dir.exists()
         assert Path(job["payload"]["source"]).read_bytes() == source  # nosec B101 # pytest regression assertion.
         result = await worker._handle_job(job, jm, worker._ProgressState())
         assert result["status"] == "Success", result  # nosec B101 # pytest regression assertion.
@@ -224,8 +237,8 @@ def test_submit_media_ingest_jobs_preserves_collection_item_binding(
         **_kwargs,
     ):
         captured.append({"payload": payload, "batch_group": batch_group})
-        return {"id": len(captured), "uuid": f"u{len(captured)}", "status": "queued",
-                "payload": payload, "owner_user_id": owner_user_id}
+        return {"id": len(captured), "uuid": str(_kwargs.get("job_uuid") or f"u{len(captured)}"),
+                "status": "queued", "payload": payload, "owner_user_id": owner_user_id}
 
     def fake_get_job(self, job_id):
         payload = captured[int(job_id) - 1]["payload"]
@@ -1046,3 +1059,360 @@ def test_submit_media_ingest_routes_provider_analysis(
     assert response.status_code == 200, response.text
     job_id = response.json()["jobs"][0]["id"]
     assert JobManager().get_job(job_id)["queue"] == expected_queue
+
+
+_INGEST = "/api/v1/media/ingest/jobs"
+
+
+@pytest.fixture()
+def staging_client(media_ingest_jobs_client, monkeypatch, tmp_path):
+    """Isolate the real API, Jobs database and multipart staging for each case."""
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    media_ingest_jobs_client.headers.update({"X-API-KEY": "test-api-key-12345"})
+    return media_ingest_jobs_client
+
+
+def _submit_staged_upload(client):
+    response = client.post(
+        _INGEST,
+        data={"media_type": "document"},
+        files={"files": ("sample.txt", b"queued staging regression", "text/plain")},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    return body["jobs"][0], body["batch_id"]
+
+
+@pytest.mark.parametrize("route", ["single", "batch"])
+def test_cancel_queued_upload_releases_only_its_staged_file(staging_client, route):
+    job, batch = _submit_staged_upload(staging_client)
+    other, _ = _submit_staged_upload(staging_client)
+    source = Path(job["source"])
+    assert source.is_file()
+    if route == "single":
+        response = staging_client.delete(f"{_INGEST}/{job['id']}")
+    else:
+        response = staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch})
+    assert response.status_code == 200, response.text
+    assert staging_client.get(f"{_INGEST}/{job['id']}").json()["status"] == "cancelled"
+    assert not source.parent.exists()
+    assert Path(other["source"]).is_file()
+    retried, _ = _submit_staged_upload(staging_client)
+    repeated = staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch})
+    assert repeated.json()["already_terminal"] == 1
+    assert Path(retried["source"]).is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt", ["current", "expired", "reassigned_and_preparing"])
+async def test_cancel_after_claim_before_handler_releases_upload(staging_client, monkeypatch, attempt):
+    """Cancel at the real SDK acquire boundary, before the media handler's finally."""
+    import asyncio
+    import time
+
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    if attempt == "expired":
+        monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(time.time() - 3600))
+    job, _ = _submit_staged_upload(staging_client)
+    source = Path(job["source"])
+    manager = worker._jobs_manager()
+    acquire = manager.acquire_next_job
+    stop = asyncio.Event()
+    observed_claims = []
+
+    def acquire_then_cancel(*args, **kwargs):
+        claimed = acquire(*args, **kwargs)
+        if claimed:
+            assert claimed["status"] == "processing"
+            if attempt == "reassigned_and_preparing":
+                assert manager.release_job(
+                    claimed["id"],
+                    worker_id=claimed["worker_id"],
+                    lease_id=claimed["lease_id"],
+                    enforce=True,
+                )
+                successor = acquire(**{**kwargs, "worker_id": "successor"})
+                assert successor is not None
+                assert successor["lease_id"] != claimed["lease_id"]
+                assert manager.update_job_progress(job["id"], progress_percent=5, progress_message="prepare")
+            cancelled = staging_client.delete(f"{_INGEST}/{job['id']}")
+            assert cancelled.status_code == 200, cancelled.text
+            assert source.is_file()
+            observed_claims.append(claimed["uuid"])
+            stop.set()
+        return claimed
+
+    monkeypatch.setattr(manager, "acquire_next_job", acquire_then_cancel)
+    monkeypatch.setattr(worker, "_jobs_manager", lambda: manager)
+    await asyncio.wait_for(worker.run_media_ingest_jobs_worker(stop), timeout=8)
+    assert observed_claims == [job["uuid"]]
+    assert source.is_file() == (attempt == "reassigned_and_preparing")
+
+
+@pytest.mark.parametrize("release_to_queue", [False, True])
+def test_cancel_takes_cleanup_ownership_from_locked_job_state(staging_client, monkeypatch, release_to_queue):
+    """Move a real row between the endpoint lookup and the cancellation transaction."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    job, batch = _submit_staged_upload(staging_client)
+    source = Path(job["source"])
+    manager = JobManager()
+    def claim(jm: JobManager):
+        row = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="racing", lease_seconds=120)
+        assert row is not None
+        return row
+
+    lease = claim(manager) if release_to_queue else None
+    cancel = JobManager.cancel_job
+
+    def change_claim_before_cancel(jm, job_id, **kwargs):
+        if lease is not None:
+            assert jm.release_job(job_id, worker_id=lease["worker_id"], lease_id=lease["lease_id"], enforce=True)
+        else:
+            assert claim(jm)["uuid"] == job["uuid"]
+        return cancel(jm, job_id, **kwargs)
+
+    monkeypatch.setattr(JobManager, "cancel_job", change_claim_before_cancel)
+    response = staging_client.delete(f"{_INGEST}/{job['id']}")
+    assert response.status_code == 200, response.text
+    assert source.is_file() == (not release_to_queue)
+    repeated = staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch})
+    assert repeated.json()["already_terminal"] == 1
+    assert source.is_file() == (not release_to_queue)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_cleanup", [True, False])
+async def test_cancel_recovered_upload_while_prepared_worker_uses_source(staging_client, monkeypatch, worker_cleanup):
+    """An expired lease can be recovered while the original parser is still alive."""
+    import asyncio
+    import time
+
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(time.time() - 3600))
+    job, batch_id = _submit_staged_upload(staging_client)
+    jm = worker._jobs_manager()
+    claimed = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="prepared", lease_seconds=1)
+    assert claimed is not None
+    source = Path(job["source"])
+
+    async def cancel_during_processing(*args, **kwargs):
+        assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+        row = jm.get_job(job["id"])
+        assert row is not None and row["status"] == "queued" and row["progress_message"] == "prepare"
+        successor = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="successor", lease_seconds=1)
+        assert successor is not None
+        assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+        response = staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch_id})
+        assert response.json()["cancelled"] == 1
+        assert source.is_file(), "cancellation removed input owned by the still-running worker"
+        # A successor that passed the SDK preflight before cancellation can still arrive here.
+        await worker._handle_job(successor, jm, worker._ProgressState())
+        assert source.is_file(), "successor cleanup removed an active parser's input"
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", cancel_during_processing)
+    if not worker_cleanup:
+        # A dying worker releases its OS resources without reaching application-level cleanup.
+        monkeypatch.setattr(worker, "cleanup_worker_staging", lambda *args: None)
+    with pytest.raises(asyncio.CancelledError):
+        await worker._handle_job(claimed, jm, worker._ProgressState())
+    async def wait_for_cleanup():
+        while source.parent.exists():
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait_for_cleanup(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_successor_cleans_parser_files_after_an_abandoned_reader_exits(staging_client):
+    """Worker cleanup must survive a stale reader exiting without its own cleanup."""
+    import asyncio
+    import shutil
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+        cleanup_cancelled_upload, cleanup_worker_staging, hold_staged_upload,
+    )
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    receipt, _ = _submit_staged_upload(staging_client)
+    job = JobManager().get_job(receipt["id"])
+    source = Path(receipt["source"])
+    parsed = source.parent / "page.txt"
+    parsed.write_text("parsed", encoding="utf-8")
+    with hold_staged_upload(job, job["payload"]):
+        cleanup_cancelled_upload(job, job["payload"])
+        cleanup_worker_staging(job, job["payload"], str(source.parent), shutil.rmtree)
+        assert source.is_file() and parsed.is_file()
+
+    async def wait_for_directory():
+        while source.parent.exists():
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait_for_directory(), timeout=2)
+
+
+def test_repeat_cancel_recovers_abandoned_prepared_upload(staging_client, monkeypatch):
+    """Retry the durable cancellation after both worker and cancelling API have exited."""
+    import time
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(time.time() - 3600))
+    job, batch_id = _submit_staged_upload(staging_client)
+    jm = JobManager()
+    assert jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="gone", lease_seconds=1)
+    assert jm.update_job_progress(job["id"], progress_percent=5, progress_message="prepare")
+    assert jm._recover_expired_processing_jobs(domain="media_ingest") == 1
+    assert jm.cancel_job(job["id"])
+    assert staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch_id}).json()["already_terminal"] == 1
+    assert not Path(job["source"]).parent.exists()
+
+
+def test_queued_cancel_preserves_unrelated_staging_entries(staging_client):
+    """A generic Jobs payload cannot claim a native upload's directory."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    job, _ = _submit_staged_upload(staging_client)
+    source = Path(job["source"])
+    other = source.parent / "unrelated.txt"
+    other.write_text("other", encoding="utf-8")
+    jm = JobManager()
+    original = jm.get_job(job["id"])
+    assert original is not None
+    copied = jm.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        payload=original["payload"],
+        owner_user_id="1",
+    )
+    assert staging_client.delete(f"{_INGEST}/{copied['id']}").status_code == 200
+    assert source.is_file()
+    assert staging_client.delete(f"{_INGEST}/{job['id']}").status_code == 200
+    assert not source.exists()
+    assert other.read_text(encoding="utf-8") == "other"
+
+
+@pytest.mark.parametrize("route", ["single", "batch"])
+def test_repeat_cancel_recovers_unclaimed_upload_after_interrupted_cleanup(staging_client, route):
+    """Model a process stopping after the database commit but before the unlink."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    job, batch = _submit_staged_upload(staging_client)
+    assert JobManager().cancel_job(job["id"])
+    assert Path(job["source"]).is_file()
+    if route == "single":
+        assert staging_client.delete(f"{_INGEST}/{job['id']}").status_code == 400
+    else:
+        assert staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch}).json()["already_terminal"] == 1
+    assert not Path(job["source"]).parent.exists()
+
+
+def test_cancel_does_not_follow_replaced_staging_directory(staging_client):
+    job, _ = _submit_staged_upload(staging_client)
+    source = Path(job["source"])
+    elsewhere = source.parent.with_name("unrelated")
+    source.parent.rename(elsewhere)
+    source.parent.symlink_to(elsewhere, target_is_directory=True)
+    assert staging_client.delete(f"{_INGEST}/{job['id']}").status_code == 200
+    assert (elsewhere / source.name).is_file()
+
+
+def test_upload_admission_rejection_cleans_only_unpublished_file(staging_client, monkeypatch):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    create = JobManager.create_job
+    staged = []
+
+    def reject_second(manager, **kwargs):
+        staged.append(Path(kwargs["payload"]["source"]))
+        if len(staged) == 2:
+            raise BadRequestError("concurrent job limit")
+        return create(manager, **kwargs)
+
+    monkeypatch.setattr(JobManager, "create_job", reject_second)
+    response = staging_client.post(
+        _INGEST,
+        data={"media_type": "document"},
+        files=[("files", ("one.txt", b"one", "text/plain")), ("files", ("two.txt", b"two", "text/plain"))],
+    )
+    assert response.status_code == 429
+    assert staged[0].is_file()
+    assert not staged[1].parent.exists()
+
+
+@pytest.mark.parametrize("route", ["single", "batch"])
+def test_cancel_racing_interrupted_queued_cancellation_recovers_upload(staging_client, monkeypatch, route):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    job, batch = _submit_staged_upload(staging_client)
+    cancel = JobManager.cancel_job
+
+    def race(manager, job_id, **kwargs):
+        assert cancel(manager, job_id)
+        return cancel(manager, job_id, **kwargs)
+
+    monkeypatch.setattr(JobManager, "cancel_job", race)
+    if route == "single":
+        assert staging_client.delete(f"{_INGEST}/{job['id']}").status_code == 400
+    else:
+        assert staging_client.post(f"{_INGEST}/cancel", params={"batch_id": batch}).json()["already_terminal"] == 1
+    assert not Path(job["source"]).parent.exists()
+
+
+def test_media_ingest_cancel_refuses_pdf_saves_in_progress(media_ingest_jobs_client):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    headers = {"X-API-KEY": "test-api-key-12345"}
+    jm = JobManager()
+    batch_id = "pdf-save"
+    jobs = [
+        jm.create_job(
+            domain="media_ingest",
+            queue="default",
+            job_type="media_ingest_item",
+            owner_user_id="1",
+            batch_group=batch_id,
+            payload={"batch_id": batch_id, "media_type": "pdf", "options": {"media_type": "pdf"}},
+        )
+        for _ in range(3)
+    ]
+    acquired = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="test-worker", lease_seconds=120)
+    assert acquired is not None
+    saving_id = acquired["id"]
+    queued, batched = [job for job in jobs if job["id"] != saving_id]
+
+    assert jm.update_job_progress(saving_id, progress_percent=85, progress_message="Saving media")
+    saving = media_ingest_jobs_client.delete(f"/api/v1/media/ingest/jobs/{saving_id}", headers=headers)
+    assert saving.status_code == 409, saving.text
+    assert "already saving" in saving.json()["detail"]
+    assert jm.get_job(saving_id)["status"] == "processing"
+
+    assert jm.release_job(saving_id, worker_id="test-worker", lease_id=acquired["lease_id"], enforce=True)
+    queued_save = media_ingest_jobs_client.delete(f"/api/v1/media/ingest/jobs/{saving_id}", headers=headers)
+    assert queued_save.status_code == 409, queued_save.text
+    retried = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="retry", lease_seconds=120)
+    assert retried is not None and retried["id"] == saving_id
+    assert jm.update_job_progress(
+        saving_id, progress_percent=5, progress_message="prepare",
+        lease_id=retried["lease_id"], preserve_progress_at=85,
+    )
+    assert jm.get_job(saving_id)["progress_message"] == "Saving media"
+    assert jm.update_job_progress(saving_id, progress_percent=100, progress_message="completed")
+    before_save = media_ingest_jobs_client.delete(f"/api/v1/media/ingest/jobs/{queued['id']}", headers=headers)
+    assert before_save.status_code == 200, before_save.text
+    assert before_save.json()["status"] == "cancelled"
+
+    batch = media_ingest_jobs_client.post(f"/api/v1/media/ingest/jobs/cancel?batch_id={batch_id}", headers=headers)
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["success"] is False
+    assert batch.json()["cancelled"] == 1
+    assert batch.json()["failed"] == 1
+    assert "already saving" in batch.json()["message"]
+    assert jm.get_job(saving_id)["status"] == "processing"
+    assert jm.get_job(batched["id"])["status"] == "cancelled"
