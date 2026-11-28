@@ -242,12 +242,11 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
     RoutingUsageContext,
     extract_router_choice,  # noqa: F401 - legacy tests patch/use this endpoint symbol
     extract_router_usage,
-    flatten_provider_listing_for_routing,
-    resolve_routing_policy,
     route_model,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
+    extract_latest_user_turn_text as _extract_latest_user_turn_text,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
 from tldw_Server_API.app.core.Moderation.review_service import (
@@ -908,21 +907,6 @@ def _extract_text_from_message_content(content: Any) -> str:
     return ""
 
 
-def _extract_latest_user_turn_text(messages: list[Any]) -> str:
-    """Return the most recent user text message from request payload."""
-    for msg in reversed(messages or []):
-        role = getattr(msg, "role", None)
-        if role is None and isinstance(msg, dict):
-            role = msg.get("role")
-        if role != "user":
-            continue
-        content = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
-        text = _extract_text_from_message_content(content)
-        if text:
-            return text
-    return ""
-
-
 def _build_test_mode_mermaid_response() -> str:
     """Return deterministic Mermaid content for workspace-style mind map prompts."""
     return (
@@ -1034,42 +1018,6 @@ async def _build_context_and_messages_compat(
         )
 
     return await _chat_service.build_context_and_messages(**call_kwargs)
-
-
-def _request_uses_vision_input(messages: list[Any]) -> bool:
-    """Return True when the request includes image content parts."""
-    for message in messages or []:
-        content = getattr(message, "content", None) if not isinstance(message, dict) else message.get("content")
-        if isinstance(content, dict):
-            content = [content]
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict):
-                if str(part.get("type") or "").strip().lower() == "image_url":
-                    return True
-                continue
-            if str(getattr(part, "type", "") or "").strip().lower() == "image_url":
-                return True
-    return False
-
-
-def _extract_routing_requested_capabilities(
-    request_data: ChatCompletionRequest,
-) -> dict[str, Any]:
-    """Derive hard capability filters from the incoming request."""
-    response_format = getattr(request_data, "response_format", None)
-    if isinstance(response_format, dict):
-        response_type = str(response_format.get("type") or "").strip().lower()
-    else:
-        response_type = str(getattr(response_format, "type", "") or "").strip().lower()
-
-    return {
-        "tools": bool(getattr(request_data, "tools", None)),
-        "vision": _request_uses_vision_input(getattr(request_data, "messages", [])),
-        "json_mode": response_type in {"json_object", "json_schema"},
-        "reasoning": bool(getattr(request_data, "thinking_budget_tokens", None)),
-    }
 
 
 _PROVIDER_CREDENTIAL_MESSAGES = PROVIDER_STREAM_ERROR_MESSAGES
@@ -1934,69 +1882,34 @@ async def _resolve_auto_chat_routing_decision(
     default_provider = str(
         provider_listing.get("default_provider") or _get_default_provider()
     ).strip().lower() or _get_default_provider()
-    policy = resolve_routing_policy(
+    return await _auto_select.select_auto_route(
+        surface="chat",
         request_model=str(getattr(request_data, "model", "") or ""),
         explicit_provider=getattr(request_data, "api_provider", None),
         routing_override=getattr(request_data, "routing", None),
+        provider_listing=provider_listing,
         server_default_provider=default_provider,
-    )
-    requested_capabilities = _extract_routing_requested_capabilities(request_data)
-    candidates = build_candidate_pool(
-        boundary_mode=policy.boundary_mode,
-        pinned_provider=policy.pinned_provider,
-        server_default_provider=policy.server_default_provider,
-        requested_capabilities=requested_capabilities,
-        catalog=flatten_provider_listing_for_routing(provider_listing),
-    )
-    router_request = RouterRequest(
-        model="auto",
-        surface="chat",
+        priority_resolver=partial(
+            get_override_model_priority,
+            overrides=provider_overrides,
+        ),
+        requested_capabilities=_auto_select.extract_routing_requested_capabilities(request_data),
         latest_user_turn=_extract_latest_user_turn_text(getattr(request_data, "messages", [])),
         scope=getattr(request_data, "conversation_id", None),
-        requested_capabilities=requested_capabilities,
         routing_context={
             "stream": bool(getattr(request_data, "stream", False)),
             "response_format": bool(getattr(request_data, "response_format", None)),
         },
-    )
-    llm_router_choice, llm_router_debug = await _select_auto_chat_llm_router_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
-        request=request,
-        current_user=current_user,
-        request_id=request_id,
-        credential_runtime=credential_runtime,
-    )
-    decision = route_model(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
         sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=_routing.build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=partial(
-                get_override_model_priority,
-                overrides=provider_overrides,
-            ),
+        select_choice=partial(
+            _select_auto_chat_llm_router_choice,
+            request=request,
+            current_user=current_user,
+            request_id=request_id,
+            credential_runtime=credential_runtime,
         ),
+        route_model_fn=route_model,
     )
-    return decision, {
-        "policy": {
-            "boundary_mode": policy.boundary_mode,
-            "pinned_provider": policy.pinned_provider,
-            "server_default_provider": policy.server_default_provider,
-            "objective": policy.objective,
-            "mode": policy.mode,
-            "strategy": policy.strategy,
-            "failure_mode": policy.failure_mode,
-        },
-        "candidate_count": len(candidates),
-        "llm_router": llm_router_debug,
-    }
 
 
 def _normalize_string_list(value: Any) -> list[str]:

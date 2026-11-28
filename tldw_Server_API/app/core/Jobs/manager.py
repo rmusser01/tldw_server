@@ -202,6 +202,14 @@ class JobCancellationTooLate(Exception):
     """An irreversible job phase has already been admitted."""
 
 
+class MediaUploadConflict(Exception):
+    """The single-file upload was cancelled or already published."""
+
+
+class MediaUploadCancelled(MediaUploadConflict):
+    """A Stop for this upload was recorded before this submission could publish."""
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerScopeAdmissionPolicy:
     """Atomic active-work and rolling-admission limits for one owner/job scope."""
@@ -3904,6 +3912,81 @@ class JobManager:
             self._assert_invariants(result.row)
         return ResourceAdmission("created", result.row, None)
 
+    def _media_upload_lock_key(self, owner_user_id: str, batch_group: str) -> int:
+        return self._pg_advisory_key("media-upload", owner_user_id, batch_group)
+
+    def _media_upload_job_uuids(self, executor: Any, params: tuple[str | None, str | None]) -> list[str]:
+        """Find published candidates across an atomic move to the archive."""
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        scope = (
+            "domain='media_ingest' AND job_type='media_ingest_item' "
+            f"AND owner_user_id={placeholder} AND batch_group={placeholder}"
+        )
+        rows = executor.execute(
+            f"SELECT uuid FROM jobs WHERE {scope} UNION ALL SELECT uuid FROM jobs_archive WHERE {scope} LIMIT 2",  # nosec B608
+            params + params,
+        ).fetchall()
+        return [str(row["uuid"]) for row in rows]
+
+    def record_media_upload_cancellation(self, *, owner_user_id: str, batch_group: str) -> list[str]:
+        """Stop future publication for 30 minutes and return already-published candidates."""
+        conn = self._connect()
+        params = (owner_user_id, batch_group)
+        try:
+            if self.backend == "postgres":
+                from psycopg import IsolationLevel
+
+                conn.isolation_level = IsolationLevel.READ_COMMITTED
+                with conn, self._pg_cursor(conn) as cur:
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (self._media_upload_lock_key(*params),))
+                    cur.execute(
+                        "DELETE FROM media_ingest_upload_cancellations WHERE owner_user_id = %s AND expires_at <= clock_timestamp()",
+                        (owner_user_id,),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO media_ingest_upload_cancellations (owner_user_id, batch_group, expires_at)
+                        VALUES (%s, %s, clock_timestamp() + interval '30 minutes')
+                        ON CONFLICT (owner_user_id, batch_group) DO UPDATE SET expires_at = excluded.expires_at
+                        """,
+                        params,
+                    )
+                    return self._media_upload_job_uuids(cur, params)
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "DELETE FROM media_ingest_upload_cancellations WHERE owner_user_id = ? AND expires_at <= datetime('now')",
+                        (owner_user_id,),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO media_ingest_upload_cancellations (owner_user_id, batch_group, expires_at)
+                        VALUES (?, ?, datetime('now', '+30 minutes'))
+                        ON CONFLICT (owner_user_id, batch_group) DO UPDATE SET expires_at = excluded.expires_at
+                        """,
+                        params,
+                    )
+                    return self._media_upload_job_uuids(conn, params)
+        finally:
+            conn.close()
+
+    def _check_media_upload_admission(self, executor: Any, command: CreateJobCommand) -> None:
+        """Check an upload under the same lock as cancellation intent writes."""
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        now = "clock_timestamp()" if postgres else "datetime('now')"
+        params = (command.owner_user_id, command.batch_group)
+        result = executor.execute(
+            f"SELECT 1 FROM media_ingest_upload_cancellations WHERE owner_user_id = {placeholder}"
+            f" AND batch_group = {placeholder} AND expires_at > {now}",  # nosec B608
+            params,
+        )
+        if result.fetchone() is not None:
+            raise MediaUploadCancelled("Upload was cancelled")
+        if self._media_upload_job_uuids(executor, params):
+            raise MediaUploadConflict("Upload was already submitted")
+
     def admit_job(
         self,
         *,
@@ -3955,6 +4038,16 @@ class JobManager:
         its legacy dict/exception contract.
         """
         reject_resource_required(domain, job_type)
+        cancellable_upload = job_uuid is not None and isinstance(payload, dict) and bool(payload.get("upload_batch_id"))
+        if cancellable_upload and (
+            domain != "media_ingest"
+            or job_type != "media_ingest_item"
+            or payload.get("source_kind") != "file"
+            or not owner_user_id
+            or not batch_group
+            or owner_scope_admission is not None
+        ):
+            raise ValueError("Cancellable uploads require one owned media intake batch")
         try:
             expired_lease_policy = ExpiredLeasePolicy(expired_lease_policy)
         except (TypeError, ValueError):
@@ -4062,6 +4155,10 @@ class JobManager:
                 0 if quota_exempt else self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id)
             )
             if self.backend == "postgres":
+                if cancellable_upload:
+                    from psycopg import IsolationLevel
+
+                    conn.isolation_level = IsolationLevel.READ_COMMITTED
                 command = self._build_create_job_command(
                     domain=domain,
                     queue=queue,
@@ -4081,7 +4178,13 @@ class JobManager:
                 )
                 advisory_xact_lock_key = None
                 pre_admission_lookup = None
-                if owner_scope_admission is not None:
+                if cancellable_upload:
+                    advisory_xact_lock_key = self._media_upload_lock_key(str(owner_user_id), str(batch_group))
+
+                    def pre_admission_lookup(cur: Any) -> None:
+                        self._check_media_upload_admission(cur, command)
+
+                elif owner_scope_admission is not None:
                     advisory_xact_lock_key = self._pg_advisory_key(
                         "owner-scope-admission",
                         str(owner_user_id),
@@ -4184,7 +4287,11 @@ class JobManager:
                     quarantine_threshold=quarantine_threshold,
                 )
                 pre_admission_lookup = None
-                if owner_scope_admission is not None:
+                if cancellable_upload:
+                    def pre_admission_lookup(active_conn: Any) -> None:
+                        self._check_media_upload_admission(active_conn, command)
+
+                elif owner_scope_admission is not None:
                     def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             active_conn,
@@ -4213,7 +4320,7 @@ class JobManager:
                             submits_per_minute_quota=submits_per_minute_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                             begin_immediate=(
-                                slides_generation or owner_scope_admission is not None
+                                slides_generation or owner_scope_admission is not None or cancellable_upload
                             ),
                             pre_admission_lookup=pre_admission_lookup,
                         )

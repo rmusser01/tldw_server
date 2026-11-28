@@ -290,6 +290,21 @@ describe("chat model availability utilities", () => {
     })
   })
 
+  it.each([true, false])("preserves authenticated model readiness (%s) when server setup disagrees", (configured) => {
+    const model = {
+      id: "gpt-4o",
+      provider: "openai",
+      is_configured: configured,
+      provider_is_configured: configured
+    }
+    const models = mergeChatProviderStatusIntoModels([model], {
+      any_configured: !configured,
+      providers: [{ name: "openai", configured: !configured }]
+    })
+
+    expect(models).toEqual([model])
+  })
+
   it("ignores null provider status entries while enriching model readiness", () => {
     const models = mergeChatProviderStatusIntoModels(
       [

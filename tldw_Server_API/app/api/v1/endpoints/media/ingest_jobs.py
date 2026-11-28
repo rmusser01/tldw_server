@@ -11,13 +11,13 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from cachetools import LRUCache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, UUID4
 from starlette.responses import JSONResponse
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import try_get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -41,11 +41,12 @@ from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+    bound_upload_source,
     cleanup_cancelled_upload,
     upload_staging_directory,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
-from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager
+from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager, MediaUploadConflict
 from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
@@ -456,6 +457,8 @@ def _create_media_ingest_job(
             trace_id=trace_id,
             job_uuid=job_uuid,
         )
+    except MediaUploadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except BadRequestError as exc:
         message = str(exc).strip() or "Invalid media ingest job request"
         normalized = message.lower()
@@ -463,6 +466,11 @@ def _create_media_ingest_job(
             status.HTTP_429_TOO_MANY_REQUESTS if "concurrent job limit" in normalized else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=status_code, detail=message) from exc
+
+
+def _owned_upload_batch_id(user: User, upload_batch_id: UUID4) -> str:
+    """Bind the browser nonce to the authenticated owner before admission or cancellation."""
+    return str(uuid5(NAMESPACE_URL, f"vadem:quick-ingest:{user.id}:{upload_batch_id}"))
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
@@ -705,6 +713,7 @@ async def submit_media_ingest_jobs(
     request: Request,
     form_data: AddMediaForm = Depends(get_add_media_form),
     files: list[UploadFile] | None = File(None, description="Optional media uploads"),
+    upload_batch_id: UUID4 | None = Form(None, description="Cancellation identity for a single-file upload"),
     media_collection_id: str | None = Form(
         None,
         description="Optional durable media collection id for this job batch",
@@ -747,7 +756,9 @@ async def submit_media_ingest_jobs(
     options.pop("keywords", None)
     selected_queue = _resolve_media_ingest_queue(form_data)
 
-    batch_id = str(uuid4())
+    if upload_batch_id is not None and (len(files or []) != 1 or form_data.urls):
+        raise HTTPException(status_code=400, detail="Upload cancellation identity requires one file")
+    batch_id = _owned_upload_batch_id(current_user, upload_batch_id) if upload_batch_id else str(uuid4())
     jobs: list[MediaIngestJobItem] = []
     errors: list[str] = []
     error_response_type = JSONResponse
@@ -878,6 +889,8 @@ async def submit_media_ingest_jobs(
                         planned_item_id=planned_item_id,
                         idempotency_key=idempotency_key_values[0] if idempotency_key_values else None,
                     )
+                if upload_batch_id is not None:
+                    payload["upload_batch_id"] = str(upload_batch_id)
                 row = _create_media_ingest_job(
                     jm=jm,
                     selected_queue=selected_queue,
@@ -918,6 +931,7 @@ async def submit_media_ingest_jobs(
                     )
                 )
             except HTTPException as exc:
+                # A conflicting retry may refer to a job that already owns the collection item.
                 if exc.status_code != 409:
                     _mark_collection_item_submit_failed(
                         collections_db=collections_db, planned_item_id=planned_item_id, error_summary=_submit_failure_message(exc),
@@ -1252,25 +1266,48 @@ async def cancel_media_ingest_jobs_batch(
         min_length=1,
         description="Session identifier alias for batch-level cancellation",
     ),
+    upload_batch_id: UUID4 | None = Query(None, description="Cancellation identity for a single-file upload"),
     reason: str | None = Query(None, description="Reason for cancellation"),
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
     jm: JobManager = Depends(get_scoped_job_manager),
 ) -> CancelMediaIngestBatchResponse:
-    resolved_batch_id = _resolve_batch_or_session_id(batch_id=batch_id, session_id=session_id)
-    is_admin = _principal_has_admin_claims(principal)
-    owner_filter = None if is_admin else str(current_user.id)
+    if upload_batch_id is None:
+        resolved_batch_id = _resolve_batch_or_session_id(batch_id=batch_id, session_id=session_id)
+        is_admin = _principal_has_admin_claims(principal)
+        owner_filter = None if is_admin else str(current_user.id)
+        matched_jobs = _collect_jobs_for_batch(
+            jm=jm,
+            batch_id=resolved_batch_id,
+            owner_filter=owner_filter,
+            limit=5000,
+        )
+        if not matched_jobs:
+            if not is_admin and _batch_exists_for_any_owner(jm=jm, batch_id=resolved_batch_id):
+                raise HTTPException(status_code=403, detail="Not authorized for this batch")
+            raise HTTPException(status_code=404, detail="Batch not found")
+    else:
+        if batch_id is not None or session_id is not None:
+            raise HTTPException(status_code=400, detail="Choose one cancellation identity")
+        owner = str(current_user.id)
+        resolved_batch_id = _owned_upload_batch_id(current_user, upload_batch_id)
+        candidates = jm.record_media_upload_cancellation(owner_user_id=owner, batch_group=resolved_batch_id)
+        if not candidates:
+            return CancelMediaIngestBatchResponse(
+                success=True, batch_id=resolved_batch_id, requested=0, cancelled=0,
+                already_terminal=0, message="Pending upload cancelled",
+            )
 
-    matched_jobs = _collect_jobs_for_batch(
-        jm=jm,
-        batch_id=resolved_batch_id,
-        owner_filter=owner_filter,
-        limit=5000,
-    )
-    if not matched_jobs:
-        if not is_admin and _batch_exists_for_any_owner(jm=jm, batch_id=resolved_batch_id):
-            raise HTTPException(status_code=403, detail="Not authorized for this batch")
-        raise HTTPException(status_code=404, detail="Batch not found")
+        matched_jobs = []
+        for candidate in candidates:
+            job = jm.get_job_or_archived_by_uuid(candidate, domain="media_ingest", owner_user_id=owner)
+            if job is None:
+                continue
+            payload = _normalize_payload(job.get("payload"))
+            if payload.get("upload_batch_id") == str(upload_batch_id) and bound_upload_source(job, payload):
+                matched_jobs.append(job)
+        if len(matched_jobs) != 1:
+            raise HTTPException(status_code=409, detail="Could not identify the staged upload")
 
     requested = len(matched_jobs)
     cancelled = 0
@@ -1288,6 +1325,8 @@ async def cancel_media_ingest_jobs_batch(
         if status_value in _TERMINAL_MEDIA_INGEST_JOB_STATUSES:
             _retry_unclaimed_upload_cleanup(job)
             already_terminal += 1
+            if upload_batch_id is not None and status_value != "cancelled":
+                failed += 1
             continue
         try:
             if _cancel_ingest_job(jm, job, reason):
@@ -1303,6 +1342,8 @@ async def cancel_media_ingest_jobs_batch(
         if refreshed.get("uuid") == job.get("uuid") and refreshed_status in _TERMINAL_MEDIA_INGEST_JOB_STATUSES:
             _retry_unclaimed_upload_cleanup(refreshed)
             already_terminal += 1
+            if upload_batch_id is not None and refreshed_status != "cancelled":
+                failed += 1
         else:
             failed += 1
 

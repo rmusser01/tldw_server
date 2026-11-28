@@ -372,18 +372,18 @@ export function mergeChatProviderStatusIntoModels<T extends ModelDescriptor>(
 
   let changed = false
   const enrichedModels = models.map((model) => {
+    // The authenticated catalog can resolve credentials for the current user.
+    const descriptorConfigured = readConfiguredFlagFromRecords(
+      getChatModelDescriptorRecords(model)
+    )
+    if (descriptorConfigured != null) return model
+
     const providerKey = normalizeProviderKey(model)
     const providerConfigured = providerKey
       ? providerConfiguredByKey.get(providerKey)
       : undefined
-    const descriptorConfigured = readConfiguredFlagFromRecords(
-      getChatModelDescriptorRecords(model)
-    )
     const effectiveConfigured =
-      providerConfigured ??
-      (noProviderConfigured && descriptorConfigured !== true
-        ? false
-        : undefined)
+      providerConfigured ?? (noProviderConfigured ? false : undefined)
 
     if (effectiveConfigured == null) return model
     changed = true

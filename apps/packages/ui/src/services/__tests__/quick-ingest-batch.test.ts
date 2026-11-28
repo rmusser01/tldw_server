@@ -422,7 +422,7 @@ describe("submitQuickIngestBatch", () => {
     ])
   })
 
-  it("aborts the in-flight native upload on Cancel All without aborting the owner signal", async () => {
+  it.each([true, false])("reconciles a pre-ack stop while keeping the owner signal active (confirmed=%s)", async (confirmed) => {
     const owner = new AbortController()
     const first = new File([], "pending.pdf", { type: "application/pdf" })
     Object.defineProperty(first, "size", { value: 250 * 1024 ** 2 })
@@ -432,6 +432,7 @@ describe("submitQuickIngestBatch", () => {
         abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
       })
     )
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: confirmed } })
     const sessionId = "qi-direct-upload-cancel"
     const run = submitQuickIngestBatch({
       entries: [],
@@ -443,13 +444,151 @@ describe("submitQuickIngestBatch", () => {
     })
     await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
 
-    await cancelQuickIngestSession({ sessionId, signal: owner.signal })
-
+    const token = mocks.bgUpload.mock.calls[0][0].fields.upload_batch_id
+    expect(token).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await cancelQuickIngestSession({ sessionId, signal: owner.signal })).toEqual({ ok: confirmed })
     expect(mocks.bgUpload.mock.calls[0][0].abortSignal.aborted).toBe(true)
     expect(owner.signal.aborted).toBe(false)
-    expect(await run).toMatchObject({ ok: true, interruptedItemIds: ["first"], results: [expect.objectContaining({ id: "next", outcome: "cancelled", error: "Stopped before submission." })] })
+    const result = await run
+    expect(result.interruptedItemIds ?? []).toEqual(confirmed ? [] : ["first"])
+    expect(result.results).toContainEqual(expect.objectContaining({ id: "next", outcome: "cancelled", error: "Stopped before submission." }))
+    if (confirmed) expect(result.results).toContainEqual(expect.objectContaining({ id: "first", outcome: "cancelled", cancellationConfirmed: true }))
     expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
-    expect(mocks.bgRequest).not.toHaveBeenCalled()
+    expect(mocks.bgRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/api/v1/media/ingest/jobs/cancel?upload_batch_id=${token}&reason=user_cancelled`,
+      abortSignal: owner.signal,
+    }))
+  })
+
+  it.each([0, 1])("only confirms a keyed native retry when its own job was matched (requested=%d)", async (requested) => {
+    mocks.bgUpload.mockImplementation(({ abortSignal }) => new Promise((_resolve, reject) => {
+      abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+    }))
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: true, requested } })
+    const sessionId = "qi-direct-native-replay"
+    const run = submitQuickIngestBatch({
+      entries: [], files: [{ id: "talk", directFile: new File(["data"], "talk.txt") }],
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+      conferenceRetry: { collectionId: "7", items: [{
+        resultId: "talk", collectionItemId: "8", idempotencyKey: "conference-retry-8-1", retryAttempt: 1,
+      }] },
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: requested === 1 })
+    const result = await run
+    expect(result.interruptedItemIds ?? []).toEqual(requested ? [] : ["talk"])
+    if (requested) expect(result.results).toContainEqual(expect.objectContaining({
+      id: "talk", outcome: "cancelled", cancellationConfirmed: true, collectionItemId: 8,
+    }))
+  })
+
+  it.each(["file", "url"])("leaves the original job and collection state unconfirmed for an unsent keyed %s", async kind => {
+    const ids = ["current", "unsent"]
+    const sessionId = "qi-direct-retry-stop"
+    let accept!: (data: unknown) => void
+    mocks.bgUpload.mockImplementationOnce(({ abortSignal }) => new Promise((resolve, reject) => {
+      accept = resolve
+      abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+    }))
+    mocks.bgRequest.mockImplementation(({ method, body }) => {
+      if (method === "PATCH") return body
+      return method === "GET" ? { ok: true, data: { status: "completed", result: { media_id: 51 } } }
+        : { ok: true, data: { success: true, requested: 1 } }
+    })
+    const run = submitQuickIngestBatch({
+      entries: kind === "url" ? ids.map(id => ({ id, url: "https://example.com/" + id + ".pdf", type: "pdf" })) : [],
+      files: kind === "file" ? ids.map(id => ({ id, directFile: new File(["data"], id + ".txt") })) : [],
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+      conferenceRetry: { collectionId: "7", items: ids.map((id, i) => ({
+        resultId: id, collectionItemId: String(11 + i), idempotencyKey: "previous-" + id, retryAttempt: 1,
+      })) },
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    const stopping = await cancelQuickIngestSession({ sessionId, batchIds: ["previously-accepted"] })
+    accept({ batch_id: "current", jobs: [{ id: 51 }] })
+    const result = await run
+    expect(result.interruptedItemIds).toEqual(["unsent"])
+    expect(stopping.ok).toBe(false)
+    expect(result.results?.some(row => row.id === "unsent")).toBe(false)
+    expect(mocks.bgRequest).not.toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/media/collections/7/items/12", method: "PATCH" }))
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the aggregate stop unconfirmed while a legacy persistent upload has no cancellation identity", async () => {
+    let finishJob!: (value: unknown) => void
+    mocks.bgUpload.mockResolvedValueOnce({ batch_id: "accepted", jobs: [{ id: 50 }] })
+      .mockRejectedValueOnce(Object.assign(new Error("Concurrent job limit"), { status: 429 }))
+      .mockImplementationOnce(({ abortSignal }) => new Promise((_resolve, reject) => {
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+      }))
+    mocks.bgRequest.mockImplementation(({ method }) => method === "GET"
+      ? new Promise(resolve => { finishJob = resolve })
+      : { ok: true, data: { success: true } })
+    const sessionId = "qi-direct-persistent-fallback"
+    const run = submitQuickIngestBatch({
+      entries: [], files: ["accepted", "legacy"].map(id => ({ id, directFile: new File(["data"], id + ".txt") })),
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(3))
+    expect(mocks.bgUpload.mock.calls[2][0].path).toBe("/api/v1/media/add")
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: false })
+    finishJob({ ok: true, data: { status: "cancelled" } })
+    expect((await run).interruptedItemIds).toEqual(["legacy"])
+  })
+
+  it("keeps a saving job when its batch refuses Stop and a concurrent pending upload confirms", async () => {
+    let finishJob!: (value: unknown) => void
+    mocks.bgUpload.mockResolvedValueOnce({ batch_id: "saving", jobs: [{ id: 50 }] })
+      .mockImplementationOnce(({ abortSignal }) => new Promise((_resolve, reject) => {
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+      }))
+    mocks.bgRequest.mockImplementation(({ method, path }) => {
+      if (method === "GET") return new Promise(resolve => { finishJob = resolve })
+      return { ok: true, data: { success: path.includes("upload_batch_id=") } }
+    })
+    const sessionId = "qi-direct-mixed-pre-ack"
+    const run = submitQuickIngestBatch({
+      entries: [], files: ["saving", "pending"].map(id => ({ id, directFile: new File(["test"], id + ".pdf") })),
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(2))
+    const tokens = mocks.bgUpload.mock.calls.map(([request]) => request.fields.upload_batch_id)
+    expect(tokens[1]).toBeTruthy()
+    expect(tokens[0]).not.toBe(tokens[1])
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: false })
+    finishJob({ ok: true, data: { status: "completed", result: { media_id: 99 } } })
+    expect((await run).results).toMatchObject([
+      { id: "saving", status: "ok", mediaId: 99 },
+      { id: "pending", outcome: "cancelled", cancellationConfirmed: true },
+    ])
+  })
+
+  it("submits and tracks a native file when HTTP Web Crypto lacks randomUUID", async () => {
+    const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+    vi.stubGlobal("crypto", { getRandomValues })
+    try {
+      mocks.bgUpload.mockResolvedValue({ batch_id: "server-batch", jobs: [{ id: 77 }] })
+      mocks.bgRequest.mockResolvedValue({ ok: true, data: { status: "completed", result: { media_id: 77 } } })
+      const onTrackingMetadata = vi.fn()
+      const run = await submitQuickIngestBatch({
+        entries: [],
+        files: [{ directFile: new File([], "lan.pdf") }],
+        storeRemote: true,
+        processOnly: false,
+        __quickIngestSessionId: "qi-direct-lan",
+        onTrackingMetadata,
+      })
+
+      expect(run.results).toEqual([expect.objectContaining({ status: "ok", mediaId: 77 })])
+      expect(mocks.bgUpload.mock.calls[0][0].fields.upload_batch_id)
+        .toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+      expect(onTrackingMetadata).toHaveBeenCalledWith(expect.objectContaining({
+        batchIds: ["server-batch"],
+        jobIds: [77],
+      }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("allows a large native job to keep processing beyond the normal polling deadline", async () => {

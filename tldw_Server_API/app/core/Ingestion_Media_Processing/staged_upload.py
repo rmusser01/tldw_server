@@ -25,7 +25,7 @@ def upload_staging_directory(job_uuid: UUID) -> Path:
     return Path(tempfile.gettempdir()) / f"media_ingest_job_{job_uuid}"
 
 
-def _bound_upload_source(job: dict[str, Any], payload: dict[str, Any]) -> Path | None:
+def bound_upload_source(job: dict[str, Any], payload: dict[str, Any]) -> Path | None:
     """Resolve only the multipart source belonging to this server-issued Jobs UUID."""
     if (
         job.get("domain") != "media_ingest"
@@ -63,7 +63,7 @@ def _open_directory(directory: Path) -> Iterator[int]:
 @contextmanager
 def hold_staged_upload(job: dict[str, Any], payload: dict[str, Any]) -> Iterator[None]:
     """Protect the parser's source until it finishes, even if Jobs recovers its lease."""
-    source = _bound_upload_source(job, payload)
+    source = bound_upload_source(job, payload)
     with ExitStack() as handles:
         if source is not None:
             # Queued cancellation can already have removed the source. The handler
@@ -112,7 +112,7 @@ def cleanup_worker_staging(
     job: dict[str, Any], payload: dict[str, Any], temp_dir: str, remove_directory: Callable[[str], None],
 ) -> None:
     """Let the last active parser clean its working files using the same reader guard as cancellation."""
-    source = _bound_upload_source(job, payload)
+    source = bound_upload_source(job, payload)
     if source is None:
         remove_directory(temp_dir)
     else:
@@ -121,7 +121,7 @@ def cleanup_worker_staging(
 
 def cleanup_cancelled_upload(job: dict[str, Any], payload: dict[str, Any]) -> None:
     """Release a cancelled upload, retrying after a still-running reader exits."""
-    source = _bound_upload_source(job, payload)
+    source = bound_upload_source(job, payload)
     if source is not None:
         _cleanup_when_readers_exit(source, job.get("id"))
 
