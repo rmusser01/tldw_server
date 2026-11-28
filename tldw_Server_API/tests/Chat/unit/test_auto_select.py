@@ -3,7 +3,6 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_ep
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.routing import auto_select
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingOverride
@@ -136,8 +135,8 @@ async def test_select_auto_route_reads_no_provider_store(monkeypatch):
     assert decision is not None
 
 
-_IMPLS = {"auto_select": auto_select.extract_routing_requested_capabilities, "chat": chat_ep._extract_routing_requested_capabilities}
-_LATEST = {"auto_select": auto_select.extract_latest_user_turn_text, "chat": chat_ep._extract_latest_user_turn_text}
+_IMPLS = {"auto_select": auto_select.extract_routing_requested_capabilities}
+_LATEST = {"auto_select": auto_select.extract_latest_user_turn_text}
 
 _CAP_CASES = {
     "tools": (SimpleNamespace(tools=[{"x": 1}]), "tools", True),

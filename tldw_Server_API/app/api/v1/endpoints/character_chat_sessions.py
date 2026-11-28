@@ -255,13 +255,9 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
     RoutingPolicy,
     RoutingUsageContext,
     extract_router_choice,
-    flatten_provider_listing_for_routing,
-    resolve_routing_policy,
     route_model,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
-)
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     ensure_sse_line,
     is_done_line,
@@ -1237,74 +1233,39 @@ async def _resolve_auto_character_chat_routing_decision(
     default_provider = str(
         provider_listing.get("default_provider") or _get_default_provider()
     ).strip().lower() or _get_default_provider()
-    policy = resolve_routing_policy(
+    return await _auto_select.select_auto_route(
+        surface="character_chat",
         request_model=str(body.model or ""),
         explicit_provider=raw_provider,
         routing_override=body.routing,
+        provider_listing=provider_listing,
         server_default_provider=default_provider,
-    )
-    requested_capabilities = _extract_character_routing_requested_capabilities(
-        body=body,
-        formatted_messages=formatted_messages,
-    )
-    candidates = build_candidate_pool(
-        boundary_mode=policy.boundary_mode,
-        pinned_provider=policy.pinned_provider,
-        server_default_provider=policy.server_default_provider,
-        requested_capabilities=requested_capabilities,
-        catalog=flatten_provider_listing_for_routing(provider_listing),
-    )
-    router_request = RouterRequest(
-        model="auto",
-        surface="character_chat",
+        priority_resolver=partial(
+            get_override_model_priority,
+            overrides=provider_overrides,
+        ),
+        requested_capabilities=_extract_character_routing_requested_capabilities(
+            body=body,
+            formatted_messages=formatted_messages,
+        ),
         latest_user_turn=_extract_character_latest_user_turn_text(
             formatted_messages,
             appended_user_message=body.append_user_message,
         ),
         scope=chat_id,
-        requested_capabilities=requested_capabilities,
         routing_context={
             "stream": bool(body.stream),
             "include_character_context": bool(body.include_character_context),
             "directed_character_id": body.directed_character_id,
         },
-    )
-    llm_router_choice, llm_router_debug = await _select_auto_character_llm_router_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
-        current_user=current_user,
-        credential_runtime=credential_runtime,
-    )
-    decision = route_model(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
         sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=_routing.build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=partial(
-                get_override_model_priority,
-                overrides=provider_overrides,
-            ),
+        select_choice=partial(
+            _select_auto_character_llm_router_choice,
+            current_user=current_user,
+            credential_runtime=credential_runtime,
         ),
+        route_model_fn=route_model,
     )
-    return decision, {
-        "policy": {
-            "boundary_mode": policy.boundary_mode,
-            "pinned_provider": policy.pinned_provider,
-            "server_default_provider": policy.server_default_provider,
-            "objective": policy.objective,
-            "mode": policy.mode,
-            "strategy": policy.strategy,
-            "failure_mode": policy.failure_mode,
-        },
-        "candidate_count": len(candidates),
-        "llm_router": llm_router_debug,
-    }
 
 
 def _validate_and_truncate_tool_calls(tool_calls: Any) -> Optional[list]:

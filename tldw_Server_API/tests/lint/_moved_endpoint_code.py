@@ -34,6 +34,7 @@ MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
     "tldw_Server_API/app/core/Sandbox/default_service.py",
     "tldw_Server_API/app/core/LLM_Calls/model_metadata.py",
+    "tldw_Server_API/app/core/LLM_Calls/routing/auto_select.py",
 )
 
 
