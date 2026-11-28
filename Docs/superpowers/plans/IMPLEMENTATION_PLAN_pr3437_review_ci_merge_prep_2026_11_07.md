@@ -87,3 +87,13 @@ remains in progress until GitHub has evaluated the new head.
 - Regression and review coverage now includes Audio frame/snapshot settlement,
   native Messages refusal and cancellation, and Chat finish ordering and
   provider health. See the follow-up review for the focused results.
+
+## November 28 Follow-Up
+
+- Rebase the published head onto `6ced097df2` and preserve dev's unclassified
+  gateway policy, Guardian negative cache, and raw provider-frame stripping.
+- Confirm the upstream Prompt Studio fixture fix and stabilize the local
+  chat retry test on one query. Run both locally: the existing dev CI policy
+  no longer runs these broad lanes on development PRs.
+- Verify artifacts and request an independent integration review. Publish with
+  a pinned lease and land through the queue only after current-head CI clears.
