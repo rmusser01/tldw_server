@@ -42,6 +42,7 @@ type CanonicalNote = Omit<WorkspaceNote, "isDirty"> & {
   id: string | number;
   conversation_id?: string | null;
 };
+type StorageWatcher = (change: { newValue?: unknown }) => void
 
 // Match the router context supplied by the WebUI and extension shells.
 const render = (ui: React.ReactNode, options?: RenderOptions) =>
@@ -62,7 +63,7 @@ const mocks = vi.hoisted(() => ({
   resolveScope: vi.fn(),
   useMilestoneScope: vi.fn(),
   values: new Map<string, unknown>(),
-  storageWatchers: new Map<string, Set<() => void>>(),
+  storageWatchers: new Map<string, Set<StorageWatcher>>(),
   upload: vi.fn(),
   details: vi.fn(),
   request: vi.fn(),
@@ -70,6 +71,7 @@ const mocks = vi.hoisted(() => ({
   sourceNoteIds: new Set<string>(),
   persistent: true,
   writeError: false,
+  failCompletedCheckpoint: false,
   readGate: null as Promise<void> | null,
 }));
 vi.mock("@/services/chat-surface-scope", async (importOriginal) => {
@@ -141,14 +143,14 @@ vi.mock("@/utils/safe-storage", () => ({
       return structuredClone(mocks.values.get(key));
     },
     getAll: async () => Object.fromEntries(mocks.values),
-    watch: (watchers: Record<string, () => void>) => {
+    watch: (watchers: Record<string, StorageWatcher>) => {
       for (const [key, listener] of Object.entries(watchers)) {
         const listeners = mocks.storageWatchers.get(key) ?? new Set()
         listeners.add(listener)
         mocks.storageWatchers.set(key, listeners)
       }
     },
-    unwatch: (watchers: Record<string, () => void>) => {
+    unwatch: (watchers: Record<string, StorageWatcher>) => {
       for (const [key, listener] of Object.entries(watchers)) {
         mocks.storageWatchers.get(key)?.delete(listener)
       }
@@ -158,6 +160,10 @@ vi.mock("@/utils/safe-storage", () => ({
     },
     set: async (key: string, value: unknown) => {
       if (mocks.writeError) throw new Error("storage full");
+      if (mocks.failCompletedCheckpoint &&
+        value && typeof value === "object" && "completed" in value && value.completed) {
+        throw new Error("Final checkpoint could not be written")
+      }
       mocks.values.set(key, structuredClone(value));
     },
   }),
@@ -325,6 +331,7 @@ beforeEach(() => {
         "First excerpt\nSecond excerpt\nComplete note ending outside retrieved chunks.",
     }));
   mocks.writeError = false
+  mocks.failCompletedCheckpoint = false
   mocks.readGate = null
   localStorage.clear()
   useWorkspaceStore.setState({
@@ -394,13 +401,15 @@ describe("mounted Knowledge research import", () => {
     caller.unmount()
   })
 
-  it("keeps an owned unfinished handoff retryable after session verification fails", async () => {
+  it("keeps a failed final checkpoint retryable if session verification then fails", async () => {
     const owner = setQuickstartCookie()
     const handoff = payload()
     await queueResearchWorkspacePrefill(handoff, owner)
-    mocks.writeError = true
-    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
+    mocks.failCompletedCheckpoint = true
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
     await waitFor(() => expect(view.result.current.error).toContain("could not be saved"))
+    expect((await consumeResearchWorkspacePrefill(owner))?.completed).not.toBe(true)
 
     mocks.configAvailable = false
     await act(async () => { await view.result.current.retry() })
@@ -887,7 +896,11 @@ describe("mounted Knowledge research import", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(recover).toHaveBeenCalledTimes(1)
     expect(view.result.current.error).toBeNull()
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_999) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) listener({})
+      await vi.advanceTimersByTimeAsync(4_899)
+    })
     expect(recover).toHaveBeenCalledTimes(1)
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     expect(view.result.current.attached).toBe(3)
@@ -908,7 +921,9 @@ describe("mounted Knowledge research import", () => {
 
     mocks.configAvailable = true
     await act(async () => {
-      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) listener()
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) {
+        listener({ newValue: { authMode: "single-user", authSource: "cookie-session" } })
+      }
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(view.result.current.attached).toBe(3)

@@ -82,8 +82,7 @@ export function useResearchWorkspacePrefill(
       setStatus(emptyStatus)
       setAttempt((value) => value + 1)
     })
-    const retainedForWorkspace = retained.current?.workspaceId === workspaceId &&
-      !retained.current.completed
+    const retainedForWorkspace = retained.current?.workspaceId === workspaceId
     if (!retainedForWorkspace) setStatus(emptyStatus)
 
     const scheduleOwnerCheck = (delayMs: number) => {
@@ -97,8 +96,8 @@ export function useResearchWorkspacePrefill(
       }, delayMs)
     }
     const configWatchers = {
-      [COOKIE_SESSION_CONFIG_KEY]: () => {
-        if (waitingForOwner && isCurrent()) scheduleOwnerCheck(0)
+      [COOKIE_SESSION_CONFIG_KEY]: ({ newValue }: { newValue?: unknown }) => {
+        if (newValue != null && waitingForOwner && isCurrent()) scheduleOwnerCheck(0)
       },
     }
     const run = async (allowOwnerRetry = true) => {
@@ -111,7 +110,11 @@ export function useResearchWorkspacePrefill(
             setStatus((previous) => ({
               ...previous,
               importing: false,
-              error: previous.error ?? "Could not verify your session. Retry unfinished imports.",
+              error: previous.error ?? (
+                retained.current?.completed
+                  ? null
+                  : "Could not verify your session. Retry unfinished imports."
+              ),
             }))
           const delay = getRuntimeAuthBootstrapRetryDelayMs()
           if (allowOwnerRetry && delay !== null) scheduleOwnerCheck(delay)
