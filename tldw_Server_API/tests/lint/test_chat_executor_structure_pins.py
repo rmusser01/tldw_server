@@ -5,6 +5,9 @@
   through ``cs.<name>``, never through an import of its own, or the test's patch goes inert.
 * A fresh interpreter can import each chat module first (R5's late-import block keeps that true).
 
+The last section holds the TASK-13950.26 use-case pins: code moved out of an endpoint reads endpoint-patched names only
+through injection, and its ``deps.`` / ``state.`` / ``st.`` attribute reads name declared fields.
+
 Nothing here imports chat code except the subprocess pin.
 """
 
@@ -19,12 +22,13 @@ import subprocess  # nosec B404  # fixed argv, no shell
 import sys
 import textwrap
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import pytest
 
 from tldw_Server_API.tests.lint._ast_cache import APP_ROOT, REPO_ROOT
+from tldw_Server_API.tests.lint.test_endpoint_monkeypatch_ratchet import iter_test_modules, patch_sites
 
 pytestmark = pytest.mark.unit
 
@@ -459,3 +463,301 @@ def test_every_cs_attribute_a_chat_module_reads_exists_on_chat_service() -> None
     }
     assert reads
     assert sorted(f"{m}: cs.{a}" for m, a in reads if not hasattr(cs, a)) == []
+
+
+# ---- TASK-13950.26: use-case code reads endpoint-patched names only through injection ---------
+
+# endpoint (app-relative) -> modules holding code moved from it; later PRs insert in sorted position
+HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
+    "api/v1/endpoints/character_chat_sessions.py": ("core/LLM_Calls/routing/auto_select.py",),
+    "api/v1/endpoints/chat.py": ("core/LLM_Calls/routing/auto_select.py",),
+}
+# endpoint -> {name: reason} for a patched name that is deliberately not injected
+NOT_INJECTED: dict[str, dict[str, str]] = {
+    "api/v1/endpoints/chat.py": {
+        "logger": "patched only for `_schedule_audit_background_task`, which stays: `tests/Chat/unit/test_chat_endpoint_helpers.py:120,141`",
+        "sys": "patched for the handler's `finally`, which stays: `test_chat_endpoint_simplified.py:3440`",
+    },
+}
+DEPS_PROXIES: dict[str, str] = {
+    "api/v1/endpoints/chat.py": "_ChatCompletionDeps",
+    "api/v1/endpoints/persona.py": "_PersonaStreamDeps",
+}
+HANDLER_FUNCTIONS: dict[str, str] = {
+    "api/v1/endpoints/chat.py": "create_chat_completion",
+    "api/v1/endpoints/persona.py": "persona_stream",
+}
+STATE_CLASS = {"state": ("api/v1/endpoints/chat.py", "ChatCompletionCall"), "st": ("api/v1/endpoints/persona.py", "PersonaLiveStream")}
+CALL_STATE = "core/Chat/call_state.py"
+
+
+def _dotted(endpoint: str) -> str:
+    return "tldw_Server_API.app." + endpoint.removesuffix(".py").replace("/", ".")
+
+
+@functools.cache
+def _all_patch_receivers() -> tuple[tuple[str, str], ...]:
+    """Every ``(receiver, attr)`` of a counted patch site in the tests, scanned once."""
+    out: list[tuple[str, str]] = []
+    for path in iter_test_modules():
+        source = path.read_bytes()
+        if b"endpoints" not in source:
+            continue
+        out += [(s.receiver, s.attr) for s in patch_sites(ast.parse(source, filename=str(path))) if s.receiver and s.attr]
+    return tuple(out)
+
+
+def endpoint_patched_names(endpoint: str) -> frozenset[str]:
+    """Attributes the tests patch on the endpoint module itself (receiver equal to its dotted name)."""
+    dotted = _dotted(endpoint)
+    return frozenset(attr for receiver, attr in _all_patch_receivers() if receiver == dotted)
+
+
+def _top_level_names(tree: ast.Module) -> set[str]:
+    out: set[str] = set()
+    for top in tree.body:
+        for n in ast.walk(top) if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [top]:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.add(n.name)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                out.add(n.id)
+            elif isinstance(n, ast.alias):
+                out.add((n.asname or n.name).split(".")[0])
+    return out
+
+
+def _functions(tree: ast.Module) -> Iterable[ast.FunctionDef | ast.AsyncFunctionDef]:
+    for top in tree.body:
+        if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield top
+        elif isinstance(top, ast.ClassDef):
+            yield from (n for n in top.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+
+
+def handler_use_case_violations(
+    app_root: Path,
+    modules: Mapping[str, tuple[str, ...]],
+    not_injected: Mapping[str, Mapping[str, str]],
+    patched_names=endpoint_patched_names,
+) -> list[str]:
+    """Bare loads, in any function of a listed module, of a name the endpoint's tests patch and the module binds itself."""
+    out: list[str] = []
+    for endpoint, listed in sorted(modules.items()):
+        patched = set(patched_names(endpoint)) - set(not_injected.get(endpoint, {}))
+        for module in listed:
+            path = app_root / module
+            if not path.is_file():
+                out.append(f"{module}: listed for {endpoint} but does not exist")
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            names = patched & _top_level_names(tree)
+            for fn in _functions(tree):
+                out += [
+                    f"{module}:{n.lineno}: {fn.name} reads {n.id} bare ({endpoint} patches it); read it as deps.{n.id}"
+                    for n in _bare_reads(fn, names, set())
+                ]
+    return out
+
+
+def test_handler_use_case_code_reads_no_endpoint_patched_name_bare() -> None:
+    """Moved use-case code reads a name its endpoint's tests patch only through injection, or the patch goes inert."""
+    assert handler_use_case_violations(APP_ROOT, HANDLER_USE_CASE_MODULES, NOT_INJECTED) == []
+
+
+def test_every_listed_use_case_module_exists_and_not_injected_names_are_patched() -> None:
+    assert all((APP_ROOT / m).is_file() for mods in HANDLER_USE_CASE_MODULES.values() for m in mods)
+    for endpoint, names in NOT_INJECTED.items():
+        assert set(names) <= endpoint_patched_names(endpoint), f"{endpoint}: a NOT_INJECTED name is no longer patched"
+
+
+def _literal_strings(node: ast.AST | None, consts: Mapping[str, ast.AST]) -> list[str]:
+    """Strings of a tuple/list/set/frozenset literal, following ``a + b`` and names bound to literals."""
+    if isinstance(node, ast.Name) and node.id in consts:
+        return _literal_strings(consts[node.id], consts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _literal_strings(node.left, consts) + _literal_strings(node.right, consts)
+    if isinstance(node, ast.Call) and node.args:
+        return _literal_strings(node.args[0], consts)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+    return []
+
+
+def _module_consts(tree: ast.Module) -> dict[str, ast.AST]:
+    out: dict[str, ast.AST] = {}
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            out[n.targets[0].id] = n.value
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None:
+            out[n.target.id] = n.value
+    return out
+
+
+def _find_class(tree: ast.Module, name: str) -> ast.ClassDef | None:
+    return next((n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == name), None)
+
+
+def proxy_names(app_root: Path, endpoint: str, proxies: Mapping[str, str]) -> set[str] | None:
+    """The ``NAMES`` literal of the endpoint's deps proxy, or None while the proxy does not exist."""
+    path = app_root / endpoint
+    cls = _find_class(ast.parse(path.read_text(encoding="utf-8")), proxies[endpoint]) if path.is_file() else None
+    if cls is None:
+        return None
+    for n in cls.body:
+        target = n.target if isinstance(n, ast.AnnAssign) else n.targets[0] if isinstance(n, ast.Assign) else None
+        if isinstance(target, ast.Name) and target.id == "NAMES":
+            return set(_literal_strings(n.value, {}))
+    return None
+
+
+def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str] | None:
+    """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); None until it exists."""
+    endpoint, cls_name = STATE_CLASS[alias]
+    if alias == "state":
+        path = app_root / CALL_STATE
+        paths = [path] if path.is_file() else []
+    else:
+        paths = [app_root / m for m in modules.get(endpoint, ()) if (app_root / m).is_file()]
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        cls = _find_class(tree, cls_name)
+        if cls is None:
+            continue
+        consts = _module_consts(tree)
+        slots: set[str] = {"deps"} if alias == "st" else set()
+        for n in cls.body:
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) else []
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    value = getattr(n, "value", None)
+                    if t.id in {"PARAMS", "LOCALS", "__slots__"}:
+                        slots |= set(_literal_strings(value, consts))
+                    else:
+                        slots.add(t.id)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                slots.add(n.name)
+        return slots
+    return None
+
+
+def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int]]:
+    """``(kind, attribute, line)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` loads in ``scope``."""
+    out: list[tuple[str, str, int]] = []
+    for n in ast.walk(scope):
+        if not (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)):
+            continue
+        v = n.value
+        if isinstance(v, ast.Name) and v.id in {"deps", "state", "st"}:
+            out.append((v.id, n.attr, n.lineno))
+        elif isinstance(v, ast.Attribute) and v.attr == "deps" and isinstance(v.value, ast.Name) and v.value.id == "st":
+            out.append(("deps", n.attr, n.lineno))
+    return out
+
+
+def attribute_violations(
+    app_root: Path, modules: Mapping[str, tuple[str, ...]], proxies: Mapping[str, str], handlers: Mapping[str, str]
+) -> list[str]:
+    out: list[str] = []
+    for endpoint in sorted(set(modules) | set(handlers)):
+        scopes: list[tuple[str, ast.AST]] = []
+        for module in modules.get(endpoint, ()):
+            path = app_root / module
+            if path.is_file():
+                scopes.append((module, ast.parse(path.read_text(encoding="utf-8"))))
+        handler_path = app_root / endpoint
+        if endpoint in handlers and handler_path.is_file():
+            fn = next(
+                (n for n in ast.walk(ast.parse(handler_path.read_text(encoding="utf-8")))
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == handlers[endpoint]),
+                None,
+            )
+            if fn is not None:
+                scopes.append((endpoint, fn))
+        names = proxy_names(app_root, endpoint, proxies) if endpoint in proxies else None
+        for where, scope in scopes:
+            for kind, attr, line in _scope_attribute_reads(scope):
+                if kind == "deps":
+                    # a persona module's `st.deps.x` reads the persona proxy; a chat module's `deps.x` the chat proxy
+                    if names is not None and attr not in names:
+                        out.append(f"{where}:{line}: deps.{attr} is not in {proxies[endpoint]}.NAMES")
+                    continue
+                own = STATE_CLASS[kind][0]
+                if own != endpoint:
+                    continue
+                slots = state_slots(app_root, kind, modules)
+                if slots is not None and attr not in slots:
+                    out.append(f"{where}:{line}: {kind}.{attr} is not a {STATE_CLASS[kind][1]} field")
+    return out
+
+
+def undeclared_attribute_reads(app_root: Path) -> list[str]:
+    """``deps.x`` / ``st.deps.x`` outside the proxy's ``NAMES``; ``state.x`` / ``st.x`` outside the state class; vacuous until they exist."""
+    return attribute_violations(app_root, HANDLER_USE_CASE_MODULES, DEPS_PROXIES, HANDLER_FUNCTIONS)
+
+
+def test_use_case_attribute_reads_name_declared_fields() -> None:
+    assert undeclared_attribute_reads(APP_ROOT) == []
+
+
+def _mini_tree(root: Path) -> None:
+    files = {
+        "api/v1/endpoints/chat.py": (
+            "class _ChatCompletionDeps:\n    NAMES: frozenset[str] = frozenset({'route_model', 'logger'})\n\n\n"
+            "async def create_chat_completion(deps, state):\n    deps.route_model\n    deps.UNKNOWN_HANDLER\n    return state.known\n"
+        ),
+        "api/v1/endpoints/persona.py": (
+            "class _PersonaStreamDeps:\n    NAMES = frozenset({'helper'})\n"
+        ),
+        "core/Chat/call_state.py": (
+            "PARAMS = ('known',)\nLOCALS = ('local_slot',)\n\n\nclass ChatCompletionCall:\n"
+            "    PARAMS = PARAMS\n    LOCALS = LOCALS\n    __slots__ = (*PARAMS, *LOCALS)\n"
+        ),
+        "core/uc_chat.py": (
+            "from pkg import route_model\n\n\ndef bare():\n    return route_model()\n\n\n"
+            "def injected(deps, state):\n    deps.route_model\n    deps.UNKNOWN\n    state.known\n    state.local_slot\n    state.unknown_slot\n"
+            "\n\ndef shadowed(route_model):\n    return route_model()\n"
+        ),
+        "core/uc_persona.py": (
+            "class PersonaLiveStream:\n    __slots__ = ('ws',)\n    kind = 1\n\n    def run(self):\n        return self.ws\n\n\n"
+            "def use(st):\n    st.ws\n    st.kind\n    st.run\n    st.deps.helper\n    st.deps.UNKNOWN_P\n    st.unknown_slot\n"
+        ),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+
+
+def test_a_bare_patched_read_is_reported_and_an_injected_one_is_not(tmp_path: Path) -> None:
+    _mini_tree(tmp_path)
+    got = handler_use_case_violations(
+        tmp_path, {"api/v1/endpoints/chat.py": ("core/uc_chat.py",)}, {}, lambda endpoint: frozenset({"route_model"})
+    )
+    assert len(got) == 1 and "bare reads route_model bare" in got[0]
+    waived = handler_use_case_violations(
+        tmp_path, {"api/v1/endpoints/chat.py": ("core/uc_chat.py",)}, {"api/v1/endpoints/chat.py": {"route_model": "why"}},
+        lambda endpoint: frozenset({"route_model"}),
+    )
+    assert waived == []
+    missing = handler_use_case_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/nope.py",)}, {}, lambda e: frozenset())
+    assert len(missing) == 1 and "does not exist" in missing[0]
+
+
+def test_an_undeclared_deps_state_or_st_read_is_reported(tmp_path: Path) -> None:
+    _mini_tree(tmp_path)
+    got = attribute_violations(
+        tmp_path,
+        {"api/v1/endpoints/chat.py": ("core/uc_chat.py",), "api/v1/endpoints/persona.py": ("core/uc_persona.py",)},
+        DEPS_PROXIES,
+        {"api/v1/endpoints/chat.py": "create_chat_completion"},
+    )
+    text = "\n".join(got)
+    assert "deps.UNKNOWN is not in" in text and "deps.UNKNOWN_HANDLER is not in" in text and "deps.UNKNOWN_P is not in" in text
+    assert "state.unknown_slot is not a ChatCompletionCall field" in text
+    assert "st.unknown_slot is not a PersonaLiveStream field" in text
+    assert len(got) == 5, got  # the declared reads (deps.route_model, state.known/local_slot, st.ws/kind/run, st.deps.helper) pass
+
+
+def test_the_attribute_check_is_vacuous_until_the_proxy_and_class_exist(tmp_path: Path) -> None:
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "m.py").write_text("def f(deps, state, st):\n    return deps.x, state.y, st.z, st.deps.w\n")
+    assert attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/m.py",)}, DEPS_PROXIES, {}) == []
