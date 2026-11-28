@@ -1,9 +1,40 @@
 # UserProfiles Stage 2 Single-Update Pipeline Design
 
-**Status:** Approved; Work Package 1 complete, Work Package 2 next
+**Status:** Approved; Work Packages 1 and 2 complete, Work Package 3 in progress
 **Task:** TASK-13000
 **Related work:** PR #2529; historical UserProfiles contract-refactor tasks TASK-12016.1 through TASK-12016.11
 **Date:** 2026-07-20; revised 2026-08-08
+
+## November 2 Current-Authority Reconciliation
+
+The requester explicitly approved preserving accepted
+[ADR064](../../ADR/064-usage-quotas-per-user-limits.md) and reconciling this
+older design. All profile `limits.*` changes are layered override upserts or
+null-deletes, with platform-admin ownership. They do not write
+`users.storage_quota_mb`, update the evaluations tier store, or switch a user
+to CUSTOM. The effective quota resolver remains authoritative. Successful
+override changes invalidate its user cache after confirmed AuthNZ commit.
+
+The evaluations generation, subprocess lifecycle and applied-generation cache
+protocol below remains required for actual evaluations configuration writers
+(default creation, expiry reset and direct tier administration). The typed
+`SetEvaluationLimits` capability may be supported by the registry but is not
+emitted for profile limits. A normal override update must not acquire a new
+required external dependency merely to exercise that handler. Statements below
+about evaluation changes within a profile command describe the handler's
+capability, not the current key-to-effect mapping. Cross-system atomicity
+limitations apply only when an actual required external effect is present.
+
+WP3 stages the new implementation in `UserProfiles/pipeline/` while the current
+flat modules remain the sole active single-update path. WP4 cuts all five
+adapters over together, without a feature flag, public connection bridge or
+second active production path. WP5 removes obsolete single-update modules,
+but retains `UserProfileUpdateService` as the bulk-only compatibility facade.
+The implementation plan records the exact staging and storage interfaces.
+
+ADR check: new records are required for typed transaction ownership and
+evaluations worker/generation ownership; see proposed ADR086 and ADR087. This
+reconciliation does not change the accepted rationale of ADR064 or ADR085.
 
 ## Problem
 
@@ -538,7 +569,8 @@ AuthNZ transaction is open. `SetEvaluationLimits` is the only required external
 effect in this scope. Its gateway moves the existing blocking evaluations
 SQLite work behind a killable subprocess adapter with a finite SQLite busy
 timeout and an outer async deadline; it never blocks the event loop. The
-process overhead is acceptable because profile limit administration is rare.
+process overhead is acceptable for the remaining evaluations configuration
+administration; profile limits themselves use only layered overrides as above.
 A timeout or false result raises a sanitized required-effect failure that
 triggers rollback.
 
@@ -572,7 +604,9 @@ limitation.
 
 Every production mutation of `user_rate_limits` configuration participates in
 this protocol, including automatic expiry reset, default-row creation, direct
-tier upgrade, and the Stage 2 gateway. Tracking/usage inserts are not
+tier upgrade, and any explicit Stage 2 configuration gateway invocation.
+Profile-limit override writes are not evaluations configuration writes.
+Tracking/usage inserts are not
 configuration writes. A repository-boundary test rejects configuration DML
 that does not reserve a token, condition its write, and atomically advance
 `applied_generation`.

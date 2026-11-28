@@ -20,13 +20,15 @@ from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
+from tldw_Server_API.app.core.UserProfiles.response_mappers import map_admin_single_update
 from tldw_Server_API.app.core.UserProfiles.update_service import (
     ProfileUpdateScope,
     UserProfileUpdateService,
 )
 from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
+from tldw_Server_API.tests.UserProfile.test_stage2_command_service import service
 
 
 @pytest_asyncio.fixture
@@ -85,14 +87,14 @@ async def test_optional_actor_membership_command_does_not_invent_authority(
         actor_user_id=None,
         target_user_id=ids["target"],
         updates=(("memberships.orgs.role", {"org_id": ids["org"], "role": "admin"}),),
-        roles=frozenset({"platform_admin"}),
+        roles=("platform_admin",),
         dry_run=False,
-        expected_profile_version=before if expected_version else None,
+        expected_version=before if expected_version else None,
     )
 
-    async with pool.transaction() as conn:
-        with pytest.raises(ValueError, match="^membership_context_unavailable$"):
-            await ProfileCommandService(db_pool=pool).apply(command, db_conn=conn, scope=None)
+    result = await service(pool).apply(command)
+    assert result.outcome is ProfileOutcome.EXECUTION_FAILED
+    assert map_admin_single_update(result).status_code == 403
 
     assert (await repo.get_org_member(ids["org"], ids["target"]))["role"] == "member"
     assert await ProfileVersionGateway(pool).read(ids["target"]) == before
@@ -130,16 +132,11 @@ async def test_invalid_dictionary_role_returns_validation_without_partial_writes
             ("memberships.teams.role", {"team_id": ids["team"], "role": "lead"}),
             (key, {f"{scope_type}_id": ids[scope_type], "role": role}),
         ),
-        roles=frozenset({"org_admin", "user"}),
+        roles=("org_admin", "user"),
         dry_run=dry_run,
     )
 
-    async with pool.transaction() as conn:
-        result = await ProfileCommandService(db_pool=pool).apply(
-            command,
-            db_conn=conn,
-            scope=ProfileUpdateScope(actor_user_id=ids["actor"]),
-        )
+    result = map_admin_single_update(await service(pool).apply(command))
 
     assert result.status_code == 422
     assert result.error_code == "profile_update_invalid"

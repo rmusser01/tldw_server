@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -551,6 +552,16 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def main() -> None:
+    """Poll within a runtime already owned by the caller."""
+    await _run_chatbooks_jobs_worker()
+
+
+async def _run_chatbooks_jobs_worker() -> None:
+    """Borrow an already verified capability before constructing the SDK poller."""
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import require_initialized_profile_pipeline
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+
+    require_initialized_profile_pipeline(app_services().db_pool)
     worker_id = (os.getenv("CHATBOOKS_JOBS_WORKER_ID") or f"chatbooks-jobs-{os.getpid()}").strip()
     queue = (os.getenv("CHATBOOKS_JOBS_QUEUE") or "default").strip() or "default"
 
@@ -574,4 +585,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # The legacy command is a process entrypoint, not a Core-to-Services import.
+    os.execv(sys.executable, [sys.executable, "-m", "tldw_Server_API.app.services.chatbooks_jobs_worker"])

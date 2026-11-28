@@ -367,7 +367,11 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
     monkeypatch.setattr(active_core_jobs_worker, "ChatbookService", _Service)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
 
-    await asyncio.wait_for(active_core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(active_core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
     return captured_kwargs, fail_calls
 
 

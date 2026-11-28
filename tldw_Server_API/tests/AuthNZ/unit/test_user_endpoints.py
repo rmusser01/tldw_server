@@ -72,14 +72,31 @@ class TestUserEndpoints:
     @pytest.mark.asyncio
     async def test_update_user_profile(self, monkeypatch, test_db_pool, test_user, valid_access_token):
         """Test updating user profile."""
-        from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_db_transaction
-        from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
+        from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+        from tldw_Server_API.app.core.AuthNZ import database
         from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
         from tldw_Server_API.app.core.AuthNZ.repos import users_repo
+        from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
+        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import (
+            initialize_profile_pipeline,
+            require_initialized_profile_pipeline,
+        )
+        from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersionGateway
+        from tldw_Server_API.app.core.Utils.app_services import app_services
 
         assert test_db_pool.pool is not None
-        monkeypatch.setattr(users_repo, "get_db_pool", AsyncMock(return_value=test_db_pool))
-        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", AsyncMock(return_value=True))
+        native_pool = test_db_pool.pool
+        services = app_services()
+        monkeypatch.setattr(services, "db_pool", test_db_pool)
+        # The fixture owns cleanup; schema preparation and publication precede HTTP.
+        await AuthnzRateLimitsRepo(test_db_pool).ensure_schema()
+        root = await initialize_profile_pipeline(test_db_pool)
+        assert services.db_pool is test_db_pool
+        assert await database.get_db_pool() is test_db_pool
+        assert await users_repo.get_db_pool() is test_db_pool
+        assert root._pool is test_db_pool and root.ready
+        assert require_initialized_profile_pipeline(test_db_pool) is root
+        before = await ProfileVersionGateway(test_db_pool).read(test_user["id"])
 
         async def current_principal():
             return AuthPrincipal(
@@ -90,12 +107,7 @@ class TestUserEndpoints:
                 roles=[test_user["role"]],
             )
 
-        async def db_transaction():
-            async with test_db_pool.transaction() as conn:
-                yield conn
-
         app.dependency_overrides[get_auth_principal] = current_principal
-        app.dependency_overrides[get_db_transaction] = db_transaction
         try:
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.put(
@@ -109,6 +121,9 @@ class TestUserEndpoints:
             assert data["email"] == "newemail@example.com"
             saved = await users_repo.AuthnzUsersRepo(test_db_pool).get_user_by_id(test_user["id"])
             assert saved["email"] == "newemail@example.com"
+            assert await ProfileVersionGateway(test_db_pool).read(test_user["id"]) > before
+            assert services.db_pool is test_db_pool and test_db_pool.pool is native_pool
+            assert require_initialized_profile_pipeline(test_db_pool) is root
         finally:
             app.dependency_overrides.clear()
 
@@ -456,7 +471,6 @@ async def test_update_user_profile_failure_log_is_sanitized(monkeypatch):
         await users.update_user_profile(
             request=UpdateProfileRequest(email="new@example.com"),
             principal=object(),
-            db=object(),
         )
 
     assert exc_info.value.status_code == 500

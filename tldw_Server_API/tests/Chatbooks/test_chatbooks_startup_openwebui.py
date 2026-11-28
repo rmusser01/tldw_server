@@ -11,6 +11,8 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, Import
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
 from tldw_Server_API.tests.Chatbooks.test_openwebui_db_import_adapter import _write_openwebui_db
 from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import _write_openwebui_hydration_db
 
@@ -86,7 +88,8 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
-    await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
     return outcomes
 
 

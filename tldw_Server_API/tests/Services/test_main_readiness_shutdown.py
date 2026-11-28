@@ -53,22 +53,11 @@ def test_ready_endpoint_sanitizes_unhealthy_database_payload(monkeypatch, auth_h
 
     marker = "postgresql://admin:secret@private-host/authnz"
 
-    class _Pool:
-        async def health_check(self) -> dict[str, str]:
-            return {
-                "status": "unhealthy",
-                "type": "postgresql",
-                "error": marker,
-            }
-
-    async def _fake_get_db_pool() -> _Pool:
-        return _Pool()
+    async def _unhealthy_probe() -> dict[str, str]:
+        return {"status": "unhealthy", "type": "postgresql", "error": marker}
 
     with TestClient(app) as client:
-        monkeypatch.setattr(
-            "tldw_Server_API.app.core.AuthNZ.database.get_db_pool",
-            _fake_get_db_pool,
-        )
+        monkeypatch.setattr(app.state.profile_pipeline._pool, "health_check", _unhealthy_probe)
         response = client.get("/ready", headers=auth_headers)
 
     payload = response.json()

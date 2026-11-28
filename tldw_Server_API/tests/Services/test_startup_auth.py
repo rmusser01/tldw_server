@@ -8,13 +8,15 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from types import ModuleType, SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import PGUsageSchemaError
+from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
 from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
 
@@ -23,6 +25,8 @@ def _install_module(
     module_name: str,
     **attributes: object,
 ) -> ModuleType:
+    if module_name == "tldw_Server_API.app.core.AuthNZ.database":
+        attributes.setdefault("await_cancellation_safe_cleanup", await_cancellation_safe_cleanup)
     module = ModuleType(module_name)
     for key, value in attributes.items():
         setattr(module, key, value)
@@ -113,6 +117,11 @@ async def test_init_auth_services_runs_sqlite_startup_chain(
         if seed_replaces_pool:
             current_pool = replacement_pool
 
+    async def _fake_rate_schema(repo):
+        calls.append(("rate_schema", repo.db_pool))
+
+    monkeypatch.setattr(AuthnzRateLimitsRepo, "ensure_schema", _fake_rate_schema)
+
     async def _fake_refresh(pool):
         calls.append(("refresh", pool))
 
@@ -149,6 +158,7 @@ async def test_init_auth_services_runs_sqlite_startup_chain(
         "ensure_schema",
         "seed",
         "get_db_pool",
+        ("rate_schema", expected_pool),
         ("refresh", expected_pool),
         "start_override_refresh_service",
     ]
@@ -162,6 +172,7 @@ async def test_init_auth_services_runs_pg_extras_when_pool_present(
 ) -> None:
     db_pool = _owner_pg_pool()
     pg_calls: list[str] = []
+    monkeypatch.setattr(AuthnzRateLimitsRepo, "ensure_schema", AsyncMock())
 
     async def _fake_get_db_pool():
         return db_pool
@@ -900,8 +911,11 @@ async def test_init_auth_services_aborts_when_schema_readiness_import_is_unavail
 @pytest.mark.unit
 async def test_init_auth_services_skips_provider_override_runtime_failures(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user-stores"))
     db_pool = SimpleNamespace()
+    monkeypatch.setattr(AuthnzRateLimitsRepo, "ensure_schema", AsyncMock())
 
     async def _fake_get_db_pool():
         return db_pool

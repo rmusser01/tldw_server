@@ -16,9 +16,8 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolutio
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
 from tldw_Server_API.app.services import core_jobs_worker
 
 pytestmark = pytest.mark.unit
@@ -536,7 +535,11 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
 
-    await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
 
     restored_job = service._get_import_job(import_job.job_id)
     assert failures == []
@@ -654,16 +657,15 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
 ):
     from tldw_Server_API.app.core.AuthNZ import database as database_module
     from tldw_Server_API.app.core.AuthNZ.repos import users_repo as users_repo_module
-    from tldw_Server_API.app.core.UserProfiles import command_service as command_service_module
+    from tldw_Server_API.app.core.UserProfiles.pipeline import composition
 
     captured: dict[str, object] = {}
 
     class _Pool:
         @asynccontextmanager
         async def transaction(self):
-            connection = object()
-            captured["connection"] = connection
-            yield connection
+            pytest.fail("Restore must not own an outer AuthNZ transaction")
+            yield
 
     pool = _Pool()
 
@@ -678,23 +680,17 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
             return {"id": user_id}
 
     class _CommandService:
-        def __init__(self, *, db_pool):
-            assert db_pool is pool
-
-        async def apply(self, command, *, db_conn, scope):
+        async def apply(self, command):
             captured["command"] = command
-            captured["db_conn"] = db_conn
-            captured["scope"] = scope
-            return LegacyProfileCommandResult(
-                applied=(
-                    "preferences.audio.voice",
-                    "preferences.ui.theme",
-                )
+            keys = (
+                "preferences.audio.voice",
+                "preferences.ui.theme",
             )
+            return ProfileCommandResult(outcome=ProfileOutcome.SUCCESS, accepted_keys=keys, applied_keys=keys)
 
     monkeypatch.setattr(database_module, "get_db_pool", _get_pool)
     monkeypatch.setattr(users_repo_module, "AuthnzUsersRepo", _Repo)
-    monkeypatch.setattr(command_service_module, "ProfileCommandService", _CommandService)
+    monkeypatch.setattr(composition, "get_initialized_profile_service", lambda p: _CommandService(), raising=False)
 
     service = SimpleNamespace(user_id_int=7)
     result = await ChatbookService._restore_account_state_payloads(
@@ -717,8 +713,8 @@ async def test_account_restore_delegates_settings_and_never_restores_the_email(
         ("preferences.audio.voice", "alloy"),
         ("preferences.ui.theme", "paper"),
     )
-    assert captured["db_conn"] is captured["connection"]
-    assert captured["scope"] is None
+    assert command.roles == ("user",)
+    assert not hasattr(command, "contract_mode")
     assert result == {"account_profile": 1, "account_settings": 1}
 
 
@@ -729,7 +725,7 @@ async def test_account_restore_skips_unchanged_synthetic_single_user_email(
     """An idempotent restore must not revalidate the bootstrap-only .local email."""
     from tldw_Server_API.app.core.AuthNZ import database as database_module
     from tldw_Server_API.app.core.AuthNZ.repos import users_repo as users_repo_module
-    from tldw_Server_API.app.core.UserProfiles import command_service as command_service_module
+    from tldw_Server_API.app.core.UserProfiles.pipeline import composition
 
     class _Pool:
         """Provide the transaction context used by account restoration."""
@@ -756,16 +752,12 @@ async def test_account_restore_skips_unchanged_synthetic_single_user_email(
             """Return the unchanged bootstrap account."""
             return {"id": user_id, "email": "single_user@example.local"}
 
-    class _CommandService:
-        """Fail if unchanged values reach profile validation."""
-
-        def __init__(self, *, db_pool: object) -> None:
-            """Reject construction because no profile command is expected."""
-            raise AssertionError("unchanged profile values must not be sent for validation")
+    def _unexpected_command(_pool):
+        raise AssertionError("unchanged profile values must not be sent for validation")
 
     monkeypatch.setattr(database_module, "get_db_pool", _get_pool)
     monkeypatch.setattr(users_repo_module, "AuthnzUsersRepo", _Repo)
-    monkeypatch.setattr(command_service_module, "ProfileCommandService", _CommandService)
+    monkeypatch.setattr(composition, "get_initialized_profile_service", _unexpected_command)
 
     service = SimpleNamespace(user_id_int=1)
     result = await ChatbookService._restore_account_state_payloads(

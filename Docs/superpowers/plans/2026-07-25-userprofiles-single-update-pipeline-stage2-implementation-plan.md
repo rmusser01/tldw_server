@@ -4,7 +4,7 @@
 
 **Goal:** Replace every UserProfiles single-update caller with one typed, transaction-owning pipeline that preserves caller contracts while making versioning, membership writes, required effects, rollback, and concurrency behavior explicit.
 
-**Architecture:** AuthNZ owns the durable transaction, profile-version anchor, and shared membership-write primitives. UserProfiles builds immutable plans, executes typed mutations on the supplied transaction, fences the required evaluations effect, commits once, and maps a transport-neutral result through caller-specific adapters. Delivery is split into five sequential review packages; each package must have its own Backlog child task, verification record, commit series, and review checkpoint.
+**Architecture:** AuthNZ owns the durable transaction, profile-version anchor, and shared membership-write primitives. UserProfiles builds immutable plans, executes typed mutations on the supplied transaction, dispatches applicable effects, commits once, and maps a transport-neutral result through caller-specific adapters. Profile limits remain layered overrides under ADR064; actual evaluations configuration writers are generation-fenced. Delivery is split into five sequential review packages; each package must have its own Backlog child task, verification record, commit series, and review checkpoint.
 
 **Tech Stack:** Python 3.11+, FastAPI adapters, frozen dataclasses, asyncio, aiosqlite, asyncpg, SQLite/PostgreSQL migrations, pytest/pytest-asyncio, Hypothesis for pure policy, Loguru, Bandit.
 
@@ -39,13 +39,13 @@
 
 ### Typed pipeline and effects
 
-- Rewrite `tldw_Server_API/app/core/UserProfiles/contracts.py`: discriminated immutable commands, plans, mutations, effects, rejections, and command results.
-- Create `tldw_Server_API/app/core/UserProfiles/update_policy.py`: pure catalog, role, scalar, email, and membership-payload policy.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/planner.py`: read-only planning with injected operation time, lockout configuration, and membership gateway.
-- Create `tldw_Server_API/app/core/UserProfiles/executor.py`: validated typed mutation registry and storage-bound executors.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/effects.py`: validated typed effect registry, required pre-commit dispatch, and best-effort post-commit dispatch.
-- Rewrite `tldw_Server_API/app/core/UserProfiles/command_service.py`: transaction ownership, two version checks, one final touch, rollback signaling, commit confirmation, and post-commit effects.
-- Create `tldw_Server_API/app/core/UserProfiles/composition.py`: the only production construction root and startup readiness hook.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py`: discriminated immutable commands, plans, mutations, effects, rejections, and command results.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py`: pure catalog, role, scalar, email, and membership-payload policy.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/planner.py`: read-only planning with injected operation time, lockout configuration, and membership gateway.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/executor.py`: validated typed mutation registry and storage-bound executors.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/effects.py`: validated typed effect registry, required pre-commit dispatch, and best-effort post-commit dispatch.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/command_service.py`: transaction ownership, two version checks, one final touch, rollback signaling, commit confirmation, and post-commit effects.
+- Create `tldw_Server_API/app/core/UserProfiles/pipeline/composition.py`: the typed pipeline construction root and readiness hook, activated only at WP4 cutover.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_repo.py`: generation-aware configuration repository used by every configuration writer and cache reader.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py`: cycle-free `UserTier`, `RateLimitConfig`, ordered limit changes, reservation, and applied-write contracts.
 - Create `tldw_Server_API/app/core/Evaluations/rate_limit_config_process.py`: killable subprocess adapter with bounded terminate, kill, and reap phases.
@@ -56,8 +56,8 @@
 - Rewrite `tldw_Server_API/app/core/UserProfiles/response_mappers.py`: pure v1, v2, admin, Chatbooks, and deprecated-email mappings.
 - Modify `tldw_Server_API/app/core/UserProfiles/error_mapping.py`: domain-only taxonomy with no FastAPI import.
 - Modify `tldw_Server_API/app/api/v1/endpoints/users.py`, `tldw_Server_API/app/api/v2/endpoints/user_profiles.py`, `tldw_Server_API/app/services/admin_profiles_service.py`, and `tldw_Server_API/app/core/Chatbooks/chatbook_service.py`: call only `apply(command)`.
-- Modify `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py` and the admin bulk adapter: share pure policy and perform one caller-owned anchor touch without adopting Stage 2 all-or-nothing semantics.
-- Remove `tldw_Server_API/app/core/UserProfiles/update_service.py` only after structural tests prove no production or test import remains.
+- Modify `tldw_Server_API/app/core/UserProfiles/update_service.py` (the actual bulk facade), `bulk_command_service.py` and the admin bulk adapter: share pure policy and preserve the existing one caller-owned anchor touch without adopting Stage 2 all-or-nothing semantics.
+- Retain `tldw_Server_API/app/core/UserProfiles/update_service.py` for bulk compatibility; remove only its obsolete single-update dependencies after adapter cutover.
 - Update `tldw_Server_API/app/core/UserProfiles/README.md`: architecture, cross-system limitation, writer boundaries, and operational failure semantics.
 
 ## Delivery Rules
@@ -1156,14 +1156,89 @@ Python/executable file is touched and no new Bandit scope is introduced.
 
 ## Work Package 3: Typed Pipeline and Effects
 
+### November 2 WP3 Execution Rulings
+
+Tracking: TASK-13001.3; fresh managed worktree starts at dev
+`5937f33065c4b5b5b2d0f731d1914c0651532eb5`. The requester approved continuing
+the remaining packages and preserving ADR064 over the stale evaluation effect
+mapping. These rulings govern Tasks 9-18 where their original examples conflict.
+
+1. Tasks 9-13 create the typed modules in `UserProfiles/pipeline/`, including a
+   domain-only `pipeline/error_mapping.py`; do not rewrite live flat contracts,
+   error mapping, planner, effects or command service in WP3. New test basenames
+   use `test_stage2_` in place of `test_profile_` to coexist with legacy tests.
+   WP4 migrates all five adapters atomically, then WP5 removes unused old
+   single-update code. No runtime flag, public connection/prepared-result bridge
+   or second active production path is permitted. Task 10 may share pure policy
+   with the transitional facade (also used by current single updates); this
+   behavior-preserving extraction does not activate new command orchestration.
+2. The real bulk compatibility owner is `UserProfileUpdateService` in
+   `update_service.py`. Task 10 makes it consume pure policy without changing
+   target ordering, partial success, transaction ownership or dry-run results.
+   Tasks 15/17 preserve its existing final touch and retain that bulk facade;
+   never add a second anchor touch or delete the facade wholesale.
+3. Every `limits.*` key remains a layered override upsert/null-delete under
+   ADR064, not tier-store DML, CUSTOM selection or users-column mutation.
+   Invalidate the effective quota resolver after confirmed commit. Keep Task 12
+   fencing for actual evaluations configuration writers and the typed required
+   effect capability; do not emit it for current profile-limit changes.
+4. Task 11 adds a narrow supplied-connection staged interface to the existing
+   AuthNZ membership writer: prepare the complete batch, acquire all sorted
+   user locks (actor and target included) before higher-order scope/member/
+   authority locks, then recheck authority before any mixed mutation. Return
+   an internal connection-bound prepared capability whose ordinal execution
+   reuses the existing writer DML. Executors consume each prepared membership
+   item at its original request position; do not pre-run the batch, reacquire
+   per key, duplicate DML, or lock the target ahead of a lower-ID actor.
+   The capability is private to AuthNZ integration, not a public profile API.
+5. Task 9 first defines the canonical frozen `EvaluationLimitChange` in
+   `Evaluations/rate_limit_config_models.py`. Task 12 moves UserTier and
+   RateLimitConfig there once, with old imports re-exported for compatibility.
+   Do not create duplicate nominal types. Preserve unrelated read contracts.
+6. Task 11 owns narrow connection-required override methods and an AuthNZ
+   account-lock repository for exact sets on failed_attempts/account_lockouts.
+   No rate-limiter increment API, nested transaction, pool fallback or request-
+   time schema creation is allowed; authentication counters stay unchanged.
+7. Use caller-owned user/membership writes, combine pre/post inherited floors,
+   and perform exactly one `max(operation_time, floor + 1 microsecond)` anchor
+   touch for every nonempty accepted apply plan, including value no-ops.
+   Dry-run/empty plans do not touch. Preserve future timestamps.
+8. Reuse `ProfileTransactionGateway.run(callback)`. Raise `_ProfileRollback`
+   inside the callback and map outside the awaited gateway. Never retry the
+   body, effects or commit. Distinguish entry/body/commit observations for
+   metrics rather than labelling every storage error a commit failure.
+9. Freeze nested containers and suppress submitted values from repr. All
+   ordered evaluation changes share one token and complete-state write;
+   duplicate keys retain last-write behavior without intermediate writes.
+10. Verification includes every new test (including account-lock executors),
+    all touched runtime Python in Bandit/compile, official isolated PostgreSQL,
+    and current quality/shard ratchets. No skipped fixture is backend proof.
+11. New domain errors contain stable codes/precedence only. Adapters own HTTP
+    and caller text; membership-not-found follows the binding compatibility
+    matrix (404), not the old 422 mapping. Preserve bulk skips and ordered
+    per-key diagnostics.
+12. Required workers have finite busy/async deadlines, terminate/kill/reap,
+    fatal unreaped-child handling, parent eviction before success and
+    applied-generation cache validation. Best-effort storage and effective
+    quota cache eviction occurs only after confirmed commit, without swallowing
+    cancellation. No `to_thread` timeout substitutes for killable writers.
+
+ADR check: required, proposed
+`Docs/ADR/107-userprofiles-typed-transaction-pipeline.md` and
+`Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md` record the
+two distinct durable decisions. They do not claim unimplemented WP3 behavior
+already exists or rewrite accepted ADR064/085 rationale.
+
 ### Task 9: Replace open payload contracts with frozen discriminated types
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/contracts.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/error_mapping.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_contracts.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/__init__.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/error_mapping.py`
+- Create: `tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py` (canonical leaf only)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_contracts.py`
 
-- [ ] **Step 1: Write exhaustive immutability and discrimination tests**
+- [x] **Step 1: Write exhaustive immutability and discrimination tests**
 
 Assert recursive immutability, submitted values hidden from repr, ordered duplicates retained, no command contract mode/connection, distinct accepted/applied keys, exactly one touch marker in non-empty apply plans, and stable domain outcomes. Define and test `LockoutConfiguration`, the minimum-data `MembershipSnapshot`, immutable execution identifiers, `ExecutionState`, `ProfileOutcome`, and `ProfileFailureCode` here so later tasks do not invent incompatible shapes.
 
@@ -1177,97 +1252,125 @@ Effect = SetEvaluationLimits | InvalidateStorageQuotaCache
 PlanDecision = PlanAccepted | PlanRejected
 ```
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_contracts.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_contracts.py -q
 ```
-Expected: FAIL because existing contracts use open mappings, string operations, and `ProfileContractMode`.
+Expected: FAIL because the dormant typed package is absent; live flat contracts remain unchanged under R1.
 
-- [ ] **Step 3: Implement complete frozen contracts**
+- [x] **Step 3: Implement complete frozen contracts**
 
 Define explicit fields for every variant. Use `repr=False` for normalized email and other submitted values. `ProfileCommandResult` contains outcome, profile version, accepted keys, applied keys, ordered rejections, stable error code, and optional bounded retry seconds; it contains no HTTP status or caller text. Move taxonomy precedence and stable domain codes into `error_mapping.py` without importing FastAPI; numeric status and caller detail text remain adapter concerns.
 
-- [ ] **Step 4: Run and commit**
+- [x] **Step 4: Run and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/contracts.py tldw_Server_API/app/core/UserProfiles/error_mapping.py tldw_Server_API/tests/UserProfile/test_profile_contracts.py
+git add tldw_Server_API/app/core/UserProfiles/pipeline tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py tldw_Server_API/tests/UserProfile/test_stage2_contracts.py
 git commit -m "refactor(userprofiles): define typed stage 2 contracts"
 ```
+
+November 2 qualification: bd24a6588a plus d7ff866114 implement the dormant
+contracts. Initial review found three Important compatibility gaps; the
+correction preserves 30 closed diagnostic reasons, full active-classifier
+precedence, blank request keys and schema-admitted deep payloads. Targeted RED
+19fail/8pass becomes GREEN27pass; full contract file127pass. Ruff/compile pass;
+unfiltered Bandit82expected test assertions only, zero runtime/nonassert
+findings/errors. Boole's independent scoped re-review approves I1-I3 addressed,
+no new findings. M1 result-only retry clipping is explicitly deferred to
+Task13's central-policy integration, not declared fixed. No active pipeline or
+PostgreSQL correctness is claimed by these contract tests.
 
 ### Task 10: Extract pure policy and preserve bulk parity
 
 **Files:**
-- Create: `tldw_Server_API/app/core/UserProfiles/update_policy.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_update_policy.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py`
+- Modify: `tldw_Server_API/app/core/UserProfiles/update_service.py` (actual facade)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py`
 
-- [ ] **Step 1: Write table and property tests**
+- [x] **Step 1: Write table and property tests**
 
 Cover every catalog type/boundary, admin implied roles, editable-by rules, email normalization, null preference delete, membership payload parsing, duplicate/order preservation, deterministic rejection precedence, numeric limits, and equality with characterized bulk policy results. Keep Hypothesis tests database-free.
 
-```python
-@given(st.lists(profile_update_pairs(), max_size=25))
-def test_policy_preserves_input_order_and_duplicates(updates):
-    decision = policy.evaluate(updates, roles=frozenset({"user"}))
-    assert [item.request_index for item in decision.items] == list(range(len(updates)))
-```
+Use independent pre-extraction expected tables and actual facade write-sequence
+controls. Alias identity and repeated per-item properties establish sharing or
+purity, not legacy facade ordering/partial-success parity by themselves.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py -q
 ```
 Expected: FAIL because pure policy does not exist.
 
-- [ ] **Step 3: Implement pure functions only**
+- [x] **Step 3: Implement pure functions only**
 
 No database, cache, limiter, logger, clock, FastAPI, or service imports are allowed in `update_policy.py`. The bulk facade consumes the policy decisions but preserves current target ordering, partial success, result shape, dry-run behavior, and transaction ownership.
 
-- [ ] **Step 4: Run and commit**
+- [x] **Step 4: Run and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/update_policy.py tldw_Server_API/app/core/UserProfiles/bulk_command_service.py tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py
+git add tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py tldw_Server_API/app/core/UserProfiles/update_service.py tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_bulk_command_service.py
 git commit -m "refactor(userprofiles): extract shared pure update policy"
 ```
+
+November 2 qualification: c7a29f84d6 extracts one pure implementation and keeps
+legacy aliases, with no typed command activation. Focused79pass and complete
+nine-file policy/SQLite/facade controls229pass/no skips; independent Nietzsche
+spec+quality review approves with no findings. Expected tables are independent
+of aliases, and actual facade/SQLite controls preserve partial success, null
+limits, permissions, duplicates, connection and final-anchor behavior. Ruff and
+compile pass. Unfiltered Bandit56B101 assertions only, zero runtime/nonassert
+findings/errors (baseline8assertions). Full-tree quality baseline unchanged;
+shard guard869/5351/fourignored/baseline44/new0. PostgreSQL/package release gates
+remain pending, not inferred from these bounded controls.
 
 ### Task 11: Build the independent planner and typed executor registry
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/planner.py`
-- Create: `tldw_Server_API/app/core/UserProfiles/executor.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/planner.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/executor.py`
 - Modify: `tldw_Server_API/app/core/UserProfiles/overrides_repo.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_update_planner.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_account_lock_executor.py`
+- Modify: `tldw_Server_API/app/core/AuthNZ/membership_writer.py`
+- Modify: `tldw_Server_API/app/core/AuthNZ/repos/rate_limits_repo.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py`
+- Extend existing AuthNZ writer controls and add official-fixture backend controls as needed.
 
-- [ ] **Step 1: Write planner isolation and executor tests**
+The staged writer/storage handoff is R4/R6 above and is recorded in the task's
+execution brief. Preserve old caller signatures/DML through shared internals.
+Both preparation and non-touch execution receive the service's same sampled
+operation_time for override timestamps and failed-attempt window_start; no
+executor clock or new public profile connection/prepared-result API.
+
+- [x] **Step 1: Write planner isolation and executor tests**
 
 Prove the planner performs no write/effect call, loads minimal membership context only for membership keys, fails closed on authorization gateway failure, validates each payload once, emits ordered typed variants, binds exact lock expiry from operation time/config, preserves duplicates, and rejects all-or-nothing. Prove registry duplicate/missing handlers fail before transaction entry.
 
-- [ ] **Step 2: Add executor transaction tests**
+- [x] **Step 2: Add executor transaction tests**
 
 Assert whitelisted user writes, override upsert/delete, `CALLER_OWNS_ANCHOR` membership delegation, volatile rechecks, account lock exact set semantics on `failed_attempts` and `account_lockouts`, repeated lock idempotence, unlock reset/removal, no rate-limiter calls, one supplied connection, and typed sanitized unique-email/execution failures.
 
-- [ ] **Step 3: Run tests and verify red**
+- [x] **Step 3: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_update_planner.py tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py tldw_Server_API/tests/UserProfile/test_profile_account_lock_executor.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py -q
 ```
-Expected: FAIL because planner still delegates to `UserProfileUpdateService` and executors do not exist.
+Expected original RED: missing dormant planner/executor modules; the transitional flat pipeline remains active by R1.
 
-- [ ] **Step 4: Implement planner and executor interfaces**
+- [x] **Step 4: Implement planner and executor interfaces**
 
 ```python
 class ProfileUpdatePlanner:
@@ -1285,27 +1388,50 @@ class MutationExecutorRegistry:
     def validate_plan(self, plan: PlanAccepted) -> None:
         raise NotImplementedError
 
+    async def prepare_memberships(
+        self, conn: Any, plan: PlanAccepted, *, operation_time: datetime
+    ) -> Any | None:
+        raise NotImplementedError
+
     async def execute_non_touch(
-        self, conn: Any, plan: PlanAccepted
+        self, conn: Any, plan: PlanAccepted, *,
+        operation_time: datetime, memberships: Any | None
     ) -> ExecutionState:
         raise NotImplementedError
 
     async def execute_touch(
-        self, conn: Any, mutation: TouchUserVersionMutation, value: datetime
+        self, conn: Any, mutation: TouchUserVersionMutation, value: datetime,
+        *, user_id: int
     ) -> None:
         raise NotImplementedError
 ```
 
 Connection-aware repositories do not call `ensure_tables()`, acquire another connection, catch-and-omit failures, or log raw exceptions.
 
-- [ ] **Step 5: Run focused tests and commit**
+- [x] **Step 5: Run focused tests and commit**
 
 Run the command from Step 3; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/planner.py tldw_Server_API/app/core/UserProfiles/executor.py tldw_Server_API/app/core/UserProfiles/overrides_repo.py tldw_Server_API/tests/UserProfile
+git add tldw_Server_API/app/core/UserProfiles/pipeline/planner.py tldw_Server_API/app/core/UserProfiles/pipeline/executor.py tldw_Server_API/app/core/UserProfiles/overrides_repo.py tldw_Server_API/app/core/UserProfiles/pipeline/update_policy.py tldw_Server_API/app/core/UserProfiles/update_service.py tldw_Server_API/app/core/AuthNZ/membership_writer.py tldw_Server_API/app/core/AuthNZ/repos/rate_limits_repo.py tldw_Server_API/tests/UserProfile/_stage2_executor_helpers.py tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_account_lock_executor.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_executors_postgres.py
 git commit -m "feat(userprofiles): add independent planner and mutation executors"
 ```
+
+November 2 Task11 qualification: source8448ff944cc41102e175e27246dd18b18b614176
+adds dormant planner/closed executors, strict connection storage and one reused
+staged MembershipWriter DML path. Independent Franklin spec/quality review
+approves with zero Critical/Important/Minor findings. Separate overlapping
+runs, not one aggregate:39focused pass;529bounded SQLite/policy/facade/writer
+controls pass; three new official isolated PostgreSQL controls pass;14existing
+PostgreSQL concurrency/account-lock controls pass, all without skips. PG runs
+were serial, required-PG/no-Docker with fixture-owned databases and dedicated
+basepr13001_wp3_task11_nov2. Ruff/compile/diff pass; complete unfiltered Bandit
+88test assertions only, zero runtime/nonassert findings or scan errors, versus
+zero-finding runtime baseline. Fulltreequality5355 unchanged baseline and
+shard869/5355/fourignored/baseline44/new0 pass. These are bounded qualifications,
+not a full-suite or package-release claim. Task13 still owns the transaction
+callback, same-time orchestration, rollback mapping, final-touch calculation,
+postcommit effects and deferred M1 retry-policy reconciliation.
 
 ### Task 12: Fence every evaluations configuration writer
 
@@ -1371,22 +1497,102 @@ git add tldw_Server_API/app/core/Evaluations/rate_limit_config_models.py tldw_Se
 git commit -m "feat(evaluations): fence rate limit configuration writes"
 ```
 
+### Task 12 Qualification Checkpoint
+
+Source3b259878d9838228a112de8bb80d2d2b8014daae is independently approved by
+Kepler for its frozen4199 base: zero Critical/Important findings and one Minor
+warning-evidence limitation. The ledger/expiry details were controller rulings,
+not additional requester answers. Separate metadata owns reserved/applied
+generations without phantom config; automatic writers recheck current intent;
+complete FREE expiry resets and independent generation-validated caches remain
+within ADR064's unchanged profile-override authority.
+
+The nine-file source runs110bounded tests without skips,367warnings. Ruff,
+compile and diff pass. Unfiltered Bandit reports93B101 assertions plus2B404 and
+2B603 low-severity process/import notices, all independently assessed with no
+actionable security defect; baseline0, scanerrors0. No zero-findings or pristine-
+output claim. Real child timeout/cancellation/ignored-terminate/reap/fatal,
+stale-token, atomic snapshot and default/expiry-upgrade race controls are covered.
+Full report and review are task-12-report.md and task-12-review.md in the plan's
+ignored SDD directory; logs /tmp/task12-final-*.
+
+This checkpoint does not activate the new command pipeline, finishWP3, qualify
+newdevb2b7, or claim a broad suite. After source handoff, the controller owns a
+qualified current-dev rebase and identity-only ADR number reconciliation before
+Task13. Preserve all upstream HTTP/AuthNZ/MCP changes, existing profile quota
+authority and per-user evaluations routing. Capture unsuppressed warning details
+during that already-required validation rather than rerunning unchanged suites.
+
+### WP3 Current-Dev Integration Checkpoint
+
+The ten-commit WP3 checkpoint was rebased onto authoritative
+b2b7d5d2b04256458fe6f33e02a36019e2c46795 with backup
+codex/userprofiles-wp3-pre-b2b7. Nine patches replay equally; only the two ADR
+index contexts differ. All source objects were unchanged by rebase. Upstream
+now owns separate proposed086/087/088 records; our unmerged records move to
+089/090, changing only identity/title and current links, with rationale after
+the title unchanged. Canonical/published copies match. Upstream records retain
+their exact status and bytes; historical checkpoint numbers remain historical.
+
+Separate fresh integrated runs:766SQLite/domain/evaluations/legacy controls
+pass with17059warnings;17official serial PG controls pass with174warnings;
+216Docs/canonical controls pass with447warnings, including the actual strict
+MkDocs build. No skips. The first PG invocation had17setup errors because the
+controller percent-escaped a fixture password that its parser does not decode;
+correcting that invocation yields the17passes, not a product or fixture edit.
+Both logs remain. There is no fresh whole-repository correctness claim.
+
+Warning summaries are retained in /private/tmp/userprofiles-wp3-devb2b7-*.log.
+They identify dependency/Python/Pydantic deprecations, existing pytest plugins
+configuration, schema-field and dependency-version warnings; none cites a new
+Task12 source location. Counts remain explicit, not pristine/harmless claims.
+Ruff/compile cover all27changed Python files. Unfiltered Bandit versus exactdev
+reports8->319B101 and unchanged2B608 contexts, plus the four independently
+assessed low-severity Task12 subprocess/import notices; scanerrors0.
+
+Fresh fulltreequality found one new collector-only signal-error test oracle.
+Fixf4f94fcd0087abeb9851908b6105f363a414fd6f adds an actual public-readiness
+assertion, preserving the original assertion, real child and cleanup. Its
+negative control fails only at the new oracle; the complete process file passes
+16tests/44warnings. Fulltreequality then passes5373 with unchanged baseline;
+shard870/5373/fourignored/baseline44/new0 passes. Single-file unfiltered Bandit
+adds one expected B101 (combined count320), no new nonassert finding/error.
+No production, scanner, baseline, timeout, skip or workflow change.
+
+Bounded integration/fix/record review is still required before Task13. Earlier
+source approvals carry only identical objects; publication/merge and final
+WP3/WP4/WP5 gates remain separate. Task13001.3 stays InProgress.
+
 ### Task 13: Implement effect dispatch and transaction-owning command orchestration
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/effects.py`
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/command_service.py`
-- Create: `tldw_Server_API/app/core/UserProfiles/composition.py`
-- Modify: `tldw_Server_API/app/services/startup_auth.py`
-- Rewrite: `tldw_Server_API/tests/UserProfile/test_profile_command_service.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_effects.py`
-- Create: `tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/effects.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/command_service.py`
+- Create: `tldw_Server_API/app/core/UserProfiles/pipeline/composition.py`
+- Modify: `tldw_Server_API/app/core/UserProfiles/pipeline/contracts.py` (deferred central retry-policy compatibility)
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_command_service.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_effects.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_composition.py`
 
-- [ ] **Step 1: Write dispatcher registry and timing tests**
+R1 staging governs these paths: active flat modules and their existing tests
+remain compatibility controls until atomic WP4 cutover. The new composition
+root/readiness capability is passive and testable; do not wire it into active
+startup/adapters yet. Existing schema owners still provision required stores;
+runtime handlers/readiness do not ensure tables or initialize cold per-user
+evaluations databases. Startup activation moves with the WP4 cutover, not a
+feature flag or second active command path. This reconciles the old flat-path
+sketch without reducing the final startup/readiness requirement.
+
+Task13 must also close Task9 review M1: preserve the central resolved nonnegative
+integer Retry-After value, including86401, instead of clipping results at86400.
+No independent retry ceiling or transaction-body retry is introduced.
+
+- [x] **Step 1: Write dispatcher registry and timing tests**
 
 Assert missing/duplicate handlers fail before transaction, required effects run in plan order before commit under timeout, all evaluation changes share one set operation/token, best-effort storage invalidation runs only after confirmed commit, ordinary best-effort failure is sanitized and non-fatal, and cancellation/BaseException is never swallowed.
 
-- [ ] **Step 2: Write command state-machine tests with barriers**
+- [x] **Step 2: Write command state-machine tests with barriers**
 
 Cover stale-first expected mismatch, deterministic plan rejection without write transaction, dry-run accepted/no applied keys, target lock, inner version mismatch, request-order non-touch execution, exact version floor and one final touch, required-effect rollback, commit failure, concurrency conflict, database busy, no post-commit effect after rollback, empty plan preserving version, and cancellation at every boundary. Assert counters for planner rejection, version conflict, concurrency conflict, required-effect failure, rollback code, database busy, commit failure, and best-effort effect failure use only bounded labels.
 
@@ -1402,24 +1608,25 @@ class _ProfileRollback(RollbackSignal):
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_effects.py tldw_Server_API/tests/UserProfile/test_profile_command_service.py tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_effects.py tldw_Server_API/tests/UserProfile/test_stage2_command_service.py tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py tldw_Server_API/tests/UserProfile/test_stage2_composition.py -q
 ```
-Expected: FAIL because the current service requires `db_conn`, returns HTTP-oriented data, and never dispatches real effects.
+Expected: FAIL because the dormant typed command/effect/composition modules are absent. Existing active facade behavior is not rewritten in this task.
+Observed RED and final GREEN evidence are recorded in the Task13 checkpoint below.
 
-- [ ] **Step 4: Implement `apply(command)` with rollback outside-context mapping**
+- [x] **Step 4: Implement `apply(command)` with rollback outside-context mapping**
 
 The service samples operation time once, performs optional stale read, plans, validates registries/lock set, opens its transaction, locks and unconditionally reads pre-version, rechecks expected version, executes non-touch mutations, computes post candidates and final touch, runs required effects, reads result version, exits/commits, constructs applied keys, then runs best-effort effects. Every known in-transaction failure raises `_ProfileRollback`; the catch that returns its domain failure is outside `async with`.
 
-- [ ] **Step 5: Assemble production dependencies and readiness**
+- [x] **Step 5: Assemble production dependencies and readiness**
 
-`composition.py` constructs gateways, registries, clock, metrics sink, and configuration exactly once. Startup verifies migrations, override tables, and handler coverage. Domain modules do not import FastAPI, Chatbooks, endpoint schemas, or audit emitters.
+`pipeline/composition.py` constructs gateways, registries, clock, metrics sink, and resolved configuration once per composition. Its explicit readiness capability verifies migrations, override tables, handler coverage and existing-store generation readiness before that composition may serve. The WP4 startup cutover invokes it; WP3 does not activate it. Domain modules do not import FastAPI, Chatbooks, endpoint schemas, or audit emitters.
 
 - [ ] **Step 6: Run package verification and commit**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_contracts.py tldw_Server_API/tests/UserProfile/test_profile_update_policy.py tldw_Server_API/tests/UserProfile/test_profile_update_planner.py tldw_Server_API/tests/UserProfile/test_profile_mutation_executors.py tldw_Server_API/tests/UserProfile/test_profile_effects.py tldw_Server_API/tests/UserProfile/test_profile_command_service.py tldw_Server_API/tests/UserProfile/test_profile_command_concurrency.py tldw_Server_API/tests/Evaluations/unit -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_contracts.py tldw_Server_API/tests/UserProfile/test_stage2_update_policy.py tldw_Server_API/tests/UserProfile/test_stage2_update_planner.py tldw_Server_API/tests/UserProfile/test_stage2_mutation_executors.py tldw_Server_API/tests/UserProfile/test_stage2_effects.py tldw_Server_API/tests/UserProfile/test_stage2_command_service.py tldw_Server_API/tests/UserProfile/test_stage2_command_concurrency.py tldw_Server_API/tests/UserProfile/test_stage2_composition.py tldw_Server_API/tests/Evaluations/unit -q
 python -m bandit -r tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/Evaluations/rate_limit_config_repo.py tldw_Server_API/app/core/Evaluations/rate_limit_config_process.py -f json -o /tmp/bandit_userprofiles_stage2_wp3.json
 git diff --check
 ```
@@ -1430,33 +1637,135 @@ git add tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/Evaluatio
 git commit -m "feat(userprofiles): add transaction owning update pipeline"
 ```
 
+### Task 13 Qualification Checkpoint
+
+Source5b5a302024edf8523d2950aa1a389cabb4915a43 adds the dormant typed
+transaction-owning service, effects and passive composition, plus existing-store
+evaluations routing and eleven-file test/static scope. Central Retry-After M1
+is closed: resolved86401 and larger nonnegative integers are not clipped.
+One clock, complete membership preparation before version locks, strict supplied
+connections, one final floor-based touch, rollback-inside/map-outside and
+postcommit-only invalidations remain explicit. Normal profile limits remain
+ADR064 local overrides. No active caller/startup migration, flag or bridge.
+
+Independent Chandrasekhar task review approves with zero Critical/Important
+findings; unrelated warning debt is Minor and retained. Separate overlapping
+runs, not an aggregate:180focusedpass/4048warnings;995compatibilitypass/8298warnings;
+94finalboundarypass/410warnings. Final focused/boundary results qualify the last
+metadata hardening;995compatibility was collected before that small addition.
+No skips or full-repository correctness claim. Report/review are task-13-report.md
+and task-13-review.md in this plan's ignored SDD directory; logs/private/tmp/task13-*.
+
+Coordinator official isolated-PG qualification passes4tests/171warnings,exit0
+on the exact source. Two prior invocations had4setup errors each (old5432port
+unavailable, then wrong default credentials on existing5434cluster). Only the
+final privately configured invocation is PG success; both failed logs remain.
+Fixtures own UUID databases, credentials are redacted, no container lifecycle
+or settings change. These cases qualify the real service, not a positive live
+PostgreSQL production-composition/readiness run; that boundary remains explicit
+for package review and WP4 activation.
+
+Whole-WP3 touched scope36Python files passes Ruff/compile/diff. Fresh unfiltered
+Bandit reports430B101 assertions,3B404/3B603/1B105 LOW assessed process/import/
+synthetic-fixture notices and2unchanged MEDIUM B608 contexts from exactdev;
+zero scan errors. No new actionable nonassert security defect or suppression.
+Quality5378passes unchanged baseline, shard870/5378/fourignored/baseline44/new0.
+
+Warnings remain non-pristine: in addition to retained dependency/Python/pytest
+debt, existing evaluations benchmark_cli.py:190 reports an unawaited _evaluate_batch
+coroutine and TestDatabaseHelper is not collected because it has an initializer.
+These are separate follow-up risks, not silently excluded or declared harmless.
+WP3 package review/finalization is still pending; do not start WP4 yet.
+
+### Work Package 3 Completion
+
+**Status: Complete (implementation qualified; not published or merged).**
+Tasks9-13 are implemented and individually reviewed. Combined review of f93ec9
+found I1: a future override inherited only between membership ordinals was lost.
+One fix wave280ba2daad123e10bf8d2edfdf91b551875e6480 returns the existing
+same-connection aggregate after each successful membership ordinal, retaining
+its maximum before a later removal. Sorted locks, reused DML, request order,
+one clock and exactly one final touch remain; shared legacy/bulk writer code
+is unchanged. Cost: one aggregate read per typed membership ordinal.
+
+Permanent adjacent add/remove, override-only interleaving and retained-positive
+controls require the exact future+1microsecond touch. RED4fail/2pass becomes
+GREEN6pass; covering313pass/11225warnings and official serial PG7pass/330warnings
+qualify the fix without skips. These overlap earlier runs and are not additive.
+Ruff/compile/diff, quality5378 unchanged-baseline and shard870/5378/4ignored/
+baseline44/new0 pass. Unfiltered fix Bandit102->121B101 plus identical synthetic
+B105/0runtime/errors; no new nonassert findings. Whole-package430B101 plus this
+19assertion delta yields449 by preservation, not a newly rerun whole scan.
+
+Lovelace combined review and scoped re-review approve I1 as addressed with no
+new Critical/Important finding. Reports wp3-package-review.md and
+wp3-fix-wave-review.md in the ignored SDD directory; logs/private/tmp/wp3-fix-wave-*
+and/private/tmp/userprofiles-wp3-floor-postgres.log. The positive production-PG
+composition gap also has a real official-fixture control:1pass/12warnings,
+readyFalse->verify_ready->readyTrue and accepted service dry-run, with no source
+change. Initial harness/setup failures remain retained, not green evidence.
+
+Existing warning debt and cross-system limits remain explicit. ProposedADR089/
+090 and canonical/published copies retain their rationale; accepted064/085 are
+unchanged. No WP4 caller/startup activation, new flag or connection bridge is
+introduced. Complete official TASK13001.3 with this evidence before WP4 begins.
+Remote CI, human summary, final publication/merge and WP4/WP5 gates remain.
+
 ## Work Package 4: Adapter Migration
 
-### Task 14: Implement pure caller mappers and migrate v1/v2 self updates
+### WP4 Staging Reconciliation
+
+WP3 is implementation-qualified and officially finalized in TASK-13001.3 at
+9dbe68784ae82009ed5e60878f4209f300881bc2; it is not published or merged.
+TASK-13001.4 now owns this package. R1's one-active-path constraint governs
+the older per-caller migration sequence: Tasks14-15 prepare pure mappings and
+compatibility controls without changing live callers. Task16 performs one
+atomic five-single-caller plus startup/readiness cutover. There is no flag,
+public connection bridge or second active production single-update path.
+
+The existing flat response_mappers.LegacyProfileCommandResult remains unchanged
+while old callers and the characterized bulk facade consume it. Task14 extends
+that module with separate framework-free adapter-policy decisions/functions;
+numeric HTTP presentation and text stay there, never in pipeline domain code.
+New tests use unique Stage2 filenames and literal compatibility expectations,
+not comparisons that derive expected output from the new mapper itself.
+
+Task15 preserves the actual already-existing bulk caller-owned single anchor;
+the old statement that bulk has no anchor is stale, not a reason to add a touch.
+It adds only needed characterization/preparation, deferring admin live wiring
+to Task16. At that cutover, normalize schema-valid naive profile_version via
+normalize_profile_version(..., allow_naive=True) before constructing the
+aware-only domain command. Preserve read/query modes and unrelated write routes.
+
+Tasks14-16 and WP5 remain sequential review gates in this isolated branch;
+package-qualified commits do not imply a separate published PR per package.
+Publication occurs only after actual cutover/removal/release qualification.
+Proposed ADR089/090 and accepted ADR064/085 govern; no new architecture decision
+or accepted-rationale change is introduced by this staging clarification.
+
+### Task 14: Implement pure caller mappers for the atomic cutover
+
+**Status**: Complete (dormant mapper preparation; live wiring remains Task16)
 
 **Files:**
-- Rewrite: `tldw_Server_API/app/core/UserProfiles/response_mappers.py`
-- Modify: `tldw_Server_API/app/api/v1/endpoints/users.py:450`
-- Modify: `tldw_Server_API/app/api/v2/endpoints/user_profiles.py:35`
-- Modify: `tldw_Server_API/tests/UserProfile/test_profile_error_mapping.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_updates.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_v2_contract.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_user_audit.py`
+- Extend compatibly: `tldw_Server_API/app/core/UserProfiles/response_mappers.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py`
+- Inspect, do not migrate yet: v1/v2 self, admin single, Chatbooks and deprecated email callers and their existing contract/audit tests.
 
-- [ ] **Step 1: Write pure mapper matrix tests**
+- [x] **Step 1: Write pure mapper matrix tests**
 
 For every domain outcome, assert exact v1 JSON response, v2 nested detail, status, error ordering, retry header metadata, dry-run legacy applied mapping, and empty applied keys for rollback. Assert mappers have no FastAPI imports and return adapter-facing dataclasses.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/UserProfile/test_profile_error_mapping.py tldw_Server_API/tests/UserProfile/test_user_profile_updates.py tldw_Server_API/tests/UserProfile/test_user_profile_v2_contract.py tldw_Server_API/tests/UserProfile/test_user_profile_user_audit.py -q
+python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py -q
 ```
 Expected: new mapper assertions FAIL against `LegacyProfileCommandResult` and endpoint-owned mappings.
 
-- [ ] **Step 3: Implement separate public mapper entry points**
+- [x] **Step 3: Implement separate public mapper entry points**
 
 ```python
 def map_v1_self_update(result: ProfileCommandResult) -> LegacyUpdateDecision:
@@ -1479,61 +1788,230 @@ def map_deprecated_email_update(result: ProfileCommandResult) -> DeprecatedEmail
     return _map_deprecated_email(result)
 ```
 
-Move HTTP numeric constants and response text to adapters. Keep v1 and v2 success audit after successful non-dry-run mapping only.
+Keep HTTP numeric constants and response text in this framework-free caller-mapping adapter policy, not in domain modules. Audit remains outside mappers; keep v1 and v2 success audit after successful non-dry-run mapping only at Task16 cutover.
 
-- [ ] **Step 4: Remove request transaction dependencies from v1/v2 update routes**
+- [x] **Step 4: Record v1/v2 cutover obligations without activating callers**
 
-Build `ProfileUpdateCommand` without contract mode and call `await command_service.apply(command)`. Leave auth/active/verified dependencies and request-level empty-update checks unchanged.
+Defer live route changes to the atomic Task16 commit. There, build `ProfileUpdateCommand` without contract mode, normalize expected-version transport input to UTC, call only `await command_service.apply(command)`, and remove request-owned transaction dependencies. Leave auth/active/verified dependencies and request-level empty-update checks unchanged.
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
-Run the command from Step 2; expected PASS.
+Run the command from Step 2 and existing self/admin/legacy mapping and audit controls; expected PASS. Run touched-scope lint, compile and unfiltered Bandit with baseline assessment. No PostgreSQL work is needed for pure mapping.
 
 ```bash
-git add tldw_Server_API/app/core/UserProfiles/response_mappers.py tldw_Server_API/app/api/v1/endpoints/users.py tldw_Server_API/app/api/v2/endpoints/user_profiles.py tldw_Server_API/tests/UserProfile
-git commit -m "refactor(userprofiles): migrate self update adapters"
+git add tldw_Server_API/app/core/UserProfiles/response_mappers.py tldw_Server_API/tests/UserProfile/test_stage2_caller_mappers.py
+git commit -m "refactor(userprofiles): prepare pure caller mappings"
 ```
 
-### Task 15: Migrate admin single and give bulk one caller-owned touch
+Task14 source f3e5a94c0313cfa3e6f2130a1966eafaa73c56f4 changes exactly the
+existing mapper module and one unique test file. Legacy DTO class AST is
+unchanged; all five new functions are unused by live callers. Immutable adapter
+decisions distinguish legacy JSON, v2 nested detail, plain busy503/exact retry,
+global sanitized500, Chatbooks generic rejection and deprecated-email500/header
+policy without framework/domain coupling. No redundant caller-mode selector
+is introduced for identical v1/admin policy.
+
+RED83fail/1existingDTOpass -> GREEN84pass/390warnings; separate overlapping
+compatibility234pass/2703warnings/no skips includes those84 cases. Ruff/format/
+compile/diff pass. Unfiltered Bandit with nosec ignored: baseline0, current101
+LOW B101 test assertions only, zero runtime findings/scan errors. Full quality
+5379 baseline unchanged; shard870/5379/fourignored/baseline44/new0. Goodall
+independently approves exact f3e5 source for spec and quality with zero
+Critical/Important/Minor findings. Reports/logs task-14-* in the ignored SDD
+workspace and /private/tmp retain inherited warning identities and exclusions.
+No PG/suite rerun by reviewer, no full-suite/backend/activation qualification.
+Task16 still owns UTC transport normalization, one initialized composition,
+transaction dependency removal, exact HTTP serialization/audits and all-five
+startup cutover. No WP4 completion or publication/merge claim.
+
+Task14 R17 correction is qualified at fc71dc36644284b461798854daffafe1894b4be3.
+The original controller note incorrectly assumed v2 dry-run public applied must
+be empty. Binding spec203-211/967-970 and unchanged v2 characterization253-299
+require accepted keys in order with duplicates, original version and no audit.
+One mapper projection now reuses that compatibility decision; canonical domain
+applied_keys remains empty for every uncommitted outcome. Existing v2 expected
+values and all other mappings/domain/callers/Task15 source remain unchanged.
+No public behavior/schema or architecture change is authorized by this fix.
+
+Corrected literal expectations RED2fail/83pass -> covering GREEN118pass/
+838warnings, overlapping prior compatibility235pass/2705warnings/no skips.
+Ruff/format/compile/diff and unchanged quality5380/shard870 guards pass.
+Unfiltered Bandit101->107LOW B101 test assertions, zero runtime/errors. Goodall
+scoped re-review marks V2DRY ADDRESSED with zero new Critical/Important/Minor
+findings; prior unchanged-content approvals carry, no whole-task restart.
+Reports task-14-v2-dry-run-fix-* and matching /private/tmp logs retain evidence.
+
+### Task 15: Prepare admin compatibility and preserve the bulk anchor
+
+**Status**: Complete (characterization only; admin live wiring remains Task16)
 
 **Files:**
-- Modify: `tldw_Server_API/app/services/admin_profiles_service.py:764`
-- Modify: `tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py`
-- Modify: `tldw_Server_API/app/core/UserProfiles/bulk_command_service.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_admin_profiles_service_update.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_bulk.py`
-- Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_admin_audit.py`
-- Modify: `tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py`
+- Create: `tldw_Server_API/tests/UserProfile/test_stage2_admin_bulk_characterization.py`
+- Inspect/preserve: existing admin service/endpoint, bulk helper/facade and four regression scopes below; live admin migration is Task16.
 
-- [ ] **Step 1: Add admin compatibility and bulk anchor tests**
+- [x] **Step 1: Add admin compatibility and bulk anchor tests**
 
-Assert admin scope enforcement precedes command construction, admin single calls only `apply(command)`, successful/dry-run audit metadata remains exact, rollback emits no success audit, and bulk preserves partial-success/order/shape while touching exactly once only when at least one profile mutation commits.
+Characterize current admin scope enforcement, successful/dry-run audit metadata, rollback audit refusal, and bulk partial-success/order/shape with exactly one touch only when a profile mutation commits. Prepare any needed pure adapter helpers without switching callers. The new admin `apply(command)`-only assertion belongs to the Task16 atomic cutover, not an intermediate broken checkpoint.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/UserProfile/test_admin_profiles_service_update.py tldw_Server_API/tests/UserProfile/test_user_profile_bulk.py tldw_Server_API/tests/UserProfile/test_user_profile_admin_audit.py tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py -q
 ```
-Expected: FAIL because admin passes a request transaction and bulk does not own the dedicated anchor.
+Expected: a new discriminating characterization may reveal a real gap; do not fabricate RED for behavior already implemented. Baseline bulk already owns its dedicated anchor. Existing tests that are green are preserved controls, not new TDD evidence.
 
-- [ ] **Step 3: Migrate admin single and bulk**
+- [x] **Step 3: Prepare admin and preserve bulk for the atomic cutover**
 
-Admin single maps the transport-neutral result and returns its existing response/audit tuple. Bulk remains on its characterized facade, uses shared pure policy, opens one transaction per target, routes membership through caller-owned mode, computes one version floor, and performs one final explicit touch after any committed profile change.
+Prepare the exact admin response/audit tuple contract for Task16 live migration. Bulk remains on its characterized facade, uses shared pure policy, opens one transaction per target, routes membership through caller-owned mode, computes one version floor, and performs one final explicit touch after any committed profile change. Change runtime bulk only for a validated gap, never add a second anchor.
 
-- [ ] **Step 4: Run tests and commit**
+- [x] **Step 4: Run tests and commit**
 
 Run the command from Step 2; expected PASS.
 
 ```bash
-git add tldw_Server_API/app/services/admin_profiles_service.py tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py tldw_Server_API/app/core/UserProfiles/bulk_command_service.py tldw_Server_API/tests/UserProfile tldw_Server_API/tests/Admin/test_admin_profiles_endpoint_sanitizers.py
-git commit -m "refactor(userprofiles): migrate admin and bulk update paths"
+git add tldw_Server_API/tests/UserProfile/test_stage2_admin_bulk_characterization.py
+git commit -m "test(userprofiles): characterize admin compatibility and bulk anchor"
 ```
 
-### Task 16: Migrate Chatbooks and the deprecated email endpoint
+Task15 source87986bef07cde3cca32e765117344a5e5b1a512a adds only one
+14-case characterization file. Runtime and existing bulk anchor are unchanged;
+no additional helper or facade redesign was needed. Real guarded SQLite owners
+prove exact admin scope/response/preview audit/no-audit failures, duplicate
+ordering, mixed bulk one-touch and current accepted value-noop semantics,
+invalid scalar-role skips, sorted per-target partial success and persisted
+rollback after a real write/touch. Five in-memory negative controls remove
+anchor/preview/audit/rollback guarantees and fail discriminating assertions,
+then final source without those controls passes.
+
+Baseline four scopes15pass/316warnings; final newfile14pass/3193warnings and
+overlapping compatibility127pass/10308warnings/no skips, not an aggregate.
+Initial sandbox permission and test-harness assumption failures are retained
+separately, not claimed product RED. Ruff/format/compile/diff pass; unfiltered
+Bandit47LOW B101 test assertions only, zero other findings/errors. Default
+quality5380 baseline unchanged and shard870/5380/fourignored/baseline44/new0.
+Carson independently approves exact87986 for spec and quality with zero
+Critical/Important/Minor findings. Reports task-15-* and /private/tmp/task15-*
+retain warning identities/limits. No PG, full-suite, postcommit audit-delivery
+or Task16 activation qualification is inferred. R17's separate v2 mapper
+correction must finish before the atomic cutover; this characterization is not
+restarted for an unrelated pure mapper projection.
+
+### Task 16: Atomically migrate all five callers and startup readiness
+
+**Status**: Complete (local implementation qualification; publication and release gates outstanding)
+
+November7 qualification supersedes the prior review hold below. Independent
+reviewer Mendel approves exact b37a7a97744ab8d5f670e3f65d0f6ab6e10daeee
+for Task16 and combined WP4 spec/quality with zero Critical/Important/Minor
+findings. Fresh reviewer controls39pass/2926warnings/no skips, full touched
+32Python compilation and unfiltered Bandit match current601B101/2B105/1B106/
+1B311, zero scan errors; only runtime finding is unchanged LOW lease jitter.
+Prior official PostgreSQL8pass is inspected retained evidence, not rerun.
+Review report task-16-review.md remains in the ignored SDD workspace. No
+latest-dev integration, publication, merge or broad-suite approval follows.
+
+The reviewer could not inspect vanished historical OpenAPI proof files, so
+the coordinator regenerated a bounded comparison using the official exporter
+and exact git-base overlays for all14 changed runtime modules. Fresh base and
+current full schema artifacts are byte-identical:2140paths/3316schemas,
+canonical fingerprint49028ea13aabfdf3a0fddb8e2268d17b45f5012e6e90ef6896fe1c53cd908b6f.
+Current official export/path-union verification exits0. Base export wrote the
+complete schema and fingerprint before exiting2 on a mistaken path-check
+argument; identical artifacts plus successful current path check establish
+the same path contract, not a clean base invocation. Checked-in fingerprint
+f76f17d0... remains non-green at both revisions, not regenerated or waived.
+Logs/artifacts /private/tmp/userprofiles-wp4-openapi-* and the in-memory
+baseline driver userprofiles-wp4-openapi-recheck.py preserve the full proof.
+All earlier warning/lint/format/broad-suite limits remain explicit. WP4 local
+completion permits WP5 only after its official task/preflight, while the
+single-active-implementer rule still holds. Runtime human summary and later
+authoritative-dev integration/remote required gates remain outstanding.
+
+Atomic source5c76ee821f5373d0ad22c15c9f9b750f2a1dbed7 switches all five
+callers and explicit API/standalone Chatbooks worker startup to the same verified
+pool-bound service. Ordered updates, UTC input normalization, real rollback,
+R17 dry-run compatibility, audit/refusal/header boundaries and bulk behavior
+remain qualified by separate local controls. Existing startup owner now returns
+the actual post-seed canonical pool, not its stale pre-seed local reference.
+No runtime flag, request constructor, public connection bridge or request DDL.
+
+The first actual official PostgreSQL adapter control failed during API fixture
+startup before its body: readonly readiness queried absent failed_attempts.
+A private type/stack-only diagnostic identifies UndefinedTableError at
+composition.py130. Earlier service-only fixtures ensured lockout schema after
+API startup, masking that missing owner step. R18 requires the existing
+AuthnzRateLimitsRepo schema owner at canonical post-seed AuthNZ startup before
+composition verification; it does not weaken readiness or invent another DDL
+implementation. Follow-up8b8a8e4eba75e980617a0e0c4559c7c61fe9951d adds that
+owner call, fixed detached fatal failure/cancellation controls and a sanitized
+existing repository failure log. Accepted ADR064/085 and proposed089/090 stand.
+
+Separate overlapping runs, not one aggregate: original full bounded982pass/
+23832warnings and lifecycle/e2e99pass/567warnings; R18RED6fail -> focused57pass/
+2959warnings, final expanded bounded1098pass/24498warnings/no skips. Actual
+original PostgreSQL adapter rerun1pass/13warnings; combined command+adapter
+official PostgreSQL controls8pass/384warnings/no skips on exact8b8a source.
+Configured existing cluster and official UUID databases only, no lifecycle or
+server-setting changes. Logs /private/tmp/userprofiles-wp4-r18-* and task16-*
+retain earlier setup/harness failures and warning identities.
+
+Compile/diff/quality5384/shard870 guards pass unchanged baselines. New R18
+touched Ruff passes; full Task16 Ruff retains18 existing diagnostics against
+19 at base, formatting11 legacy files against16 at base, and the R18 full
+format check retains three pre-existing files. These are not clean lint/format
+claims. The checked-in OpenAPI fingerprint check is also non-green locally:
+checked hash f76f17d0... versus byte-identical base/current actual49028ea1...
+(2140paths/3316schemas); generated path check passes. No artifact regeneration
+or unrelated formatting cleanup hides this baseline/toolchain limit.
+
+Final whole-WP4 touched-scope security comparison, WP3 record checkpoint
+9dbe68784ae82009ed5e60878f4209f300881bc2 through source8b8a, scans all32
+changed Python files (25 existed at base). Unfiltered Bandit ignoring nosec
+reports base394B101/2B105/1B106/1B311/2B608 and current601B101/2B105/1B106/
+1B311, zero scan errors. The sole runtime finding is the unchanged LOW B311
+worker lease jitter; no new runtime finding. Both scans exit1 for reported
+findings, not clean security scans. Full touched Python compilation exits0.
+Evidence: /private/tmp/userprofiles-wp4-final-static.log and matching Bandit
+JSON reports. This supplements, not replaces, the per-task security evidence.
+
+Independent Task16/combined WP4 review is not complete. The reviewer hit an
+account usage limit before writing any report; no approval is inferred and
+author self-review does not substitute. Exact review package and reports remain
+in the ignored SDD workspace, ready for an available independent reviewer.
+TASK13001.4 remains In Progress; WP5 must not start. This local branch is not
+published/merged and has not been rebased onto later authoritative dev576feef,
+whose app-scoped service-container/fixture/credential changes need a separate
+qualified integration at publication time. Runtime human Change summary is
+still outstanding; the verification-only PR3404 waiver does not transfer.
+
+R16 startup ownership: bind one verified composition to its actual initialized
+AuthNZ pool after owner migrations, retaining that root on application state.
+A read-only pool-bound service accessor never constructs/ensures/opens a
+transaction; absent/mismatched/closed/unready capabilities fail closed. Both
+standalone Chatbooks Jobs entrypoints explicitly initialize/reuse before
+polling, not during restore. No unkeyed global service or six-constructor
+rewrite, feature flag, public connection bridge or request fallback. Preserve
+worker quiescence and test pool-close policy. Cost if wrong is stale lifecycle/
+worker import behavior; require pool identity/repeated startup/closed-pool and
+standalone positive/negative controls plus actual backend qualification.
+
+A temporary positive probe at the actual API AuthNZ startup-owner boundary
+verifies production composition readyFalse -> verify_ready -> readyTrue with
+the same pool; unchanged real v2 TestClient control1pass/170warnings/exit0.
+No caller switched, PG executed or permanent regression claimed. Retained
+log /private/tmp/userprofiles-wp4-actual-auth-composition-probe.log also contains
+an existing optional telemetry PrometheusMetricReader host-keyword TypeError;
+not a pristine startup/harmlessness claim. Existing missing-migration refusal
+must not be weakened. Detailed inventory is task-16-startup-preflight.md in
+the ignored SDD workspace. Proposed089/090 and accepted064/085 rationale stand.
 
 **Files:**
+- Modify: `tldw_Server_API/app/api/v2/endpoints/user_profiles.py`
+- Modify: `tldw_Server_API/app/services/admin_profiles_service.py`
+- Modify: `tldw_Server_API/app/api/v1/endpoints/admin/admin_profiles.py`
+- Modify: application startup/composition dependency wiring and its readiness tests, after inspecting the established startup owner.
 - Modify: `tldw_Server_API/app/core/Chatbooks/chatbook_service.py:3485`
 - Modify: `tldw_Server_API/app/api/v1/endpoints/users.py:549`
 - Modify: `tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_import_restore.py`
@@ -1541,11 +2019,11 @@ git commit -m "refactor(userprofiles): migrate admin and bulk update paths"
 - Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_legacy_me_update.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_user_profile_deprecations.py`
 
-- [ ] **Step 1: Write exact Chatbooks and deprecated adapter tests**
+- [x] **Step 1: Write exact Chatbooks and deprecated adapter tests**
 
 Chatbooks must preserve email-first then sorted-overrides order, remove its outer AuthNZ transaction, count successful restored payloads, and convert every failure to the existing generic `ValidationError` without values. Deprecated email must cover disabled 410 without deprecation headers, request 422, omitted/unchanged 400, normalized success 200 with headers, disappearing target 404, duplicate/concurrency/commit 500, and busy 503 with `Retry-After` only.
 
-- [ ] **Step 2: Run tests and verify red**
+- [x] **Step 2: Run tests and verify red**
 
 Run:
 ```bash
@@ -1554,11 +2032,11 @@ python -m pytest tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_imp
 ```
 Expected: new assertions FAIL because Chatbooks owns an outer transaction and deprecated email writes SQL directly.
 
-- [ ] **Step 3: Migrate both adapters**
+- [x] **Step 3: Migrate all five adapters and startup composition atomically**
 
-Chatbooks calls `ProfileCommandService.apply(command)` directly and maps failure after the service transaction exits. Deprecated email performs the existing no-change check, submits only `identity.email`, has no `Depends(get_db_transaction)`, never issues users SQL, and adds deprecation headers only to a successful response.
+Activate the already-qualified composition/readiness at the established startup owner and inject its initialized service into v1 self, v2 self, admin single, Chatbooks and deprecated email together. No direct per-request service/composition construction, request-owned transaction, contract mode or public connection bridge remains on these five callers. Apply Task14/15 exact mappings/audit obligations and UTC transport normalization; leave read/query and unrelated routes intact. Chatbooks calls `ProfileCommandService.apply(command)` directly and maps failure after the service transaction exits. Deprecated email performs the existing no-change check, submits only `identity.email`, has no `Depends(get_db_transaction)`, never issues users SQL, and adds deprecation headers only to a successful response.
 
-- [ ] **Step 4: Run adapter and end-to-end tests**
+- [x] **Step 4: Run adapter and end-to-end tests**
 
 Run:
 ```bash
@@ -1567,7 +2045,7 @@ python -m pytest tldw_Server_API/tests/Chatbooks/test_chatbooks_full_account_imp
 ```
 Expected: PASS.
 
-- [ ] **Step 5: Run Work Package 4 regression/review gate and commit**
+- [x] **Step 5: Run Work Package 4 regression/review gate and commit**
 
 Run:
 ```bash
@@ -1585,19 +2063,83 @@ git commit -m "refactor(userprofiles): complete stage 2 adapter migration"
 
 ## Work Package 5: Removal and Gates
 
-### Task 17: Remove the transitional path and enforce architecture boundaries
+**Status**: Complete (local implementation qualified; runtime publication and merge gates remain open)
+
+R19 resolves the Task17 self-conflict against the binding bulk-preservation
+spec: reject UserProfileUpdateService from single-update callers, not the
+retained bulk facade itself. Permit only its actual definition and exact
+inventoried bulk call boundary, not the entire mixed admin module. Canonical
+typed modules remain under pipeline; remove obsolete flat modules rather than
+moving qualified types or adding compatibility exports/connection/mode shims.
+Inventory unique direct-service test behavior and port it before deletion.
+Actual complete touched Python paths, including tests/startup/workers, govern
+security scope; the older example command is not an exclusion list. No new
+architecture decision: accepted ADR064/085 and proposed089/090 still govern.
+WP4 local completion is bbf442c3c7629d0297c42b7a934205b13dbdc3c4 with scoped
+independent approval; latest-dev integration and runtime publication/release
+gates remain outstanding. Task17 removal, architecture-gate repairs and the
+approved standalone lifetime are qualified at e5d42e5db4, with I5 independently
+closed after the actual worker and full affected scope passed. Task18's broader
+release gates remain outstanding; M1/M3 minor debt is retained below. Separate
+TASK15413's reviewed verification candidate is published and awaiting fresh
+required CI. No WP5 completion, release, runtime publication or merge claim.
+
+### Task 17: Remove transitional single-update paths and enforce architecture boundaries
+
+**Status**: Complete (local removal and integrated qualification, not release).
+At e5d42e5db41b3f0ff01752c7bc0dd0f218ab6757, Task17.2 ownership fixes are
+independently accepted and Hume's focused Task17.3 assessment closes I5.
+The exact original collection/worker discriminator passes1/1539deselected,
+14warnings/11.62s; complete original affected scope passes1540/noskips/errors,
+67546warnings/955.34s, exit0. Final official five-file PG scope passes15,
+72warnings/noskips/36.39s. No fixture/budget/baseline relaxation; warnings
+remain explicit, not harmless or blanket baseline-attributed. M1 inherited
+warning/lint/format debt and M3 completed-task receipt retention remain minor
+quality findings for final triage. Task18, final whole-branch review, runtime
+human summary, publication/current required CI and verified merge remain open.
+
+Historical removal checkpoint (not the current qualification): source-only
+commit8eb7a92dd2f473743eca0fb465461d940dc7d5ee was based on
+a8417eebd0fc76736e61e0ec5bf57502d244ea2f and changes exactly28 approved paths.
+The original-path affected selection has1434 passing bodies and one unresolved
+Chatbooks provider-loop teardown error (exit1,65576 warnings), not a green gate.
+Hume completed scoped round2 review; Jason is idle and no source author is
+active. Overall Task17 qualification remains incomplete because I5 is open.
+Subsequent scanner-only fixes2c95 and134e8db3acce10c138d1a1c47ba935387a2693b3
+retain every removal/consumer oracle. Round1 independently closes facade-owner
+and execute-alias gaps; scoped round2 accepts captured enclosing import/metric
+alias repairs, with no new findings. I1-I4 are addressed, I5 Important and M1
+warning/format debt remain. Final two-file control210pass/642warnings;
+full affected selection remains non-green from the retained lifetime error.
+Official two-file PostgreSQL supplement at8eb has5pass/28warnings/no skips,
+not the final release matrix. Read-only paired BASE/current collection controls
+and a matched-task trace identify cold standalone startup creating a periodic
+provider task later drained after its loop stops. Current-dev ADR021 container
+and canonical Provider_Credentials lifetime integration must resolve that
+producer/owner boundary; no global-stop or fixture-cleanup weakening is allowed.
+The requester approved the focused outer-owned lifetime reconciliation on
+November7; the bounded spec is
+`Docs/superpowers/specs/2026-11-07-userprofiles-standalone-owner-reconciliation.md`.
+Tasks17.1-17.3 below implement and qualify that approval. No lifetime source or
+Task18 release claim is made at this checkpoint.
+PR3404 separately published exact reviewedba74 oncb70 with220integratedUIpass;
+fresh required CI is pending, no merge, no runtime-summary waiver transfer.
+The extracted brief, R19 and the post-cutover dependency inventory govern
+structural RED before removal, behavior replacement and complete affected
+qualification. Controller owns independent review, records and later official
+serial PostgreSQL/release gates. No Task18 source or runtime publication yet.
 
 **Files:**
-- Delete: `tldw_Server_API/app/core/UserProfiles/update_service.py`
+- Retain and narrow: `tldw_Server_API/app/core/UserProfiles/update_service.py` as the bulk-only facade
 - Modify: `tldw_Server_API/app/core/UserProfiles/__init__.py`
 - Modify: `tldw_Server_API/app/core/UserProfiles/README.md`
 - Modify: `tldw_Server_API/tests/UserProfile/test_profile_write_boundaries.py`
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries.py`
 - Remove or rewrite: tests whose only purpose is direct `UserProfileUpdateService` behavior
 
-- [ ] **Step 1: Write structural gates before deletion**
+- [x] **Step 1: Write structural gates before deletion**
 
-Use AST/import inspection to reject FastAPI in UserProfiles domain modules, `UserProfileUpdateService`, `apply_with_connection`, prepared-result contracts, caller direct profile SQL, unapproved users/membership/evaluations config DML, pool acquisition from connection-aware methods, and unbounded/high-cardinality metric labels.
+Use AST/import inspection to reject FastAPI in UserProfiles domain modules, `UserProfileUpdateService` in single-update callers (R19's exact bulk-only exception remains), `apply_with_connection`, prepared-result contracts, caller direct profile SQL, unapproved users/membership/evaluations config DML, pool acquisition from connection-aware methods, and unbounded/high-cardinality metric labels.
 
 ```python
 FORBIDDEN_SINGLE_UPDATE_NAMES = frozenset({
@@ -1606,7 +2148,7 @@ FORBIDDEN_SINGLE_UPDATE_NAMES = frozenset({
 DOMAIN_FORBIDDEN_IMPORT_PREFIXES = ("fastapi", "tldw_Server_API.app.api")
 ```
 
-- [ ] **Step 2: Run structural tests and enumerate every remaining dependency**
+- [x] **Step 2: Run structural tests and enumerate every remaining dependency**
 
 Run:
 ```bash
@@ -1615,11 +2157,11 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries
 ```
 Expected: FAIL with exact remaining transitional imports/calls, then PASS only after all are migrated or deleted.
 
-- [ ] **Step 3: Delete transitional implementation and update module documentation**
+- [x] **Step 3: Delete transitional implementation and update module documentation**
 
-Remove `update_service.py` and direct-behavior tests superseded by pure policy, planner, executor, and adapter tests. Document transaction order, rollback rule, profile-version algorithm, membership writer ownership, evaluations fencing, best-effort cache limitation, metrics, and five public adapter boundaries.
+Remove obsolete single-update implementations and direct-behavior tests superseded by pure policy, planner, executor, and adapter tests. Retain `update_service.py` and meaningful bulk compatibility tests. Document transaction order, rollback rule, profile-version algorithm, membership writer ownership, current layered quota authority, evaluations fencing, best-effort cache limitation, metrics, and five public adapter boundaries.
 
-- [ ] **Step 4: Run imports and compile checks**
+- [x] **Step 4: Run imports and compile checks**
 
 Run:
 ```bash
@@ -1627,28 +2169,180 @@ source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_import_boundaries.py tldw_Server_API/tests/UserProfile/test_profile_write_boundaries.py -q
 python -m compileall -q tldw_Server_API/app/core/UserProfiles tldw_Server_API/app/core/AuthNZ tldw_Server_API/app/core/Evaluations
 ```
-Expected: PASS with no transitional name or import remaining.
+Expected: PASS with no transitional single-update name or import remaining; the exact R19 bulk-only boundary is intentional.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A tldw_Server_API/app/core/UserProfiles tldw_Server_API/tests/UserProfile
 git commit -m "refactor(userprofiles): remove transitional update pipeline"
 ```
 
+- [x] **Step 6: Resolve retained integrated-lifetime qualification blocker**
+
+I5 is addressed by Tasks17.1-17.3, not waived by observed BASE provenance
+or passing test bodies alone. Reconcile current-dev owner interfaces and the approved
+focused lifetime design through Tasks17.1-17.3; preserve borrowed/shared app
+resources, canonical module identity and live-loop cleanup. Require the actual
+worker collection-context discriminator and original complete affected
+selection to pass after the remedy, with independent review. Do not stop shared
+globals, clear task tracking or weaken fixture drain guarantees to hide it.
+
+### Task 17.1: Integrate Current-Dev Owner Interfaces
+
+**Status**: Complete (compatibility only; I5 remains open). Source
+5374689bc8d50c457916bcd40a12865e0a70ae2a independently Sagan approved with
+no new C/I/M findings. All32 patches replayed (31equal, one contextual change)
+and two explicit compatibility commits;825 upstream physical paths, ten combined
+paths and two extra consumer/control paths are reconciled with no unexplained
+object/type/mode loss. Final394 scoped tests and separate6 official PG tests
+pass, with6272/37 warnings retained. Whole605-file compile passes; inherited
+Ruff/format/security debt is differential, not a clean scan or broad-suite claim.
+**Stage goal**: bring the unpublished runtime branch
+onto verified devcb70f0c5d134ac585c70fc30b5a99bf0ced98562 without losing either
+side's reviewed behavior. No ownership remedy is mixed into this stage.
+
+**Files**: resolve `tldw_Server_API/app/services/startup_auth_runtime.py` and
+`tests/Services/test_startup_auth_runtime.py`; reconcile canonical provider
+imports/stubs and the physical repository inventory; port only the upstream
+single-lock rollback fault in `tests/UserProfile/test_user_profile_updates.py`
+to the real typed final-touch owner. All test paths are under tldw_Server_API.
+Read `/private/tmp/userprofiles-wp5-currentdev-owner-preflight.md` first.
+
+**Interfaces**: preserve current-dev `initialize_auth_runtime_services(...) ->
+None` and `app.state.services`, then publish the verified profile capability
+from the canonical post-seed pool. Do not restore AuthRuntimeHandles, captured
+pool handles or deleted test reset helpers. Existing provider aliases must
+resolve to the canonical Provider_Credentials implementation. Preserve exact
+set-state account locks, existing bulk behavior and both upstream lock tests.
+
+- [x] Record clean pre-integration HEAD and replay only this branch's commits
+  from b2b7d5d2b04256458fe6f33e02a36019e2c46795 onto the supplied dev object.
+  No remote push, shared tracking-ref mutation or unrelated worktree change.
+- [x] Resolve the two predicted textual conflicts by retaining the current-dev
+  no-handles API and adding only verified capability publication. Inspect any
+  unexpected conflict before widening scope. Preserve all ADR index entries
+  and Proposed089/090 status; no collision exists at the supplied dev object.
+- [x] Run the specific startup/container/structural/account-lock controls.
+  First demonstrate the stale upstream fault-injection failure, then port its
+  target while keeping the exact non-200/persisted-unlocked assertions.
+- [x] Record range-diff/context differences and whole-tree object/type/mode
+  preservation, complete touched Python Ruff/compile/Bandit and unchanged
+  quality/shard ratchets. Current-dev text merge is not lifetime qualification.
+- [x] Commit only necessary compatibility source/tests; hand off exact source
+  and preservation evidence for bounded independent integration review.
+
+### Task 17.2: Implement The Approved Outer Owned Lifetime
+
+**Status**: Complete at e5d42e5db4 after Epicurus scoped review. Initial source
+737844 plus one five-file fix addresses actual partial-native cleanup and
+interleaved foreign-provider reuse; final196bounded controls pass. The new test
+format/evidence discrepancy is corrected; no new Critical/Important finding.
+Complete cumulative17file scans retain2inherited Ruff/8inheritedformat files,
+540B101+2B105 test findings and0runtime/security scan errors. No clean whole
+scan claim. R24 places the new test in the unchanged startup shard.
+**Stage goal**: make actual standalone startup and
+cleanup share one explicit owner while polling functions only borrow readiness.
+
+**Files**: create focused
+`tldw_Server_API/app/services/standalone_profile_runtime.py`; modify
+`core/UserProfiles/pipeline/composition.py`, `services/startup_auth.py`, both
+`services/core_jobs_worker.py` and `core/Chatbooks/services/jobs_worker.py`,
+and narrowly necessary creation/cleanup plumbing in `core/AuthNZ/database.py`
+and canonical `core/Provider_Credentials/llm_provider_overrides.py`. Those
+abbreviated paths are under tldw_Server_API/app. Tests belong at existing
+startup/composition/Chatbooks/provider ownership boundaries plus a focused
+`tests/Services/test_startup_standalone_profile_runtime.py` under tldw_Server_API
+(R24 filename reconciliation; test bodies unchanged, existing CI glob covers it).
+Add `tests/AuthNZ/integration/test_stage2_standalone_profile_owner_postgres.py`
+for real cold/borrowed/partial-start pool ownership using official fixtures;
+source implementer writes/compiles it, coordinator executes PostgreSQL serially.
+
+**Interfaces**: `standalone_profile_runtime()` is a Services async context
+manager yielding the verified ProfilePipelineComposition. Add a read-only
+`require_initialized_profile_pipeline(pool)` composition lookup returning that
+root, and reuse it in the existing service lookup. Pollers read the canonical
+container pool and require its published root; no getter-driven cold startup.
+Both standalone process entrypoints wrap their polling lifetime in the context.
+Existing zero-argument getters and legacy provider APIs retain their contract;
+internal typed ownership handles/identity checks may bridge actual creation to
+its matching cleanup. Internal fields are implementation choices within this
+one review unit, not new public APIs or another service registry.
+
+- [x] Write failing success/failure/cancellation and borrowed-owner controls,
+  including a real periodic provider task, partial startup, a replaced pool/
+  task/container, and no-job-acquisition-before-readiness for both pollers.
+- [x] Implement the focused context and actual creation/ownership plumbing.
+  Never infer cleanup authority just from missing profile state, stop shared
+  globals, change fixture drain semantics or silently clear a failed task.
+- [x] Keep cold startup schema work with the AuthNZ owner and verified profile
+  publication after post-seed reacquisition; requests/pollers do not repair DDL.
+  Preserve actual ASGI lifecycle ordering and canonical provider alias identity.
+- [x] Run owner-focused and adjacent provider/startup/container/worker controls
+  within normal bounds. Compare complete touched-scope Bandit contexts and
+  unchanged lint/quality/shard policy; no unapproved test skips or timeouts.
+- [x] Commit owned source/tests and request independent spec/quality review.
+  No Task17/I5 closure or release claim until Task17.3's actual gates pass.
+
+### Task 17.3: Qualify The Integrated Lifetime And Close I5
+
+**Status**: Complete at exact e5d42e5db4, Hume independently accepts I5 closure
+with0newfindings and retained M1/M3 minor debt. Raw logs/JUnit and exact runner
+inputs: /private/tmp/userprofiles-wp5-worker-e5d42e5db4.log and
+/private/tmp/userprofiles-wp5-affected-e5d42e5db4.log; full1540cases have
+0failures/errors/skips. No duplicate isolated run substitutes for this proof.
+**Stage goal**: prove the actual failing lifecycle is
+resolved without weakening ownership or losing public behavior.
+
+- [x] Run the exact original affected path-list collection with only the
+  live-worker item selected, using a fresh supported native lock directory.
+  Then run the same complete selection without -k; preserve all prior failed
+  logs and report actual skips/warnings/exit codes. Isolated passes are not a
+  substitute, and observed baseline inheritance is not a waiver.
+- [x] Qualify startup/body failure, cancellation, real live-loop task drain,
+  both CLI entrypoints, borrowed/shared-owner survival and stale-owner cleanup.
+  Preserve current-dev lock regressions, root/container identity and no-request
+  DDL boundaries. Coordinator owns official isolated PostgreSQL execution;
+  workers do not provision/run PG or duplicate broad suites.
+- [x] Have the independent reviewer assess I5 on exact integrated source and
+  this evidence. Complete Task17 only with no unresolved Important finding.
+  Task18 privacy/full backend/OpenAPI/security and final whole-branch review,
+  human runtime summary, publication/current required CI and verified merge
+  remain mandatory and are not inferred from this local qualification.
+
 ### Task 18: Run cross-backend, privacy, OpenAPI, and security release gates
+
+**Status**: Complete (local release qualification at `3efb0f7f82`; not a publication or merge claim).
+Coordinator owns final official serial backend/public exporter qualification,
+task/parent finalization and external publication/merge gates. Source implementer
+must not duplicate those broad runs or mark tracking Done. No new ADR is needed
+for release tests or bounded receipt pruning; ADR021 and the approved Nov7
+ownership design remain binding, accepted064/085 and Proposed089/090 unchanged.
 
 **Files:**
 - Create: `tldw_Server_API/tests/UserProfile/test_stage2_privacy.py`
 - Modify: `tldw_Server_API/tests/UserProfile/test_stage2_caller_characterization.py`
 - Modify: relevant OpenAPI snapshot/contract tests discovered by `rg -n "openapi" tldw_Server_API/tests`
+- Modify narrowly: `tldw_Server_API/app/core/Provider_Credentials/llm_provider_overrides.py`
+  and its existing provider/Services ownership controls for retained M3 below
 - Modify: Work Package 5 Backlog child and `TASK-13001`
 
-- [ ] **Step 1: Add end-to-end privacy and metric-label tests**
+- [x] **Step 0: Resolve retained new lifetime-quality finding M3**
+
+Prune completed successful/consumed demand-task receipts during the standalone
+owner's lifetime rather than retaining every completed task until process exit.
+Use focused deterministic RED/GREEN controls. Preserve pending work and observable
+failure/cleanup evidence, conflict detection, newer-owner identity and final live-
+loop drainage. No general manager, history cap, timeout/epoch/global reset, new
+policy or failure-tracker clearing. This bounded correction implements the
+existing ownership design; M1's inherited broad warning/format debt remains
+visible for final triage rather than unrelated cleanup churn.
+
+- [x] **Step 1: Add end-to-end privacy and metric-label tests**
 
 Inject a unique email, username, synthetic secret, and absolute database path through unique conflict, database busy, membership failure, effect timeout, commit failure, and unexpected gateway failure. Capture lower-layer through adapter logs/results and assert none of those values appears. Assert metrics contain stable bounded labels only.
 
-- [ ] **Step 2: Run all focused SQLite suites**
+- [x] **Step 2: Run all focused SQLite suites**
 
 Run:
 ```bash
@@ -1657,16 +2351,16 @@ python -m pytest tldw_Server_API/tests/UserProfile tldw_Server_API/tests/AuthNZ/
 ```
 Expected: PASS.
 
-- [ ] **Step 3: Run PostgreSQL integration gates**
+- [x] **Step 3: Run PostgreSQL integration gates**
 
 Run:
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/AuthNZ_Postgres/test_user_profile_version_locking_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_writer_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_scope_delete_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_orgs_teams_pg.py tldw_Server_API/tests/AuthNZ/integration/test_authnz_orgs_teams_repo_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_registration_role_membership_postgres.py -q
+python -m pytest tldw_Server_API/tests/AuthNZ_Postgres/test_user_profile_version_locking_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_profile_update_pool_capacity_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_admin_lock_in_request_transaction_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_writer_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_membership_scope_delete_concurrency_pg.py tldw_Server_API/tests/AuthNZ_Postgres/test_orgs_teams_pg.py tldw_Server_API/tests/AuthNZ/integration/test_authnz_orgs_teams_repo_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_registration_role_membership_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_executors_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_command_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_profile_adapter_cutover_postgres.py tldw_Server_API/tests/AuthNZ/integration/test_stage2_standalone_profile_owner_postgres.py tldw_Server_API/tests/DB_Management/test_chacha_per_call_handles_postgres.py -q
 ```
 Expected: PASS against PostgreSQL. A local environment skip is recorded but does not satisfy the merge gate; required CI checks must pass.
 
-- [ ] **Step 4: Compare public OpenAPI and exact caller fixtures**
+- [x] **Step 4: Compare public OpenAPI and exact caller fixtures**
 
 Regenerate the application OpenAPI through the existing project test helper and compare the v1/v2/admin/deprecated operations and response schemas. Run the full characterization table and verify only the approved non-200 rollback correction differs from legacy runtime behavior.
 
@@ -1677,7 +2371,7 @@ python -m pytest tldw_Server_API/tests/UserProfile/test_stage2_caller_characteri
 ```
 Expected: PASS with exact status/body/header/audit fixtures.
 
-- [ ] **Step 5: Run final static and security gates**
+- [x] **Step 5: Run final static and security gates**
 
 Run:
 ```bash
@@ -1688,9 +2382,131 @@ git diff --check
 ```
 Expected: zero compile failures, no new Bandit findings, and clean diff check.
 
-- [ ] **Step 6: Review, finalize tracking, and commit**
+- [x] **Step 6: Review, finalize tracking, and commit**
 
 Request a final independent review focused on rollback/commit ordering, total lock order, generation fencing, privacy, contract drift, and missing writer paths. Resolve every valid issue and repeat affected gates. Complete the Work Package 5 Backlog child and `TASK-13001` with verification evidence, CI links, known cross-system limitation, touched files, and final summary.
+
+#### November 7 Release And Final-Review Checkpoint
+
+Source `2e3aff52f8` adds actual lower-layer privacy/metric controls and prunes
+completed consumed demand receipts; independent review accepts M3 and reports
+no new findings. The test-only endpoint consumer port `9b48256b1d` restores
+actual fixture/container/root readiness before HTTP without an outer transaction
+bridge or changed response oracles. Its independent bounded review passes.
+The complete original six-path mixed-backend release selection at that head
+passes 3932 cases, no failures/errors/skips, with 82974 warnings. Earlier failed
+consumer runs remain retained as RED evidence, not hidden or called harmless.
+
+Actual complete-archive OpenAPI comparison at `2e3aff52f8` versus exact dev
+`cb70f0c5d1` has equal schemas, paths, generated union and six relevant HTTP
+operations/20 transitive references. Both official committed-fingerprint checks
+fail with the same drift; this is not a green fingerprint gate or regenerated
+artifact. Later fixes do not change public schemas/adapters, but the comparison
+is not claimed to have been rerun at their heads.
+
+The final independent whole-branch review at `9b48256b1d` found three Important
+gaps: legacy nondefault evaluations stores were not upgraded before readiness,
+pretransaction reads bypassed the acquisition budget, and volatile membership
+preconditions could precede the locked version conflict. One remediation wave
+produced `ffeb98f481` and `c5ef45e13d`: owner-phase existing-store migration with
+path/data/absence guards, bounded command-owned reads, and ascending user locks
+before version comparison and volatile validation. It also formats the eight
+new files distinguished from inherited M1 debt. R27-R29 implement existing
+upgrade, busy-response and conflict-precedence requirements; no new ADR,
+accepted rationale, public API or timeout policy was introduced.
+
+At exact `c5ef45e13d`, the official serial 13-file PostgreSQL matrix passes
+71 cases with 1684 warnings and no failures/errors/skips, including 12 exhausted-
+pool combinations and two direct-writer removal races. Complete application and
+99-path changed-Python compiles pass. Ruff has 19 inherited findings and zero
+added contexts; 26 formatter files remain. Raw Bandit has 1875 findings
+(1851 B101 plus 24 nonassert) and zero errors; the fix adds no nonassert contexts.
+These are explicit non-pristine scan results, not zero-finding claims.
+
+The single scoped final re-review accepts I1-I3 and the new-file formatting but
+finds Important NB1: early membership-user locking bypasses the executor's closed
+error translation. Authorization/busy errors can become generic 500 responses.
+The actual expanded 17-path release run confirms it: 4207 passed, two failed,
+87962 warnings, 1666.12 seconds; JUnit 4209 cases, two failures, zero errors/skips.
+Both unchanged optional-actor cases require 403 and observe 500. No assertion,
+skip, fixture drain, policy or gate was relaxed. NB1 blocks source approval and
+local completion; inherited M1 remains separately nonblocking, not waived.
+
+The one-final-wave cap is reached. A single human question requests direction
+for one bounded NB1 follow-up or a hold; it is unanswered at this checkpoint.
+No new source actor or second wave was started. Evidence index and raw paths:
+the plan SDD `final-review.md`, `final-fix-report.md`, `final-fix-review.md` and
+`final-fix-qualification.md`; `/private/tmp/userprofiles-wp5-release-pg-c5ef45e13d.*`
+and `/private/tmp/userprofiles-wp5-final-fix-release-c5ef45e13d.*`.
+
+WP5/TASK-13001.5 stays In Progress, AC5-6 and final summary open. The planning
+parent remains historically Done, not a claim of runtime release. Runtime is
+unpublished and still based on supplied `cb70`, not latest `7a020d`; authoritative
+dev integration, human runtime Change summary, current required CI and verified
+merge remain mandatory. PR3404's summary waiver never transfers. Existing root
+httpx2 collection, frontend/WebSocket and committed-fingerprint limits remain
+explicit; no broad-repository green claim or unrelated repair hides them.
+
+#### November 8 Final Local Qualification
+
+The requester explicitly approved the bounded NB1 follow-up, verification and
+scoped review. Source `3efb0f7f82cbe880534a50cbcf0b039cdae852d9` restores the
+existing executor translation around early context/user locking. Missing actor
+authorization again maps to 403; native busy/locked and SQLSTATE 55P03 map to
+503 with the existing retry metadata. Cancellation/control-flow identity,
+rollback, lock ordering and version-before-volatile-validation behavior remain.
+The original optional-actor file is byte-identical; no assertion was weakened.
+
+TDD preserves original two-case 403 RED and six new busy-mapping failures,
+followed by 12 targeted and 173 full focused passes. These overlap and are not
+an aggregate. Independent Einstein NB1 re-review explicitly accepts exact
+`3efb0f7f82`, no new Critical/Important/Minor findings. Earlier I1-I3 and M3
+remain accepted; inherited M1 is nonblocking, explicit and not waived.
+
+Final coordinator verification on the stable committed source:
+
+- Expanded 17-path mixed-backend release scope: **4219 passed, 89058 warnings,
+  2108.72 seconds**, exit 0. Parsed JUnit has 4219 cases, zero failures/errors/
+  skips, both original optional-actor cases, all ten new early-lock cases and
+  the actual Chatbooks worker. This contains the original six- and eight-path
+  scopes plus affected startup/provider/worker controls, without exclusions.
+- Serial official isolated PostgreSQL 13-file matrix: **71 passed, 1706 warnings,
+  365.12 seconds**, no failures/errors/skips, including 12 exhaustion and two
+  direct-writer races. Dedicated fixture databases, required-PG/no-Docker;
+  no concurrent coordinator PG suite or service/container lifecycle changes.
+- Full application and complete 99-path changed-Python compiles pass. Ruff
+  remains 19 inherited findings with zero added contexts; 26 formatter files
+  remain. Unfiltered Bandit has 1893 findings (1869 B101 plus 24 nonassert),
+  zero errors. The two-path NB1 differential adds only 18 test assertions,
+  no nonassert context. Controlled existing process/fixture notices were
+  reviewed; raw lint/format/Bandit exits are not presented as clean scans.
+- Full-tree quality enforcement passes the unchanged baseline; shard guard
+  checks 871 shards/5404 files/four ignored/baseline 44, zero new uncovered.
+- Fresh official OpenAPI export from the complete exact `3efb` Git archive
+  matches the qualified `cb70` baseline: full schema, paths, generated union,
+  six HTTP operations/20 transitive references, 2140 paths/3316 schemas/hash
+  `49028ea1`. Both official committed-fingerprint checks still exit 1 against
+  `f76f17d0`; identical drift remains explicit, not regenerated or waived.
+
+Raw results: `/private/tmp/userprofiles-wp5-final-fix-release-3efb0f7f82.*`,
+`/private/tmp/userprofiles-wp5-release-pg-3efb0f7f82.*`, complete static and
+OpenAPI artifacts with the same head prefix, and the SDD `nb1-review.md` /
+`nb1-qualification.md`. Historical non-green runs remain preserved.
+
+TASK-13001.5 is locally Done, matching WP3/WP4's local completion boundary;
+the parent planning task remains historically Done. This does not publish or
+merge runtime, accept proposed ADR089/090, or waive inherited M1, prior
+frontend/WebSocket and fingerprint limits. A fresh bare project-wide attempt
+collected 88919 cases/12 collection skips and ran 840 passing cases before the
+coordinator interrupted it, exit 2, 11650 warnings, 318.30 seconds. This is not a
+full-suite pass. The historical httpx2 collection-block note is not current
+evidence: this head's Workspaces test imports standard httpx.Response and its
+working blob matches HEAD. No dependency was installed or assertion changed.
+Runtime still needs qualified latest-dev
+integration, the human-written runtime Change summary, publication, fresh
+required CI and verified merge. The PR3404-only waiver does not transfer.
+Separate PR3404 is published at reviewed `b012da2993` on dev4765 with fresh CI
+pending; its earlier head's successful checks do not qualify that candidate.
 
 ```bash
 git add tldw_Server_API Docs/superpowers backlog/tasks
@@ -1699,16 +2515,94 @@ git commit -m "test(userprofiles): enforce stage 2 release gates"
 
 ## Final Acceptance Checklist
 
-- [ ] All five callers use only `ProfileCommandService.apply(command)`.
-- [ ] Chatbooks owns no outer AuthNZ transaction and no connection bridge exists.
-- [ ] No single-update runtime module imports or invokes `UserProfileUpdateService`.
-- [ ] Commands/plans are frozen, typed, ordered, and transport-neutral.
-- [ ] Every non-empty successful apply has exactly one final user anchor touch and strict version advance.
-- [ ] Every profile-visible AuthNZ users creator/writer initializes or advances the anchor in the same transaction.
-- [ ] Every production org/team membership writer follows the total-order protocol and explicit anchor ownership.
-- [ ] Account lock/unlock is exact, idempotent, connection-bound set mutation.
-- [ ] Required evaluations state is generation-fenced, bounded, killable, and applied-generation cache aware.
-- [ ] Rollback, busy, conflict, required-effect, commit, and cancellation paths cannot report success or emit success audit.
-- [ ] Public status/body/header/OpenAPI contracts are unchanged except the approved non-200 rollback correction.
-- [ ] Privacy tests prove no submitted value, identity string, secret, raw exception, or absolute path leaks below or above the command service.
-- [ ] SQLite and PostgreSQL gates, structural boundaries, compile checks, Bandit, and final independent review pass.
+This checklist covers the locally qualified implementation and reviewed
+differential security policy, not pristine raw scans, latest-dev integration,
+remote CI or release. The retained limits above remain binding.
+
+- [x] All five callers use only `ProfileCommandService.apply(command)`.
+- [x] Chatbooks owns no outer AuthNZ transaction and no connection bridge exists.
+- [x] No single-update runtime module imports or invokes `UserProfileUpdateService`.
+- [x] Commands/plans are frozen, typed, ordered, and transport-neutral.
+- [x] Every non-empty successful apply has exactly one final user anchor touch and strict version advance.
+- [x] Every profile-visible AuthNZ users creator/writer initializes or advances the anchor in the same transaction.
+- [x] Every production org/team membership writer follows the total-order protocol and explicit anchor ownership.
+- [x] Account lock/unlock is exact, idempotent, connection-bound set mutation.
+- [x] Required evaluations state is generation-fenced, bounded, killable, and applied-generation cache aware.
+- [x] Rollback, busy, conflict, required-effect, commit, and cancellation paths cannot report success or emit success audit.
+- [x] Public status/body/header/OpenAPI contracts are unchanged except the approved non-200 rollback correction.
+- [x] Privacy tests prove no submitted value, identity string, secret, raw exception, or absolute path leaks below or above the command service.
+- [x] SQLite and PostgreSQL gates, structural boundaries, compile checks, Bandit, and final independent review pass.
+
+## November 28 Current-Dev Integration
+
+This release pass uses TASK-13001.5. It does not reopen WP1/WP2 or change the
+verification-only closeout. The original local source `729228d74a` is preserved;
+the separate runtime branch replays its 45 commits on `6ced097df2`.
+
+**ADR check:** No new decision is needed to preserve upstream email-change and
+account-lock behavior. ADR-104 and the existing accepted Stage 2 dependencies
+remain binding. The two Stage 2 proposals are now ADR-107 and ADR-108. Both
+remain Proposed, with source and published mirrors in agreement. Old 089/090
+references in dated evidence describe their identifiers at those checkpoints.
+
+- [x] Pin GitHub dev, replay WP3-WP5, and resolve the textual conflicts.
+- [x] Port upstream security behavior to the typed command. Test refusals and
+  the fresh lock on the owned write connection before implementation. Preserve
+  recovery history, confirmed-commit notices, and the Chatbooks exclusion.
+- [x] Check changed paths against both inputs; reconcile the proposed ADR
+  identities and any current-dev test consumers without weakening assertions.
+- [x] Run the Task 18 backend, privacy, contract, OpenAPI, security and quality
+  checks and obtain independent review of the integrated source.
+- [x] Qualify the branch for one runtime draft. The human-written Change
+  summary and fresh hosted checks still gate any later merge.
+
+The focused RED run reproduced five missing guards or refusals in the mechanical
+replay. The typed authorization now runs after the locked version check and
+before writes. The DB-owned self-email writer retains the recovery address;
+the command returns a repr-hidden notice receipt only after confirmed commit.
+The earlier focused suite passed 346 tests with one failing single-user fixture
+that switched mode after its pool had been published. Initializing that fixture
+in single-user mode passes. Both real typed admin cases and both one-slot
+PostgreSQL controls pass; five PostgreSQL endpoint controls pass separately.
+
+### Current-Dev Release Evidence
+
+The final runtime tree `9cb2630b0d` is based on GitHub dev `75cdce7a29`.
+The original local `729228d74a` is unchanged. Upstream identity checks run on
+the owned write connection, with recovery history and notification only
+after confirmed commit. The deprecated PUT reuses its resolved quota
+snapshot, so a duplicate lookup cannot mask the password refusal or fresh
+account-lock response. Chatbooks excludes archive profile email and retains
+real rollback and cancellation coverage. Its standalone worker owns runtime
+startup in Services; the Core poller only borrows readiness.
+
+- PostgreSQL: all 122 planned cases passed with the required real fixture,
+  no failures, errors, or skips.
+- Mixed backend: the original 4,800-case run recorded 4,164 passes, one
+  stale ownership assertion, and an inherited local pytest-benchmark
+  reporter abort. The reporter sees a string parameter named
+  `benchmark` as a plugin fixture; it aborts on exact dev too. All 635
+  unreported cases were then run: 32 in the affected test file without
+  that plugin's local instrumentation, and 603 with normal settings.
+  The only intervening source change, `e905405804`, updates the static
+  ownership test. Rerun: all 138 ownership/import tests and the endpoint
+  monkeypatch guard passed. Inventory and JUnit reconciliation covers all
+  4,800 original cases plus the extra guard with zero unresolved results
+  or skips. This is not a clean single-command mixed run.
+- The official live OpenAPI export and committed path union match exact dev:
+  2,158 paths and 3,349 schemas. The checked-in fingerprint still fails
+  identically on both trees. The supplemental docs run had 212 passes and
+  two published-refresh failures, both reproduced on dev with the same
+  `Media_Ingest_Jobs_API.md` hashes. No artifacts were regenerated.
+- Application and 101 touched Python files compile. Canonical task IDs,
+  test-quality, and shard coverage pass. Ruff adds no findings to the
+  inherited 20. Touched Bandit ran without scan errors: 2,012 total, including
+  1,977 assertions. The only changed non-assertion contexts are low findings
+  on refusal text and the fixed interpreter/arguments of the shell-free
+  legacy launcher; independent review found no injection issue. These
+  diagnostics were not suppressed.
+
+Independent reviewers approved the exact runtime tree and the test-only
+ownership correction for draft publication after local qualification, not
+for merge. The harness and inherited docs issues are recorded, not fixed or
+waived. Hosted CI and the human-written Change summary remain pending.

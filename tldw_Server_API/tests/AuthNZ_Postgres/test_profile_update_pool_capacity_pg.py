@@ -10,8 +10,9 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
-from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileOutcome
+from tldw_Server_API.tests.UserProfile.test_stage2_command_service import service
 
 pytestmark = pytest.mark.postgres
 
@@ -42,25 +43,23 @@ async def test_profile_preference_update_completes_when_other_pool_slots_are_bus
     user_id = await _seed_user(test_db_pool, "profile-capacity", "unused-test-hash")
     key = "preferences.chat.default_character_id"
     async with AsyncExitStack() as slots:
-        connection = await slots.enter_async_context(test_db_pool.acquire())
         for _ in range(test_db_pool.pool.get_max_size() - 1):
             await slots.enter_async_context(test_db_pool.acquire())
-        async with connection.transaction():
-            result = await asyncio.wait_for(
-                ProfileCommandService(db_pool=test_db_pool).apply(
-                    ProfileUpdateCommand(
-                        actor_user_id=user_id,
-                        target_user_id=user_id,
-                        updates=((key, "capacity-character"),),
-                        roles=frozenset({"user"}),
-                        dry_run=False,
-                    ),
-                    db_conn=connection,
-                    scope=None,
+        result = await asyncio.wait_for(
+            service(test_db_pool).apply(
+                ProfileUpdateCommand(
+                    actor_user_id=user_id,
+                    target_user_id=user_id,
+                    updates=((key, "capacity-character"),),
+                    roles=("user",),
+                    dry_run=False,
                 ),
-                timeout=5,
-            )
-            assert result.applied == (key,)
+            ),
+            timeout=5,
+        )
+        assert result.outcome is ProfileOutcome.SUCCESS
+        assert result.applied_keys == (key,)
+        async with test_db_pool.acquire() as connection:
             saved = await connection.fetchval(
                 "SELECT value_json FROM public.user_config_overrides WHERE user_id = $1 AND key = $2",
                 user_id,
@@ -71,29 +70,27 @@ async def test_profile_preference_update_completes_when_other_pool_slots_are_bus
 
 @pytest.mark.asyncio
 async def test_own_email_change_completes_when_other_pool_slots_are_busy(test_db_pool) -> None:
-    """The password check reads on the request's own connection, never a second pool slot."""
+    """The password check and email write share the command's only pool slot."""
     user_id = await _seed_user(test_db_pool, "email-capacity", hash_password("Capacity-Pass-2026!"))
     async with AsyncExitStack() as slots:
-        connection = await slots.enter_async_context(test_db_pool.acquire())
         for _ in range(test_db_pool.pool.get_max_size() - 1):
             await slots.enter_async_context(test_db_pool.acquire())
-        async with connection.transaction():
-            result = await asyncio.wait_for(
-                ProfileCommandService(db_pool=test_db_pool).apply(
-                    ProfileUpdateCommand(
-                        actor_user_id=user_id,
-                        target_user_id=user_id,
-                        updates=(("identity.email", "email-capacity-new@example.com"),),
-                        roles=frozenset({"user"}),
-                        dry_run=False,
-                        current_password="Capacity-Pass-2026!",
-                    ),
-                    db_conn=connection,
-                    scope=None,
+        result = await asyncio.wait_for(
+            service(test_db_pool).apply(
+                ProfileUpdateCommand(
+                    actor_user_id=user_id,
+                    target_user_id=user_id,
+                    updates=(("identity.email", "email-capacity-new@example.com"),),
+                    roles=("user",),
+                    dry_run=False,
+                    current_password="Capacity-Pass-2026!",
                 ),
-                timeout=5,
-            )
-            assert result.applied == ("identity.email",)
+            ),
+            timeout=5,
+        )
+        assert result.outcome is ProfileOutcome.SUCCESS
+        assert result.applied_keys == ("identity.email",)
+        async with test_db_pool.acquire() as connection:
             row = await connection.fetchrow("SELECT email, previous_email FROM users WHERE id = $1", user_id)
             assert (row["email"], row["previous_email"]) == (
                 "email-capacity-new@example.com",

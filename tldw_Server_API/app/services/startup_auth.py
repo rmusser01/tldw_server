@@ -4,6 +4,7 @@ Auth services initialization extracted from the application lifespan startup.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from importlib import import_module
 from types import ModuleType
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.exceptions import raise_detached_error
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -91,6 +93,25 @@ async def init_auth_services() -> object:
 
     # Seeding may replace the registered pool; keep refresh and teardown on its owner.
     db_pool = await _get_startup_db_pool()
+
+    try:
+        from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
+
+        await AuthnzRateLimitsRepo(db_pool).ensure_schema()
+    except Exception:  # noqa: BLE001 - every required schema-owner failure is fatal
+        raise_detached_error(AuthStartupError("AUTHNZ_RATE_LIMIT_SCHEMA_NOT_READY"))
+
+    try:
+        from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
+        from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import (
+            migrate_existing_config_generations,
+        )
+
+        # Both cold app and standalone owners pass here before passive profile
+        # verification. Finish owner work before cancellation can release pools.
+        await await_cancellation_safe_cleanup(asyncio.to_thread(migrate_existing_config_generations))
+    except Exception:  # noqa: BLE001 - required upgrade failure blocks publication
+        raise_detached_error(AuthStartupError("PROFILE_PIPELINE_STARTUP_FAILED"))
 
     override_store = await refresh_provider_override_snapshot(db_pool)
     if override_store is not None:

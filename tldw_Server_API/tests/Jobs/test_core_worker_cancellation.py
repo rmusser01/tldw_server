@@ -6,9 +6,19 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def standalone_owner(fresh_services):
+    """Keep the real owner's dependencies alive through worker cancellation."""
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+
+    async with standalone_profile_runtime():
+        yield
 
 
 @pytest.mark.asyncio

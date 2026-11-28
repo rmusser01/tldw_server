@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import ModuleType
 
@@ -12,10 +13,7 @@ pytestmark = [pytest.mark.critical, pytest.mark.multi_user]
 
 
 SCRIPT_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "Helper_Scripts"
-    / "Testing-related"
-    / "chatbooks_full_account_uat_fixture.py"
+    Path(__file__).resolve().parents[3] / "Helper_Scripts" / "Testing-related" / "chatbooks_full_account_uat_fixture.py"
 )
 
 
@@ -32,9 +30,25 @@ def _load_fixture_module() -> ModuleType:
 @pytest.mark.asyncio
 async def test_full_account_archive_restores_media_bytes_vectors_and_profile_to_clean_user(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original_env = os.environ.copy()
     fixture = _load_fixture_module()
+    activate = fixture._activate_phase
+    owner = AsyncExitStack()
+
+    async def startup_phase(*args, **kwargs):
+        from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+
+        await owner.aclose()
+        phase = await activate(*args, **kwargs)
+        # The fixture's schema probe creates an unready pool; explicitly close
+        # that probe before establishing this phase's real startup owner.
+        await fixture.reset_runtime_state()
+        await owner.enter_async_context(standalone_profile_runtime())
+        return phase
+
+    monkeypatch.setattr(fixture, "_activate_phase", startup_phase)
     try:
         prepared = await fixture.prepare(tmp_path)
         reset = await fixture.reset_destination(tmp_path)
@@ -68,6 +82,7 @@ async def test_full_account_archive_restores_media_bytes_vectors_and_profile_to_
         with pytest.raises(fixture.FixtureVerificationError, match="SHA-256"):
             await fixture.verify(tmp_path)
     finally:
+        await owner.aclose()
         await fixture.reset_runtime_state()
         os.environ.clear()
         os.environ.update(original_env)

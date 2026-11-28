@@ -9,11 +9,10 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_db_transaction,
@@ -27,11 +26,16 @@ from tldw_Server_API.app.api.v2.endpoints import user_profiles as v2_profiles
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import ValidationError as ChatbookValidationError
-from tldw_Server_API.app.core.UserProfiles.response_mappers import (
-    LegacyProfileCommandResult,
-)
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.services import admin_profiles_service
+from tldw_Server_API.tests.UserProfile._stage2_adapter_helpers import (
+    TransportResult,
+    domain_fixture,
+    profile_service_on_app,
+    profile_service_pool,
+    stub_profile_audit_sink,
+    stub_profile_user,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -87,7 +91,7 @@ class CallerCase:
     applied_keys: tuple[str, ...]
     headers: dict[str, str]
     audit_count: int
-    command_result: LegacyProfileCommandResult | None = None
+    command_result: TransportResult | None = None
     expected_profile_version: datetime | None = None
     email_rowcount: int = 1
     email_failure: Literal["duplicate", "commit", "busy"] | None = None
@@ -192,7 +196,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme", "preferences.ui.theme"),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme", "preferences.ui.theme"),
         ),
@@ -210,7 +214,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme", "preferences.ui.theme"),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme", "preferences.ui.theme"),
         ),
@@ -232,7 +236,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=400,
             applied=("preferences.ui.theme",),
             skipped=_UNKNOWN_ERROR,
@@ -246,15 +250,11 @@ CALLER_CASES = (
         dry_run=False,
         updates=(("preferences.ui.theme", "paper"),),
         status_code=500,
-        body=_profile_error_body(
-            error_code="profile_update_failed",
-            detail="Profile update rolled back",
-            errors=_ROLLBACK_ERROR,
-        ),
+        body={"signal": "global_error_handler"},
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=500,
             skipped=_ROLLBACK_ERROR,
             error_code="profile_update_failed",
@@ -290,7 +290,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -316,7 +316,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=400,
             applied=("preferences.ui.theme",),
             skipped=_UNKNOWN_ERROR,
@@ -334,7 +334,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(profile_version=PROFILE_VERSION),
+        command_result=TransportResult(profile_version=PROFILE_VERSION),
     ),
     CallerCase(
         name="v2_stale_version_precedes_invalid_value_rejection",
@@ -350,7 +350,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -373,7 +373,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=409,
             profile_version=PROFILE_VERSION,
             skipped=_STALE_ERROR,
@@ -395,7 +395,7 @@ CALLER_CASES = (
         applied_keys=("limits.storage_quota_mb", "limits.storage_quota_mb"),
         headers={},
         audit_count=1,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("limits.storage_quota_mb", "limits.storage_quota_mb"),
         ),
@@ -413,7 +413,7 @@ CALLER_CASES = (
         applied_keys=("preferences.ui.theme",),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             profile_version=PROFILE_VERSION,
             applied=("preferences.ui.theme",),
         ),
@@ -428,7 +428,7 @@ CALLER_CASES = (
         applied_keys=(),
         headers={},
         audit_count=0,
-        command_result=LegacyProfileCommandResult(
+        command_result=TransportResult(
             status_code=422,
             skipped=({"key": "preferences.ui.theme", "message": "type_mismatch"},),
             error_code="profile_update_invalid",
@@ -490,7 +490,7 @@ CALLER_CASES = (
                 {
                     "type": "value_error",
                     "loc": ["body", "email"],
-                    "msg": ("value is not a valid email address: " "An email address must have an @-sign."),
+                    "msg": ("value is not a valid email address: An email address must have an @-sign."),
                     "input": "not-an-email",
                     "ctx": {"reason": "An email address must have an @-sign."},
                 }
@@ -547,22 +547,18 @@ CALLER_CASES = (
         headers={},
         audit_count=0,
         email_failure="duplicate",
-        email_execute_count=1,
-        email_transaction_exit_count=0,
     ),
     CallerCase(
-        name="deprecated_email_commit_failure_occurs_after_success_response",
+        name="deprecated_email_commit_failure_is_sanitized_500_without_success",
         caller="deprecated_email",
         dry_run=False,
         updates=(("identity.email", "updated@example.com"),),
-        status_code=200,
-        body=_deprecated_success_body("updated@example.com"),
-        applied_keys=("identity.email",),
-        headers=DEPRECATION_HEADERS,
+        status_code=500,
+        body={"detail": "Failed to update profile"},
+        applied_keys=(),
+        headers={},
         audit_count=0,
         email_failure="commit",
-        email_execute_count=1,
-        email_transaction_exit_count=1,
     ),
     CallerCase(
         name="deprecated_email_database_busy_has_retry_after_only",
@@ -654,15 +650,12 @@ class CallerHarness:
 
     def _command_service_type(self, case: CallerCase, calls: list[Any]):
         class _CommandService:
-            def __init__(self, *, db_pool) -> None:
-                del db_pool
-
-            async def apply(self, command, *, db_conn, scope):
-                calls.append((command, db_conn, scope))
-                assert command.expected_profile_version == case.expected_profile_version
+            async def apply(self, command):
+                calls.append(command)
+                assert command.expected_version == case.expected_profile_version
                 if case.command_result is None:
                     raise AssertionError("caller reached command service unexpectedly")
-                return case.command_result
+                return domain_fixture(case.command_result, dry_run=command.dry_run)
 
         return _CommandService
 
@@ -675,28 +668,27 @@ class CallerHarness:
             return _user_context()
 
         async def _pool():
-            return object()
+            return profile_service_pool(self._command_service_type(case, calls)())
 
         async def _audit(*_args, **kwargs):
             audits.append(kwargs)
 
         self._monkeypatch.setattr(users_endpoints, "_resolve_user_context", _resolve)
         self._monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _pool)
-        self._monkeypatch.setattr(
-            "tldw_Server_API.app.core.UserProfiles.command_service.ProfileCommandService",
-            self._command_service_type(case, calls),
-        )
         self._monkeypatch.setattr(users_endpoints, "_emit_user_profile_audit_event", _audit)
-        response = await users_endpoints.update_current_user_profile(
-            payload=UserProfileUpdateRequest(
-                updates=[{"key": key, "value": value} for key, value in case.updates],
-                dry_run=case.dry_run,
-                profile_version=case.expected_profile_version,
-            ),
-            http_request=SimpleNamespace(),
-            principal=_principal(),
-            db=object(),
-        )
+        try:
+            response = await users_endpoints.update_current_user_profile(
+                payload=UserProfileUpdateRequest(
+                    updates=[{"key": key, "value": value} for key, value in case.updates],
+                    dry_run=case.dry_run,
+                    profile_version=case.expected_profile_version,
+                ),
+                http_request=SimpleNamespace(),
+                principal=_principal(),
+            )
+        except RuntimeError as exc:
+            assert str(exc) == "Profile update failed" and not audits
+            return ObservedCallerContract(500, {"signal": "global_error_handler"}, (), {}, 0)
         body = _response_body(response)
         return ObservedCallerContract(
             status_code=response.status_code if isinstance(response, JSONResponse) else 200,
@@ -710,19 +702,12 @@ class CallerHarness:
         calls: list[Any] = []
         audits: list[dict[str, Any]] = []
 
-        async def _active(_principal):
-            return _user_context()
-
         async def _audit(*_args, **kwargs):
             audits.append(kwargs)
 
-        service = self._command_service_type(case, calls)(db_pool=object())
-        self._monkeypatch.setattr(
-            v2_profiles,
-            "_require_principal_active_verified",
-            _active,
-        )
-        self._monkeypatch.setattr(v2_profiles, "_emit_user_profile_audit_event", _audit)
+        service = self._command_service_type(case, calls)()
+        stub_profile_user(self._monkeypatch, _user_context())
+        stub_profile_audit_sink(self._monkeypatch, _audit)
         try:
             response = await v2_profiles.update_current_user_profile_v2(
                 payload=UserProfileUpdateRequest(
@@ -730,9 +715,8 @@ class CallerHarness:
                     dry_run=case.dry_run,
                     profile_version=case.expected_profile_version,
                 ),
-                http_request=SimpleNamespace(),
+                http_request=Request({"type": "http", "method": "PATCH", "path": "/api/v2/users/me/profile", "headers": []}),
                 principal=_principal(),
-                db=object(),
                 command_service=service,
             )
         except HTTPException as exc:
@@ -782,8 +766,8 @@ class CallerHarness:
         )
         self._monkeypatch.setattr(
             admin_profiles_service,
-            "ProfileCommandService",
-            self._command_service_type(case, calls),
+            "get_initialized_profile_service",
+            lambda _: self._command_service_type(case, calls)(),
         )
         response, audit_info = await admin_profiles_service.update_user_profile(
             user_id=7,
@@ -793,7 +777,6 @@ class CallerHarness:
                 profile_version=case.expected_profile_version,
             ),
             principal=_principal(admin=True),
-            db=object(),
         )
         body = _response_body(response)
         return ObservedCallerContract(
@@ -807,7 +790,7 @@ class CallerHarness:
     async def _invoke_chatbooks(self, case: CallerCase) -> ObservedCallerContract:
         from tldw_Server_API.app.core.AuthNZ import database as database_module
         from tldw_Server_API.app.core.AuthNZ.repos import users_repo as users_repo_module
-        from tldw_Server_API.app.core.UserProfiles import command_service as command_service_module
+        from tldw_Server_API.app.core.UserProfiles.pipeline import composition
 
         calls: list[Any] = []
 
@@ -831,9 +814,9 @@ class CallerHarness:
         self._monkeypatch.setattr(database_module, "get_db_pool", _pool)
         self._monkeypatch.setattr(users_repo_module, "AuthnzUsersRepo", _Repo)
         self._monkeypatch.setattr(
-            command_service_module,
-            "ProfileCommandService",
-            self._command_service_type(case, calls),
+            composition,
+            "get_initialized_profile_service",
+            lambda _: self._command_service_type(case, calls)(),
         )
 
         profile = {key: value for key, value in case.updates if key == "identity.email"}
@@ -854,7 +837,7 @@ class CallerHarness:
                 headers={},
                 audit_count=0,
             )
-        command = calls[0][0] if calls else None
+        command = calls[0] if calls else None
         applied_keys = tuple(key for key, _value in command.updates) if command else ()
         return ObservedCallerContract(
             status_code=200,
@@ -870,97 +853,37 @@ class CallerHarness:
         quota_user_ids: list[int] = []
 
         class _StorageService:
-            """Quota read boundary for the isolated deprecated-email caller."""
-
-            async def user_quota_status(self, user_id: int) -> dict[str, int | float]:
-                """Return the characterized authoritative quota for exactly the synthetic user."""
-                assert user_id == 7
+            async def user_quota_status(self, user_id: int):
                 quota_user_ids.append(user_id)
-                return {"quota_mb": 5120, "used_mb": 0.0}
+                raise RuntimeError("the caller already resolved the user's quota")
 
         async def _storage_service() -> _StorageService:
             """Declare the storage dependency independently of the fake email transaction."""
             return _StorageService()
 
-        class _Cursor:
-            rowcount = case.email_rowcount
+        from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileCommandResult
+        from tldw_Server_API.app.core.UserProfiles.pipeline.error_mapping import ProfileFailureCode, ProfileOutcome
 
-            def __init__(self, rows=None) -> None:
-                self._rows = rows or []
-
-            async def fetchall(self):
-                return self._rows
-
-        def _candidate_rows() -> list[dict[str, Any]]:
-            if case.email_rowcount == 0:
-                return []
-            return [
-                {
-                    "source_tag": "user",
-                    "source_id": 7,
-                    "candidate_value": PROFILE_VERSION,
-                }
-            ]
-
-        class _Db:
-            async def fetch(self, *_args, **_kwargs):
-                return _candidate_rows()
-
-            async def execute(self, query, *_args, **_kwargs):
-                query_text = str(query)
-                if query_text.lstrip().lower().startswith("with target_user as"):
-                    return _Cursor(_candidate_rows())
-                if any(f"UPDATE {table} SET email" in query_text for table in ("main.users", "public.users")):
-                    return f"UPDATE {case.email_rowcount}" if "$1" in query_text else _Cursor()
-                return "UPDATE 1" if "$1" in query_text else _Cursor()
-
-        class _TransactionalConnection:
-            async def fetch(self, *_args, **_kwargs):
-                return _candidate_rows()
-
-            async def execute(self, query, *_args, **_kwargs):
-                nonlocal email_execute_count
-                query_text = str(query)
-                if query_text.lstrip().lower().startswith("with target_user as"):
-                    return _Cursor(_candidate_rows())
-                if any(f"UPDATE {table} SET email" in query_text for table in ("main.users", "public.users")):
-                    email_execute_count += 1
-                    if case.email_failure == "duplicate":
-                        raise users_endpoints.DatabaseError("duplicate email")
-                    return f"UPDATE {case.email_rowcount}" if "$1" in query_text else _Cursor()
-                return "UPDATE 1" if "$1" in query_text else _Cursor()
-
-        transaction_connection = _TransactionalConnection()
-
-        class _Transaction:
-            async def __aenter__(self):
-                return transaction_connection
-
-            async def __aexit__(self, exc_type, exc, tb) -> bool:
-                nonlocal email_transaction_exit_count
-                if exc_type is None:
-                    assert exc is None
-                    assert tb is None
-                    email_transaction_exit_count += 1
-                    raise RuntimeError("commit failed at /private/authnz.db")
-                return False
-
-        class _TransactionPool:
-            def transaction(self, *, acquire_timeout_seconds: float | None = None):
-                assert acquire_timeout_seconds is not None
-                return _Transaction()
-
-        async def _transaction_pool():
-            return _TransactionPool()
-
-        async def _db_transaction():
-            if case.email_failure == "busy":
-                raise HTTPException(
-                    status_code=503,
-                    detail=("Authentication database is busy. Please retry shortly."),
-                    headers={"Retry-After": "1"},
+        class _Service:
+            async def apply(self, command):
+                assert command.updates == (("identity.email", "updated@example.com"),)
+                if case.email_failure == "busy":
+                    return ProfileCommandResult(
+                        outcome=ProfileOutcome.DATABASE_BUSY,
+                        failure_code=ProfileFailureCode.DATABASE_BUSY,
+                        retry_after_seconds=1,
+                    )
+                if case.email_failure:
+                    return ProfileCommandResult(
+                        outcome=ProfileOutcome.EXECUTION_FAILED, failure_code=ProfileFailureCode.EXECUTION_FAILED
+                    )
+                if case.email_rowcount == 0:
+                    return ProfileCommandResult(
+                        outcome=ProfileOutcome.EXECUTION_FAILED, failure_code=ProfileFailureCode.NOT_FOUND
+                    )
+                return ProfileCommandResult(
+                    outcome=ProfileOutcome.SUCCESS, accepted_keys=("identity.email",), applied_keys=("identity.email",)
                 )
-            yield _Db()
 
         async def _auth_principal():
             return _principal()
@@ -984,18 +907,7 @@ class CallerHarness:
         )
         self._monkeypatch.setattr(users_endpoints, "_resolve_user_context", _resolve)
         self._monkeypatch.setattr("tldw_Server_API.app.services.storage_quota_service.get_storage_service", _storage_service)
-        use_normal_transaction_dependency = case.email_failure in {"duplicate", "commit"}
-        if use_normal_transaction_dependency:
-            self._monkeypatch.setenv("TEST_MODE", "0")
-            self._monkeypatch.setenv("TLDW_TEST_MODE", "0")
-            self._monkeypatch.setattr(
-                auth_deps,
-                "get_db_pool",
-                _transaction_pool,
-            )
         dependency_overrides = {get_auth_principal: _auth_principal}
-        if not use_normal_transaction_dependency:
-            dependency_overrides[get_db_transaction] = _db_transaction
         request_body = {
             "email": next(
                 (value for key, value in case.updates if key == "identity.email"),
@@ -1006,7 +918,8 @@ class CallerHarness:
             request_body = {}
         with _dependency_override_scope(dependency_overrides):
             with TestClient(app, raise_server_exceptions=False) as client:
-                response = client.put("/api/v1/users/me", json=request_body)
+                with profile_service_on_app(app, self._monkeypatch, _Service()):
+                    response = client.put("/api/v1/users/me", json=request_body)
         headers = {
             key: response.headers[key] for key in (*DEPRECATION_HEADERS, "Retry-After") if key in response.headers
         }
@@ -1046,7 +959,7 @@ async def test_stage2_caller_contract_is_characterized(
     assert observed.headers == case.headers
     assert observed.audit_count == case.audit_count
     if case.caller == "deprecated_email":
-        assert observed.quota_user_ids == ((7,) if case.status_code == 200 else ())
+        assert observed.quota_user_ids == ()
     if case.email_execute_count is not None:
         assert observed.email_execute_count == case.email_execute_count
     if case.email_transaction_exit_count is not None:

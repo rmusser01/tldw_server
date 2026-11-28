@@ -3614,11 +3614,9 @@ class ChatbookService:
 
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-        from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
-        from tldw_Server_API.app.core.UserProfiles.contracts import (
-            ProfileContractMode,
-            ProfileUpdateCommand,
-        )
+        from tldw_Server_API.app.core.UserProfiles.pipeline.composition import get_initialized_profile_service
+        from tldw_Server_API.app.core.UserProfiles.pipeline.contracts import ProfileUpdateCommand
+        from tldw_Server_API.app.core.UserProfiles.response_mappers import map_chatbooks_restore
 
         db_pool = await get_db_pool()
         destination_user = await AuthnzUsersRepo(db_pool=db_pool).get_user_by_id(self.user_id_int)
@@ -3644,17 +3642,16 @@ class ChatbookService:
                 actor_user_id=self.user_id_int,
                 target_user_id=self.user_id_int,
                 updates=tuple(updates),
-                roles=frozenset({"user"}),
+                roles=("user",),
                 dry_run=False,
-                contract_mode=ProfileContractMode.LEGACY_V1,
             )
-            async with db_pool.transaction() as db_conn:
-                command_result = await ProfileCommandService(db_pool=db_pool).apply(
-                    command,
-                    db_conn=db_conn,
-                    scope=None,
-                )
-            if command_result.status_code >= 400 or command_result.skipped:
+            try:
+                command_result = await get_initialized_profile_service(db_pool).apply(command)
+            except BaseException as error:
+                if not isinstance(error, Exception):
+                    raise
+                raise ValidationError("Destination rejected one or more account profile/settings values") from None
+            if not map_chatbooks_restore(command_result).accepted:
                 raise ValidationError("Destination rejected one or more account profile/settings values")
 
         return {

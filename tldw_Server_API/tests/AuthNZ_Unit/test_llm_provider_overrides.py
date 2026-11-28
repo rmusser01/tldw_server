@@ -191,6 +191,34 @@ def healthy_override_cache_between_tests():
         )
 
 
+@pytest.mark.asyncio
+async def test_owned_periodic_start_rejects_interleaved_foreign_reuse():
+    import contextvars
+
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as module
+
+    context = contextvars.Context()
+    task = None
+    try:
+        with module._capture_provider_task_ownership() as owner:
+            context.run(module.start_llm_provider_override_refresh_service)
+            task = module._OVERRIDE_REFRESH_SERVICE_TASK
+            # Legacy callers retain idempotent reuse, without taking ownership.
+            context.run(module.start_llm_provider_override_refresh_service)
+            with pytest.raises(RuntimeError, match="Provider override work.*owner"):
+                module.start_llm_provider_override_refresh_service()
+            assert module._OVERRIDE_REFRESH_SERVICE_TASK is task and not task.done()
+            assert not owner.tasks
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            with pytest.raises(RuntimeError, match="Provider override work.*owner"):
+                owner.require_current()
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 def test_fresh_process_fails_closed_before_override_bootstrap() -> None:
     """An unbootstrapped worker cannot treat an empty policy cache as valid."""
     context = multiprocessing.get_context("spawn")

@@ -162,13 +162,39 @@ class UserProfileOverridesRepo:
         db_conn: Any | None = None,
     ) -> None:
         """Insert or update a config override."""
-        payload = json.dumps(value)
-        ts = datetime.now(timezone.utc)
         try:
-            executor = db_conn or self.db_pool
-            if getattr(self.db_pool, "pool", None) is not None:
-                await executor.execute(
-                    """
+            await self.upsert_override_on_connection(
+                db_conn if db_conn is not None else self.db_pool,
+                user_id=user_id,
+                key=key,
+                value=value,
+                updated_by=updated_by,
+                operation_time=datetime.now(timezone.utc),
+            )
+        except Exception as exc:
+            _log_override_failure("user", "upsert_override", exc)
+            raise
+
+    async def upsert_override_on_connection(
+        self,
+        conn: Any,
+        *,
+        user_id: int,
+        key: str,
+        value: Any,
+        updated_by: int | None,
+        operation_time: datetime,
+    ) -> None:
+        """Strict command write: no pool fallback, readiness work or clock read."""
+        if conn is None:
+            raise ValueError("A supplied override connection is required")
+        if operation_time.tzinfo is None or operation_time.utcoffset() is None:
+            raise ValueError("An aware override timestamp is required")
+        payload = json.dumps(value)
+        ts = operation_time.astimezone(timezone.utc)
+        if getattr(self.db_pool, "pool", None) is not None:
+            await conn.execute(
+                """
                     INSERT INTO public.user_config_overrides (
                         user_id, key, value_json, created_at, updated_at, created_by, updated_by
                     ) VALUES ($1, $2, $3, $4, $4, $5, $6)
@@ -177,17 +203,17 @@ class UserProfileOverridesRepo:
                         updated_at = EXCLUDED.updated_at,
                         updated_by = EXCLUDED.updated_by
                     """,
-                    user_id,
-                    key,
-                    payload,
-                    ts,
-                    updated_by,
-                    updated_by,
-                )
-                return
+                user_id,
+                key,
+                payload,
+                ts,
+                updated_by,
+                updated_by,
+            )
+            return
 
-            await executor.execute(
-                """
+        await conn.execute(
+            """
                 INSERT INTO main.user_config_overrides (
                     user_id, key, value_json, created_at, updated_at, created_by, updated_by
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -196,39 +222,45 @@ class UserProfileOverridesRepo:
                     updated_at = excluded.updated_at,
                     updated_by = excluded.updated_by
                 """,
-                (
-                    user_id,
-                    key,
-                    payload,
-                    ts.isoformat(),
-                    ts.isoformat(),
-                    updated_by,
-                    updated_by,
-                ),
-            )
-        except Exception as exc:
-            _log_override_failure("user", "upsert_override", exc)
-            raise
+            (
+                user_id,
+                key,
+                payload,
+                ts.isoformat(),
+                ts.isoformat(),
+                updated_by,
+                updated_by,
+            ),
+        )
 
     async def delete_override(self, *, user_id: int, key: str, db_conn: Any | None = None) -> None:
         """Delete a config override."""
         try:
-            executor = db_conn or self.db_pool
-            if getattr(self.db_pool, "pool", None) is not None:
-                await executor.execute(
-                    "DELETE FROM public.user_config_overrides WHERE user_id = $1 AND key = $2",
-                    user_id,
-                    key,
-                )
-                return
-
-            await executor.execute(
-                "DELETE FROM main.user_config_overrides WHERE user_id = ? AND key = ?",
-                (user_id, key),
+            await self.delete_override_on_connection(
+                db_conn if db_conn is not None else self.db_pool,
+                user_id=user_id,
+                key=key,
             )
         except Exception as exc:
             _log_override_failure("user", "delete_override", exc)
             raise
+
+    async def delete_override_on_connection(self, conn: Any, *, user_id: int, key: str) -> None:
+        """Delete on exactly the supplied connection, without schema/pool work."""
+        if conn is None:
+            raise ValueError("A supplied override connection is required")
+        if getattr(self.db_pool, "pool", None) is not None:
+            await conn.execute(
+                "DELETE FROM public.user_config_overrides WHERE user_id = $1 AND key = $2",
+                user_id,
+                key,
+            )
+            return
+
+        await conn.execute(
+            "DELETE FROM main.user_config_overrides WHERE user_id = ? AND key = ?",
+            (user_id, key),
+        )
 
     async def get_latest_update_for_user(
         self,

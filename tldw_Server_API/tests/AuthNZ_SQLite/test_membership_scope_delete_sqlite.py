@@ -221,6 +221,7 @@ async def test_org_admin_profile_enrolls_member_in_new_team(
         UserProfileUpdateRequest,
     )
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
     from tldw_Server_API.app.services import admin_profiles_service
 
     pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
@@ -237,13 +238,12 @@ async def test_org_admin_profile_enrolls_member_in_new_team(
         assert response.failed == 0
         assert response.results[0].applied == ["memberships.teams.member"]
     else:
-        async with pool.transaction() as conn:
-            response, audit = await admin_profiles_service.update_user_profile(
-                user_id=ids["first"],
-                payload=UserProfileUpdateRequest(updates=updates, dry_run=dry_run),
-                principal=principal,
-                db=conn,
-            )
+        await initialize_profile_pipeline(pool)
+        response, audit = await admin_profiles_service.update_user_profile(
+            user_id=ids["first"],
+            payload=UserProfileUpdateRequest(updates=updates, dry_run=dry_run),
+            principal=principal,
+        )
         assert response.applied == ["memberships.teams.member"]
         assert audit is not None
     member = await repo.get_team_member(ids["empty_team"], ids["first"])
@@ -312,6 +312,7 @@ async def test_profile_membership_control_error_has_no_writes_or_success_audit(
     from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import UserProfileUpdateRequest
     from tldw_Server_API.app.core.AuthNZ.membership_writer import MembershipPreflightChanged, MembershipWriter
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.UserProfiles.pipeline.composition import initialize_profile_pipeline
     from tldw_Server_API.app.services import admin_profiles_service
 
     pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
@@ -331,21 +332,20 @@ async def test_profile_membership_control_error_has_no_writes_or_success_audit(
         monkeypatch.setattr(MembershipWriter, "_recheck_preflight", preflight_changed)
     team_id = ids["empty_team"] if failure == "race" else 100_000
     before = await ProfileVersionGateway(pool).read(ids["first"])
-    async with pool.transaction() as conn:
-        response, audit = await admin_profiles_service.update_user_profile(
-            user_id=ids["first"],
-            payload=UserProfileUpdateRequest(
-                updates=[
-                    {"key": "preferences.ui.theme", "value": "dark"},
-                    {"key": "memberships.teams.member", "value": {"team_id": team_id, "action": "add"}},
-                ]
-            ),
-            principal=AuthPrincipal(kind="user", user_id=ids["owner"], roles=["admin", "user"], is_admin=True),
-            db=conn,
-        )
+    await initialize_profile_pipeline(pool)
+    response, audit = await admin_profiles_service.update_user_profile(
+        user_id=ids["first"],
+        payload=UserProfileUpdateRequest(
+            updates=[
+                {"key": "preferences.ui.theme", "value": "dark"},
+                {"key": "memberships.teams.member", "value": {"team_id": team_id, "action": "add"}},
+            ]
+        ),
+        principal=AuthPrincipal(kind="user", user_id=ids["owner"], roles=["admin", "user"], is_admin=True),
+    )
     assert response.status_code == (409 if failure == "race" else 404)
     body = json.loads(response.body)
-    assert body["error_code"] == ("profile_update_conflict" if failure == "race" else "profile_update_not_found")
+    assert body["error_code"] == ("profile_update_concurrency_conflict" if failure == "race" else "profile_update_not_found")
     assert audit is None
     assert await ProfileVersionGateway(pool).read(ids["first"]) == before
     assert await repo.get_team_member(ids["empty_team"], ids["first"]) is None

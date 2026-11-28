@@ -3,11 +3,18 @@ from __future__ import annotations
 import importlib
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _verified_pipeline_owner(monkeypatch):
+    from tldw_Server_API.app.core.UserProfiles.pipeline import composition
+
+    monkeypatch.setattr(composition, "initialize_profile_pipeline", AsyncMock(return_value=object()))
 
 
 def _import_startup_auth_runtime():
@@ -33,7 +40,7 @@ async def test_initialize_auth_runtime_services_runs_post_auth_steps_in_order(
 ) -> None:
     auth_runtime = _import_startup_auth_runtime()
     logger = _FakeLogger()
-    app = object()
+    app = SimpleNamespace(state=SimpleNamespace())
     observed: list[tuple[str, object]] = []
     db_pool = object()
     session_manager = object()
@@ -71,12 +78,13 @@ async def test_initialize_auth_runtime_services_runs_post_auth_steps_in_order(
         lambda: dispatcher,
     )
 
-    await auth_runtime.initialize_auth_runtime_services(
+    result = await auth_runtime.initialize_auth_runtime_services(
         app=app,
         logger=logger,
         startup_guard_exceptions=(RuntimeError,),
     )
 
+    assert result is None
     assert observed == [
         ("init_auth_services", None),
         ("init_resource_governor", app),
@@ -114,15 +122,13 @@ async def test_initialize_auth_runtime_services_logs_and_preserves_partial_handl
     )
 
     await auth_runtime.initialize_auth_runtime_services(
-        app=object(),
+        app=SimpleNamespace(state=SimpleNamespace()),
         logger=logger,
         startup_guard_exceptions=(RuntimeError,),
     )
 
     assert logger.info_messages == []
-    assert logger.exception_messages == [
-        "App Startup: Security alert validation / auth services init failed: rg boom"
-    ]
+    assert logger.exception_messages == ["App Startup: Security alert validation / auth services init failed: rg boom"]
 
 
 @pytest.mark.asyncio
@@ -142,7 +148,7 @@ async def test_initialize_auth_runtime_services_reraises_auth_startup_error(
         match="AUTHNZ_DB_POOL_STARTUP_FAILED",
     ):
         await auth_runtime.initialize_auth_runtime_services(
-            app=object(),
+            app=SimpleNamespace(state=SimpleNamespace()),
             logger=logger,
             startup_guard_exceptions=(RuntimeError,),
         )
@@ -168,7 +174,7 @@ async def test_initialize_auth_runtime_services_rejects_missing_db_pool(
         match="AUTHNZ_DB_POOL_STARTUP_RETURNED_NONE",
     ):
         await auth_runtime.initialize_auth_runtime_services(
-            app=object(),
+            app=SimpleNamespace(state=SimpleNamespace()),
             logger=logger,
             startup_guard_exceptions=(RuntimeError,),
         )
@@ -219,7 +225,7 @@ async def test_initialize_auth_runtime_services_logs_invalid_security_alert_conf
 
     with pytest.raises(ValueError, match="invalid alerting"):
         await auth_runtime.initialize_auth_runtime_services(
-            app=object(),
+            app=SimpleNamespace(state=SimpleNamespace()),
             logger=logger,
             startup_guard_exceptions=(ValueError,),
         )

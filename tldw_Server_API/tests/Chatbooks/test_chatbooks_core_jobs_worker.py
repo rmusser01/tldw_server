@@ -116,7 +116,11 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", FakeChatbookService)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
 
-    await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
 
     assert failures == []
     assert import_call is not None
@@ -234,7 +238,11 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", FakeChatbookService)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
 
-    await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=2)
 
     assert failures == []
     assert export_job.status is ExportStatus.COMPLETED
@@ -293,6 +301,10 @@ async def test_a_failed_operation_cleanup_does_not_stop_the_worker(first_job_cle
     monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: object())
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
 
-    await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=5)
+    from tldw_Server_API.app.services.standalone_profile_runtime import standalone_profile_runtime
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    async with fresh_app_services(), standalone_profile_runtime():
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=5)
 
     assert (failed, first_job_cleanup_fails) == ([1, 2], ["failed", "ok"])
