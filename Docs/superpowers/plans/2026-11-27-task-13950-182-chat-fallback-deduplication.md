@@ -35,11 +35,11 @@
 
 ## Stage 3: Integration Verification
 
-**Status:** In Progress
+**Status:** Complete
 
 - [x] Run the executor structure and workflow contract checks. The related gateway, structure, and workflow tests passed (327 tests); the final structure and size checks passed (35 tests).
 - [x] Run the local `chat-executors` selection. Result: 1 failed, 1426 passed, 63 skipped. The PostgreSQL fixtures skipped because no database was available. The failing run-first rollout test returned HTTP 503 (`missing_provider_credentials`) before entering the executor; the same test reproduced the same failure on untouched `origin/dev` at `2053ec5ad4`.
 - [x] Review the changes and verify error boundaries, fallback order, and usage settlement. The follow-up review found no remaining issues. Compilation and Bandit passed. Ruff reported no new diagnostics compared with dev.
 - [x] Record local results in TASK-13950.182. Record supersession of TASK-13950.25.1 alongside the follow-up while retaining the original design on its branch.
 - [x] Re-run the 603 focused tests on the updated base. All passed. Fix the rollout integration test to provide fake credentials through the request runtime's config snapshot; the original test failed with HTTP 503 and passed with this fixture change.
-- [ ] Verify `chat-executors` with PostgreSQL before closing TASK-13950.182. Per ADR-106 the job is skipped on dev PRs, so use the documented diagnostic route and record its result separately from the PR's required checks.
+- [x] Verify `chat-executors` with PostgreSQL before closing TASK-13950.182. [The diagnostic job](https://github.com/rmusser01/tldw_server/actions/runs/46186050099/job/141107802780) passed on `ce68f296dc`: 1490 passed, 3 deselected by the existing workflow, 0 skipped. The golden reference is unchanged. Per ADR-106 this is a diagnostic result, separate from the checks on [PR #3691](https://github.com/rmusser01/tldw_server/pull/3691).
