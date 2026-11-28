@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import configparser
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
+
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 from .precedence import resolve
 from .types import ConfigParserLike
@@ -253,6 +255,21 @@ def load_chat_config(
 
 
 DEFAULT_MAX_REQUEST_SIZE_CHARS = 1_000_000
+
+
+def load_chat_queued_execution(
+    config_parser: ConfigParserLike | None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Resolve queued chat, treating an explicitly blank override as disabled."""
+    value = resolve(
+        ("CHAT_QUEUED_EXECUTION",),
+        (("Chat-Module", "queued_execution"),),
+        config_parser=config_parser,
+        env=env,
+        blank_env=True,
+    ).value
+    return parse_bool(value, default=False)
 
 
 def max_request_size_chars(

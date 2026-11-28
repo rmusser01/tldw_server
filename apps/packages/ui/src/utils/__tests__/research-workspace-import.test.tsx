@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   multiUser: false,
   cookieSession: false,
   resolveScope: vi.fn(),
+  useMilestoneScope: vi.fn(),
   values: new Map<string, unknown>(),
   upload: vi.fn(),
   details: vi.fn(),
@@ -144,7 +145,7 @@ vi.mock("@/components/Option/KnowledgeQA/KnowledgeQAProvider", () => ({
   useKnowledgeQA: () => mocks.answerState,
 }))
 vi.mock("@/hooks/useHomeMilestoneScope", () => ({
-  useHomeMilestoneScope: () => mocks.owner,
+  useHomeMilestoneScope: mocks.useMilestoneScope,
 }))
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({ open: vi.fn(), error: vi.fn() }),
@@ -251,7 +252,9 @@ beforeEach(() => {
   mocks.persistent = true;
   mocks.multiUser = false;
   mocks.cookieSession = false;
+  mocks.useMilestoneScope.mockReset().mockImplementation(() => mocks.owner)
   mocks.resolveScope.mockReset().mockImplementation(async () => ({
+    scopeKey: mocks.multiUser ? `${mocks.owner}:user-a` : mocks.owner,
     config: {
       serverUrl: mocks.owner,
       authMode: mocks.multiUser ? "multi-user" : "single-user",
@@ -307,10 +310,45 @@ describe("mounted Knowledge research import", () => {
     if (!verified) mocks.resolveScope.mockRejectedValue(new Error("Session unavailable"))
     const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
 
-    await act(async () => {})
+    await waitFor(() => expect(mocks.resolveScope).toHaveBeenCalledTimes(verified ? 1 : 2))
     expect(view.result.current).toMatchObject({ attached: 0, pending: 0, failed: 0, error: null })
-    expect(mocks.resolveScope).toHaveBeenCalledOnce()
     expect(mocks.request).not.toHaveBeenCalled()
+  })
+
+  it.each(["answer", "review"])("stores the %s handoff for the verified cookie session owner", async (sender) => {
+    mocks.multiUser = true
+    mocks.cookieSession = true
+    const { useHomeMilestoneScope } = await vi.importActual<typeof import("@/hooks/useHomeMilestoneScope")>(
+      "@/hooks/useHomeMilestoneScope",
+    )
+    mocks.useMilestoneScope.mockImplementation(useHomeMilestoneScope)
+    mocks.answerState = {
+      isAuthorityCurrent: () => true,
+      settings: { ...DEFAULT_RAG_SETTINGS },
+      answer: "An answer with local evidence.",
+      citations: [],
+      query: "What is supported?",
+      currentThreadId: "verified-thread",
+      messages: [],
+      results: [{ id: "7", content: "Evidence", metadata: { source_type: "pdf" } }],
+      scrollToSource: vi.fn(),
+    }
+    const caller = render(sender === "answer" ? <AnswerPanel /> : (
+      <MediaKnowledgeActions
+        items={[{ id: 7, title: "Stored source", type: "pdf" }]}
+        navigate={mocks.navigate}
+      />
+    ))
+    const button = screen.getByRole("button", {
+      name: sender === "answer" ? "Continue in Research Workspace" : "Research with this source",
+    })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("/research-workspace"))
+    expect(await consumeResearchWorkspacePrefill("alice:user-a")).toMatchObject({ ownerScope: "alice:user-a" })
+    expect(await consumeResearchWorkspacePrefill("alice:stale-local-user")).toBeNull()
+    caller.unmount()
   })
 
   it("keeps an owned unfinished handoff retryable after session verification fails", async () => {
@@ -784,6 +822,23 @@ describe("mounted Knowledge research import", () => {
     ).not.toContain(101)
     expect(await consumeResearchWorkspacePrefill("alice")).toBeNull()
     reopened.unmount()
+  })
+  it("imports a saved handoff after the first cookie session verification fails", async () => {
+    mocks.multiUser = true
+    mocks.cookieSession = true
+    await queueResearchWorkspacePrefill(payload(), "alice:user-a")
+    mocks.resolveScope.mockRejectedValueOnce(new Error("Session temporarily unavailable"))
+    mocks.upload
+      .mockResolvedValueOnce({ media_id: 101 })
+      .mockResolvedValueOnce({ media_id: 102 })
+
+    const view = renderHook(() =>
+      useResearchWorkspacePrefill("workspace-a", true),
+    )
+
+    await waitFor(() => expect(view.result.current.attached).toBe(3))
+    expect(view.result.current.error).toBeNull()
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
   })
   it.each([false, true])("imports a verified principal's handoff with a credential-free request scope (cookie=%s)", async (cookieSession) => {
     mocks.multiUser = true

@@ -227,7 +227,7 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         chat_cfg = {}
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
-        if chat_queued_execution_enabled(chat_cfg):
+        if chat_queued_execution_enabled(cfg):
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
                 max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),

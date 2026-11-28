@@ -1,11 +1,13 @@
 ---
 id: TASK-15580
 title: Fix Research Workspace chat and Knowledge import warnings
-status: In Progress
+status: Done
 labels:
 - research-workspace
 - webui
 - chat
+references:
+- https://github.com/rmusser01/tldw_server/pull/3536
 ---
 
 ## Description
@@ -27,19 +29,21 @@ Chat readiness degrades when optional queued execution is disabled. The Knowledg
 ADR required: no. Reuse the existing configuration and verified session boundaries without a new public API or persistence contract.
 Observed red failures for the healthy queue-off cases and valid hosted-cookie identity. Focused verification passed 83 backend and 86 WebUI tests. Bandit found no production findings and Ruff matched the touched-file baseline.
 Independent review traced both Knowledge handoff senders and Retry. Added verified-cookie opt-in only for those senders and preserved Retry across a transient session lookup failure. Both cases failed before the fix and the full focused WebUI suite now passes 91 tests.
+Moved queue resolution into the typed Chat section. Startup, the chat route, and both readiness readers share it. An explicitly blank environment override continues to disable the queue. Verified the original environment-read CI failure and first-lookup import failure before applying the fixes. The backend suites passed 171 tests and both new startup cases passed. All 88 focused UI tests and UI typecheck passed. Bandit reported zero findings and Ruff passed for the changed typed loader and new Python tests. ADR assessment: the existing Research Workspace shell (Docs/ADR/007-research-workspace-canonical-first-slice-shell.md) and owner verification remain authoritative. No new ADR is required.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Restored queue-off chat readiness and verified-cookie Knowledge transfer. A single delayed session recheck recovers a saved handoff after the first lookup fails, and idle workspaces stay quiet.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

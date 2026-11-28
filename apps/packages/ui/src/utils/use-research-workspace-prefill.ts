@@ -59,6 +59,7 @@ export function useResearchWorkspacePrefill(
   useEffect(() => {
     if (!workspaceId || !hydrated) return
     let active = true
+    let ownerRetry: number | undefined
     let stopSelection = () => {}
     const controller = new AbortController()
     const isCurrent = () =>
@@ -77,11 +78,16 @@ export function useResearchWorkspacePrefill(
       setAttempt((value) => value + 1)
     })
     setStatus(emptyStatus)
-    const run = async () => {
+    const run = async (allowOwnerRetry = true) => {
       try {
         const owner = await getResearchWorkspaceOwner().catch((error) => {
           if (retained.current && !retained.current.completed) throw error
-          // An idle check has no known handoff to report before resolving the owner.
+          // A saved handoff is invisible until the owner can be verified.
+          if (allowOwnerRetry && isCurrent()) {
+            ownerRetry = window.setTimeout(() => {
+              if (isCurrent()) void run(false)
+            }, 250)
+          }
           return null
         })
         if (!owner) return
@@ -662,6 +668,7 @@ export function useResearchWorkspacePrefill(
     void run()
     return () => {
       active = false
+      window.clearTimeout(ownerRetry)
       controller.abort()
       stopSelection()
       stop()

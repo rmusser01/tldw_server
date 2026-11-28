@@ -603,7 +603,7 @@ def _cfg_bool_cmds(env_name: str, cfg_key: str, fallback: bool) -> bool:
 
 # Feature flag: queued execution of chat calls via workers (default disabled)
 try:
-    QUEUED_EXECUTION: bool = __config.chat_queued_execution_enabled(_chat_config)
+    QUEUED_EXECUTION: bool = __config.chat_queued_execution_enabled(_config)
 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
     QUEUED_EXECUTION = False
 
