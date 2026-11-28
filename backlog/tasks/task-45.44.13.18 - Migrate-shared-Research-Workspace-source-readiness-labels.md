@@ -32,6 +32,7 @@ No new ADR is needed. This change uses the existing state registry for the two l
 Verified on remote dev 75cdce7a29. The missing-translation regression failed on the original literals. The final 88 focused tests passed, covering translated precedence, the Ready fallback in both locations, and the ready filter value. Shared UI typecheck, scoped ESLint, and diff checks passed. Bandit found zero Python files in the touched TypeScript scope. Independent review confirmed the translated case covers both labels.
 The exact verifier inventory cleared both canonical Ready findings in SharedWorkspaceSourcesPane. Blocked findings dropped from 26 to 24 for #1670 and from 97 to 95 globally. The full command reports 95 blocked findings and 28 stale baseline entries.
 Deterministic before and after shared-recipient flows passed on 1440×900 desktop and 390×844 mobile Chromium with a local health fixture. Both labels resolve to the same visible copy and layout with translations. Packaged Chrome at 1440×900 showed the Ready summary and filter and issued a GET with state=ready that hid a failed source. The extension fixture reported no uncaught page errors. The extension capture, fixture, and logs are local in /private/tmp/tldw-tracker-1670-next-ui.1Kmw2J.
+Tracked in [PR #3697](https://github.com/rmusser01/tldw_server/pull/3697).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
