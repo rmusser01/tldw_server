@@ -97,3 +97,6 @@ remains in progress until GitHub has evaluated the new head.
   no longer runs these broad lanes on development PRs.
 - Verify artifacts and request an independent integration review. Publish with
   a pinned lease and land through the queue only after current-head CI clears.
+- Resolve and re-review the raw MCP/Slides async waits and the empty-policy
+  admission finding. Recheck dev's subsequent Chat test additions before
+  publishing the refreshed head.

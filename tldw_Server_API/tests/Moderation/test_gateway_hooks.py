@@ -346,6 +346,52 @@ async def test_async_stream_without_text_passes_through_when_moderation_is_full(
     assert [item async for item in stream] == items
 
 
+@pytest.fixture
+def empty_policy_at_capacity(make_service, monkeypatch, tmp_path):
+    blocklist = tmp_path / "empty-blocklist.txt"
+    blocklist.write_text("")
+    service = make_service(enabled=True, blocklist_file=str(blocklist))
+    assert not service.get_effective_policy(None, surface=SURFACE).block_patterns
+
+    async def saturated(*_args, **_kwargs):
+        raise ModerationExecutionError("capacity_exhausted")
+
+    monkeypatch.setattr(hooks_mod, "run_moderation_async", saturated)
+    hooks_mod.register_moderation_gateway_hooks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+async def test_async_unclassified_empty_policy_does_not_admit(
+    empty_policy_at_capacity, stub_llm_registry, stream,
+):
+    stub_llm_registry.items = [google_frame("provider reply"), finish_frame(), DONE]
+    result = await gateway.perform_chat_api_call_async(
+        api_endpoint=PROVIDER, model="m", api_key="k", messages_payload=[{"role": "user", "content": "hi"}],
+        streaming=stream,
+    )
+    if stream:
+        items = [item async for item in result]
+        assert _text(items) == "provider reply"
+        assert "provider_response" not in "".join(items)
+        assert items[-1] == DONE
+    else:
+        assert result == reply("provider reply")
+    assert len(stub_llm_registry.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_guardian_rules_still_require_admission(empty_policy_at_capacity, stub_llm_registry, monkeypatch):
+    _guardian(monkeypatch)
+    with llm_call_context(user_id=7), pytest.raises(LLMPolicyRefusal) as raised:
+        await gateway.perform_chat_api_call_async(
+            api_endpoint=PROVIDER, model="m", api_key="k", messages_payload=[{"role": "user", "content": "hi"}],
+            llm_surface=SURFACE,
+        )
+    assert raised.value.detail == INPUT_UNCHECKED_REFUSAL
+    assert stub_llm_registry.requests == []
+
+
 @pytest.mark.parametrize("cancel", [False, True], ids=["admission-failure", "cancelled-check"])
 async def test_async_stream_abandoned_during_check_closes_adapter(moderation_hooks, stub_llm_registry, monkeypatch, cancel):
     execute = hooks_mod.run_moderation_async

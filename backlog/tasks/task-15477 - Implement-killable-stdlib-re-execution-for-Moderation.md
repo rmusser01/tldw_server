@@ -8,7 +8,7 @@ labels:
 - refactor
 dependencies:
 - TASK-15415
-updated_date: 2026-11-28 20:25
+updated_date: 2026-11-28 20:41
 ---
 
 ## Description
@@ -91,6 +91,7 @@ Latest-dev integration afterca84130470publication: fetcheddev476527719a806e00522
 Final local follow-up: diagnosed transient macOS SIGKILL EPERM in the test process controller. Retry under the existing bound, still require native absence and reader completion. Two red regression cases, 16 green harness tests, 100 green overflow repetitions, independent review clear. Current-head GitHub CI remains the merge gate.
 2026-11-27: Rebased PR3437's 38 commits onto dev 1ed6ab3e36. Reproduced the disabled command-moderation capacity 503 with the real HTTP route (2 red disabled cases, enabled control already failed closed); bypassed admission only for disabled input moderation and preserved its audit. Reconciled extracted Chat streaming, surface-aware test doubles, Audio collaborator patches, documented Windows worker env reads, and refreshed canonical OpenAPI and the stale generated import inventory. Chat 182 pass/1 skip, moderation/Audio/Workflows/lifecycle 1248 pass, targeted frontend 17 pass, CI contracts 140 pass; keep in progress until current-head checks and merge are verified.
 Nov 28 follow-up on PR #3437: replayed the 39 commits onto dev 6ced097df2, preserving unclassified moderation, Guardian negative caching and stream frame redaction. The prior Chat-executors failure was fixed upstream by 21b73da3e5 and verified in a 553-test local run. A separate LocalChatList storage retry fixture pins the query while account verification is pending. Another 261 current caller/stream tests passed, and the regenerated OpenAPI fingerprint and path union match. Publication, current-head gates and merge remain separate.
+The Nov 28 integration review held merge for two rebase regressions. Raw MCP and Slides now await bounded, cancel-aware moderation while preserving refusal mapping and dispatch/delivery order. The gateway skips offload only when the resolved policy is disabled or has no rules; Guardian additions still require enforcement, and stream metadata stripping is independent. Verified deterministic cancellation/admission regressions, 373 gateway and Messages tests, and 54 ratchet tests. Fresh hosted CI is still required.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

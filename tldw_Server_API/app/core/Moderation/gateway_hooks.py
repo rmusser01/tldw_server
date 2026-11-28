@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import GatewayCall, add_policy_h
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
+from tldw_Server_API.app.core.Moderation.models import ModerationPolicy
 from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Moderation.surfaces import (
     CALLER_MODERATED_SURFACES,
@@ -184,8 +185,17 @@ def resolve_policy(call_or_surface: GatewayCall | str | None, user_id: int | Non
 # --------------------------------------------------------------------------- text functions
 
 
+def _has_rules(policy: Any) -> bool:
+    """Only bypass admission when the resolved policy is disabled or known to be empty."""
+    return policy is not None and policy.enabled and (
+        not isinstance(policy, ModerationPolicy) or bool(policy.block_patterns)
+    )
+
+
 def _moderate_text(text: str, policy: Any, phase: str) -> tuple[str, str]:
     """(text, action) for one string. A redact returns the redacted text; a block returns ``text`` unchanged."""
+    if not _has_rules(policy):
+        return text, "pass"
     if threading.current_thread().daemon:
         try:
             loop = asyncio.get_running_loop()
@@ -292,6 +302,17 @@ def moderate_input_messages_for_surface(
         return _moderate_input(messages, policy, surface, None, user_id)
 
 
+async def moderate_input_messages_for_surface_async(
+    messages: list[dict], *, surface: str | None, user_id: int | None, policy: Any = None
+) -> list[dict]:
+    """Moderate a raw async transport's request without waiting on the event loop."""
+    with _input_check_refusal(surface, None, user_id):
+        policy = resolve_policy(surface, user_id) if policy is None else policy
+        if not _has_rules(policy) or not policy.input_enabled:
+            return messages
+        return await _check_async(functools.partial(_moderate_input, messages, policy, surface, None, user_id), "input")
+
+
 def _moderate_output(
     text: str, policy: Any, surface: str | None, provider: str | None, user_id: int | None
 ) -> tuple[str, str]:
@@ -315,6 +336,19 @@ def moderate_output_text_for_surface(
     if policy is None:
         return text, "pass"
     return _moderate_output(text, policy, surface, None, user_id)
+
+
+async def moderate_output_text_for_surface_async(
+    text: str, *, surface: str | None, user_id: int | None, policy: Any = None
+) -> tuple[str, str]:
+    """Moderate a raw async transport's reply; admission failure becomes an output block."""
+    policy = resolve_policy(surface, user_id) if policy is None else policy
+    if not text or not _has_rules(policy) or not policy.output_enabled:
+        return text, "pass"
+    return await _check_output_async(
+        functools.partial(_moderate_output, text, policy, surface, None, user_id),
+        lambda: (OUTPUT_REFUSAL, "block"),
+    )
 
 
 # --------------------------------------------------------------------------- streaming
@@ -426,8 +460,9 @@ class _StreamState:
         finish = {"choices": [{"index": index, "delta": {}, "finish_reason": "content_filter"}]}
         return [_content_frame(index, OUTPUT_REFUSAL), sse_data(finish), sse_done()]
 
-    @staticmethod
-    def needs_moderation(frame: _Frame) -> bool:
+    def needs_moderation(self, frame: _Frame) -> bool:
+        if not _has_rules(self._policy):
+            return False
         choices = frame.get("choices") if isinstance(frame, dict) else None
         return isinstance(choices, list) and any(
             isinstance(choice, dict) and _openai_delta_text(choice.get("delta")) is not None for choice in choices
@@ -633,7 +668,7 @@ async def moderate_anthropic_request_async(payload: dict, *, surface: str | None
     """Moderate a native request with the async execution budget."""
     with _input_check_refusal(surface, None, user_id):
         policy = resolve_policy(surface, user_id)
-        if policy is None or not policy.input_enabled:
+        if not _has_rules(policy) or not policy.input_enabled:
             return payload
         return await _check_async(
             functools.partial(_moderate_anthropic_request, payload, policy, surface, user_id), "input"
@@ -693,7 +728,7 @@ async def moderate_anthropic_response_async(resp: dict, *, surface: str | None, 
     except Exception as exc:  # noqa: BLE001 - policy resolution failures must not release unchecked output.
         logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, surface)
         return _refused_message(resp)
-    if policy is None or not policy.output_enabled:
+    if not _has_rules(policy) or not policy.output_enabled:
         return resp
     return await _check_output_async(
         functools.partial(_moderate_anthropic_response, resp, policy, surface, user_id),
@@ -815,9 +850,8 @@ class _AnthropicStreamState:
         self._open.clear()
         return frames
 
-    @staticmethod
-    def needs_moderation(frame: _Frame) -> bool:
-        if not isinstance(frame, dict):
+    def needs_moderation(self, frame: _Frame) -> bool:
+        if not _has_rules(self._policy) or not isinstance(frame, dict):
             return False
         kind = frame.get("type")
         if kind == "content_block_delta":
@@ -980,7 +1014,7 @@ def pre_call(call: GatewayCall) -> Awaitable[None] | None:
     with _input_check_refusal(call.surface, call.provider, call.user_id):
         policy = _policy_of(call)
         messages = call.request.get("messages")
-        if policy is None or not policy.input_enabled or not isinstance(messages, list):
+        if not _has_rules(policy) or not policy.input_enabled or not isinstance(messages, list):
             return None
         check = functools.partial(_moderate_input, messages, policy, call.surface, call.provider, call.user_id)
         if call.is_async:
@@ -1065,6 +1099,8 @@ def post_call(call: GatewayCall, result: Any) -> Any:
         if policy is None or not policy.output_enabled:
             return result
         if isinstance(result, dict):
+            if not _has_rules(policy):
+                return result
             if call.is_async:
                 return _check_output_async(
                     functools.partial(_moderate_result, call, result, policy), functools.partial(_refused, result)

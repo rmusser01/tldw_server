@@ -6,18 +6,23 @@ import importlib
 import inspect
 import io
 import json
+import re
+import threading
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import replace
 from hashlib import sha256
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from anyio import CancelScope
 from loguru import logger
 
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscoveryResult
+from tldw_Server_API.app.core.Moderation.execution_models import execution_scope
+from tldw_Server_API.app.core.Moderation.models import ModerationPolicy, PatternRule
 from tldw_Server_API.app.core.Slides.standalone_html_config import (
     CLOSED_ADAPTER_CATALOG,
     ResolvedExecutionTarget,
@@ -126,6 +131,18 @@ def provider_module(monkeypatch: pytest.MonkeyPatch, standalone_provider_egress:
 
     monkeypatch.setattr(module.provider_model_inventory, "discover_provider_models", test_inventory)
     return module
+
+
+@pytest.fixture
+def fake_moderation_service(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Keep gateway dispatch real while replacing the policy and evaluator."""
+    from tldw_Server_API.app.core.Moderation import gateway_hooks
+
+    policy = ModerationPolicy(enabled=True, block_patterns=[PatternRule(re.compile("Deck"))])
+    service = SimpleNamespace(policy=policy, evaluate_action=None)
+    monkeypatch.setattr(gateway_hooks, "resolve_policy", lambda _surface, _user_id: policy)
+    monkeypatch.setattr(gateway_hooks, "get_moderation_service", lambda: service)
+    return service
 
 
 class _CountingStream(httpx.AsyncByteStream):
@@ -1059,6 +1076,91 @@ async def test_fresh_attempt_snapshot_solely_controls_overall_timeout(
     assert result == DOCUMENT.encode()
     assert loader_calls == 4
     assert network_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("production_egress")
+@pytest.mark.parametrize("adapter_id", ["openai_official_chat_v1", "anthropic_official_messages_v1"])
+async def test_input_moderation_runs_off_loop_before_post(
+    provider_module: ModuleType,
+    fake_moderation_service: SimpleNamespace,
+    adapter_id: str,
+) -> None:
+    target = _target(adapter_id)
+    fake_moderation_service.policy.output_enabled = False
+    evaluated: list[tuple[str, str, int]] = []
+    posted: list[dict[str, Any]] = []
+
+    def evaluate(text: str, _policy: ModerationPolicy, phase: str) -> tuple[str, str, None, None]:
+        evaluated.append((phase, text, threading.get_ident()))
+        return "redact", "Public outline", None, None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content)["messages"][-1])
+        return _response(_response_body(target.provider))[0]
+
+    fake_moderation_service.evaluate_action = evaluate
+    result = await _call(
+        provider_module,
+        _config(target),
+        httpx.MockTransport(handler),
+        user_content="Deck outline",
+    )
+
+    assert result == DOCUMENT.encode()
+    assert posted == [{"role": "user", "content": "Public outline"}]
+    assert [(phase, text) for phase, text, _ in evaluated] == [("input", "Deck outline")]
+    assert evaluated[0][2] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("production_egress")
+@pytest.mark.parametrize("cancel_at_deadline", [True, False], ids=["deadline", "caller"])
+async def test_output_moderation_cancellation_returns_no_document(
+    provider_module: ModuleType,
+    fake_moderation_service: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_at_deadline: bool,
+) -> None:
+    target = _target("llamacpp_loopback_chat_v1_ipv4")
+    fake_moderation_service.policy.input_enabled = False
+    response, stream = _response(_response_body(target.provider))
+    loop = asyncio.get_running_loop()
+    real_fail_after = provider_module.fail_after
+    deadline_scope: CancelScope
+    evaluated: list[tuple[str, str, threading.Event]] = []
+
+    @contextlib.contextmanager
+    def observe_deadline(delay: float) -> Iterator[CancelScope]:
+        nonlocal deadline_scope
+        with real_fail_after(delay) as deadline_scope:
+            yield deadline_scope
+
+    def expire_deadline() -> None:
+        deadline_scope.deadline = loop.time()
+
+    def evaluate(text: str, _policy: ModerationPolicy, phase: str) -> tuple[str, None, None, None]:
+        with execution_scope() as scope:
+            evaluated.append((phase, text, scope.cancelled))
+            loop.call_soon_threadsafe(expire_deadline if cancel_at_deadline else task.cancel)
+            # Finite fallback so the old inline evaluator returns instead of deadlocking the test.
+            scope.cancelled.wait(timeout=1.0)
+        return "pass", None, None, None
+
+    monkeypatch.setattr(provider_module, "fail_after", observe_deadline)
+    fake_moderation_service.evaluate_action = evaluate
+    task = asyncio.create_task(_call(provider_module, _config(target), httpx.MockTransport(lambda _request: response)))
+    if cancel_at_deadline:
+        with pytest.raises(provider_module.StandaloneHtmlProviderError) as exc_info:
+            await task
+        assert exc_info.value.code == "standalone_html_provider_timeout"
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert [(phase, text) for phase, text, _ in evaluated] == [("output", DOCUMENT)]
+    assert evaluated[0][2].is_set()
+    assert stream.closed
 
 
 @pytest.mark.asyncio
