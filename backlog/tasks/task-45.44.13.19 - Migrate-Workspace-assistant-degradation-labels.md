@@ -32,6 +32,7 @@ Verified on remote dev 75cdce7a29. Both new rendered assertions failed on the or
 The exact verifier inventory removed only the Permission denied and Unavailable findings from WorkspaceHeader. Blocked findings went from 26 to 24 for #1670 and from 97 to 95 globally. The full verifier reports 95 blocked findings and 28 stale entries.
 The source hunk merged cleanly in local three-way comparisons against open PRs #3020, #3480, #3509, and #3642. The regression hunk merged cleanly against #3480 and #3509, the two PRs touching WorkspaceHeader tests.
 Rendered default assistant tests verify both fallback paths and persona-name redaction. A direct registry check confirms both English fallback strings match the original copy. This label-source-only change keeps the existing dialog layout.
+Tracked in [PR #3698](https://github.com/rmusser01/tldw_server/pull/3698).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
