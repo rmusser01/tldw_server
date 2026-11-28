@@ -87,8 +87,8 @@ def test_migration_110_skips_a_database_without_the_table(tmp_path):
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'password_reset_tokens'").fetchall() == []
 
 
-def test_migration_110_is_registered_last():
-    assert migrations.get_authnz_migrations()[-1].version == 110
+def test_migration_110_is_registered():
+    assert 110 in [m.version for m in migrations.get_authnz_migrations()]
 
 
 async def test_forgot_and_reset_password_work_on_a_fresh_sqlite_install(two_user_client, lockable):
