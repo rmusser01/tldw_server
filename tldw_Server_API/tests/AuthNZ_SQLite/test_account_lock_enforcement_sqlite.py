@@ -10,6 +10,7 @@ import pyotp
 import pytest
 from argon2 import PasswordHasher
 from fastapi import Depends
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
@@ -19,7 +20,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
 from tldw_Server_API.app.core.AuthNZ import api_key_audit
 from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
-from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError, set_lock
+from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError, clear_lock, set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_change import authorize_own_email_change
 from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
@@ -34,9 +35,12 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     assert_locked,
     lock_user,
     repair_reset_tokens_table,
+    take_back_before_the_next_session,
     unlock_user,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login, session_id_of
+from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import PASSWORD as MFA_PASSWORD
+from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import _mfa_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -199,6 +203,77 @@ async def test_mfa_sign_in_of_an_account_locked_after_the_password_step_is_423(t
     assert_locked(response)
     assert checked == []  # refused before the second factor was verified
     assert await _live_sessions(ctx.alice_id) == []
+
+
+async def test_password_sign_in_that_read_the_account_before_a_take_back_gets_no_session(
+    two_user_client, monkeypatch
+) -> None:
+    ctx = two_user_client
+    async with (await get_db_pool()).transaction() as conn:  # alice@example.com becomes the previous address
+        await update_user_email(conn, backend="sqlite", user_id=ctx.alice_id, email="alice-new@example.com")
+    took_back = take_back_before_the_next_session(monkeypatch, ctx.alice_id, "alice@example.com")
+    response = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
+    assert took_back[0] is not None
+    assert response.status_code == 401 and response.json() == {"detail": "Incorrect username or password"}
+    assert await _live_sessions(ctx.alice_id) == []
+
+
+MFA_OWNER = "mfa-user@example.com"  # _mfa_user's address
+
+
+async def _mfa_user_who_changed_address(tmp_path, monkeypatch):
+    """test_mfa_login_sqlite's MFA user, moved to a new address: a take-back restores ``MFA_OWNER``."""
+    pool, user_id, secret = await _mfa_user(tmp_path, monkeypatch)
+    async with pool.transaction() as conn:
+        await update_user_email(conn, backend="sqlite", user_id=user_id, email="mfa-new@example.com")
+    return pool, user_id, secret
+
+
+async def test_mfa_sign_in_whose_second_step_straddles_a_take_back_gets_no_session(
+    tmp_path, monkeypatch, fresh_services
+) -> None:
+    pool, user_id, secret = await _mfa_user_who_changed_address(tmp_path, monkeypatch)
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        challenge = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": MFA_PASSWORD})
+        assert challenge.status_code == 202, challenge.text
+        took_back = take_back_before_the_next_session(monkeypatch, user_id, MFA_OWNER)
+        response = client.post(
+            "/api/v1/auth/mfa/login",
+            json={"session_token": challenge.json()["session_token"], "mfa_token": pyotp.TOTP(secret).now()},
+        )
+    assert took_back[0] is not None
+    assert response.status_code == 400 and response.json() == {"detail": "MFA session expired or invalid"}
+    assert await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id) == []
+
+
+async def test_mfa_challenge_from_a_password_step_that_straddled_a_take_back_is_refused(
+    tmp_path, monkeypatch, fresh_services
+) -> None:
+    """The take-back completes after the password step verified and before it minted the challenge."""
+    pool, user_id, secret = await _mfa_user_who_changed_address(tmp_path, monkeypatch)
+    real_status = mfa_module.MFAService.get_user_mfa_status
+    took_back: list = []
+
+    async def _take_back_during_the_password_step(self, *args, **kwargs):
+        if not took_back:
+            took_back.append(await clear_lock(user_id, take_back=MFA_OWNER))
+        return await real_status(self, *args, **kwargs)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(mfa_module.MFAService, "get_user_mfa_status", _take_back_during_the_password_step)
+        challenge = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": MFA_PASSWORD})
+        assert challenge.status_code == 202, challenge.text  # the password step verified before the take-back
+        response = client.post(
+            "/api/v1/auth/mfa/login",
+            json={"session_token": challenge.json()["session_token"], "mfa_token": pyotp.TOTP(secret).now()},
+        )
+    assert took_back[0] is not None
+    assert response.status_code == 400 and response.json() == {"detail": "MFA session expired or invalid"}
+    assert await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id) == []
 
 
 async def test_reset_password_token_minted_before_the_lock_is_refused_while_locked(two_user_client) -> None:

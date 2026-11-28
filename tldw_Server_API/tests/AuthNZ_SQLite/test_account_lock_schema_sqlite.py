@@ -6,6 +6,7 @@ imports them and supplies its own ``lock_db``.
 
 import asyncio
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -235,6 +236,18 @@ async def _session(db, tag: str) -> int:
     )
 
 
+async def _capped_session(db, tag: str, *, checked_at: int) -> int:
+    """A session through the capped insert, for a sign-in that read the account at ``checked_at``."""
+    now = datetime.now(timezone.utc)
+    session_id, _evicted = await AuthnzSessionsRepo(db.pool).create_session_record_with_cap(
+        user_id=db.user_id, token_hash=f"h-{tag}", refresh_token_hash=f"r-{tag}", encrypted_token="enc",
+        encrypted_refresh="enc", expires_at=now + timedelta(hours=1), refresh_expires_at=now + timedelta(days=7),
+        ip_address="127.0.0.1", user_agent="pytest", device_id=None, access_jti=f"aj-{tag}", refresh_jti=f"rj-{tag}",
+        max_live_sessions=4, credential_checked_at=checked_at,
+    )
+    return session_id
+
+
 async def _live_session_count(db) -> int:
     return len(await AuthnzSessionsRepo(db.pool).get_active_sessions_for_user(db.user_id))
 
@@ -424,6 +437,19 @@ async def test_sign_in_rehash_writes_while_the_hash_is_unchanged(lock_db) -> Non
     async with lock_db.pool.acquire_statement_autocommit() as db:
         await update_user_password_hash(db, lock_db.user_id, rehashed, verified_hash=verified)
     assert (await _row(lock_db))["password_hash"] == rehashed
+
+
+async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(lock_db) -> None:
+    checked_at = int(time.time())  # the sign-in reads the account
+    await _move_email(lock_db, NEW)
+    valid_after = await clear_lock(lock_db.user_id, take_back=OLD)
+    assert valid_after is not None
+    with pytest.raises(StaleCredentialError):
+        await _capped_session(lock_db, "straddled", checked_at=checked_at)
+    assert await _live_session_count(lock_db) == 0
+    # A sign-in that read the account in the take-back's valid_after second: no wall clock involved.
+    await _capped_session(lock_db, "after", checked_at=int(valid_after.timestamp()))
+    assert await _live_session_count(lock_db) == 1
 
 
 async def test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing(lock_db, monkeypatch) -> None:

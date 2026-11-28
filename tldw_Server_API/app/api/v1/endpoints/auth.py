@@ -439,7 +439,9 @@ async def _issue_multi_user_tokens(
     jwt_service: JWTService,
     session_manager: SessionManager,
     settings: Settings,
+    credential_checked_at: int | None,
 ) -> TokenResponse:
+    """Create the session and its tokens; ``StaleCredentialError`` when the account was read before an unlock."""
     user_id = int(user["id"])
     username = str(user.get("username") or "")
     client_ip = _auth_request_client_ip(request)
@@ -455,6 +457,7 @@ async def _issue_multi_user_tokens(
         user_agent=user_agent,
         device_id=request_device_id(request),
         alert_new_sign_in=True,
+        credential_checked_at=credential_checked_at,
     )
     session_id = int(temp_session_info["session_id"])
 
@@ -682,6 +685,7 @@ async def federation_callback(
         )
 
     db_pool = provisioning_service.db_pool
+    credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
     user = await provisioning_service.resolve_user_for_login(
         provider=provider,
         mapped_claims=mapped_claims,
@@ -720,14 +724,21 @@ async def federation_callback(
     # Autocommit, like get_login_db_connection: the session manager writes on
     # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
     async with db_pool.acquire_statement_autocommit() as db:
-        return await _issue_multi_user_tokens(
-            request=request,
-            db=db,
-            user=user,
-            jwt_service=jwt_service,
-            session_manager=session_manager,
-            settings=settings,
-        )
+        try:
+            return await _issue_multi_user_tokens(
+                request=request,
+                db=db,
+                user=user,
+                jwt_service=jwt_service,
+                session_manager=session_manager,
+                settings=settings,
+                credential_checked_at=credential_checked_at,
+            )
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign-in expired. Please sign in again.",
+            ) from None
 
 
 def _current_user_value(user: Any, key: str, default: Any = None) -> Any:
@@ -1697,6 +1708,7 @@ async def login(
                 )
 
         # Fetch user from database using sanitized identifier
+        credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
         user = await _auth_service.fetch_user_by_login_identifier(db, login_identifier)
 
         # Check if user exists
@@ -1907,7 +1919,7 @@ async def login(
             payload = {
                 "user_id": int(user["id"]),
                 "login_lockout_key": client_login_lockout_key,
-                "issued_at": int(time.time()),
+                "issued_at": credential_checked_at,
             }
             try:
                 await session_manager.store_ephemeral_value(
@@ -1944,6 +1956,7 @@ async def login(
                 user_agent=user_agent,
                 device_id=request_device_id(request),
                 alert_new_sign_in=True,
+                credential_checked_at=credential_checked_at,
             )
 
             session_id = temp_session_info['session_id']
@@ -2021,6 +2034,12 @@ async def login(
         log_counter("auth_login_http_error")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
         raise
+    except StaleCredentialError:  # the session insert: an unlock or take-back finished after the account was read
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
     except _AUTH_NONCRITICAL_EXCEPTIONS:
         logger.exception("Login error")
         log_counter("auth_login_unexpected_error")
@@ -3731,14 +3750,21 @@ async def mfa_login(
                 detail="MFA session expired or invalid",
             )
 
-        tokens = await _issue_multi_user_tokens(
-            request=request,
-            db=db,
-            user=user,
-            jwt_service=jwt_service,
-            session_manager=session_manager,
-            settings=settings,
-        )
+        try:
+            tokens = await _issue_multi_user_tokens(
+                request=request,
+                db=db,
+                user=user,
+                jwt_service=jwt_service,
+                session_manager=session_manager,
+                settings=settings,
+                credential_checked_at=payload.get("issued_at"),  # when the password step read the account
+            )
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="MFA session expired or invalid",
+            ) from None
 
         # Reset failed login attempts on successful MFA login
         if getattr(rate_limiter, 'enabled', False):

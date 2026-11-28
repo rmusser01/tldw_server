@@ -10,7 +10,7 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ import email_service
 from tldw_Server_API.app.core.AuthNZ.account_lock import ACCOUNT_LOCK_REVOKE_REASON, clear_lock, set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager, get_session_manager
 
 
 async def repair_reset_tokens_table() -> None:
@@ -39,6 +39,23 @@ async def lock_user(user_id: int) -> None:
 async def unlock_user(user_id: int) -> None:
     """Unlock the account; returns once every token minted before it is older than credentials_valid_after."""
     assert await clear_lock(user_id) is not None, "the account was not locked"
+
+
+def take_back_before_the_next_session(monkeypatch, user_id: int, address: str) -> list:
+    """Make the next session insert wait for a whole take-back to ``address``; the list gets its result.
+
+    The sign-in has already read the account and verified its credential when the take-back runs.
+    """
+    real_create_session = SessionManager.create_session
+    took_back: list = []
+
+    async def _take_back_first(self, *args, **kwargs):
+        if not took_back:
+            took_back.append(await clear_lock(user_id, take_back=address))
+        return await real_create_session(self, *args, **kwargs)
+
+    monkeypatch.setattr(SessionManager, "create_session", _take_back_first)
+    return took_back
 
 
 def assert_locked(response) -> None:
