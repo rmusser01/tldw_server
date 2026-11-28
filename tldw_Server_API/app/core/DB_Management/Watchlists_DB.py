@@ -50,6 +50,7 @@ import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
@@ -83,6 +84,12 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     sqlite3.IntegrityError,
     json.JSONDecodeError,
+)
+
+# Publish time for ordering. Rows stored before publish dates were normalized can
+# hold RFC-822 text, which does not sort; those use collection time instead.
+_ITEM_PUBLISHED_SQL = (
+    "CASE WHEN SUBSTR(si.published_at, 1, 1) BETWEEN '0' AND '9' THEN si.published_at ELSE si.created_at END"
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
@@ -129,6 +136,26 @@ _OUTPUT_PRESET_TOP_LEVEL_KEYS = {
 _NESTED_REGEX_QUANTIFIER_RE = re.compile(
     r"\((?:[^()\\]|\\.)*(?:\*|\+|\{\d+(?:,\d*)?\})(?:[^()\\]|\\.)*\)\s*(?:\*|\+|\{\d+(?:,\d*)?\})"
 )
+
+
+def normalize_published_at(value: str | None) -> str | None:
+    """Return a feed's publish date as UTC ISO-8601, or None when it cannot be read.
+
+    Feeds mix ISO-8601 (Atom) and RFC-822 (RSS) text; a single format lets SQL order by it.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _utcnow_iso() -> str:
@@ -3791,6 +3818,7 @@ class WatchlistsDatabase:
         status: str,
         content: str | None = None,
     ) -> ScrapedItemRow:
+        published_at = normalize_published_at(published_at)
         created_at = _utcnow_iso()
         tags_json = json.dumps(tags or [])
         res = self._execute_insert(
@@ -3863,11 +3891,11 @@ class WatchlistsDatabase:
         if sort == "created_asc":
             return "si.created_at ASC, si.id ASC"
         if sort == "published_desc":
-            return "COALESCE(si.published_at, si.created_at) DESC, si.id DESC"
+            return f"{_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "published_asc":
-            return "COALESCE(si.published_at, si.created_at) ASC, si.id ASC"
+            return f"{_ITEM_PUBLISHED_SQL} ASC, si.id ASC"
         if sort == "unread_first":
-            return "si.reviewed ASC, si.created_at DESC, si.id DESC"
+            return f"si.reviewed ASC, {_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "source_asc":
             return "si.source_id ASC, si.created_at DESC, si.id DESC"
         if sort == "alert_severity_desc":

@@ -4659,7 +4659,7 @@ async def cancel_run(
         raise HTTPException(status_code=404, detail="run_not_found") from None
 
     status_now = str(run.status or "").strip().lower()
-    terminal_statuses = {"completed", "succeeded", "failed", "cancelled"}
+    terminal_statuses = {"completed", "succeeded", "partial", "failed", "cancelled"}
     cancellable_statuses = {"queued", "pending", "running"}
 
     if status_now == "cancelled":

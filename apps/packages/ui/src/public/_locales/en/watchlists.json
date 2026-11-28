@@ -1010,9 +1010,6 @@
   "runs_detail_statsLabels_itemsFiltered": {
     "message": "Items Filtered"
   },
-  "runs_detail_statsLabels_errors": {
-    "message": "Errors"
-  },
   "runs_detail_logs": {
     "message": "Logs"
   },
@@ -1095,7 +1092,7 @@
     "message": "Feeds"
   },
   "items_today": {
-    "message": "Today"
+    "message": "Collected today"
   },
   "items_unread": {
     "message": "All Unread"
@@ -3380,26 +3377,14 @@
   "runs_live_cancelRunError": {
     "message": "Failed to cancel run #{{id}}."
   },
-  "runs_detail_linkageTitle": {
-    "message": "Run linkage"
-  },
-  "runs_detail_linkageDescription": {
-    "message": "Monitor #{{jobId}} produced {{count}} report{{plural}} for this run."
-  },
   "runs_detail_openMonitor": {
     "message": "Open monitor settings"
   },
   "runs_detail_openRunOutputs": {
     "message": "Open reports for this run"
   },
-  "runs_detail_itemsStatusInBriefing": {
-    "message": "Included in briefing"
-  },
-  "runs_detail_itemsStatusFilteredOut": {
-    "message": "Excluded from briefing"
-  },
   "items_unreadToday": {
-    "message": "Unread today"
+    "message": "New today"
   },
   "items_sourceCatalogCapHint": {
     "message": "Showing first {{count}} feeds. Use Feeds tab filters to narrow your source list."
@@ -5575,5 +5560,80 @@
   },
   "overview_runNow_confirm": {
     "message": "Run and deliver"
+  },
+  "runs_statusLabels_partial": {
+    "message": "Partly completed"
+  },
+  "runs_sources_title": {
+    "message": "Feeds in this run"
+  },
+  "runs_sources_summary": {
+    "message": "{{items}} updates from {{working}} of {{total}} sources."
+  },
+  "runs_sources_feed": {
+    "message": "Feed"
+  },
+  "runs_sources_result": {
+    "message": "Result"
+  },
+  "runs_sources_collected": {
+    "message": "Collected"
+  },
+  "runs_sources_actions": {
+    "message": "Actions"
+  },
+  "runs_sources_unknown": {
+    "message": "Unknown feed"
+  },
+  "runs_sources_count": {
+    "message": "{{ingested}} of {{found}}"
+  },
+  "runs_sources_edit": {
+    "message": "Edit feed"
+  },
+  "runs_sources_editAria": {
+    "message": "Edit feed: {{name}}"
+  },
+  "runs_detail_reportsProduced": {
+    "message": "Reports produced by this run: {{count}}"
+  },
+  "runs_detail_reportsTitle": {
+    "message": "Reports and settings"
+  },
+  "runs_detail_statsLabels_sourceErrors": {
+    "message": "Feeds with problems"
+  },
+  "runs_detail_remediationSources": {
+    "message": "Edit or remove the feeds marked above, then retry. Updates already collected are kept."
+  },
+  "runs_detail_noLogsKept": {
+    "message": "This run did not keep a log. See Statistics for what each feed did."
+  },
+  "runs_detail_itemsStatusCollected": {
+    "message": "Collected"
+  },
+  "runs_detail_itemsStatusFiltered": {
+    "message": "Excluded by filters"
+  },
+  "runs_detail_itemsStatusSummaryOnly": {
+    "message": "Summary only"
+  },
+  "runs_detail_titleForMonitor": {
+    "message": "{{monitor}}, run #{{id}}"
+  },
+  "runs_detail_titleForRun": {
+    "message": "Run #{{id}}"
+  },
+  "notifications_runPartialTitle": {
+    "message": "Run finished with problems"
+  },
+  "notifications_runPartialDescription": {
+    "message": "Run #{{id}}: {{hint}}"
+  },
+  "notifications_runPartialGroupedTitle": {
+    "message": "Runs finished with problems"
+  },
+  "notifications_runPartialGroupedDescription": {
+    "message": "{{count}} runs had feeds with problems."
   }
 }

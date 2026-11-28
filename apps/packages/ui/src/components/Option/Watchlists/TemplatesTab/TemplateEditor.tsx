@@ -29,6 +29,7 @@ import type {
   WatchlistTemplate,
   WatchlistTemplateCreate
 } from "@/types/watchlists"
+import { toBackendRunStatus } from "../shared/runStatus"
 import {
   buildWatchlistsModalChrome,
   useWatchlistsViewport,
@@ -98,7 +99,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   const versionsQuery = useWatchlistsQuery("template-versions", templateName,
     ({ signal }) => getWatchlistTemplateVersions(templateName!, signal), { enabled: open && Boolean(templateName) })
   const templateVersions = versionsQuery.data?.items ?? []
-  const runParams = { watchlist_id: selectedWatchlistId ?? undefined, q: "completed", size: 20 }
+  const runParams = { watchlist_id: selectedWatchlistId ?? undefined, q: toBackendRunStatus("completed"), size: 20 }
   const runsQuery = useWatchlistsQuery("runs", runParams,
     ({ signal }) => fetchWatchlistRuns(runParams, signal), { enabled: open })
   const availableRuns = (runsQuery.data?.items ?? []).map((run) => ({

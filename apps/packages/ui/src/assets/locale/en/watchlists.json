@@ -900,7 +900,11 @@
       "unknownEmpty": "Open run details to inspect logs and retry.",
       "unknown": "Open run details to inspect logs and adjust source or filter settings."
     },
-    "stalledHint": "Open Activity to inspect logs, then cancel or retry."
+    "stalledHint": "Open Activity to inspect logs, then cancel or retry.",
+    "runPartialTitle": "Run finished with problems",
+    "runPartialDescription": "Run #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Runs finished with problems",
+    "runPartialGroupedDescription": "{{count}} runs had feeds with problems."
   },
   "errors": {
     "retry": "Retry",
@@ -1604,7 +1608,8 @@
       "succeeded": "Completed",
       "failed": "Failed",
       "cancelled": "Cancelled",
-      "unknown": "Unknown"
+      "unknown": "Unknown",
+      "partial": "Partly completed"
     },
     "statusAria": "Run status: {{status}}",
     "progressAria": "Run ingestion progress {{percent}} percent",
@@ -1630,8 +1635,6 @@
     "detail": {
       "title": "Run Details",
       "loadError": "Failed to load details",
-      "linkageTitle": "Run linkage",
-      "linkageDescription": "Monitor #{{jobId}} produced {{count}} report{{plural}} for this run.",
       "openMonitor": "Open monitor settings",
       "openRunOutputs": "Open reports for this run",
       "stats": "Statistics",
@@ -1643,9 +1646,9 @@
         "itemsFound": "Items Found",
         "itemsIngested": "Items Ingested",
         "itemsFiltered": "Items Filtered",
-        "errors": "Errors",
         "monitor": "Monitor",
-        "outputs": "Reports"
+        "outputs": "Reports",
+        "sourceErrors": "Feeds with problems"
       },
       "logs": "Logs",
       "items": "Scraped Items",
@@ -1733,9 +1736,28 @@
         "published": "Published",
         "created": "Ingested"
       },
-      "itemsStatusInBriefing": "Included in briefing",
-      "itemsStatusFilteredOut": "Excluded from briefing",
-      "itemsSourceReference": "#{{id}}"
+      "itemsSourceReference": "#{{id}}",
+      "reportsProduced": "Reports produced by this run: {{count}}",
+      "reportsTitle": "Reports and settings",
+      "remediationSources": "Edit or remove the feeds marked above, then retry. Updates already collected are kept.",
+      "noLogsKept": "This run did not keep a log. See Statistics for what each feed did.",
+      "itemsStatusCollected": "Collected",
+      "itemsStatusFiltered": "Excluded by filters",
+      "itemsStatusSummaryOnly": "Summary only",
+      "titleForMonitor": "{{monitor}}, run #{{id}}",
+      "titleForRun": "Run #{{id}}"
+    },
+    "sources": {
+      "title": "Feeds in this run",
+      "summary": "{{items}} updates from {{working}} of {{total}} sources.",
+      "feed": "Feed",
+      "result": "Result",
+      "collected": "Collected",
+      "actions": "Actions",
+      "unknown": "Unknown feed",
+      "count": "{{ingested}} of {{found}}",
+      "edit": "Edit feed",
+      "editAria": "Edit feed: {{name}}"
     }
   },
   "items": {
@@ -1744,8 +1766,8 @@
     "fetchError": "Failed to load updates",
     "smartFeeds": "Smart Feeds",
     "feeds": "Feeds",
-    "unreadToday": "Unread today",
-    "today": "Today",
+    "unreadToday": "New today",
+    "today": "Collected today",
     "unread": "All Unread",
     "reviewedOnly": "Reviewed",
     "alertMatches": "Alert matches",

@@ -1273,12 +1273,14 @@ const WatchlistsPage: React.FC = () => {
     })
   }, [activeTab, documentVisible, isOnline, runsPollingActive])
 
-  const showRunNotification = useCallback((run: WatchlistRun, kind: "completed" | "failed", hint?: string | null) => {
+  const showRunNotification = useCallback((run: WatchlistRun, kind: "completed" | "partial" | "failed", hint?: string | null) => {
     const key = `watchlists-run-${run.id}-${run.status}`
     const onOpenRun = () => openRunFromNotification(run.id, key)
     const messageText = kind === "failed"
       ? t("watchlists:notifications.runFailedTitle", "Run failed")
-      : t("watchlists:notifications.runCompletedTitle", "Run completed")
+      : kind === "partial"
+        ? t("watchlists:notifications.runPartialTitle", "Run finished with problems")
+        : t("watchlists:notifications.runCompletedTitle", "Run completed")
     const descriptionText = kind === "failed"
       ? t(
           "watchlists:notifications.runFailedDescription",
@@ -1288,9 +1290,14 @@ const WatchlistsPage: React.FC = () => {
             hint: hint || getRunFailureHint(run.error_msg, t) || ""
           }
         )
-      : t("watchlists:notifications.runCompletedDescription", "Run #{{id}} completed successfully.", {
-          id: run.id
-        })
+      : kind === "partial"
+        ? t("watchlists:notifications.runPartialDescription", "Run #{{id}}: {{hint}}", {
+            id: run.id,
+            hint: hint || run.error_msg || ""
+          })
+        : t("watchlists:notifications.runCompletedDescription", "Run #{{id}} completed successfully.", {
+            id: run.id
+          })
 
     const onRetryRun = async () => {
       if (!run.job_id || !isCurrentAccount()) return
@@ -1315,7 +1322,7 @@ const WatchlistsPage: React.FC = () => {
     }
 
     runNotificationKeysRef.current.add(key)
-    notification[kind === "failed" ? "error" : "success"]({
+    notification[kind === "failed" ? "error" : kind === "partial" ? "warning" : "success"]({
       key,
       message: messageText,
       description: descriptionText,
@@ -1354,7 +1361,7 @@ const WatchlistsPage: React.FC = () => {
   }, [invalidate, isCurrentAccount, notification, openRunFromNotification, t])
 
   const showGroupedRunNotification = useCallback(
-    (group: { kind: "completed" | "failed" | "stalled"; count: number; deepLinkRunId: number; hint: string | null }) => {
+    (group: { kind: "completed" | "partial" | "failed" | "stalled"; count: number; deepLinkRunId: number; hint: string | null }) => {
       const key = `watchlists-run-group-${group.kind}-${group.deepLinkRunId}-${group.count}`
       const onOpenPrimaryRun = () => openRunFromNotification(group.deepLinkRunId, key)
       const onOpenActivity = () => openRunsTabFromNotification(key)
@@ -1362,7 +1369,7 @@ const WatchlistsPage: React.FC = () => {
       const mode: "success" | "warning" | "error" =
         group.kind === "failed"
           ? "error"
-          : group.kind === "stalled"
+          : group.kind === "stalled" || group.kind === "partial"
             ? "warning"
             : "success"
       const messageText =
@@ -1370,6 +1377,8 @@ const WatchlistsPage: React.FC = () => {
           ? t("watchlists:notifications.runFailedGroupedTitle", "Multiple runs failed")
           : group.kind === "stalled"
             ? t("watchlists:notifications.runStalledTitle", "Run appears stalled")
+            : group.kind === "partial"
+              ? t("watchlists:notifications.runPartialGroupedTitle", "Runs finished with problems")
             : t("watchlists:notifications.runCompletedGroupedTitle", "Runs completed")
       const descriptionText =
         group.kind === "failed"
@@ -1388,6 +1397,10 @@ const WatchlistsPage: React.FC = () => {
                   "Open Activity to inspect logs, then cancel or retry."
                 )
               })
+            : group.kind === "partial"
+              ? t("watchlists:notifications.runPartialGroupedDescription", "{{count}} runs had feeds with problems.", {
+                  count: group.count
+                })
             : t("watchlists:notifications.runCompletedGroupedDescription", "{{count}} runs completed successfully.", {
                 count: group.count
               })
@@ -1474,7 +1487,7 @@ const WatchlistsPage: React.FC = () => {
     const runById = new Map<number, WatchlistRun>()
     const candidateEvents: Array<{
       eventKey: string
-      kind: "completed" | "failed" | "stalled"
+      kind: "completed" | "partial" | "failed" | "stalled"
       runId: number
       hint?: string | null
     }> = []
@@ -1500,8 +1513,12 @@ const WatchlistsPage: React.FC = () => {
         shouldNotifyNewTerminalRun(run, sessionStartedAtMsRef.current)
       ) {
         const status = String(run.status || "").toLowerCase()
-        const kind = status === "failed" ? "failed" : "completed"
-        const hint = kind === "failed" ? getRunFailureHint(run.error_msg, t) : null
+        const kind = status === "failed" || status === "partial" ? status : "completed"
+        const hint = kind === "failed"
+          ? getRunFailureHint(run.error_msg, t)
+          : kind === "partial"
+            ? run.error_msg || null
+            : null
         candidateEvents.push({
           eventKey: buildRunStateNotificationKey(run.id, run.status),
           kind,

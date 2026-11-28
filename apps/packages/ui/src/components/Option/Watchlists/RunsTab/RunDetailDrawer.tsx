@@ -54,8 +54,10 @@ import { formatRelativeTime } from "@/utils/dateFormatters"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { StatusTag } from "../shared"
 import { isWatchlistRunActive, isWatchlistRunTerminal } from "../shared/runStatus"
+import { stripHtmlToText } from "../ItemsTab/items-utils"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { classifyRunFailure, getRunFailureHint } from "./run-notifications"
+import { RunSourceResults } from "./RunSourceResults"
 import { usePatchRunLists } from "./usePatchRunLists"
 import {
   type AudioArtifactSummary,
@@ -70,6 +72,8 @@ import {
 
 interface RunDetailDrawerProps {
   runId: number | null
+  /** Resolves a monitor id to its name for the drawer heading. */
+  getMonitorName?: (jobId: number) => string
   open: boolean
   onClose: () => void
 }
@@ -142,6 +146,7 @@ const formatRunStatCount = (value: RunDetailResponse["stats"] extends infer Stat
 
 export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   runId,
+  getMonitorName,
   open,
   onClose
 }) => {
@@ -182,6 +187,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const setOutputsJobFilter = useWatchlistsStore((s) => s.setOutputsJobFilter)
   const setOutputsRunFilter = useWatchlistsStore((s) => s.setOutputsRunFilter)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
+  const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
 
   const invalidateWatchlists = useInvalidateWatchlists()
   const cancelWatchlistsQuery = useCancelWatchlistsQuery()
@@ -718,12 +724,26 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     }
   }
 
+  const renderItemStatus = (item: ScrapedItem) => {
+    const normalized = String(item.status || "").toLowerCase()
+    if (normalized === "ingested") {
+      return <Tag color="green">{t("watchlists:runs.detail.itemsStatusCollected", "Collected")}</Tag>
+    }
+    if (normalized === "filtered") {
+      return <Tag>{t("watchlists:runs.detail.itemsStatusFiltered", "Excluded by filters")}</Tag>
+    }
+    if (normalized === "error") {
+      return <Tag color="gold">{t("watchlists:runs.detail.itemsStatusSummaryOnly", "Summary only")}</Tag>
+    }
+    return <Tag>{item.status}</Tag>
+  }
+
   const itemColumns: ColumnsType<ScrapedItem> = [
     {
       title: t("watchlists:runs.detail.itemsColumns.title", "Title"),
       dataIndex: "title",
       key: "title",
-      ellipsis: true,
+      width: 280,
       render: (title: string | null, record) => {
         const safeUrl = safeExternalUrl(record.url)
         return (
@@ -743,7 +763,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             )}
           </div>
           {record.summary && (
-            <div className="text-xs text-text-muted line-clamp-2">{record.summary}</div>
+            <div className="text-xs text-text-muted line-clamp-2">{stripHtmlToText(record.summary)}</div>
           )}
         </div>
         )
@@ -754,20 +774,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       dataIndex: "status",
       key: "status",
       width: 110,
-      render: (status: string) => {
-        const normalized = String(status || "").toLowerCase()
-        const label =
-          normalized === "ingested"
-            ? t("watchlists:runs.detail.itemsStatusInBriefing", "Included in briefing")
-            : normalized === "filtered"
-              ? t("watchlists:runs.detail.itemsStatusFilteredOut", "Excluded from briefing")
-              : status
-        return (
-          <Tag color={normalized === "ingested" ? "green" : "default"}>
-            {label}
-          </Tag>
-        )
-      }
+      render: (_status: string, record) => renderItemStatus(record)
     },
     {
       title: t("watchlists:runs.detail.itemsColumns.reviewed", "Reviewed"),
@@ -845,21 +852,6 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     return sourceName
   }
 
-  const renderItemStatus = (item: ScrapedItem) => {
-    const normalized = String(item.status || "").toLowerCase()
-    const label =
-      normalized === "ingested"
-        ? t("watchlists:runs.detail.itemsStatusInBriefing", "Included in briefing")
-        : normalized === "filtered"
-          ? t("watchlists:runs.detail.itemsStatusFilteredOut", "Excluded from briefing")
-          : item.status
-    return (
-      <Tag color={normalized === "ingested" ? "green" : "default"}>
-        {label}
-      </Tag>
-    )
-  }
-
   const renderConstrainedItems = () => (
     <div className="space-y-3" data-testid="watchlists-run-items-constrained-list">
       {items.map((item) => {
@@ -874,7 +866,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             <div className="space-y-1">
               <div className="font-medium text-text">{title}</div>
               {item.summary && (
-                <div className="text-xs text-text-muted line-clamp-2">{item.summary}</div>
+                <div className="text-xs text-text-muted line-clamp-2">{stripHtmlToText(item.summary)}</div>
               )}
             </div>
 
@@ -1094,6 +1086,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     onClose()
   }
 
+  const handleEditSource = (sourceId: number) => {
+    setActiveTab("sources")
+    openSourceForm(sourceId)
+    onClose()
+  }
+
   const handleOpenOutputs = () => {
     if (!data) return
     setOutputsJobFilter(data.job_id)
@@ -1246,28 +1244,119 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     )
   }
 
+  const hasSourceResults = Array.isArray(data?.stats?.source_statuses) && data.stats.source_statuses.length > 0
+  const monitorName = data ? getMonitorName?.(data.job_id) : undefined
+  const runFinished = Boolean(data && isWatchlistRunTerminal(data.status))
+
   const tabItems = [
     {
       key: "stats",
       label: t("watchlists:runs.detail.stats", "Statistics"),
       children: (
         <div className="space-y-4">
+          {renderAudioStatusPanel()}
+
+          {data && (
+            <Descriptions column={2} size="small" bordered>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.status", "Status")}>
+                <StatusTag status={data.status} />
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.duration", "Duration")}>
+                {calculateDuration()}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.started", "Started")}>
+                {data.started_at ? formatRelativeTime(data.started_at, t) : "-"}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.finished", "Finished")}>
+                {data.finished_at ? formatRelativeTime(data.finished_at, t) : "-"}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsFound", "Items Found")}>
+                {formatRunStatCount(data.stats?.items_found)}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsIngested", "Items Ingested")}>
+                {formatRunStatCount(data.stats?.items_ingested)}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsFiltered", "Items Filtered")}>
+                {formatRunStatCount(data.stats?.items_filtered)}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.sourceErrors", "Feeds with problems")}>
+                {formatRunStatCount(data.stats?.source_errors ?? data.stats?.items_errored)}
+              </Descriptions.Item>
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.monitor", "Monitor")}>
+                <Button size="small" type="link" className="px-0" onClick={handleEditMonitor}>
+                  {monitorName || t("watchlists:runs.detail.openMonitor", "Open monitor settings")}
+                </Button>
+              </Descriptions.Item>
+            </Descriptions>
+          )}
+
+          <RunSourceResults statuses={data?.stats?.source_statuses} onEditSource={handleEditSource} />
+
+          {data?.error_msg && (
+            <div className="mt-4 space-y-3">
+              <RecoveryCallout
+                state="degraded"
+                title={t("watchlists:runs.detail.remediationTitle", "Suggested recovery steps")}
+                message={hasSourceResults
+                  ? t(
+                      "watchlists:runs.detail.remediationSources",
+                      "Edit or remove the feeds marked above, then retry. Updates already collected are kept."
+                    )
+                  : remediationHint || t(
+                      "watchlists:runs.detail.remediationFallback",
+                      "Open logs and adjust source or monitor settings, then retry."
+                    )}
+                primaryAction={{
+                  label: t("watchlists:runs.detail.retryRun", "Retry run"),
+                  onClick: handleRetryRun,
+                  loading: retryingRun
+                }}
+                secondaryActions={[
+                  {
+                    label: t("watchlists:runs.detail.editMonitor", "Edit monitor schedule"),
+                    onClick: handleEditMonitor
+                  },
+                  ...(showSourceRecoveryAction
+                    ? [
+                        {
+                          label: t("watchlists:runs.detail.openSources", "Review source settings"),
+                          onClick: handleOpenSources
+                        }
+                      ]
+                    : [])
+                ]}
+              />
+              {!hasSourceResults && (
+                <div className="p-3 bg-danger/10 border border-danger/30 rounded text-sm text-danger font-mono">
+                  {data.error_msg}
+                </div>
+              )}
+              {/* Common causes by failure kind */}
+              {failureKind && failureKind !== "unknown" && (
+                <Alert
+                  variant="info"
+                  title={t("watchlists:runs.detail.commonCausesTitle", "Common causes")}
+                >
+                  <ul className="list-disc pl-4 text-sm space-y-1">
+                    {(COMMON_CAUSES_BY_KIND[failureKind] ?? []).map(([key, fallback]) => (
+                      <li key={key}>{t(key, fallback)}</li>
+                    ))}
+                  </ul>
+                </Alert>
+              )}
+            </div>
+          )}
+
           {data && (
             <Alert
               variant="info"
-              title={t("watchlists:runs.detail.linkageTitle", "Run linkage")}
+              title={t("watchlists:runs.detail.reportsTitle", "Reports and settings")}
             >
               <div className="space-y-2">
                 <p>
-                  {t(
-                    "watchlists:runs.detail.linkageDescription",
-                    "Monitor #{{jobId}} produced {{count}} report{{plural}} for this run.",
-                    {
-                      jobId: data.job_id,
-                      count: linkedOutputCount ?? 0,
-                      plural: linkedOutputCount === 1 ? "" : "s"
-                    }
-                  )}
+                  {t("watchlists:runs.detail.reportsProduced", "Reports produced by this run: {{count}}", {
+                    count: linkedOutputCount ?? 0
+                  })}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button size="small" onClick={handleEditMonitor}>
@@ -1300,90 +1389,6 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 </div>
               </div>
             </Alert>
-          )}
-
-          {renderAudioStatusPanel()}
-
-          {data && (
-            <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.status", "Status")}>
-                <StatusTag status={data.status} />
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.duration", "Duration")}>
-                {calculateDuration()}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.started", "Started")}>
-                {data.started_at ? formatRelativeTime(data.started_at, t) : "-"}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.finished", "Finished")}>
-                {data.finished_at ? formatRelativeTime(data.finished_at, t) : "-"}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsFound", "Items Found")}>
-                {formatRunStatCount(data.stats?.items_found)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsIngested", "Items Ingested")}>
-                {formatRunStatCount(data.stats?.items_ingested)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsFiltered", "Items Filtered")}>
-                {formatRunStatCount(data.stats?.items_filtered)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.errors", "Errors")}>
-                {formatRunStatCount(data.stats?.items_errored)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.monitor", "Monitor")}>
-                <Button size="small" type="link" className="px-0" onClick={handleEditMonitor}>
-                  {t("watchlists:runs.detail.openMonitor", "Open monitor settings")}
-                </Button>
-              </Descriptions.Item>
-            </Descriptions>
-          )}
-
-          {data?.error_msg && (
-            <div className="mt-4 space-y-3">
-              <RecoveryCallout
-                state="degraded"
-                title={t("watchlists:runs.detail.remediationTitle", "Suggested recovery steps")}
-                message={remediationHint || t(
-                  "watchlists:runs.detail.remediationFallback",
-                  "Open logs and adjust source or monitor settings, then retry."
-                )}
-                primaryAction={{
-                  label: t("watchlists:runs.detail.retryRun", "Retry run"),
-                  onClick: handleRetryRun,
-                  loading: retryingRun
-                }}
-                secondaryActions={[
-                  {
-                    label: t("watchlists:runs.detail.editMonitor", "Edit monitor schedule"),
-                    onClick: handleEditMonitor
-                  },
-                  ...(showSourceRecoveryAction
-                    ? [
-                        {
-                          label: t("watchlists:runs.detail.openSources", "Review source settings"),
-                          onClick: handleOpenSources
-                        }
-                      ]
-                    : [])
-                ]}
-              />
-              <div className="p-3 bg-danger/10 border border-danger/30 rounded text-sm text-danger font-mono">
-                {data.error_msg}
-              </div>
-              {/* Common causes by failure kind */}
-              {failureKind && failureKind !== "unknown" && (
-                <Alert
-                  variant="info"
-                  title={t("watchlists:runs.detail.commonCausesTitle", "Common causes")}
-                >
-                  <ul className="list-disc pl-4 text-sm space-y-1">
-                    {(COMMON_CAUSES_BY_KIND[failureKind] ?? []).map(([key, fallback]) => (
-                      <li key={key}>{t(key, fallback)}</li>
-                    ))}
-                  </ul>
-                </Alert>
-              )}
-            </div>
           )}
 
           {Array.isArray(data?.filtered_sample) && data.filtered_sample.length > 0 && (
@@ -1472,7 +1477,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       label: t("watchlists:runs.detail.logs", "Logs"),
       children: (
         <div>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          {!runFinished && <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {hostedMode ? (
                 pollingRunDetails && !detailsError && (
@@ -1498,7 +1503,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               checkedChildren={t("watchlists:runs.detail.liveOn", "Live")}
               unCheckedChildren={t("watchlists:runs.detail.liveOff", "Off")}
             />
-          </div>
+          </div>}
           {streamError && (
             <Alert
               variant="error"
@@ -1527,7 +1532,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </div>
           ) : (
             <Empty
-              description={t("watchlists:runs.detail.noLogs", "No logs available")}
+              description={runFinished
+                ? t("watchlists:runs.detail.noLogsKept", "This run did not keep a log. See Statistics for what each feed did.")
+                : t("watchlists:runs.detail.noLogs", "No logs available")}
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             />
           )}
@@ -1552,6 +1559,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 dataSource={items}
                 columns={itemColumns}
                 rowKey="id"
+                scroll={{ x: 980 }}
                 aria-label={t("watchlists:runs.detail.itemsTableAria", "Run items table")}
                 loading={itemsLoading}
                 pagination={{
@@ -1574,7 +1582,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
   return (
     <Drawer
-      title={t("watchlists:runs.detail.title", "Run Details")}
+      title={data
+        ? monitorName
+          ? t("watchlists:runs.detail.titleForMonitor", "{{monitor}}, run #{{id}}", { monitor: monitorName, id: data.id })
+          : t("watchlists:runs.detail.titleForRun", "Run #{{id}}", { id: data.id })
+        : t("watchlists:runs.detail.title", "Run Details")}
       extra={
         data && ["running", "pending", "queued"].includes(runStatus) ? (
           <Button
@@ -1611,7 +1623,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       placement="right"
       onClose={onClose}
       open={open}
-      styles={{ wrapper: { width: isConstrained ? "100vw" : 600 } }}
+      styles={{ wrapper: { width: isConstrained ? "100vw" : "min(760px, 100vw)" } }}
     >
       {loading ? (
         <div className="flex items-center justify-center py-12">

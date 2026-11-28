@@ -366,7 +366,7 @@ describe("RunDetailDrawer constrained management", () => {
     expect(within(card).getByText("Advisory update")).toBeInTheDocument()
     expect(within(card).getByText("Exploit activity observed.")).toBeInTheDocument()
     expect(within(card).getByText("Vendor feed")).toBeInTheDocument()
-    expect(within(card).getByText("Included in briefing")).toBeInTheDocument()
+    expect(within(card).getByText("Collected")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle reviewed for Advisory update" })).toBeInTheDocument()
     expect(within(card).getByRole("link", { name: "Open source" })).toHaveAttribute(
       "href",

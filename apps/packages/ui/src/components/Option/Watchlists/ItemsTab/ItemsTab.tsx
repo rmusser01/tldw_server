@@ -1972,7 +1972,7 @@ export const ItemsTab: React.FC = () => {
   const smartFeedRows: Array<{ key: SmartFeedFilter; label: string; count: number; icon: React.ReactNode }> = [
     {
       key: "todayUnread",
-      label: t("watchlists:items.unreadToday", "Unread today"),
+      label: t("watchlists:items.unreadToday", "New today"),
       count: smartCounts.todayUnread,
       icon: <Sun className="h-4 w-4" />
     },
@@ -1984,7 +1984,7 @@ export const ItemsTab: React.FC = () => {
     },
     {
       key: "today",
-      label: t("watchlists:items.today", "Today"),
+      label: t("watchlists:items.today", "Collected today"),
       count: smartCounts.today,
       icon: <Rss className="h-4 w-4" />
     },

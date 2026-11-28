@@ -91,9 +91,9 @@ export const normalizeItemsSortMode = (value: unknown): ItemsSortMode => {
 
 export const toServerItemSortMode = (value: unknown): ScrapedItemSortMode => {
   const normalized = normalizeItemsSortMode(value)
-  if (normalized === "oldest") return "created_asc"
+  if (normalized === "oldest") return "published_asc"
   if (normalized === "unreadFirst") return "unread_first"
-  return "created_desc"
+  return "published_desc"
 }
 
 const uniquePresetsById = (

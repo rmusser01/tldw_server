@@ -28,7 +28,8 @@ import { formatRelativeTime } from "@/utils/dateFormatters"
 import { StatusTag } from "../shared"
 import {
   isWatchlistRunSuccessful,
-  normalizeWatchlistRunStatus
+  normalizeWatchlistRunStatus,
+  toBackendRunStatus
 } from "../shared/runStatus"
 import { RunDetailDrawer } from "./RunDetailDrawer"
 import { Download, Square } from "lucide-react"
@@ -156,7 +157,7 @@ export const RunsTab: React.FC = () => {
   const pagination = { page: runsPage, size: runsPageSize }
   const status = runsStatusFilter || undefined
   const watchlistId = selectedWatchlistId ?? undefined
-  const globalParams = { ...pagination, watchlist_id: watchlistId, q: status }
+  const globalParams = { ...pagination, watchlist_id: watchlistId, q: toBackendRunStatus(status) }
   const runsParams = runsJobFilter ? { ...pagination, job_id: runsJobFilter, status } : globalParams
   const runsQuery = useWatchlistsQuery<RunsPage>("runs", runsParams, async ({ signal }) => {
     if (!runsJobFilter) return fetchWatchlistRuns(globalParams, signal)
@@ -762,6 +763,7 @@ export const RunsTab: React.FC = () => {
     { value: "pending", label: getRunStatusLabel("pending") },
     { value: "running", label: getRunStatusLabel("running") },
     { value: "completed", label: getRunStatusLabel("completed") },
+    { value: "partial", label: getRunStatusLabel("partial") },
     { value: "failed", label: getRunStatusLabel("failed") },
     { value: "cancelled", label: getRunStatusLabel("cancelled") }
   ]), [getRunStatusLabel])
@@ -1185,6 +1187,7 @@ export const RunsTab: React.FC = () => {
       {/* Run Detail Drawer */}
       <RunDetailDrawer
         runId={selectedRunId}
+        getMonitorName={getJobName}
         open={runDetailOpen}
         onClose={closeRunDetail}
       />

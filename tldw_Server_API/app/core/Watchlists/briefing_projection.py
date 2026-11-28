@@ -380,7 +380,8 @@ def build_briefing_projection(
             "included_count": int(occurrence.selected_count or 0),
             "omitted_count": int(occurrence.omitted_count or 0),
         },
-        "next_run_at": getattr(job, "next_run_at", None),
+        # A paused monitor keeps its last computed time but will not run.
+        "next_run_at": getattr(job, "next_run_at", None) if getattr(job, "active", True) else None,
         "timezone": str(getattr(job, "schedule_timezone", None) or "UTC"),
         "recovery": {
             "can_open_report": output is not None,
