@@ -552,7 +552,7 @@ The owner signs in (`login(client, route, OWNER_PASSWORD)`) before the blocker s
 - An SSO callback whose link write lands after the take-back's link sweep keeps that link; it gets no session.
 - Administrator routes still change other users' emails and passwords without the identity-write guard, so such a write in flight when a take-back starts can land after it.
 - The bulk route cannot change an administrator's own email at all (owner decision 1), and it skips the caller's own `identity.email` even when the address is unchanged, which the command path accepts (Task 4, Decisions).
-- A SQLite reset table that has `token_hash` but some other defect is not rebuilt; a hand-made PostgreSQL table of another shape is kept by `CREATE TABLE IF NOT EXISTS` (a non-owner start then refuses it through the catalog).
+- A SQLite reset table that has `token_hash` but some other defect is not rebuilt; a hand-made PostgreSQL table of another shape is kept by `CREATE TABLE IF NOT EXISTS`. A non-owner start refuses it through the catalog when a column, a key or the unique `token_hash` is missing; the catalog accepts `timestamp` without time zone for its time columns, so such a table starts, and forgot-password then logs an error and answers 200 without mail.
 
 ## Review history
 
@@ -573,8 +573,9 @@ The owner signs in (`login(client, route, OWNER_PASSWORD)`) before the blocker s
 
 ## Changes during execution
 
-- Task 3 (fix round, `43802cb087`): an unlock's `credentials_valid_after` became `max(floor(now), floor(lock)) + 1s`, the second after both the lock's second and the clear's own, for every unlock and take-back (it was `max(floor(now), floor(lock) + 1s)`). A take-back stamps its fresh lock before the lock's UPDATE commits, so a sign-in could read the pre-take-back row in the second after the stamp and, when the clear ran in that same second, still pass the old rule. This closes TASK-15685 criterion 1; the cost is that every unlock waits up to a second, and a sign-in in that second is refused once (ADR 104 Known limits).
+- Task 3 (fix round): an unlock's `credentials_valid_after` became `max(floor(now), floor(lock)) + 1s`, the second after both the lock's second and the clear's own, for every unlock and take-back (it was `max(floor(now), floor(lock) + 1s)`). A take-back stamps its fresh lock before the lock's UPDATE commits, so a sign-in could read the pre-take-back row in the second after the stamp and, when the clear ran in that same second, still pass the old rule. This closes TASK-15685 criterion 1; the cost is that every unlock waits up to a second, and a sign-in in that second is refused once (ADR 104 Known limits).
 - Task 3 found and deferred a gap: `federation_callback` writes the SSO identity link after it resolved the user, so a take-back's link sweep that lands between the two leaves the intruder's link written again. That callback gets no session, but the next SSO sign-in through the link does (TASK-15685).
 - Task 5: the wait query gained `AND query LIKE '%FOR NO KEY UPDATE%'`, and the change-password and email-change cases send a refused warm-up request first, because the first authenticated request's CREATE INDEX on `users` queued behind the blocker and otherwise ended the wait early.
-- Task 1 (`d1e214c72b`): the pin that migration 110 is registered last was loosened to "110 is registered", so later migrations do not break it.
+- Task 1: the pin that migration 110 is registered last was loosened to "110 is registered", so later migrations do not break it.
 - Task 6 Step 2 was replaced: no new Backlog task. TASK-15685 took the open token and SSO link races and a pin on the SSO callback's read time as criteria, with criterion 1 checked.
+- The fix wave after the whole-branch review: the unlock's wait moved out of the take-back's guarded block and reads the clock again after each sleep; the serving catalog requires the reset table's unique `token_hash`; a test pins that the SSO callback takes its sign-in time before it reads the account.
