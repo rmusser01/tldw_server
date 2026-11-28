@@ -35,7 +35,6 @@ from tldw_Server_API.app.services.auth_service import store_password_reset_token
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     assert_locked,
     lock_user,
-    repair_reset_tokens_table,
     take_back_before_the_next_session,
     unlock_user,
 )
@@ -105,7 +104,6 @@ async def test_sign_in_still_rehashes_an_out_of_date_hash(two_user_client) -> No
 
 async def _reset_token(user_id: int, email: str) -> str:
     """A reset token and its stored record, as forgot-password makes them."""
-    await repair_reset_tokens_table()
     jwt_service = get_jwt_service()
     token = jwt_service.create_password_reset_token(user_id=user_id, email=email, expires_in_hours=1)
     async with (await get_db_pool()).transaction() as conn:

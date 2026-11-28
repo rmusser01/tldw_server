@@ -22,7 +22,6 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
     assert_locked,
     lock_user,
     lockable,
-    repair_reset_tokens_table,
     unlock_token_from,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
@@ -351,7 +350,6 @@ async def test_send_me_a_new_link_mails_the_lock_template_to_the_typed_address_o
 
 async def test_forgot_password_on_a_locked_account_mails_the_unlock_link_not_a_reset_link(two_user_client, lockable):
     ctx = two_user_client
-    await repair_reset_tokens_table()  # a reset link could be stored, so the difference is the lock's
     await lock_user(ctx.alice_id)
     response = ctx.client.post(FORGOT, json={"email": OWNER})
     assert response.json() == {"message": "If the email exists, a reset link has been sent"}
@@ -363,7 +361,6 @@ async def test_forgot_password_on_a_locked_account_mails_the_unlock_link_not_a_r
 
 async def test_anonymous_answers_do_not_reveal_the_lock(two_user_client, lockable):
     ctx = two_user_client
-    await repair_reset_tokens_table()  # bob's forgot-password really works
     await lock_user(ctx.alice_id)
 
     def _answers(username: str, email: str) -> list[tuple[int, dict]]:
