@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python, asyncio, pytest, and the existing Chat execution stages.
 
-**Spec:** TASK-13950.182 and the approved provider-execution design review. Base is `origin/dev` at `2053ec5ad4`.
+**Spec:** TASK-13950.182 and the approved provider-execution design review. Started at `origin/dev` commit `2053ec5ad4`, then rebased onto `6ced097df2` before publishing.
 
 **ADR check:** No new ADR. The refactor preserves gateway dispatch (ADR-025), usage ownership (ADR-067), and user-owned-key accounting (ADR-083).
 
@@ -41,4 +41,5 @@
 - [x] Run the local `chat-executors` selection. Result: 1 failed, 1426 passed, 63 skipped. The PostgreSQL fixtures skipped because no database was available. The failing run-first rollout test returned HTTP 503 (`missing_provider_credentials`) before entering the executor; the same test reproduced the same failure on untouched `origin/dev` at `2053ec5ad4`.
 - [x] Review the changes and verify error boundaries, fallback order, and usage settlement. The follow-up review found no remaining issues. Compilation and Bandit passed. Ruff reported no new diagnostics compared with dev.
 - [x] Record local results in TASK-13950.182. Record supersession of TASK-13950.25.1 alongside the follow-up while retaining the original design on its branch.
-- [ ] Confirm a green required `chat-executors` gate before closing TASK-13950.182.
+- [x] Re-run the 603 focused tests on the updated base. All passed. Fix the rollout integration test to provide fake credentials through the request runtime's config snapshot; the original test failed with HTTP 503 and passed with this fixture change.
+- [ ] Verify `chat-executors` with PostgreSQL before closing TASK-13950.182. Per ADR-106 the job is skipped on dev PRs, so use the documented diagnostic route and record its result separately from the PR's required checks.
