@@ -169,6 +169,7 @@ class ProfileCommandService:
             "db_conn": db_conn,
             "updated_by": command.actor_user_id,
             "scope": scope,
+            "own_email_authorized": True,  # _own_email_change_refusal passed above
         }
         if membership_keys:
             try:
