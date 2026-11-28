@@ -300,3 +300,33 @@ async def test_the_router_call_and_its_usage_row_carry_whose_key_it_used(monkeyp
 
     assert seen == [expected]
     assert [row.get("credential_source") for row in rows] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_prompt_improvement_route_calls_select_auto_route(router_dependencies, monkeypatch):
+    from tldw_Server_API.app.core.Chat.chat_route_resolver import resolve_chat_route
+    from tldw_Server_API.app.core.LLM_Calls.routing import auto_select
+
+    class _Reached(Exception):
+        pass
+
+    seen: dict[str, object] = {}
+
+    async def spy(**kwargs):
+        seen.update(kwargs)
+        raise _Reached
+
+    monkeypatch.setattr(auto_select, "select_auto_route", spy)
+    request = ChatCompletionRequest(
+        model="auto",
+        messages=[ChatCompletionUserMessageParam(role="user", content="Improve this prompt")],
+        stream=False,
+    )
+    with pytest.raises(_Reached):
+        await resolve_chat_route(
+            request,
+            surface="prompt_improvement",
+            **{key: value for key, value in router_dependencies.items() if key != "captured"},
+        )
+    assert seen["surface"] == "prompt_improvement"
+    assert seen["route_model_fn"] is router_dependencies["route_model_fn"]
