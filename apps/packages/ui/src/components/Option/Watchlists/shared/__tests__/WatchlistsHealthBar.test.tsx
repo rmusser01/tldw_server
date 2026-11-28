@@ -146,11 +146,9 @@ describe("WatchlistsHealthBar", () => {
 
   it("names global health controls and offers one setup recovery action", async () => {
     const onNavigate = vi.fn()
-    const onOpenSettings = vi.fn()
     render(
       <WatchlistsHealthBar
         onNavigate={onNavigate}
-        onOpenSettings={onOpenSettings}
       />
     )
 
@@ -161,7 +159,6 @@ describe("WatchlistsHealthBar", () => {
     })
     expect(disclosure).toHaveAttribute("aria-describedby", "watchlists-health-bar-summary")
     expect(screen.getByRole("button", { name: "Refresh Watchlists health" })).toBeVisible()
-    expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeVisible()
     expect(screen.getByTestId("watchlists-health-setup-feeds")).toBeVisible()
     expect(screen.queryByTestId("watchlists-health-setup-monitors")).not.toBeInTheDocument()
   })

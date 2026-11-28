@@ -4910,9 +4910,6 @@
   "commandPalette_noResults": {
     "message": "No matching commands"
   },
-  "commandPalette_hint": {
-    "message": "Tip: Use Cmd+K to open this palette anytime"
-  },
   "commandPalette_commands_openFeeds": {
     "message": "Open Feeds"
   },
@@ -4932,10 +4929,10 @@
     "message": "Open Templates"
   },
   "commandPalette_commands_createFeed": {
-    "message": "Create feed"
+    "message": "Add feed"
   },
   "commandPalette_commands_createMonitor": {
-    "message": "Create monitor"
+    "message": "Add monitor"
   },
   "commandPalette_commands_refresh": {
     "message": "Refresh current view"
@@ -4953,10 +4950,10 @@
     "message": "Command palette"
   },
   "keyboardShortcuts_switchTab": {
-    "message": "Switch tab (1-3)"
+    "message": "Switch tab"
   },
   "keyboardShortcuts_newEntity": {
-    "message": "New entity"
+    "message": "Add a feed (or a monitor, in Monitors)"
   },
   "keyboardShortcuts_refresh": {
     "message": "Refresh"
@@ -5151,7 +5148,7 @@
     "message": "Show all views"
   },
   "healthBar_showAllViewsTooltip": {
-    "message": "Switch to the full 8-tab layout"
+    "message": "Give every view its own tab"
   },
   "jobs_deleteConfirmDescription": {
     "message": "You can undo this deletion for {{seconds}} seconds."
@@ -5635,5 +5632,56 @@
   },
   "notifications_runPartialGroupedDescription": {
     "message": "{{count}} runs had feeds with problems."
+  },
+  "documentTitle": {
+    "message": "{{name}} | Watchlists"
+  },
+  "subViews_collect": {
+    "message": "Feeds and monitors"
+  },
+  "subViews_review": {
+    "message": "Updates and activity"
+  },
+  "subViews_reports": {
+    "message": "Reports and templates"
+  },
+  "containers_delete": {
+    "message": "Delete Watchlist"
+  },
+  "containers_deleteTitle": {
+    "message": "Delete {{name}}?"
+  },
+  "containers_deleteBody": {
+    "message": "Its monitors stop running and it leaves this list. Feeds, updates and reports are kept, and you can undo right after deleting."
+  },
+  "containers_deleted": {
+    "message": "Deleted {{name}}"
+  },
+  "containers_undoDelete": {
+    "message": "Undo"
+  },
+  "containers_deleteError": {
+    "message": "Could not delete the Watchlist"
+  },
+  "containers_restoreError": {
+    "message": "Could not restore the Watchlist"
+  },
+  "commandPalette_keyHint": {
+    "message": "Press . on this page to open commands."
+  },
+  "commandPalette_categories_navigate": {
+    "message": "Navigate"
+  },
+  "commandPalette_categories_create": {
+    "message": "Create"
+  },
+  "commandPalette_categories_action": {
+    "message": "Actions"
+  },
+  "commandPalette_commands_openOverview": {
+    "message": "Open Overview"
+  },
+  "commandPalette_commands_openAlerts": {
+    "message": "Open Alerts"
   }
 }

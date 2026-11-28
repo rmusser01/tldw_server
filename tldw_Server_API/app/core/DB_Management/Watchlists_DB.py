@@ -93,6 +93,9 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_UNSCOPED_SOURCE_SQL = (
+    "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
+)
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -1931,24 +1934,44 @@ class WatchlistsDatabase:
             self.backfill_default_watchlist_scope(int(watchlist.id))
         return watchlist
 
+    def ensure_default_watchlist_for_unscoped_content(self) -> WatchlistRow | None:
+        """Give sources and monitors that belong to no Watchlist a home; do nothing when there are none.
+
+        Creating the default unconditionally would bring it back after a rename or delete.
+        """
+        has_unscoped = self.backend.execute(
+            f"""
+            SELECT 1 FROM sources WHERE {_UNSCOPED_SOURCE_SQL}
+            UNION ALL
+            SELECT 1 FROM scrape_jobs WHERE user_id = ? AND watchlist_id IS NULL
+            LIMIT 1
+            """,  # nosec B608 - constant SQL fragment
+            (self.user_id, self.user_id),
+        ).first
+        if not has_unscoped:
+            return None
+        watchlist = self.ensure_default_watchlist()
+        self.backfill_default_watchlist_scope(int(watchlist.id))
+        return watchlist
+
     def backfill_default_watchlist_scope(self, watchlist_id: int | None = None) -> None:
         target = int(watchlist_id or self.ensure_default_watchlist().id)
         self.get_watchlist(target)
         now = _utcnow_iso()
         try:
             self.backend.execute(
-                """
+                f"""
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 SELECT ?, id, ?
                 FROM sources
-                WHERE user_id = ?
+                WHERE {_UNSCOPED_SOURCE_SQL}
                 ON CONFLICT(watchlist_id, source_id) DO NOTHING
-                """,
+                """,  # nosec B608 - constant SQL fragment
                 (target, now, self.user_id),
             )
         except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
             source_rows = self.backend.execute(
-                "SELECT id FROM sources WHERE user_id = ?",
+                f"SELECT id FROM sources WHERE {_UNSCOPED_SOURCE_SQL}",  # nosec B608 - constant SQL fragment
                 (self.user_id,),
             ).rows
             for source_row in source_rows:

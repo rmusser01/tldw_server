@@ -737,7 +737,7 @@ async def list_watchlists(
 ) -> WatchlistsListResponse:
     _ = current_user
     try:
-        db.ensure_default_watchlist()
+        db.ensure_default_watchlist_for_unscoped_content()
         limit = size
         offset = (page - 1) * limit
         rows, total = db.list_watchlists(

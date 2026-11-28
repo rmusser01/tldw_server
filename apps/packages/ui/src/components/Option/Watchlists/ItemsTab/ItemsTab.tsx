@@ -87,6 +87,7 @@ import {
   stripHtmlToText,
   toServerItemSortMode
 } from "./items-utils"
+import { isDialogOpen } from "../shared/useWatchlistsKeyboardShortcuts"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -1898,6 +1899,7 @@ export const ItemsTab: React.FC = () => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (isShortcutBlockedTarget(event.target)) return
     if (shortcutsOpen && event.key !== "Escape") return
+    if (!shortcutsOpen && isDialogOpen()) return
 
     if (shortcutsOpen && event.key === "Escape") {
       event.preventDefault()
@@ -1965,8 +1967,9 @@ export const ItemsTab: React.FC = () => {
   ])
 
   useEffect(() => {
-    document.addEventListener("keydown", handleShortcutKeyDown)
-    return () => document.removeEventListener("keydown", handleShortcutKeyDown)
+    // Capture, so the reader claims its keys before the page-level shortcuts.
+    document.addEventListener("keydown", handleShortcutKeyDown, true)
+    return () => document.removeEventListener("keydown", handleShortcutKeyDown, true)
   }, [handleShortcutKeyDown])
 
   const smartFeedRows: Array<{ key: SmartFeedFilter; label: string; count: number; icon: React.ReactNode }> = [

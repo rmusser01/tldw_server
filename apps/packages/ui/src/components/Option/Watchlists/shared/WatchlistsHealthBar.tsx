@@ -8,7 +8,6 @@ import {
   Newspaper,
   RefreshCw,
   Rss,
-  Settings,
   Workflow
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -40,11 +39,10 @@ const writeHealthBarExpanded = (expanded: boolean): void => {
 }
 
 interface HealthBarProps {
-  onOpenSettings?: () => void
   onNavigate?: (tab: string) => void
 }
 
-export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, onNavigate }) => {
+export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [expanded, setExpanded] = useState(readHealthBarExpanded)
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
@@ -209,22 +207,6 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               data-testid="watchlists-health-bar-refresh"
             />
           </Tooltip>
-          {onOpenSettings && (
-            <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
-              <Button
-                type="text"
-                size="small"
-                icon={<Settings className="h-3.5 w-3.5" aria-hidden />}
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:accessibilityHardening.health.settings", "Open Watchlists settings")}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onOpenSettings()
-                }}
-                data-testid="watchlists-health-bar-settings"
-              />
-            </Tooltip>
-          )}
         </div>
       </div>
 

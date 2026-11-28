@@ -936,7 +936,6 @@
     "open": "Command palette",
     "placeholder": "Type a command or search...",
     "noResults": "No matching commands",
-    "hint": "Tip: Use Cmd+K to open this palette anytime",
     "commands": {
       "openFeeds": "Open Feeds",
       "openArticles": "Open Updates",
@@ -944,18 +943,26 @@
       "openMonitors": "Open Monitors",
       "openActivity": "Open Activity",
       "openTemplates": "Open Templates",
-      "createFeed": "Create feed",
-      "createMonitor": "Create monitor",
+      "createFeed": "Add feed",
+      "createMonitor": "Add monitor",
       "refresh": "Refresh current view",
       "openSettings": "Open settings",
-      "startTour": "Start guided tour"
+      "startTour": "Start guided tour",
+      "openOverview": "Open Overview",
+      "openAlerts": "Open Alerts"
+    },
+    "keyHint": "Press . on this page to open commands.",
+    "categories": {
+      "navigate": "Navigate",
+      "create": "Create",
+      "action": "Actions"
     }
   },
   "keyboardShortcuts": {
     "title": "Keyboard Shortcuts",
     "commandPalette": "Command palette",
-    "switchTab": "Switch tab (1-3)",
-    "newEntity": "New entity",
+    "switchTab": "Switch tab",
+    "newEntity": "Add a feed (or a monitor, in Monitors)",
     "refresh": "Refresh",
     "focusSearch": "Focus search",
     "showHelp": "Show shortcuts"
@@ -1070,7 +1077,7 @@
     "openActivityFailures": "Open Activity ({{count}} failed)",
     "articlesUnread": "unread",
     "showAllViews": "Show all views",
-    "showAllViewsTooltip": "Switch to the full 8-tab layout"
+    "showAllViewsTooltip": "Give every view its own tab"
   },
   "help": {
     "docs": "Watchlists docs",
@@ -2270,5 +2277,20 @@
         "subscribed": "Subscribed"
       }
     }
+  },
+  "documentTitle": "{{name}} | Watchlists",
+  "subViews": {
+    "collect": "Feeds and monitors",
+    "review": "Updates and activity",
+    "reports": "Reports and templates"
+  },
+  "containers": {
+    "delete": "Delete Watchlist",
+    "deleteTitle": "Delete {{name}}?",
+    "deleteBody": "Its monitors stop running and it leaves this list. Feeds, updates and reports are kept, and you can undo right after deleting.",
+    "deleted": "Deleted {{name}}",
+    "undoDelete": "Undo",
+    "deleteError": "Could not delete the Watchlist",
+    "restoreError": "Could not restore the Watchlist"
   }
 }
