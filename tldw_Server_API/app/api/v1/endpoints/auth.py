@@ -1855,7 +1855,7 @@ async def login(
         # If password needs rehashing, update it
         if needs_rehash:
             new_hash = password_service.hash_password(form_data.password)
-            await update_user_password_hash(db, int(user['id']), new_hash)
+            await update_user_password_hash(db, int(user['id']), new_hash, verified_hash=user['password_hash'])
             logger.info(f"Updated password hash for user {user['username']} with new parameters")
 
         # Attach user_id for downstream middleware (e.g., CSRF binding) on successful auth.

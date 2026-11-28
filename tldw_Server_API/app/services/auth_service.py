@@ -175,13 +175,14 @@ async def fetch_user_by_login_identifier(db, identifier: str) -> dict[str, Any] 
         raise
 
 
-async def update_user_password_hash(db, user_id: int, new_hash: str) -> None:
-    """Persist a new password hash for the user."""
+async def update_user_password_hash(db, user_id: int, new_hash: str, *, verified_hash: str) -> None:
+    """Persist a rehash, only over ``verified_hash`` (a take-back may have replaced the password since)."""
     try:
         await db.execute(
-            "UPDATE users SET password_hash = $1 WHERE id = $2",
+            "UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3",
             new_hash,
             user_id,
+            verified_hash,
         )
         await _maybe_commit(db)
     except Exception as e:

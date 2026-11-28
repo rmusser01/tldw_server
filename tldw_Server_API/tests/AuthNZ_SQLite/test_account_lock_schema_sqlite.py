@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError
+from tldw_Server_API.app.services.auth_service import update_user_password_hash
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
@@ -407,6 +408,22 @@ async def test_previous_address_lookup_refuses_an_ambiguous_match(lock_db) -> No
 
 async def _password_verifies(db, password: str = OWNER_PASSWORD) -> bool:
     return PasswordService().verify_password(password, (await _row(db))["password_hash"])[0]
+
+
+async def test_sign_in_rehash_keeps_a_password_a_take_back_voided(lock_db) -> None:
+    verified = (await _row(lock_db))["password_hash"]  # what the sign-in checked
+    await _move_email(lock_db, NEW)
+    assert await clear_lock(lock_db.user_id, take_back=OLD) is not None  # replaces the password
+    async with lock_db.pool.acquire_statement_autocommit() as db:  # the sign-in's connection
+        await update_user_password_hash(db, lock_db.user_id, hash_password(OWNER_PASSWORD), verified_hash=verified)
+    assert await _password_verifies(lock_db) is False
+
+
+async def test_sign_in_rehash_writes_while_the_hash_is_unchanged(lock_db) -> None:
+    verified, rehashed = (await _row(lock_db))["password_hash"], hash_password(OWNER_PASSWORD)
+    async with lock_db.pool.acquire_statement_autocommit() as db:
+        await update_user_password_hash(db, lock_db.user_id, rehashed, verified_hash=verified)
+    assert (await _row(lock_db))["password_hash"] == rehashed
 
 
 async def test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing(lock_db, monkeypatch) -> None:

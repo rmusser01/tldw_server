@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 import pyotp
 import pytest
+from argon2 import PasswordHasher
 from fastapi import Depends
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.AuthNZ.password_service import get_password_servic
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist, reset_token_blacklist
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.services.auth_service import store_password_reset_token
@@ -85,6 +87,16 @@ def _credential(ctx, kind: str):
 async def _password_hash(user_id: int) -> str:
     row = await (await get_db_pool()).fetchone("SELECT password_hash FROM users WHERE id = ?", user_id)
     return row["password_hash"]
+
+
+async def test_sign_in_still_rehashes_an_out_of_date_hash(two_user_client) -> None:
+    ctx, s = two_user_client, get_settings()
+    old = PasswordHasher(time_cost=s.ARGON2_TIME_COST + 1, memory_cost=s.ARGON2_MEMORY_COST,
+                         parallelism=s.ARGON2_PARALLELISM).hash(ctx.password)
+    await (await get_db_pool()).execute("UPDATE users SET password_hash = ? WHERE id = ?", old, ctx.alice_id)
+    assert login(ctx.client, "alice", ctx.password)["access_token"]
+    stored = await _password_hash(ctx.alice_id)
+    assert stored != old and get_password_service().verify_password(ctx.password, stored) == (True, False)
 
 
 async def _reset_token(user_id: int, email: str) -> str:
