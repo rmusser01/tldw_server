@@ -72,6 +72,44 @@ def test_pg_create_acquire_complete_idempotent():
     assert ok
 
 
+def test_pg_pdf_save_guard_preserves_admitted_progress():
+    """Only the live worker can admit a save, after which cancellation is too late."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
+    from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate
+
+    jm = _new_pg_manager()
+    row = jm.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
+                        payload={"options": {"media_type": "pdf"}}, owner_user_id="1")
+    job_id = int(row["id"])
+    acquired = jm.acquire_next_job(domain="media_ingest", queue="default", lease_seconds=60, worker_id="pdf-worker")
+    assert acquired and acquired["id"] == job_id
+    lease_id = acquired["lease_id"]
+    assert jm.owns_live_lease(job_id, lease_id)
+    assert not jm.update_job_progress(job_id, lease_id="stale", progress_percent=PDF_SAVE_PROGRESS_PERCENT)
+    assert jm.update_job_progress(job_id, lease_id=lease_id, progress_percent=PDF_SAVE_PROGRESS_PERCENT,
+                                  progress_message="Saving media")
+    assert jm.update_job_progress(job_id, lease_id=lease_id, progress_percent=5, progress_message="prepare",
+                                  preserve_progress_at=PDF_SAVE_PROGRESS_PERCENT)
+    with pytest.raises(JobCancellationTooLate):
+        jm.cancel_job(job_id, expected_uuid=row["uuid"], cancel_before_progress=PDF_SAVE_PROGRESS_PERCENT)
+    saved = jm.get_job(job_id)
+    assert (saved["status"], saved["progress_percent"], saved["progress_message"]) == (
+        "processing", PDF_SAVE_PROGRESS_PERCENT, "Saving media",
+    )
+
+    conn = jm._connect()
+    try:
+        with conn, jm._pg_cursor(conn) as cursor:
+            cursor.execute("UPDATE jobs SET leased_until=NOW() - interval '1 minute' WHERE id=%s", (job_id,))
+    finally:
+        conn.close()
+    jm.recover_expired_lease(job_id, "stale")
+    assert jm.get_job(job_id)["status"] == "processing"
+    jm.recover_expired_lease(job_id, lease_id)
+    recovered = jm.get_job(job_id)
+    assert (recovered["status"], recovered["retry_count"]) == ("queued", 1)
+
+
 def test_pg_exact_scoped_idempotency_lookup_is_active_first_and_archive_aware(monkeypatch):
     monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "1")
     monkeypatch.setenv("JOBS_ALLOWED_QUEUES_NOTES", "graph-suggestions")

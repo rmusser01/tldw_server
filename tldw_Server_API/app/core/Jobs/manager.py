@@ -198,6 +198,10 @@ OWNER_SCOPE_ACTIVE_LIMIT_EXCEEDED = "jobs_owner_scope_active_limit_exceeded"
 OWNER_SCOPE_ADMISSION_LIMIT_EXCEEDED = "jobs_owner_scope_admission_limit_exceeded"
 
 
+class JobCancellationTooLate(Exception):
+    """An irreversible job phase has already been admitted."""
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerScopeAdmissionPolicy:
     """Atomic active-work and rolling-admission limits for one owner/job scope."""
@@ -6477,9 +6481,92 @@ class JobManager:
             attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
         return event_type, attrs, requeue
 
+    @staticmethod
+    def _transition_expired_legacy_job_sqlite(
+        conn: sqlite3.Connection, row: dict[str, Any],
+    ) -> tuple[bool, str, dict[str, Any], bool]:
+        """Apply one guarded legacy transition within the SQLite recovery transaction."""
+        retry_count = int(row["effective_retry_count"])
+        max_retries = int(row["effective_max_retries"])
+        no_attempt = (
+            row["effective_expired_lease_policy"] == ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT.value
+        )
+        requeue = no_attempt or retry_count < max_retries
+        if no_attempt:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='queued', available_at=NULL, "
+                    "no_attempt_recovery_fingerprint="
+                    "prepared_disposition_fingerprint, "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, "
+                    "completion_token=NULL, acquired_at=NULL, started_at=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND expired_lease_policy='requeue_no_attempt'"
+                ),
+                (int(row["id"]),),
+            )
+            event_type = "job.deferred"
+            attrs = {
+                "error_code": _LEASE_EXPIRED_ERROR_CODE,
+                "origin": "recovery",
+            }
+        elif requeue:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='queued', "
+                    "retry_count=COALESCE(retry_count, 0) + 1, "
+                    "max_retries=COALESCE(max_retries, ?), available_at=NULL, "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, completion_token=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND COALESCE(retry_count, 0) < COALESCE(max_retries, ?)"
+                ),
+                (_DEFAULT_MAX_RETRIES, int(row["id"]), _DEFAULT_MAX_RETRIES),
+            )
+            event_type = "job.retry_scheduled"
+            attrs = {
+                "backoff_seconds": 0,
+                "error_code": _LEASE_EXPIRED_ERROR_CODE,
+                "retry_count": retry_count + 1,
+            }
+        else:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='failed', "
+                    "retry_count=COALESCE(retry_count, 0), "
+                    "max_retries=COALESCE(max_retries, ?), "
+                    "last_error=?, error_message=?, error_code=?, completed_at=DATETIME('now'), "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND COALESCE(retry_count, 0) >= COALESCE(max_retries, ?)"
+                ),
+                (
+                    _DEFAULT_MAX_RETRIES,
+                    _LEASE_EXPIRED_ERROR_CODE,
+                    _LEASE_EXPIRED_ERROR_MESSAGE,
+                    _LEASE_EXPIRED_ERROR_CODE,
+                    int(row["id"]),
+                    _DEFAULT_MAX_RETRIES,
+                ),
+            )
+            event_type = "job.failed"
+            attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
+        return changed.rowcount == 1, event_type, attrs, requeue
+
+    def recover_expired_lease(self, job_id: int, lease_id: str) -> bool:
+        """Return whether this exact lease was recovered under the job's retry policy."""
+        return bool(lease_id and self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id))
+
     def _recover_expired_processing_jobs(
         self,
         *,
+        job_id: int | None = None,
+        lease_id: str | None = None,
         domain: str | None = None,
         queue: str | None = None,
         owner_user_id: str | None = None,
@@ -6495,6 +6582,10 @@ class JobManager:
         """
 
         job_types = normalize_acquire_job_types(job_type, job_types)
+        scope = (
+            ("id", job_id), ("lease_id", lease_id), ("domain", domain), ("queue", queue),
+            ("owner_user_id", owner_user_id), ("job_type", job_type),
+        )
         counters_enabled = JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", ""))
         outbox_enabled = JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", ""))
         batch_size = JobManager._expired_recovery_batch_size()
@@ -6504,12 +6595,7 @@ class JobManager:
             if self.backend == "postgres":
                 where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())"]
                 params: list[Any] = []
-                for column, value in (
-                    ("domain", domain),
-                    ("queue", queue),
-                    ("owner_user_id", owner_user_id),
-                    ("job_type", job_type),
-                ):
+                for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = %s")
                         params.append(value)
@@ -6625,12 +6711,7 @@ class JobManager:
                     "STRFTIME('%Y-%m-%d %H:%M:%f','now'))",
                 ]
                 params = []
-                for column, value in (
-                    ("domain", domain),
-                    ("queue", queue),
-                    ("owner_user_id", owner_user_id),
-                    ("job_type", job_type),
-                ):
+                for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = ?")
                         params.append(value)
@@ -6692,77 +6773,8 @@ class JobManager:
                                     attrs["error_code"] = "no_progress_exhausted"
                                 recovered.append((effect_event_type(result.receipt), row, attrs))
                             continue
-                        retry_count = int(row["effective_retry_count"])
-                        max_retries = int(row["effective_max_retries"])
-                        no_attempt = (
-                            row["effective_expired_lease_policy"] == ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT.value
-                        )
-                        requeue = no_attempt or retry_count < max_retries
-                        if no_attempt:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='queued', available_at=NULL, "
-                                    "no_attempt_recovery_fingerprint="
-                                    "prepared_disposition_fingerprint, "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, "
-                                    "completion_token=NULL, acquired_at=NULL, started_at=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND expired_lease_policy='requeue_no_attempt'"
-                                ),
-                                (int(row["id"]),),
-                            )
-                            event_type = "job.deferred"
-                            attrs = {
-                                "error_code": _LEASE_EXPIRED_ERROR_CODE,
-                                "origin": "recovery",
-                            }
-                        elif requeue:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='queued', "
-                                    "retry_count=COALESCE(retry_count, 0) + 1, "
-                                    "max_retries=COALESCE(max_retries, ?), available_at=NULL, "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, completion_token=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND COALESCE(retry_count, 0) < COALESCE(max_retries, ?)"
-                                ),
-                                (_DEFAULT_MAX_RETRIES, int(row["id"]), _DEFAULT_MAX_RETRIES),
-                            )
-                            event_type = "job.retry_scheduled"
-                            attrs = {
-                                "backoff_seconds": 0,
-                                "error_code": _LEASE_EXPIRED_ERROR_CODE,
-                                "retry_count": retry_count + 1,
-                            }
-                        else:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='failed', "
-                                    "retry_count=COALESCE(retry_count, 0), "
-                                    "max_retries=COALESCE(max_retries, ?), "
-                                    "last_error=?, error_message=?, error_code=?, completed_at=DATETIME('now'), "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND COALESCE(retry_count, 0) >= COALESCE(max_retries, ?)"
-                                ),
-                                (
-                                    _DEFAULT_MAX_RETRIES,
-                                    _LEASE_EXPIRED_ERROR_CODE,
-                                    _LEASE_EXPIRED_ERROR_MESSAGE,
-                                    _LEASE_EXPIRED_ERROR_CODE,
-                                    int(row["id"]),
-                                    _DEFAULT_MAX_RETRIES,
-                                ),
-                            )
-                            event_type = "job.failed"
-                            attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
-                        if changed.rowcount != 1:
+                        changed, event_type, attrs, requeue = self._transition_expired_legacy_job_sqlite(conn, row)
+                        if not changed:
                             continue
 
                         job = {
@@ -7147,54 +7159,92 @@ class JobManager:
         finally:
             conn.close()
 
+    def _live_lease_condition(self, placeholder: str) -> str:
+        deadline = (
+            "leased_until > clock_timestamp()"
+            if self.backend == "postgres"
+            else "JULIANDAY(leased_until) > JULIANDAY('now')"
+        )
+        return (
+            "status = 'processing' AND cancel_requested_at IS NULL "
+            f"AND lease_id = {placeholder} AND {deadline}"
+        )
+
+    def owns_live_lease(self, job_id: int, lease_id: str) -> bool:
+        """Read whether this exact lease can still admit work."""
+        if not lease_id:
+            return False
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        where = self._live_lease_condition(placeholder)
+        statement = f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {where}"  # nosec B608
+        conn = self._connect()
+        try:
+            if postgres:
+                with self._pg_cursor(conn) as cur:
+                    cur.execute(statement, (int(job_id), lease_id))
+                    return cur.fetchone() is not None
+            return conn.execute(statement, (int(job_id), lease_id)).fetchone() is not None
+        finally:
+            conn.close()
+
     def update_job_progress(
         self,
         job_id: int,
         *,
         progress_percent: float | None = None,
         progress_message: str | None = None,
+        lease_id: str | None = None,
+        preserve_progress_at: float | None = None,
     ) -> bool:
-        """Update progress fields on a job without touching lease state."""
-        if progress_percent is None and progress_message is None:
+        """Update progress without renewing the lease or rolling back an admitted phase."""
+        if lease_id == "" or (progress_percent is None and progress_message is None):
             return False
         if progress_percent is not None:
             progress_percent = max(0.0, min(100.0, float(progress_percent)))
+        if progress_message is not None:
+            progress_message = str(progress_message)
+
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        updated_at = "NOW()" if postgres else "DATETIME('now')"
+        preserve = (
+            preserve_progress_at is not None
+            and (progress_percent is None or progress_percent < preserve_progress_at)
+        )
+        sets = []
+        params: list[Any] = []
+        for field, value in (("progress_percent", progress_percent), ("progress_message", progress_message)):
+            if value is None:
+                continue
+            if preserve:
+                sets.append(
+                    f"{field} = CASE WHEN progress_percent >= {placeholder} THEN {field} ELSE {placeholder} END"
+                )
+                params.append(preserve_progress_at)
+            else:
+                sets.append(f"{field} = {placeholder}")
+            params.append(value)
+        params.append(int(job_id))
+        where = f"id = {placeholder}"
+        if lease_id is not None:
+            where += f" AND {self._live_lease_condition(placeholder)}"
+            params.append(lease_id)
+        statement = f"UPDATE jobs SET {', '.join(sets)}, updated_at = {updated_at} WHERE {where}"  # nosec B608
+
         conn = self._connect()
         try:
-            if self.backend == "postgres":
+            if postgres:
                 with conn, self._pg_cursor(conn) as cur:
-                    sets: list[str] = []
-                    params: list[Any] = []
-                    if progress_percent is not None:
-                        sets.append("progress_percent = %s")
-                        params.append(float(progress_percent))
-                    if progress_message is not None:
-                        sets.append("progress_message = %s")
-                        params.append(str(progress_message))
-                    if not sets:
-                        return False
-                    params.append(int(job_id))
-                    cur.execute(
-                        f"UPDATE jobs SET {', '.join(sets)}, updated_at = NOW() WHERE id = %s",  # nosec B608
-                        tuple(params),
-                    )
+                    if lease_id is not None:
+                        # Evaluate expiration only after competing row writers release their lock.
+                        cur.execute("SELECT id FROM jobs WHERE id = %s AND lease_id = %s FOR UPDATE", (job_id, lease_id))
+                    cur.execute(statement, tuple(params))
                     return cur.rowcount > 0
-            else:
-                with conn:
-                    sets2: list[str] = []
-                    params2: list[Any] = []
-                    if progress_percent is not None:
-                        sets2.append("progress_percent = ?")
-                        params2.append(float(progress_percent))
-                    if progress_message is not None:
-                        sets2.append("progress_message = ?")
-                        params2.append(str(progress_message))
-                    if not sets2:
-                        return False
-                    params2.append(int(job_id))
-                    sql = f"UPDATE jobs SET {', '.join(sets2)}, updated_at = DATETIME('now') WHERE id = ?"  # nosec B608
-                    cur2 = conn.execute(sql, tuple(params2))
-                    return (cur2.rowcount or 0) > 0
+            with conn:
+                if lease_id is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                return conn.execute(statement, tuple(params)).rowcount > 0
         finally:
             conn.close()
 
@@ -8970,6 +9020,7 @@ class JobManager:
         cascade_dependents: bool = True,
         queued_only: bool = False,
         on_queued_cancel: Callable[[], None] | None = None,
+        cancel_before_progress: float | None = None,
     ) -> bool:
         """Request cancellation or cancel queued jobs immediately.
 
@@ -8980,6 +9031,7 @@ class JobManager:
 
         queued_only also compares queued status under the cancellation row lock.
         on_queued_cancel runs after a committed queued-to-cancelled transition.
+        cancel_before_progress rejects an irreversible phase under that same lock.
         Emits gauge updates on successful cancellation for the job's domain/queue/job_type.
         """
         conn = self._connect()
@@ -9007,6 +9059,13 @@ class JobManager:
             if queued_only:
                 clauses.append("status = 'queued'")
             return " AND ".join(clauses), values
+
+        def _check_cancellable_progress(row: dict[str, Any]) -> None:
+            if (
+                cancel_before_progress is not None
+                and float(row.get("progress_percent") or 0) >= cancel_before_progress
+            ):
+                raise JobCancellationTooLate()
 
         def _event_job(row: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -9064,7 +9123,7 @@ class JobManager:
                         # identity_sql contains only fixed column predicates; all values stay parameterized.
                         cur.execute(
                             "SELECT id, domain, queue, job_type, uuid, owner_user_id, request_id, "  # nosec B608
-                            "trace_id, status, available_at FROM jobs WHERE "
+                            "trace_id, status, progress_percent, available_at FROM jobs WHERE "
                             + identity_sql
                             + " FOR UPDATE",
                             tuple(identity_params),
@@ -9072,6 +9131,7 @@ class JobManager:
                         selected = cur.fetchone()
                         if selected and str(selected.get("status")) in {"queued", "processing"}:
                             row = dict(selected)
+                            _check_cancellable_progress(row)
                             previous_status = str(row["status"])
                             cur.execute(
                                 "UPDATE jobs SET status = 'cancelled', cancelled_at = NOW(), "  # nosec B608
@@ -9122,12 +9182,13 @@ class JobManager:
                             logger.info(f"[JM TEST MUT] cancel_job enter job_id={job_id} backend=sqlite")
                     selected = conn.execute(
                         "SELECT id, domain, queue, job_type, uuid, owner_user_id, request_id, "
-                        "trace_id, status, available_at FROM jobs WHERE "
+                        "trace_id, status, progress_percent, available_at FROM jobs WHERE "
                         + identity_sql,  # nosec B608
                         tuple(identity_params),
                     ).fetchone()
                     if selected and str(selected["status"]) in {"queued", "processing"}:
                         row = dict(selected)
+                        _check_cancellable_progress(row)
                         previous_status = str(row["status"])
                         cursor = conn.execute(
                             "UPDATE jobs SET status = 'cancelled', "  # nosec B608
