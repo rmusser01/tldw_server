@@ -2549,11 +2549,11 @@ references in dated evidence describe their identifiers at those checkpoints.
 - [x] Port upstream security behavior to the typed command. Test refusals and
   the fresh lock on the owned write connection before implementation. Preserve
   recovery history, confirmed-commit notices, and the Chatbooks exclusion.
-- [ ] Check changed paths against both inputs; reconcile the proposed ADR
+- [x] Check changed paths against both inputs; reconcile the proposed ADR
   identities and any current-dev test consumers without weakening assertions.
-- [ ] Run the Task 18 backend, privacy, contract, OpenAPI, security and quality
+- [x] Run the Task 18 backend, privacy, contract, OpenAPI, security and quality
   checks and obtain independent review of the integrated source.
-- [ ] Open one runtime draft only after release qualification. The human
+- [x] Qualify the branch for one runtime draft. The human-written Change
   summary and fresh hosted checks still gate any later merge.
 
 The focused RED run reproduced five missing guards or refusals in the mechanical
@@ -2564,3 +2564,45 @@ The earlier focused suite passed 346 tests with one failing single-user fixture
 that switched mode after its pool had been published. Initializing that fixture
 in single-user mode passes. Both real typed admin cases and both one-slot
 PostgreSQL controls pass; five PostgreSQL endpoint controls pass separately.
+
+### Current-Dev Release Evidence
+
+The final runtime tree `9cb2630b0d` is based on GitHub dev `75cdce7a29`.
+The original local `729228d74a` is unchanged. Upstream identity checks run on
+the owned write connection, with recovery history and notification only
+after confirmed commit. The deprecated PUT reuses its resolved quota
+snapshot, so a duplicate lookup cannot mask the password refusal or fresh
+account-lock response. Chatbooks excludes archive profile email and retains
+real rollback and cancellation coverage. Its standalone worker owns runtime
+startup in Services; the Core poller only borrows readiness.
+
+- PostgreSQL: all 122 planned cases passed with the required real fixture,
+  no failures, errors, or skips.
+- Mixed backend: the original 4,800-case run recorded 4,164 passes, one
+  stale ownership assertion, and an inherited local pytest-benchmark
+  reporter abort. The reporter sees a string parameter named
+  `benchmark` as a plugin fixture; it aborts on exact dev too. All 635
+  unreported cases were then run: 32 in the affected test file without
+  that plugin's local instrumentation, and 603 with normal settings.
+  The only intervening source change, `e905405804`, updates the static
+  ownership test. Rerun: all 138 ownership/import tests and the endpoint
+  monkeypatch guard passed. Inventory and JUnit reconciliation covers all
+  4,800 original cases plus the extra guard with zero unresolved results
+  or skips. This is not a clean single-command mixed run.
+- The official live OpenAPI export and committed path union match exact dev:
+  2,158 paths and 3,349 schemas. The checked-in fingerprint still fails
+  identically on both trees. The supplemental docs run had 212 passes and
+  two published-refresh failures, both reproduced on dev with the same
+  `Media_Ingest_Jobs_API.md` hashes. No artifacts were regenerated.
+- Application and 101 touched Python files compile. Canonical task IDs,
+  test-quality, and shard coverage pass. Ruff adds no findings to the
+  inherited 20. Touched Bandit ran without scan errors: 2,012 total, including
+  1,977 assertions. The only changed non-assertion contexts are low findings
+  on refusal text and the fixed interpreter/arguments of the shell-free
+  legacy launcher; independent review found no injection issue. These
+  diagnostics were not suppressed.
+
+Independent reviewers approved the exact runtime tree and the test-only
+ownership correction for draft publication after local qualification, not
+for merge. The harness and inherited docs issues are recorded, not fixed or
+waived. Hosted CI and the human-written Change summary remain pending.
