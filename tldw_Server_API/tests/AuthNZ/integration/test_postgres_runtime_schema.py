@@ -538,11 +538,20 @@ async def test_nonowner_serving_refuses_missing_users_security_locked_at(migrate
     assert _startup_snapshot(owner) == before  # nosec B101 -- schema remains untouched.
 
 
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "DROP TABLE public.password_reset_tokens",
+        # Every column, but token_hash no longer unique: a hand-made table of another shape.
+        "ALTER TABLE public.password_reset_tokens DROP CONSTRAINT password_reset_tokens_token_hash_key",
+    ],
+    ids=["missing", "token-hash-not-unique"],
+)
 @pytest.mark.asyncio
-async def test_nonowner_serving_refuses_missing_password_reset_tokens(migrated_startup):
+async def test_nonowner_serving_refuses_missing_password_reset_tokens(migrated_startup, drift):
     owner, runtime_dir, env, _ids = migrated_startup
     async with unmanaged_authnz_pg_connection(owner.config.pg_database) as conn:
-        await conn.execute("DROP TABLE public.password_reset_tokens")
+        await conn.execute(drift)
     before = _startup_snapshot(owner)
     assert _run_runtime(runtime_dir, env, _STARTUP_SCRIPT) == {"complete": False, "error": "AUTHNZ_CORE_SCHEMA_NOT_READY"}  # nosec B101 -- real fail-closed refusal.
     assert _startup_snapshot(owner) == before  # nosec B101 -- schema remains untouched.

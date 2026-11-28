@@ -425,6 +425,7 @@ _UNIQUE_KEYS = {
     "permissions": {("name",)},
     "registration_codes": {("code",)},
     "audio_studio_media_tickets": {("token_hash",)},
+    "password_reset_tokens": {("token_hash",)},
 }
 _FOREIGN_KEYS = {
     "user_provider_secrets": {(("user_id",), "users", ("id",), "c")},
