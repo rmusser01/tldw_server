@@ -50,7 +50,7 @@ Tracking
 
 Status
 - Silent `except …: pass` removed or converted to logs in:
-  - endpoints/chat.py (usage log)
+  - endpoints/chat.py (usage log; the handler's use cases now live in core/Chat/completion_admission.py, completion_preparation.py and completion_execution.py)
   - endpoints/media.py (failed/empty upload cleanup)
   - main.py (trace headers middleware; embeddings dimension check; logging wrapper)
 - Smoketests green: Chat_NEW, Embeddings v5 unit, RAG health.

@@ -40,13 +40,18 @@ from tldw_Server_API.app.core.Chat.persistence_service import native_stream_pers
 from tldw_Server_API.app.core.Chat.request_queue import RequestPriority
 from tldw_Server_API.app.core.Chat.streaming_utils import sanitized_provider_stream_exception
 from tldw_Server_API.app.core.exceptions import raise_detached_error
-from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import extract_latest_user_turn_text as _extract_latest_user_turn_text
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
+    extract_latest_user_turn_text as _extract_latest_user_turn_text,
+)
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import get_llm_provider_overrides_snapshot
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
-from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE, call_credential_source, with_llm_call_context
-
+from tldw_Server_API.app.core.Usage.llm_call_context import (
+    USER_KEY_SOURCE,
+    call_credential_source,
+    with_llm_call_context,
+)
 
 _PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
 
