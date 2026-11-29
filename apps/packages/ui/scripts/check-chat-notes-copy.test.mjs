@@ -1,0 +1,147 @@
+import assert from "node:assert/strict"
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import test from "node:test"
+
+const script = fileURLToPath(new URL("check-chat-notes-copy.mjs", import.meta.url))
+const sourceDirectory = "apps/packages/ui/src/assets/locale/en"
+const mirrorDirectory = "apps/packages/ui/src/public/_locales/en"
+
+function setup(t, catalogs = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "tldw-copy-lint-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key]
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Copy Lint Test", "-c", "user.email=copy-lint@example.test", ...args
+  ], { cwd, env, encoding: "utf8" })
+  const writeCatalog = (name, values, directory = sourceDirectory) => {
+    const path = join(cwd, directory, name + ".json")
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(values))
+  }
+  const commit = (message) => {
+    git("add", ".")
+    git("commit", "--quiet", "--allow-empty", "-m", message)
+  }
+  git("init", "--quiet", "--template=", "--initial-branch=dev")
+  for (const [name, values] of Object.entries(catalogs)) writeCatalog(name, values)
+  commit("Add base catalogs")
+  const base = git("rev-parse", "HEAD").trim()
+  const lint = (revision = base) => spawnSync(process.execPath, [script, revision], {
+    cwd, env, encoding: "utf8"
+  })
+  return { writeCatalog, lint, git, commit }
+}
+
+test("reports changed and newly added English copy at the source key", (t) => {
+  const { writeCatalog, lint } = setup(t, {
+    common: { chatSidebar: { recent: "Recent chats" } },
+    option: { newChat: "New Chat" }
+  })
+  writeCatalog("common", { chatSidebar: { recent: "Recent conversations" } })
+  writeCatalog("sidepanel", { composer: { mode: "Private chat is locked", character: "Persona" } })
+  writeCatalog("option", {
+    newChat: "New conversation",
+    notesSearch: { "filters.tags": "Filter by keyword" },
+    "notesSearch.keywordFilter": "Keyword filter"
+  })
+  writeCatalog("playground", {
+    header: {
+      search: "Search in this thread…",
+      panel: "Context rail",
+      insights: "Session insights",
+      provider: "Provider route"
+    },
+    composer: {
+      tools: "MCP tools",
+      review: "Turn needs review",
+      apply: "Apply overlay",
+      changed: "request_config_scope_changed",
+      id: "Open 64f3176b-d97b-4389-8cb3-64a494010520",
+      failure: "HTTP 412",
+      endpoint: "Open /api/v1/chats/2",
+      model: "tldw:gemma3:1b",
+      alternateModel: "openrouter:openai/gpt-4o-mini"
+    }
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const finding of [
+    /common\.json:chatSidebar\.recent .*Use “chat”/,
+    /sidepanel\.json:composer\.mode .*Use “Temporary chat”/,
+    /sidepanel\.json:composer\.character .*Use “character”/,
+    /option\.json:newChat .*Use “chat”/,
+    /option\.json:notesSearch\.filters\.tags .*Use “tag”/,
+    /option\.json:notesSearch\.keywordFilter .*Use “tag”/,
+    /playground\.json:header\.search .*Use “chat”/,
+    /playground\.json:header\.panel .*plain language/,
+    /playground\.json:header\.insights .*Use “chat”/,
+    /playground\.json:header\.provider .*plain language/,
+    /playground\.json:composer\.tools .*plain language/,
+    /playground\.json:composer\.review .*plain language/,
+    /playground\.json:composer\.apply .*plain language/,
+    /playground\.json:composer\.changed .*Details/,
+    /playground\.json:composer\.id .*Details/,
+    /playground\.json:composer\.failure .*Details/,
+    /playground\.json:composer\.endpoint .*Details/,
+    /playground\.json:composer\.model .*Details/,
+    /playground\.json:composer\.alternateModel .*Details/
+  ]) assert.match(result.stderr, finding)
+})
+
+test("allows existing drift, support copy, interpolation and words with other meanings", (t) => {
+  const legacy = { title: "Recent conversations", deleted: "New thread" }
+  const { writeCatalog, lint } = setup(t, { playground: { composer: legacy } })
+  writeCatalog("playground", {
+    composer: {
+      title: legacy.title,
+      session: "Session expired. Sign in again.",
+      threads: "Thread count",
+      formatting: "Turn on text-to-speech",
+      account: "Private network",
+      welcome: "Hi {{character_name}}",
+      button: "Find chats",
+      operations: "Try again",
+      toolsTooltip: "Uses MCP tools",
+      selectionHelp: "Path and scope are shown in Details",
+      requestDetails: { code: "request_config_scope_changed" },
+      "failure.details.raw": "request_config_scope_changed"
+    },
+    workspace: { ragSettings: "RAG settings" }
+  })
+  writeCatalog("common", { help: { glossary: { title: "Persona" } } })
+  writeCatalog("option", {
+    notesSearch: { body: "Find a keyword in note text", tagLabel: "Filter by tag" },
+    mcpHub: { heading: "MCP" }
+  })
+  writeCatalog("sidepanel", { personaGarden: { title: "Persona" } })
+  writeCatalog("playground", { composer_title: { message: "New session" } }, mirrorDirectory)
+  const result = lint()
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test("compares a merged PR checkout with the exact base checked into the merge", (t) => {
+  const { writeCatalog, lint, git, commit } = setup(t)
+  git("switch", "--quiet", "-c", "proposed-copy")
+  writeCatalog("option", { notesSearch: { filter: "Keyword filter" } })
+  commit("Propose Notes copy")
+  git("switch", "--quiet", "dev")
+  writeCatalog("playground", { header: { search: "Search this thread" } })
+  commit("Advance the base with pre-existing drift")
+  git("merge", "--quiet", "--no-ff", "--no-edit", "proposed-copy")
+
+  const result = lint("HEAD^1")
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /option\.json:notesSearch\.filter .*Use “tag”/)
+  assert.doesNotMatch(result.stderr, /playground\.json:header\.search/)
+})
+
+test("fails when the supplied base is unavailable", (t) => {
+  const result = setup(t).lint("unknown-base")
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Unable to resolve copy lint base/)
+})

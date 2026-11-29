@@ -810,6 +810,14 @@ jobs:
         with:
           node-version: "20"
 
+      # Dev PRs check out the merge commit. Its first parent is the base used to build it.
+      - name: Lint new English Chat and Notes copy
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        shell: bash
+        run: |
+          node --test apps/packages/ui/scripts/check-chat-notes-copy.test.mjs
+          node apps/packages/ui/scripts/check-chat-notes-copy.mjs HEAD^1
+
       - name: Setup Bun
         if: needs.changes.outputs.frontend_changed == 'true'
         uses: oven-sh/setup-bun@v2
