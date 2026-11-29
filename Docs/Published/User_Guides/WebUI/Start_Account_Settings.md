@@ -9,6 +9,7 @@ Use these pages when you are connecting to a server, setting up authentication, 
 | `/` | WebUI, extension options, sidepanel entry | Resolve to the right starting state for setup, home, or sidepanel. | First launch, returning-user entry, sidepanel home. |
 | `/setup` | WebUI, extension options | Configure server connection and complete first-run readiness checks. | Local setup, Docker WebUI onboarding, API key entry. |
 | `/login`, `/signup` | Hosted-only or multi-user | Authenticate or create an account when multi-user login is enabled. | Shared server login, hosted account entry. |
+| `/auth/magic-link`, `/auth/reset-password` | Multi-user self-hosted | Sign in or unlock with an emailed link; set a new password from a reset link. | Account lock recovery, forgotten passwords. |
 | `/account`, `/profile` | Hosted-only or authenticated user | Inspect identity, role, permissions, and current account state. | Permission debugging, profile review. |
 | `/privileges` | Advanced self-hosted | Inspect authorization privileges when RBAC features are enabled. | Admin-assisted troubleshooting. |
 | `/config` | Advanced self-hosted | Review server configuration and capability state outside the settings workspace. | Deployment diagnostics. |
@@ -20,6 +21,7 @@ Use these pages when you are connecting to a server, setting up authentication, 
 | Page or feature | Surface/status | What it lets you do | Common uses |
 | --- | --- | --- | --- |
 | `/settings` | WebUI, extension options, sidepanel settings | Edit general connection and application settings. | Server URL, auth mode, defaults. |
+| `/settings/sessions` | WebUI, extension options | See and sign out signed-in browsers; lock the account; restore API keys a lock suspended. | Suspected takeover, recovery after an unlock. |
 | `/settings/tldw` | Shared UI | Configure tldw server behavior exposed to the UI. | Server integration preferences. |
 | `/settings/model` | Shared UI | Manage model and provider selection defaults. | Chat model defaults, local model setup handoff. |
 | `/settings/provider-keys` | WebUI | Manage provider keys where the deployment supports user-managed keys. | BYOK and provider credentials. |

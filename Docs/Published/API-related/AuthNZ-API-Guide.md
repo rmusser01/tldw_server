@@ -659,7 +659,7 @@ A signed-in browser session can lock its own account when it suspects someone el
 | `POST /api/v1/users/api-keys/{key_id}/unsuspend` | interactive browser session | Restore one API key the lock suspended |
 | `POST /api/v1/admin/users/{user_id}/security-unlock` | administrator, with the step-up check | Unlock an account its owner locked |
 
-Unlock itself is the existing `POST /api/v1/auth/magic-link/verify` with the token from the emailed link. API keys, service tokens and impersonation tokens cannot lock, check availability or unsuspend (403 `interactive_session_required`). A virtual key is a scoped token and these routes declare no scope, so it is refused before the route runs, with 403 `{"detail": "Scoped token requires endpoint scope enforcement"}`.
+Unlock itself is the existing `POST /api/v1/auth/magic-link/verify` with the token from the emailed link. The WebUI redeems the link at `/auth/magic-link` when the user presses Sign in, and lands an unlock on the Active sessions page. It reads the link token's `purpose` (`account_unlock`) and `restore_email` claims to word that page; renaming them changes the WebUI. API keys, service tokens and impersonation tokens cannot lock, check availability or unsuspend (403 `interactive_session_required`). A virtual key is a scoped token and these routes declare no scope, so it is refused before the route runs, with 403 `{"detail": "Scoped token requires endpoint scope enforcement"}`.
 
 **Availability.** `GET /auth/account/lock-availability` answers:
 
@@ -689,7 +689,7 @@ After a take-back the owner signs in by emailed link and sets a new password thr
 
 Other routes: a locked account's `magic-link/request` and `forgot-password` keep their generic answer and mail the "account locked" message (`forgot-password` only for the current address). Slack and Discord job owners that are numeric user ids, ACP trigger webhooks, and Telegram asks and approvals of a locked owner are refused.
 
-Known limits are in the ADR. Until the WebUI redeems links by a click, paste the token into the token field in Settings.
+Known limits are in the ADR. In the extension, paste the token into the Magic link token field in Settings.
 
 
 ## Error Handling

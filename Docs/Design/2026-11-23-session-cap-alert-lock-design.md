@@ -238,6 +238,26 @@ The lock is built as `Docs/superpowers/plans/2026-11-26-account-lock-backend.md`
 - **Older defect fixed on the way.** On SQLite, password reset now revokes the user's sessions after its commit; PostgreSQL revokes inside the request, as before.
 - **Not changed.** The "Known limits" above stand; the ADR lists the limits the build added.
 
+## Changes from the PR 3b plan (2026-11-28)
+
+PR 3b builds the WebUI half as `Docs/superpowers/plans/2026-11-28-account-lock-webui.md`; the record is `Docs/ADR/104-account-security-lock.md` (The WebUI). Where this section and the sections above disagree, this section wins.
+
+- **No API change.** The after-unlock notice comes from the link token's own `purpose` and `restore_email` claims, which `/auth/magic-link` decodes for display. The alternative, a server answer that says what the unlock did, needs a schema change and an OpenAPI regeneration. The cost of the chosen way: the WebUI depends on two claim names, and a rename on the server removes the notice without any test failing. The page also cannot tell a link that unlocked the account from a link redeemed after another unlock got there first.
+- **The page names the link's address before the button.** Anyone can mail a link for their own address to someone else, and one press would sign the victim in to the sender's account. For an unlock or take-back link the page also says what pressing the button does, and it says when the browser is signed in to another account.
+- **Redeem on a click; the token leaves the address bar on load.** A mail scanner that opens links would otherwise spend the link. The cost is one click, and a reload loses the token, so the page asks for the mail link to be opened again. The token stays in the browser's history list and in access logs.
+- **`Referrer-Policy: no-referrer` on `/auth/*`**, set in `next.config.mjs`, so requests the page makes do not carry the token in Referer.
+- **The Sentry scrub is in `sentry.client.config.ts` only**, the one Sentry config a build loads, and only in webpack builds started with `NEXT_PUBLIC_SENTRY_DSN` set. It replaces `token=` values in strings.
+- **The two auth pages are public routes in the shell**, so a signed-out browser, which is the browser a lock just signed out, is not sent to `/login` first. In hosted mode both keep their placeholders.
+- **The one-time notice travels in `sessionStorage`**, not in the address, and is ignored after five minutes. Its sentence about suspended keys is shown only while the key list reports at least one key.
+- **423 handling is in the shared client's direct runtime**, which ends the session through the refresh-session invalidation. The extension's background worker and the web-only `apiClient` get none; the session there ends at the next shared-client request, or when the user signs out in Settings.
+- **A lost answer to the lock request is checked once.** After a network error, a timeout or a 5xx, the page asks for the session list, and a 423 there counts as locked.
+- **Active sessions makes one request each for lock availability and the API-key list.** A failed key list hides the section. A suspended key has no Revoke: it does not work, so the page says to leave it.
+- **Reset page and forgot-password (owner decision, 2026-11-28).** No WebUI code called `forgot-password` or `reset-password`, and every reset mail links to `/auth/reset-password`, so after a take-back only an administrator could give the account a password. `/auth/reset-password` and "Forgot password?" on the sign-in page are built. There is no change-password form.
+- **Unlock only in Server Admin (owner decision, 2026-11-28).** The standalone `admin-ui/` shows nothing about a lock; that is TASK-15699.
+- **The hosted overlay is outside this PR.** It keeps its own auth pages and app shell, so it gets none of these pages; its patches touch seven shared files this PR also changes; its own magic-link page still redeems on load.
+- **The lock mail's token line** now says to copy the token into the "Magic link token" field in Settings, instead of "where the page asks for it".
+- **Requests that wait on mail** (lock, "Send me a new link", forgot-password) use a 60-second timeout, because the server sends the mail before it answers.
+
 ## Left to the builder
 
 - Exact SQL, index choice for the live-session predicate, and migration numbering.
