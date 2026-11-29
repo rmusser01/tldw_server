@@ -62,7 +62,17 @@ const classifyAuthError = (error: unknown): ClassifiedError => {
   return { kind: "generic", status, raw }
 }
 
-export const isRecoverableAuthConfigError = (error: unknown): boolean => {
+export const isServerUnreachableError = (error: unknown): boolean =>
+  classifyAuthError(error).kind === "serverUnreachable"
+
+/** The server's string `detail`, or "". Pages match this, never the message. */
+export const serverDetail = (error: unknown): string => {
+  const detail = (error as { details?: { detail?: unknown } } | null)?.details
+    ?.detail
+  return typeof detail === "string" ? detail : ""
+}
+
+export const isRecoverableAuthConfigError =(error: unknown): boolean => {
   const status = extractStatusFromError(error)
   if (status === 401 || status === 403) {
     return true

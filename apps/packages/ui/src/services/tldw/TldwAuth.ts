@@ -40,6 +40,8 @@ export interface UserInfo {
 
 const API_KEY_PROFILE_PATH = "/api/v1/users/me/profile"
 const API_KEY_VALIDATION_TIMEOUT_MS = 30000
+// The server sends the mail before it answers.
+export const EMAIL_LINK_TIMEOUT_MS = 60_000
 
 const emitLogoutPrincipalBoundary = (): void => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
@@ -186,21 +188,23 @@ export class TldwAuthService {
   }
 
   /** Request a magic link sign-in email. */
-  async requestMagicLink(email: string, expected?: AuthConnectionAttempt): Promise<void> {
+  async requestMagicLink(email: string, expected?: AuthConnectionAttempt): Promise<string> {
     return this.withConnectionAttempt(expected, async assertCurrent => {
       const hostedMode = this.isHostedMode()
       const config = await this.readLoginConfig(expected)
       assertCurrent?.(config)
       if (!config && !hostedMode) throw new Error("tldw server not configured")
-      await bgRequest({
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
         path: this.authPath("/api/v1/auth/magic-link/request", hostedMode, expected),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: { email },
-        noAuth: true
+        noAuth: true,
+        timeoutMs: EMAIL_LINK_TIMEOUT_MS
       })
       assertCurrent?.(config)
       assertCurrent?.(await this.readLoginConfig(expected))
+      return typeof res?.message === "string" ? res.message : ""
     })
   }
 

@@ -3,7 +3,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const routerMock = vi.hoisted(() => ({ push: vi.fn() }))
+const routerMock = vi.hoisted(() => ({ push: vi.fn(), query: {} }))
 vi.mock("next/router", () => ({ useRouter: () => routerMock }))
 vi.mock("next/dynamic", () => ({
   default: () => () => <div data-testid="hosted-settings" />
@@ -17,10 +17,11 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
 const clientMock = vi.hoisted(() => ({ getConfig: vi.fn(), getFirstRunMetadata: vi.fn(), updateConfig: vi.fn() }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
 
-const authMock = vi.hoisted(() => ({ login: vi.fn() }))
+const authMock = vi.hoisted(() => ({ login: vi.fn(), requestMagicLink: vi.fn() }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
 
-vi.mock("@/services/auth-errors", () => ({
+vi.mock("@/services/auth-errors", async (orig) => ({
+  ...(await orig<typeof import("@/services/auth-errors")>()),
   mapMultiUserLoginErrorMessage: () => "Login failed. Check your credentials."
 }))
 
@@ -135,5 +136,89 @@ describe("LoginPage (#2919)", () => {
     render(<LoginPage />)
     await screen.findByRole("heading", { name: "Sign in to tldw" })
     expect(screen.queryByText(/signed in on another device/)).toBeNull()
+  })
+
+  const lockedError = () =>
+    Object.assign(new Error("Locked (POST /api/v1/auth/login)"), {
+      status: 423,
+      details: { detail: { code: "account_locked", message: "m" } }
+    })
+  const lockedSignIn = async (name: string) => {
+    authMock.login.mockRejectedValue(lockedError())
+    render(<LoginPage />)
+    await screen.findByRole("heading", { name: "Sign in to tldw" })
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: name } })
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    await screen.findByRole("alert")
+  }
+
+  it("shows the locked panel with the typed email and sends a new link", async () => {
+    authMock.requestMagicLink.mockResolvedValue(
+      "If the account exists, a sign-in link has been sent"
+    )
+    await lockedSignIn("alice@example.com")
+    expect(screen.getByRole("alert")).toHaveTextContent("This account is locked")
+    expect(screen.getByLabelText("Email address of the account")).toHaveValue(
+      "alice@example.com"
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(
+      await screen.findByText("If the account exists, a sign-in link has been sent")
+    ).toBeInTheDocument()
+    expect(authMock.requestMagicLink).toHaveBeenCalledWith("alice@example.com")
+  })
+
+  it("asks for the address when the typed username is not an email", async () => {
+    await lockedSignIn("alice")
+    const input = screen.getByLabelText("Email address of the account")
+    expect(input).toHaveValue("")
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(
+      await screen.findByText("Enter the email address of the account.")
+    ).toBeInTheDocument()
+    expect(input).toHaveAttribute("aria-invalid", "true")
+    expect(authMock.requestMagicLink).not.toHaveBeenCalled()
+  })
+
+  it("shows the stored locked notice before any sign-in", async () => {
+    localStorage.setItem("tldw:account-locked", "locked")
+    render(<LoginPage />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("To unlock it, open the link")
+  })
+
+  it("says when the unlock email could not be sent", async () => {
+    localStorage.setItem("tldw:account-locked", "mail-failed")
+    render(<LoginPage />)
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the unlock email could not be sent"
+    )
+  })
+
+  it("sends one request when Send me a new link is clicked twice", async () => {
+    authMock.requestMagicLink.mockReturnValue(new Promise(() => {}))
+    await lockedSignIn("alice@example.com")
+    const button = screen.getByRole("button", { name: "Send me a new link" })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(authMock.requestMagicLink).toHaveBeenCalledTimes(1))
+  })
+
+  it("says the server is unreachable when the new-link request fails to connect", async () => {
+    authMock.requestMagicLink.mockRejectedValue(new Error("Failed to fetch"))
+    await lockedSignIn("alice@example.com")
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(
+      await screen.findByText("Could not reach the server. Check your connection and try again.")
+    ).toBeInTheDocument()
+  })
+
+  it("asks for a valid address when the server answers 422", async () => {
+    authMock.requestMagicLink.mockRejectedValue(
+      Object.assign(new Error("Unprocessable (POST /x)"), { status: 422 })
+    )
+    await lockedSignIn("alice@example.com")
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument()
   })
 })

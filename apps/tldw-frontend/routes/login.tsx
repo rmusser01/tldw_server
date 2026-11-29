@@ -7,9 +7,18 @@ import { useRouter } from "next/router"
 import { RouteRedirect } from "@web/components/navigation/RouteRedirect"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import {
+  ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE,
+  ACCOUNT_LOCKED_MESSAGE,
+  accountLockedNotice,
   hasSessionReplacedNotice,
-  SESSION_REPLACED_MESSAGE
+  isAccountLockedError,
+  SESSION_REPLACED_MESSAGE,
+  type AccountLockedNotice
 } from "@/services/tldw/session-identity"
+import { EmailLinkForm } from "@web/components/auth/EmailLinkForm"
+
+// Sign-in accepts an email address as the username.
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+$/
 
 const TldwSettings = dynamic(
   () => import("@/components/Option/Settings/tldw").then((m) => m.TldwSettings),
@@ -40,6 +49,9 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
   // A read, not a consume: StrictMode double-invokes initializers. The next
   // successful login clears it.
   const [replaced] = React.useState(hasSessionReplacedNotice)
+  const [locked, setLocked] = React.useState<AccountLockedNotice | null>(
+    accountLockedNotice
+  )
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -54,6 +66,10 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
       await tldwAuth.login({ username: username.trim(), password })
       void router.push("/")
     } catch (err) {
+      if (isAccountLockedError(err)) {
+        setLocked("locked")
+        return
+      }
       const { mapMultiUserLoginErrorMessage } = await import(
         "@/services/auth-errors"
       )
@@ -81,7 +97,24 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             Change server
           </Link>
         </p>
-        {replaced ? (
+        {locked ? (
+          <div className="mt-4 space-y-3">
+            <p role="alert" className="text-sm text-text">
+              {locked === "mail-failed"
+                ? ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE
+                : ACCOUNT_LOCKED_MESSAGE}
+            </p>
+            <EmailLinkForm
+              emailLabel="Email address of the account"
+              submitLabel="Send me a new link"
+              send={async (email) => {
+                const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+                return tldwAuth.requestMagicLink(email)
+              }}
+              initialEmail={EMAIL_SHAPE.test(username.trim()) ? username.trim() : ""}
+            />
+          </div>
+        ) : replaced ? (
           <p role="status" className="mt-4 text-sm text-text">
             {SESSION_REPLACED_MESSAGE}
           </p>
