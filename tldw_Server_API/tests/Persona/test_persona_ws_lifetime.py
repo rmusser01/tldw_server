@@ -1,7 +1,7 @@
 """What outlives a persona socket, measured at the base (TASK-13950.26 PR L).
 
 ``persona_stream`` is one function whose ~50 nested closures refer to each other and to its locals. With the
-cyclic GC off, this records for five ways a socket can end whether the ``WebSocketStream`` and the turn's
+cyclic GC off, this records for four ways a socket can end whether the ``WebSocketStream`` and the turn's
 ``asyncio.Task`` are freed by refcounting alone, and that both are dead after ``gc.collect()``. Task N's state
 object holds the stream strongly, so a closure cycle through it would keep the stream alive here. The "before
 collect" values are a measurement of the base, not a requirement; if a rewrite improves one, tighten it.
@@ -38,8 +38,8 @@ USER_MESSAGE = {"type": "user_message", "session_id": SESSION, "text": "hello th
 # MEASURED at b95d5b83f8: True = already dead before gc.collect() (None = no such object in that case).
 DEAD_BEFORE_COLLECT = {
     "clean_turn_then_close": {"stream": True, "turn_task": True},
-    # held by a closure-cell cycle (the stream's cell sits in tuples of mutually referencing closures) and by
-    # the handler frame, which a CancelledError traceback keeps (found once by hand with gc.get_referrers)
+    # likely the cancelled task's traceback, whose frames close over the stream; not proved further, and a
+    # rewrite cannot be judged by this case, only by the other three
     "close_with_pending_turn": {"stream": False, "turn_task": False},
     "exception_in_the_loop": {"stream": True, "turn_task": None},
     "registry_stop": {"stream": True, "turn_task": True},
