@@ -689,7 +689,7 @@ After a take-back the owner signs in by emailed link and sets a new password thr
 
 Other routes: a locked account's `magic-link/request` and `forgot-password` keep their generic answer and mail the "account locked" message (`forgot-password` only for the current address). Slack and Discord job owners that are numeric user ids, ACP trigger webhooks, and Telegram asks and approvals of a locked owner are refused.
 
-Known limits are in the ADR. In the extension, paste the token into the Magic link token field in Settings.
+Known limits are in the ADR. The token can also be pasted into the "Magic link token" field in Settings, in the WebUI or the extension; that signs in without the after-unlock notice. `magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` are exempt from the CSRF check, like login and refresh: a browser calls them before it has a session.
 
 
 ## Error Handling
