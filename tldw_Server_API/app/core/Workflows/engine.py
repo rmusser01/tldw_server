@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -428,12 +429,21 @@ class WorkflowEngine:
         on_reject: str = "fail_run",
         allow_retry_resume: bool = False,
     ) -> bool:
-        """Update run status while enforcing the lifecycle transition contract."""
+        """Update run status while enforcing the lifecycle transition contract.
+
+        A cancelled run never moves: another ``cancelled`` writes nothing and returns True (the stored reason
+        stays), anything else writes nothing and returns False. Whenever the run is left cancelled, its step runs
+        still ``running`` are completed as cancelled.
+        """
         current_status: str | None = None
         with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
             run = self.db.get_run(run_id)
             if run and run.status:
                 current_status = str(run.status)
+
+        if current_status == "cancelled":
+            self._cancel_running_step_runs(run_id)
+            return status == "cancelled"
 
         if current_status and status != current_status and not _is_allowed_transition(current_status, status):
             if allow_retry_resume and current_status == "failed" and status == "running":
@@ -472,7 +482,16 @@ class WorkflowEngine:
             tokens_output=tokens_output,
             cost_usd=cost_usd,
         )
+        if status == "cancelled":
+            self._cancel_running_step_runs(run_id)
         return True
+
+    def _cancel_running_step_runs(self, run_id: str) -> None:
+        """Complete the run's step runs still ``running`` as cancelled; a database error never raises."""
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            for step_run in self.db.list_step_runs(run_id=run_id):
+                if step_run.get("status") == "running":
+                    self.db.complete_step_run(step_run_id=str(step_run["step_run_id"]), status="cancelled")
 
     def _control_transition(
         self,
@@ -517,9 +536,20 @@ class WorkflowEngine:
         return create_workflows_database(backend=backend)
 
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
-        """Cooperatively wait while run is paused; break if cancel is requested."""
+        """Cooperatively wait while run is paused; break if cancel is requested.
+
+        An active run whose owner is locked or deactivated is cancelled instead (TASK-15701).
+        """
         while True:
             run = self.db.get_run(run_id)
+            if (
+                run
+                and run.status in {"queued", "running", "paused", "waiting_human", "waiting_approval"}
+                and await blocked_owners.owner_blocked_async(run.user_id)
+            ):
+                if self.cancel(run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
+                    logger.info("WorkflowEngine: run {} cancelled, owner {} is blocked", run_id, run.user_id)
+                return
             if not run or run.status != "paused":
                 return
             try:
@@ -1673,7 +1703,7 @@ class WorkflowEngine:
         self._append_event(run_id, "run_resumed", {"by": "user"})
         return "applied"
 
-    def cancel(self, run_id: str) -> str:
+    def cancel(self, run_id: str, *, reason: str = "cancelled_by_user") -> str:
         run = self.db.get_run(run_id)
         if run is None:
             return "already_applied"
@@ -1686,7 +1716,7 @@ class WorkflowEngine:
         result, _ = self._control_transition(
             run_id,
             target_status="cancelled",
-            status_reason="cancelled_by_user",
+            status_reason=reason,
             ended_at=self._now_iso(),
             op_key=f"{run_id}:cancel:{current_status}:{int(cancel_requested)}",
         )
@@ -1716,8 +1746,8 @@ class WorkflowEngine:
             with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                 logger.debug(f"WorkflowEngine: cancel subprocess cleanup failed for run_id={run_id}: {e}")
         # Ensure ended_at is set on cancel for lifecycle completeness
-        self._append_cancel_acknowledged(run_id, source="control_run")
-        self._append_event(run_id, "run_cancelled", {"by": "user"})
+        self._append_cancel_acknowledged(run_id, reason=reason, source="control_run")
+        self._append_event(run_id, "run_cancelled", {"by": "user" if reason == "cancelled_by_user" else reason})
         self._clear_tenant_cache(run_id)
         return "applied"
 
@@ -1882,14 +1912,14 @@ class WorkflowEngine:
                     )
                     return
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    self._update_run_status_guarded(
+                    if self._update_run_status_guarded(
                         run_id,
                         status="failed",
                         status_reason="human_timeout",
                         ended_at=self._now_iso(),
                         error="human_timeout",
-                    )
-                self._append_event(run_id, "run_failed", {"error": "human_timeout"})
+                    ):
+                        self._append_event(run_id, "run_failed", {"error": "human_timeout"})
             except _WF_NONCRITICAL_EXCEPTIONS:
                 return
 
