@@ -9,6 +9,12 @@ const { request, graph } = vi.hoisted(() => ({
   request: vi.fn(),
   graph: Object.assign(vi.fn(() => ({ fit: vi.fn(), destroy: vi.fn() })), { use: vi.fn() })
 }))
+vi.mock("@/hooks/useChatDraftOwner", () => ({
+  useChatDraftOwner: () => ({
+    ownerKey: "test-owner", verificationState: "ready",
+    requestScope: { config: { serverUrl: "https://manuscript.test", authMode: "single-user" }, userId: null }
+  })
+}))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
 vi.mock("@/store/writing-playground", () => ({
   useWritingPlaygroundStore: () => ({ activeProjectId: "project-1" })

@@ -1190,10 +1190,13 @@ export async function deleteManuscriptCharacter(characterId: string, version: nu
 
 export async function listManuscriptRelationships(
   projectId: string,
+  options?: ManuscriptReadOptions,
 ): Promise<ManuscriptRelationshipListResponse> {
   const response = await bgRequest<ManuscriptRelationship[] | ManuscriptRelationshipListResponse>({
     path: `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/characters/relationships` as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal,
+    ...requestScopeFields(options?.requestScope),
   })
   return Array.isArray(response) ? { relationships: response, total: response.length } : response
 }
