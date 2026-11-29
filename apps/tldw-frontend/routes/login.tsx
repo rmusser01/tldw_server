@@ -15,7 +15,6 @@ import {
   SESSION_REPLACED_MESSAGE,
   type AccountLockedNotice
 } from "@/services/tldw/session-identity"
-// Sign-in accepts an email address as the username.
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 
 const TldwSettings = dynamic(
