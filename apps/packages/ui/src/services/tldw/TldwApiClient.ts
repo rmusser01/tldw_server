@@ -1535,6 +1535,7 @@ export interface AdminUserSummary {
   role: string
   is_active: boolean
   is_verified: boolean
+  security_locked_at?: string | null
   created_at: string
   last_login?: string | null
   storage_quota_mb: number | null
