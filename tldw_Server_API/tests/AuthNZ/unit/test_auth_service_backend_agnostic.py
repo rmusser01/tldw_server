@@ -177,9 +177,9 @@ async def test_update_user_password_hash_commits_sqlite_adapter_connection() -> 
 
     db = _CommittingSqliteAdapter()
 
-    await auth_service.update_user_password_hash(db, 42, "new-hash")
+    await auth_service.update_user_password_hash(db, 42, "new-hash", verified_hash="old-hash")
 
-    assert db.calls == [("UPDATE users SET password_hash = ? WHERE id = ?", ("new-hash", 42))]
+    assert db.calls == [("UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?", ("new-hash", 42, "old-hash"))]
     assert db.commits == 1
 
 
@@ -267,9 +267,9 @@ async def test_managed_sqlite_service_does_not_commit_caller_transaction() -> No
 
     db = _ManagedSqliteAdapter()
 
-    await auth_service.update_user_password_hash(db, 42, "new-hash")
+    await auth_service.update_user_password_hash(db, 42, "new-hash", verified_hash="old-hash")
 
-    assert db.calls == [("UPDATE users SET password_hash = ? WHERE id = ?", ("new-hash", 42))]
+    assert db.calls == [("UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?", ("new-hash", 42, "old-hash"))]
     assert db.commits == 0
 
 

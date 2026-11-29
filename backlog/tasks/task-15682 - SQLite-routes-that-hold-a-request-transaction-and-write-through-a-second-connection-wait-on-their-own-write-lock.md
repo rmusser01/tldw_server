@@ -24,6 +24,7 @@ A route that takes Depends(get_db_transaction) holds SQLite's write lock (BEGIN 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Related, found by the whole-branch review of the account-lock follow-up PR: on SQLite forgot-password for an existing unlocked account now holds the request's write lock (BEGIN IMMEDIATE) across the SMTP send, as magic-link/request and the locked branch already did; a lock or take-back waits behind it for up to the SMTP timeout.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

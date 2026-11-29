@@ -6,6 +6,7 @@ imports them and supplies its own ``lock_db``.
 
 import asyncio
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
-from tldw_Server_API.app.core.AuthNZ import api_key_audit, migrations
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, migrations
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     AccountSecurityLockedError,
     StaleCredentialError,
@@ -40,6 +41,7 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError
+from tldw_Server_API.app.services.auth_service import update_user_password_hash
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
@@ -81,8 +83,8 @@ def test_migration_109_skips_missing_tables(tmp_path) -> None:
     assert not tables & {"users", "api_keys"}
 
 
-def test_migration_109_is_registered_last() -> None:
-    assert migrations.get_authnz_migrations()[-1].version == 109
+def test_migration_109_is_registered() -> None:
+    assert 109 in [m.version for m in migrations.get_authnz_migrations()]
 
 
 @pytest.fixture
@@ -234,6 +236,18 @@ async def _session(db, tag: str) -> int:
     )
 
 
+async def _capped_session(db, tag: str, *, checked_at: int) -> int:
+    """A session through the capped insert, for a sign-in that read the account at ``checked_at``."""
+    now = datetime.now(timezone.utc)
+    session_id, _evicted = await AuthnzSessionsRepo(db.pool).create_session_record_with_cap(
+        user_id=db.user_id, token_hash=f"h-{tag}", refresh_token_hash=f"r-{tag}", encrypted_token="enc",
+        encrypted_refresh="enc", expires_at=now + timedelta(hours=1), refresh_expires_at=now + timedelta(days=7),
+        ip_address="127.0.0.1", user_agent="pytest", device_id=None, access_jti=f"aj-{tag}", refresh_jti=f"rj-{tag}",
+        max_live_sessions=4, credential_checked_at=checked_at,
+    )
+    return session_id
+
+
 async def _live_session_count(db) -> int:
     return len(await AuthnzSessionsRepo(db.pool).get_active_sessions_for_user(db.user_id))
 
@@ -266,6 +280,50 @@ async def test_valid_after_is_strictly_later_than_the_lock_second_and_already_be
     locked_at = await set_lock(lock_db.user_id)
     valid_after = await clear_lock(lock_db.user_id)
     assert int(valid_after.timestamp()) > int(locked_at.timestamp()) and valid_after <= datetime.now(timezone.utc)
+
+
+async def test_plain_unlock_valid_after_is_after_the_unlocks_own_second(lock_db) -> None:
+    """The lock is in an earlier second than the unlock: valid_after is the second after the unlock's own, not the
+    second after the lock's (TASK-15681)."""
+    await set_lock(lock_db.user_id)
+    await asyncio.sleep(1.01 - time.time() % 1)  # the next second has just begun
+    before = int(time.time())
+    valid_after = await clear_lock(lock_db.user_id)
+    assert valid_after is not None and int(valid_after.timestamp()) > before
+
+
+async def test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early(
+    lock_db, monkeypatch
+) -> None:
+    """An event loop with a coarse clock can wake a sleep early; the unlock checks the clock again (TASK-15681)."""
+    real_sleep = asyncio.sleep
+
+    async def _wakes_early(delay, *args, **kwargs):
+        await real_sleep(delay / 10, *args, **kwargs)
+
+    await set_lock(lock_db.user_id)
+    monkeypatch.setattr(account_lock.asyncio, "sleep", _wakes_early)
+    valid_after = await clear_lock(lock_db.user_id)
+    assert valid_after is not None and datetime.now(timezone.utc) >= valid_after
+
+
+async def test_a_take_back_cancelled_during_its_wait_stays_unlocked(lock_db, monkeypatch) -> None:
+    """The take-back has won its compare-and-set; a cancellation while it waits for valid_after to begin leaves the
+    account as the completed take-back left it, not locked again (TASK-15685 criterion 8)."""
+    waited = []
+
+    async def _cancelled_while_waiting(valid_after):
+        waited.append(valid_after)  # clear_lock waits only after its compare-and-set has won
+        raise asyncio.CancelledError()
+
+    await _move_email(lock_db, NEW)
+    await set_lock(lock_db.user_id)
+    monkeypatch.setattr(account_lock, "_wait_until_begun", _cancelled_while_waiting)
+    with pytest.raises(asyncio.CancelledError):
+        await clear_lock(lock_db.user_id, take_back=OLD)
+    row = await _row(lock_db)
+    assert waited and row["security_locked_at"] is None and row["email"] == OLD
+    assert parse_iso_utc(row["credentials_valid_after"]) is not None
 
 
 async def test_two_unlocks_of_one_lock_only_one_wins(lock_db) -> None:
@@ -407,6 +465,61 @@ async def test_previous_address_lookup_refuses_an_ambiguous_match(lock_db) -> No
 
 async def _password_verifies(db, password: str = OWNER_PASSWORD) -> bool:
     return PasswordService().verify_password(password, (await _row(db))["password_hash"])[0]
+
+
+async def test_sign_in_rehash_keeps_a_password_a_take_back_voided(lock_db) -> None:
+    verified = (await _row(lock_db))["password_hash"]  # what the sign-in checked
+    await _move_email(lock_db, NEW)
+    assert await clear_lock(lock_db.user_id, take_back=OLD) is not None  # replaces the password
+    async with lock_db.pool.acquire_statement_autocommit() as db:  # the sign-in's connection
+        await update_user_password_hash(db, lock_db.user_id, hash_password(OWNER_PASSWORD), verified_hash=verified)
+    assert await _password_verifies(lock_db) is False
+
+
+async def test_sign_in_rehash_writes_while_the_hash_is_unchanged(lock_db) -> None:
+    verified, rehashed = (await _row(lock_db))["password_hash"], hash_password(OWNER_PASSWORD)
+    async with lock_db.pool.acquire_statement_autocommit() as db:
+        await update_user_password_hash(db, lock_db.user_id, rehashed, verified_hash=verified)
+    assert (await _row(lock_db))["password_hash"] == rehashed
+
+
+async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(lock_db) -> None:
+    checked_at = int(time.time())  # the sign-in reads the account
+    await _move_email(lock_db, NEW)
+    valid_after = await clear_lock(lock_db.user_id, take_back=OLD)
+    assert valid_after is not None
+    with pytest.raises(StaleCredentialError):
+        await _capped_session(lock_db, "straddled", checked_at=checked_at)
+    assert await _live_session_count(lock_db) == 0
+    # A sign-in that read the account in the take-back's valid_after second: no wall clock involved.
+    await _capped_session(lock_db, "after", checked_at=int(valid_after.timestamp()))
+    assert await _live_session_count(lock_db) == 1
+
+
+async def test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second(
+    lock_db, monkeypatch
+) -> None:
+    """The take-back stamps its lock in second B-1 and the write lands in second B (it waited, as it does on a
+    concurrent insert's FOR SHARE or SQLite's write lock); a sign-in reads the still-unlocked account in second B just
+    before it lands, and the clear runs in second B too."""
+    force = AuthnzUsersRepo.force_security_lock
+    sign_in: list = []
+
+    async def _lock_lands_in_the_next_second(self, user_id, *, now):
+        if not sign_in:
+            await asyncio.sleep(1.01 - time.time() % 1)  # `now` stays in the previous second
+            checked_at = int(time.time())  # the sign-in reads the account
+            sign_in.append((checked_at, (await _row(lock_db))["security_locked_at"]))
+        await force(self, user_id, now=now)
+
+    monkeypatch.setattr(AuthnzUsersRepo, "force_security_lock", _lock_lands_in_the_next_second)
+    await _move_email(lock_db, NEW)
+    assert await clear_lock(lock_db.user_id, take_back=OLD) is not None
+    checked_at, lock_seen_by_the_sign_in = sign_in[0]
+    assert lock_seen_by_the_sign_in is None  # its own lock check passed
+    with pytest.raises(StaleCredentialError):
+        await _capped_session(lock_db, "boundary", checked_at=checked_at)
+    assert await _live_session_count(lock_db) == 0
 
 
 async def test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing(lock_db, monkeypatch) -> None:

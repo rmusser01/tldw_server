@@ -27,6 +27,7 @@ An account take-back (TASK-15679) restores the previous address, voids the passw
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Found by the whole-branch review of the account-lock follow-up PR: a prototype workspace's private link keeps handing out external-collaborator session tokens for a locked account (sharing.py public_prototype_session_exchange), and those tokens keep working without a lock check (Prototype_Workspaces/access.py decode_session_token checks signature and expiry); the sweep should consider share links and shared actors created in the window. The review also named prototype preview grants and OAuth connector links: no server route consumes a preview grant except the owner-authenticated renew, and the connector routes check the lock, so neither was confirmed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
