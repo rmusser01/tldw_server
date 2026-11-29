@@ -260,15 +260,22 @@ async def run_workflows_webhook_dlq_worker(stop_event: asyncio.Event) -> None:
             tenant_id = str(r.get("tenant_id") or "default")
             url = str(r.get("url") or "")
             attempts = int(r.get("attempts") or 0)
-            run = db.get_run(str(r.get("run_id") or ""))
+            try:
+                run = db.get_run(str(r.get("run_id") or ""))
+            except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug(f"DLQ: run lookup failed for id={dlq_id}, delivering as usual: {exc}")
+                run = None
             if run is not None and await blocked_owners.owner_blocked_async(run.user_id):
                 # A locked or deactivated owner's delivery waits, without spending an attempt.
-                db.update_webhook_dlq_failure(
-                    dlq_id=dlq_id,
-                    last_error=r.get("last_error") or "",
-                    next_attempt_at_iso=(datetime.now(timezone.utc) + timedelta(seconds=interval)).isoformat(),
-                    attempts=attempts,
-                )
+                try:
+                    db.update_webhook_dlq_failure(
+                        dlq_id=dlq_id,
+                        last_error=r.get("last_error") or "",
+                        next_attempt_at_iso=(datetime.now(timezone.utc) + timedelta(seconds=interval)).isoformat(),
+                        attempts=attempts,
+                    )
+                except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning(f"DLQ deferral update failed for id={dlq_id}: {exc}")
                 continue
             # Mark that we are attempting a delivery now so callers observing mid-loop
             # see attempts >= 1 even before backoff bookkeeping is applied.

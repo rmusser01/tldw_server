@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import pytest
@@ -209,3 +210,23 @@ async def test_dlq_defers_a_blocked_owners_row_without_spending_an_attempt(dlq_e
     assert dlq_env.urls == ["https://post.test/hook-8"]
     [row] = [r for r in dlq_env.db.list_webhook_dlq_all() if r["run_id"] == "r7"]
     assert int(row["attempts"]) == 0 and datetime.fromisoformat(row["next_attempt_at"]) > datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_dlq_survives_a_failed_run_lookup(dlq_env, monkeypatch) -> None:
+    for run_id, owner in (("r7", "7"), ("r8", "8")):
+        dlq_env.db.create_run(run_id=run_id, tenant_id="default", user_id=owner, inputs={})
+        dlq_env.db.enqueue_webhook_dlq(
+            tenant_id="default", run_id=run_id, url=f"https://post.test/hook-{owner}", body={}, last_error="init",
+        )
+    real_get_run = dlq_env.db.get_run
+
+    def _get_run(run_id):
+        if run_id == "r7":
+            raise sqlite3.OperationalError("database is locked")
+        return real_get_run(run_id)
+
+    monkeypatch.setattr(dlq_env.db, "get_run", _get_run)
+    await asyncio.wait_for(dlq_mod.run_workflows_webhook_dlq_worker(dlq_env.stop), 5)
+    assert dlq_env.urls == ["https://post.test/hook-7", "https://post.test/hook-8"]
+    assert dlq_env.db.list_webhook_dlq_all() == []

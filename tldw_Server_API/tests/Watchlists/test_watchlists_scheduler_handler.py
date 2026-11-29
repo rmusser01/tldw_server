@@ -123,6 +123,13 @@ async def _forbidden_async(*_args, **_kwargs):
 
 def _seed_queued_attempt(adapter: str) -> tuple[int, int]:
     """A real store for user 7: one occurrence with the adapter configured and its attempt queued."""
+    db, occurrence_id = _seed_occurrence(adapter)
+    attempt = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter=adapter)
+    queued = db.transition_briefing_attempt(int(attempt.id), expected_states={"intent"}, state="queued")
+    return occurrence_id, int(queued.id)
+
+
+def _seed_occurrence(adapter: str) -> tuple[WatchlistsDatabase, int]:
     db = WatchlistsDatabase.for_user(7)
     job = db.create_job(
         name="blocked owner job",
@@ -143,9 +150,7 @@ def _seed_queued_attempt(adapter: str) -> tuple[int, int]:
         occurrence_key="blocked-owner",
         contract_json=json.dumps({"delivery": {adapter: {"enabled": True}}}),
     )
-    attempt = db.claim_briefing_attempt(occurrence_id=int(occurrence.id), artifact_version=1, adapter=adapter)
-    queued = db.transition_briefing_attempt(int(attempt.id), expected_states={"intent"}, state="queued")
-    return int(occurrence.id), int(queued.id)
+    return db, int(occurrence.id)
 
 
 @pytest.mark.asyncio
@@ -199,3 +204,74 @@ async def test_skipped_delivery_without_a_named_adapter_closes_every_configured_
         "status": "skipped", "reason": "owner_blocked",
     }
     assert WatchlistsDatabase.for_user(7).get_briefing_attempt(attempt_id).state == "failed"
+
+
+def _skip_payload(occurrence_id: int) -> dict:
+    return {"user_id": 7, "occurrence_id": occurrence_id, "requested_adapters": ["email"]}
+
+
+@pytest.mark.asyncio
+async def test_skipped_confirmed_retry_closes_the_new_attempt_and_leaves_the_unknown_one(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db, occurrence_id = _seed_occurrence("email")
+    first = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter="email")
+    unknown_stage = {"status": "failed", "code": "delivery_outcome_unknown", "outcome": "unknown", "attempt_count": 1}
+    db.finalize_briefing_attempt(
+        int(first.id), expected_states={"intent"}, state="unknown",
+        stage_updates={"deliver:email": unknown_stage}, code="delivery_outcome_unknown",
+    )
+    retry = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter="email", allow_retry=True)
+    db.transition_briefing_attempt(int(retry.id), expected_states={"intent"}, state="queued")
+    monkeypatch.setattr(watchlist_handler.briefing_delivery, "deliver_briefing_for_user", _forbidden_async)
+    _block_seven(monkeypatch)
+    payload = {**_skip_payload(occurrence_id), "confirmed_unknown_adapters": ["email"]}
+    assert await watchlist_handler.watchlists_deliver_briefing(payload) == {
+        "status": "skipped", "reason": "owner_blocked",
+    }
+    assert (db.get_briefing_attempt(int(retry.id)).state, db.get_briefing_attempt(int(retry.id)).code) == (
+        "failed", "owner_blocked",
+    )
+    assert (db.get_briefing_attempt(int(first.id)).state, db.get_briefing_attempt(int(first.id)).code) == (
+        "unknown", "delivery_outcome_unknown",
+    )
+    again = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter="email", allow_retry=True)
+    assert int(again.id) not in {int(first.id), int(retry.id)}
+
+
+@pytest.mark.asyncio
+async def test_skipped_delivery_keeps_an_earlier_failed_attempt_and_stage(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db, occurrence_id = _seed_occurrence("email")
+    attempt = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter="email")
+    failed_stage = {"status": "failed", "code": "smtp_down", "retryable": True, "outcome": "failed", "attempt_count": 1}
+    db.finalize_briefing_attempt(
+        int(attempt.id), expected_states={"intent"}, state="failed",
+        stage_updates={"deliver:email": failed_stage}, code="smtp_down",
+    )
+    _block_seven(monkeypatch)
+    payload = {"user_id": 7, "occurrence_id": occurrence_id}
+    assert await watchlist_handler.watchlists_deliver_briefing(payload) == {
+        "status": "skipped", "reason": "owner_blocked",
+    }
+    assert db.get_briefing_attempt(int(attempt.id)).code == "smtp_down"
+    stage = briefing_delivery._read_stages(db.get_briefing_occurrence(occurrence_id))["deliver:email"]
+    assert stage["code"] == "smtp_down"
+
+
+@pytest.mark.asyncio
+async def test_skipped_delivery_leaves_a_successful_attempt_alone(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db, occurrence_id = _seed_occurrence("email")
+    attempt = db.claim_briefing_attempt(occurrence_id=occurrence_id, artifact_version=1, adapter="email")
+    ready_stage = {"status": "ready", "code": None, "outcome": "successful", "attempt_count": 1}
+    db.finalize_briefing_attempt(
+        int(attempt.id), expected_states={"intent"}, state="successful",
+        stage_updates={"deliver:email": ready_stage}, configured_delivery_adapters={"email"},
+    )
+    _block_seven(monkeypatch)
+    assert await watchlist_handler.watchlists_deliver_briefing(_skip_payload(occurrence_id)) == {
+        "status": "skipped", "reason": "owner_blocked",
+    }
+    assert db.get_briefing_attempt(int(attempt.id)).state == "successful"
+    stage = briefing_delivery._read_stages(db.get_briefing_occurrence(occurrence_id))["deliver:email"]
+    assert stage["outcome"] == "successful"

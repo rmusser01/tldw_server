@@ -24,8 +24,11 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
-from tldw_Server_API.app.core.Watchlists import briefing_delivery
-from tldw_Server_API.app.core.Watchlists.briefing_delivery import record_audio_workflow_terminal
+from tldw_Server_API.app.core.Watchlists.briefing_delivery import (
+    BriefingArtifactsNotReadyError,
+    record_audio_workflow_skipped,
+    record_audio_workflow_terminal,
+)
 
 
 def _get_wf_db() -> WorkflowsDatabase:
@@ -94,9 +97,15 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
     metadata = raw_metadata or {}
     if await blocked_owners.owner_blocked_async(user_id):
         if metadata.get("source") == "watchlist_audio_briefing":
-            briefing_delivery.record_audio_workflow_skipped(
-                user_id=int(user_id), metadata=metadata, reason=blocked_owners.OWNER_BLOCKED_REASON
-            )
+            try:
+                record_audio_workflow_skipped(
+                    user_id=int(user_id), metadata=metadata, reason=blocked_owners.OWNER_BLOCKED_REASON
+                )
+            except (BriefingArtifactsNotReadyError, KeyError) as exc:
+                # Still skip normally so the dependent delivery task runs and closes its own records.
+                logger.warning(
+                    f"workflow_run: could not close the audio attempt of blocked user {user_id}: {type(exc).__name__}"
+                )
         return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
     if isinstance(definition_snapshot, dict):
         definition_snapshot = dict(definition_snapshot)

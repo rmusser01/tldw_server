@@ -262,7 +262,10 @@ def _blocked_seven(monkeypatch) -> None:
 
 async def test_workflow_run_skips_a_blocked_owner(owned_db, monkeypatch) -> None:
     _blocked_seven(monkeypatch)
-    payload = {"user_id": "7", "definition_snapshot": DEFINITION, "inputs": {"marker": MARKER}}
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {"marker": MARKER},
+    }
     assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
     assert owned_db.list_runs(tenant_id="default", user_id="7") == []
 
@@ -294,3 +297,18 @@ async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monk
         attempt.requested_stage or "generate_audio"
     ]
     assert (attempt.state, stage["status"], stage["code"]) == ("failed", "failed", "owner_blocked")
+
+
+async def test_skipped_audio_workflow_with_a_missing_attempt_row_still_skips(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    _blocked_seven(monkeypatch)
+    metadata = {
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": 999,
+        "briefing_attempt_id": 999, "watchlist_job_id": 1, "watchlist_run_id": 1,
+    }
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert owned_db.list_runs(tenant_id="default", user_id="7") == []

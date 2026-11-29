@@ -331,13 +331,13 @@ def _load_output_metadata(*, output_id: int, user_id: int) -> tuple[CollectionsD
     try:
         collections_db = _CollectionsDB.for_user(user_id)
     except Exception as exc:
-        logger.error(f"enrich_output: failed to get collections DB for user {user_id}: {exc}")
+        logger.error(f"_load_output_metadata: failed to get collections DB for user {user_id}: {exc}")
         return None
 
     try:
         output_row = collections_db.get_output_artifact(output_id)
     except Exception as exc:
-        logger.error(f"enrich_output: failed to load output {output_id}: {exc}")
+        logger.error(f"_load_output_metadata: failed to load output {output_id}: {exc}")
         return None
 
     metadata: dict[str, Any] = {}

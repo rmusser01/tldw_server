@@ -614,7 +614,7 @@ def record_delivery_skipped(
     """End a skipped delivery as failed with ``reason`` for each requested (or every configured) adapter.
 
     The adapter's queued attempt is finalized failed so that delivering again claims a new one.
-    Adapters already successful or unknown are left alone, as ``deliver_briefing_occurrence`` does.
+    An adapter whose latest attempt is past ``queued`` keeps its attempt and stage.
     """
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
@@ -623,12 +623,17 @@ def record_delivery_skipped(
     configured = external_delivery_adapters(_json_object(occurrence.contract_json))
     stages = _read_stages(occurrence)
     for adapter in requested_adapters or set(configured):
-        if adapter not in configured or _adapter_outcome(stages, adapter) in {"successful", "unknown"}:
+        if adapter not in configured:
             continue
         stage_name = f"deliver:{adapter}"
         attempt = watchlists_db.get_latest_briefing_attempt(
             occurrence_id=int(occurrence.id), artifact_version=_artifact_version(stages), adapter=adapter
         )
+        if attempt is None:
+            if _adapter_outcome(stages, adapter) in {"successful", "unknown"}:
+                continue
+        elif str(attempt.state) not in {"intent", "queued"}:
+            continue  # an attempt past queued keeps its state, code and stage
         stage = {
             "status": "failed",
             "code": reason,
@@ -639,7 +644,7 @@ def record_delivery_skipped(
         }
         stages[stage_name] = stage
         finalized = None
-        if attempt is not None:
+        if attempt is not None:  # the active attempt, closed so delivering again claims a new one
             finalized = watchlists_db.finalize_briefing_attempt(
                 int(attempt.id),
                 expected_states={"intent", "queued"},
