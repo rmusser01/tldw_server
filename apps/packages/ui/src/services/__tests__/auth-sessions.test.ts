@@ -54,6 +54,38 @@ describe("auth-sessions client", () => {
     })
   })
 
+  it("lockAccount posts with a 60 s timeout", async () => {
+    mocks.bgRequest.mockResolvedValue({ locked: true, email_sent: true, sent_to: [] })
+    const { lockAccount } = await withMockedBg()
+    await lockAccount()
+    expect(mocks.bgRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/api/v1/auth/account/lock", method: "POST", timeoutMs: 60_000 })
+    )
+  })
+
+  it("getLockAvailability reads the availability path", async () => {
+    mocks.bgRequest.mockResolvedValue({ available: true, reason: null, sent_to: [] })
+    const { getLockAvailability } = await withMockedBg()
+    await getLockAvailability()
+    expect(mocks.bgRequest).toHaveBeenCalledWith({
+      path: "/api/v1/auth/account/lock-availability",
+      method: "GET"
+    })
+  })
+
+  it("reads the reason of a lock_unavailable refusal", async () => {
+    const { lockUnavailableReason } = await withMockedBg()
+    expect(
+      lockUnavailableReason({
+        status: 409,
+        details: { detail: { code: "lock_unavailable", reason: "mail_not_configured" } }
+      })
+    ).toBe("mail_not_configured")
+    expect(
+      lockUnavailableReason({ status: 403, details: { detail: { code: "interactive_session_required" } } })
+    ).toBeUndefined()
+  })
+
   it("reads the error code from all three error shapes", async () => {
     const { errorCode, isInteractiveRequiredError } = await withMockedBg()
     expect(errorCode({ errorCode: "a" })).toBe("a")

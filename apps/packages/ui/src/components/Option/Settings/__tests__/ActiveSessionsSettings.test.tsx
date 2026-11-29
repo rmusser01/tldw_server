@@ -3,12 +3,14 @@ import userEvent from "@testing-library/user-event"
 import { Modal } from "antd"
 import { createInstance } from "i18next"
 import { I18nextProvider } from "react-i18next"
+import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import commonEn from "@/assets/locale/en/common.json"
 import settingsEn from "@/assets/locale/en/settings.json"
 import ICUWithInterpolation from "@/i18n/icu-format"
 import {
+  getLockAvailability,
   listAuthSessions,
   revokeAuthSession,
   revokeOtherAuthSessions,
@@ -22,9 +24,13 @@ vi.mock("@/services/auth-sessions", () => ({
   listAuthSessions: vi.fn(),
   revokeAuthSession: vi.fn(),
   revokeOtherAuthSessions: vi.fn(),
+  getLockAvailability: vi.fn(),
+  lockAccount: vi.fn(),
+  lockUnavailableReason: () => undefined,
   isInteractiveRequiredError: (e: unknown) =>
     (e as { errorCode?: string })?.errorCode === "interactive_session_required"
 }))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { logout: vi.fn() } }))
 vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
   useCanonicalConnectionConfig: () => ({
     config: { authMode: mocks.authMode },
@@ -66,7 +72,9 @@ const renderPage = async () => {
   })
   return render(
     <I18nextProvider i18n={i18n}>
-      <ActiveSessionsSettings />
+      <MemoryRouter>
+        <ActiveSessionsSettings />
+      </MemoryRouter>
     </I18nextProvider>
   )
 }
@@ -79,6 +87,7 @@ beforeEach(() => {
   list.mockResolvedValue([current, other])
   vi.mocked(revokeAuthSession).mockResolvedValue(undefined)
   vi.mocked(revokeOtherAuthSessions).mockResolvedValue({ sessions_revoked: 1 })
+  vi.mocked(getLockAvailability).mockResolvedValue({ available: true, reason: null, sent_to: [] })
 })
 
 describe("ActiveSessionsSettings", () => {
@@ -213,6 +222,32 @@ describe("ActiveSessionsSettings", () => {
     await renderPage()
     expect(await screen.findByText("No sessions to show")).toBeInTheDocument()
     expect(screen.getByText("Sessions appear here for browsers signed in to this account.")).toBeInTheDocument()
+  })
+
+  it("loads lock availability only for a browser session in multi-user mode", async () => {
+    const availability = vi.mocked(getLockAvailability)
+    const view = await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(await screen.findByRole("button", { name: "Lock account" })).toBeInTheDocument()
+    expect(availability).toHaveBeenCalledTimes(1)
+    view.unmount()
+
+    // an API-key connection lists sessions but none is current
+    availability.mockClear()
+    list.mockResolvedValue([other])
+    const readOnlyView = await renderPage()
+    await screen.findByText("Sessions are read-only on this connection")
+    expect(screen.queryByRole("button", { name: "Lock account" })).toBeNull()
+    expect(availability).not.toHaveBeenCalled()
+    readOnlyView.unmount()
+
+    availability.mockClear()
+    list.mockResolvedValue([current, other])
+    mocks.authMode = "single-user"
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(screen.queryByRole("button", { name: "Lock account" })).toBeNull()
+    expect(availability).not.toHaveBeenCalled()
   })
 
   it('shows "If you did not sign in, rotate your API key." in single-user mode and not in multi-user mode', async () => {

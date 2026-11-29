@@ -44,3 +44,28 @@ export { errorCode } from "@/services/tldw/session-identity"
 
 export const isInteractiveRequiredError = (error: unknown): boolean =>
   errorCode(error) === INTERACTIVE_REQUIRED_CODE
+
+export type LockAvailability = { available: boolean; reason: string | null; sent_to: string[] }
+export type LockResult = { locked: boolean; email_sent: boolean; sent_to: string[] }
+
+export const LOCK_UNAVAILABLE_CODE = "lock_unavailable"
+
+export const getLockAvailability = (): Promise<LockAvailability> =>
+  bgRequest<LockAvailability>({
+    path: toAllowedPath("/api/v1/auth/account/lock-availability"),
+    method: "GET"
+  })
+
+// The server sends the unlock mail before it answers, so allow a minute.
+export const lockAccount = (): Promise<LockResult> =>
+  bgRequest<LockResult>({
+    path: toAllowedPath("/api/v1/auth/account/lock"),
+    method: "POST",
+    timeoutMs: 60_000
+  })
+
+export const lockUnavailableReason = (error: unknown): string | undefined => {
+  if (errorCode(error) !== LOCK_UNAVAILABLE_CODE) return undefined
+  const reason = (error as { details?: { detail?: { reason?: unknown } } }).details?.detail?.reason
+  return typeof reason === "string" ? reason : undefined
+}

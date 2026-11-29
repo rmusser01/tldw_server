@@ -11,6 +11,7 @@ import {
   revokeOtherAuthSessions,
   type AuthSession
 } from "@/services/auth-sessions"
+import { AccountLockControl } from "./AccountLockControl"
 
 const timeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -227,7 +228,10 @@ export const ActiveSessionsSettings = () => {
           {t("settings:activeSessions.singleUserNote", "If you did not sign in, rotate your API key.")}
         </p>
       )}
-      <div className="my-4 flex justify-end">
+      <div className="my-4 flex flex-wrap items-start justify-end gap-2">
+        {config?.authMode !== "single-user" && sessions?.some((s) => s.is_current) && (
+          <AccountLockControl />
+        )}
         <Button disabled={readOnly || busy || others.length === 0} onClick={signOutOthers}>
           {t("settings:activeSessions.signOutOthers", "Sign out all other sessions")}
         </Button>

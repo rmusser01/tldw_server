@@ -478,7 +478,26 @@
     "readOnlyTitle": "Sessions are read-only on this connection",
     "readOnlyBody": "This connection uses an API key. Sign in with the browser to sign sessions out.",
     "interactiveRequired": "Sign in from a browser to sign sessions out.",
-    "signOutError": "Could not sign out that session. Try again."
+    "signOutError": "Could not sign out that session. Try again.",
+    "lockAccount": "Lock account",
+    "lockConfirmTitle": "Lock your account?",
+    "lockConfirm1": "Every session of this account ends, including this one.",
+    "lockConfirm2": "Its API keys stop working, including team and organisation keys it owns.",
+    "lockConfirm3": "Scheduled tasks and queued jobs are not paused yet and keep running.",
+    "lockConfirm4": "An unlock link goes to {addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.",
+    "lockConfirm5": "To come back, open that link. It works once and expires; the sign-in page can send a new one.",
+    "lockConfirm6": "API keys created in the 7 days before the lock stay suspended after you unlock, until you restore them here.",
+    "lockConfirm7": "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (`reset_admin_password`), can unlock it.",
+    "lockInteractive": "Sign in from a browser to lock the account.",
+    "lockCheckFailed": "Could not check whether the account can be locked. Reload the page to try again.",
+    "lockFailed": "Could not lock the account. Try again.",
+    "lockUnavailable": {
+      "single_user_mode": "Account lock is not available in single-user mode. If someone else may have your API key, rotate it.",
+      "mail_not_configured": "Account lock is not available because this server cannot send email. Ask your administrator to set up SMTP.",
+      "public_url_not_configured": "Account lock is not available because this server has no public web address for the unlock link. Ask your administrator to set PUBLIC_WEB_BASE_URL.",
+      "email_not_verified": "Account lock needs a verified email address. Sign in once with an emailed sign-in link (Settings, Magic link) to verify it.",
+      "other": "Account lock is not available on this server. Ask your administrator."
+    }
   },
   "familyWizard": {
     "title": "Family Guardrails Wizard",
