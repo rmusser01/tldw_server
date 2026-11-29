@@ -1144,7 +1144,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
-            "product-notes-persona",
+            "product-notes-legacy",
+            "product-notes-new",
+            "product-persona",
+            "product-personalization",
             "product-prompt-studio",
             "product-prompts-legacy",
             "product-prompts-new",
@@ -1152,14 +1155,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-watchlists-core",
             "product-watchlists-pipeline",
         } | workflow_shards
-        if job_name in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-            product_shards.remove("product-notes-persona")
-            product_shards.update({
-                "product-notes-legacy",
-                "product-notes-new",
-                "product-persona",
-                "product-personalization",
-            })
         assert product_shards.issubset(shard_names)
         assert "product-workflows" not in shard_names
         assert "product-workflows-adapters" not in shard_names
@@ -2772,8 +2767,8 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Three independent budgets.
 
-def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
-    """Give the timed-out product families independent unchanged Linux budgets."""
+def test_notes_persona_partitions_preserve_every_module_once() -> None:
+    """Give the timed-out product families independent runner budgets on every platform."""
     from Helper_Scripts.ci.check_shard_coverage import is_covered
 
     workflow = _load(".github/workflows/ci.yml")
@@ -2793,7 +2788,14 @@ def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
         for path in Path(directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
-    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
+    for job in (
+        "full-suite-linux-312-shards",
+        "full-suite-linux-313-shards",
+        "full-suite-macos-312-shards",
+        "full-suite-windows-312-shards",
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ):
         shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
         assert len(shards) <= 256  # nosec B101 -- Preserve matrix admission.
         assert all(shard["name"] != "product-notes-persona" for shard in shards)  # nosec B101 -- Retire the combined budget.
