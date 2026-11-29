@@ -291,10 +291,11 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 ## Idempotency Scoping
 
-- Idempotency is enforced per (domain, queue, job_type, idempotency_key).
-  - Submitting a duplicate job with the same idempotency key and the same group returns the original row.
-  - Reusing the same key in a different queue, job type, or domain creates a distinct job.
-  - Postgres uses a composite unique index; SQLite mirrors this with a partial unique index (idempotency_key IS NOT NULL).
+An idempotency key identifies one job for a given owner, domain, queue and job type. Two owners can use the same key for the same work independently. System jobs submitted without an owner have their own scope.
+
+Retrying an accepted submission in the same scope returns the original job ID, request ID and trace ID, even when the owner has since reached an admission limit. A new key creates new work and is subject to the configured limits. SQLite and PostgreSQL enforce the same uniqueness rules.
+
+When upgrading a deployment with multiple Jobs writers, stop the old writers, run schema initialization with the new version, then start the updated writers. Older versions look up the key across owners and expect the previous global index. Sites using `JOBS_PG_SKIP_SCHEMA_INIT=true` must apply the migration with their schema-owner login before restarting the runtime processes.
 
 ## Status Guardrails
 
