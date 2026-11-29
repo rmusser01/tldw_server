@@ -16,7 +16,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useDebounce } from "@/hooks/useDebounce"
 import { useDataTablesStore } from "@/store/data-tables"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { DataTableSource, DataTableSourceType } from "@/types/data-tables"
+import { dataTableSourceKey, type DataTableSource, type DataTableSourceType } from "@/types/data-tables"
 import { StatePanel } from "@/components/ui/state"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 
@@ -127,21 +127,15 @@ export const SourceSelector: React.FC = () => {
         }))
       }
       if (activeSourceType === "document") {
-        const mediaTypes = Array.from(DOCUMENT_MEDIA_TYPES)
-        const response = search
-          ? await tldwClient.searchMedia(
-              {
-                query: search,
-                fields: ["title", "content"],
-                media_types: mediaTypes
-              },
-              { page: 1, results_per_page: 50 },
-              { signal }
-            )
-          : await tldwClient.listMedia(
-              { page: 1, results_per_page: 50 },
-              { signal }
-            )
+        const response = await tldwClient.searchMedia(
+          {
+            query: search || undefined,
+            fields: ["title", "content"],
+            media_types: Array.from(DOCUMENT_MEDIA_TYPES)
+          },
+          { page: 1, results_per_page: 50 },
+          { signal }
+        )
 
         const items = extractMediaItems(response)
         return items
@@ -261,8 +255,11 @@ export const SourceSelector: React.FC = () => {
     message.success(t("dataTables:ragAdded", "RAG query added as source"))
   }, [addSource, ragQuery, setRagQuery, t])
 
-  // Check if source is selected
-  const isSelected = (id: string) => selectedSources.some((s) => s.id === id)
+  const selectedKeys = useMemo(
+    () => new Set(selectedSources.map(dataTableSourceKey)),
+    [selectedSources]
+  )
+  const isSelected = (source: DataTableSource) => selectedKeys.has(dataTableSourceKey(source))
 
   return (
     <div className="space-y-4">
@@ -275,9 +272,9 @@ export const SourceSelector: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             {selectedSources.map((source) => (
               <Tag
-                key={source.id}
+                key={dataTableSourceKey(source)}
                 closable
-                onClose={() => removeSource(source.id)}
+                onClose={() => removeSource(source)}
                 className="flex items-center gap-1"
               >
                 {source.type === "chat" && <MessageSquare className="h-3 w-3" />}
@@ -363,18 +360,19 @@ export const SourceSelector: React.FC = () => {
               )}
             />
           ) : (
-            <List
+            <List<DataTableSource>
               dataSource={availableItems}
+              rowKey={dataTableSourceKey}
               renderItem={(item) => (
                 <List.Item
                   className={`cursor-pointer hover:bg-surface rounded-lg transition-colors ${
-                    isSelected(item.id)
+                    isSelected(item)
                       ? "bg-primary/10 border-l-2 border-primary"
                       : ""
                   }`}
                   onClick={() => {
-                    if (isSelected(item.id)) {
-                      removeSource(item.id)
+                    if (isSelected(item)) {
+                      removeSource(item)
                     } else {
                       addSource(item)
                     }
@@ -401,7 +399,7 @@ export const SourceSelector: React.FC = () => {
                       )
                     }
                   />
-                  {isSelected(item.id) ? (
+                  {isSelected(item) ? (
                     <Tag color="blue">{t("common:selected", "Selected")}</Tag>
                   ) : (
                     <Button size="small" type="text" icon={<Plus className="h-4 w-4" />}>

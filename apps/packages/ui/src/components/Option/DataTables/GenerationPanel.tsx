@@ -14,7 +14,7 @@ import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
 import { useDataTablesStore } from "@/store/data-tables"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { ColumnType, DataTableColumn } from "@/types/data-tables"
+import { dataTableSourceKey, type ColumnType } from "@/types/data-tables"
 
 const { TextArea } = Input
 const { Panel } = Collapse
@@ -122,7 +122,7 @@ export const GenerationPanel: React.FC = () => {
         </h4>
         <div className="flex flex-wrap gap-1">
           {selectedSources.map((source) => (
-            <Tag key={source.id} className="truncate max-w-[150px]">
+            <Tag key={dataTableSourceKey(source)} className="truncate max-w-[150px]">
               {source.title}
             </Tag>
           ))}
