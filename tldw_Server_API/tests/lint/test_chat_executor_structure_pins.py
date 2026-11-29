@@ -955,6 +955,9 @@ def test_an_unlisted_closure_store_is_reported(tmp_path: Path) -> None:
 
 
 # TASK-13950.26 PR H: a deps proxy keeps no value, so a patch made at any time (even on a live socket) lands.
+_PROXY_GETATTR = ["if name not in self.NAMES:\n    raise AttributeError(name)", "return getattr(_THIS_MODULE, name)"]
+
+
 def deps_proxy_violations(app_root: Path, proxies: Mapping[str, str]) -> list[str]:
     """Shape violations of each endpoint's deps proxy class that exists; a proxy that does not exist yet is skipped."""
     out: list[str] = []
@@ -980,21 +983,15 @@ def deps_proxy_violations(app_root: Path, proxies: Mapping[str, str]) -> list[st
         if getter is None:
             out.append(f"{where}: no __getattr__")
         else:
-            body = ast.dump(ast.Module(getter.body, []))
-            if "NAMES" not in body or "AttributeError" not in body:
-                out.append(f"{where}: __getattr__ must check NAMES and raise AttributeError")
-            reads_module = any(
-                isinstance(n, ast.Return)
-                and isinstance(n.value, ast.Call)
-                and isinstance(n.value.func, ast.Name)
-                and n.value.func.id == "getattr"
-                and n.value.args
-                and isinstance(n.value.args[0], ast.Name)
-                and n.value.args[0].id == "_THIS_MODULE"
-                for n in ast.walk(getter)
-            )
-            if not reads_module:
-                out.append(f"{where}: __getattr__ must return getattr(_THIS_MODULE, name)")
+            stmts = [ast.unparse(n) for n in getter.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+            if stmts != _PROXY_GETATTR:
+                out.append(f"{where}: __getattr__ must check NAMES, raise AttributeError, then return getattr(_THIS_MODULE, name)")
+        names = next(
+            (n.value for n in cls.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == "NAMES"), None
+        )
+        literal = isinstance(names, ast.Call) and ast.unparse(names.func) == "frozenset" and len(names.args) == 1 and isinstance(names.args[0], ast.Set)
+        if not (literal and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in names.args[0].elts)):
+            out.append(f"{where}: NAMES must be a frozenset literal of strings")
         this_module = [
             n
             for n in tree.body
@@ -1038,6 +1035,11 @@ _GOOD_PROXY = (
         ("    NAMES: frozenset[str]", "    def __init__(self):\n        self.v = a\n\n    NAMES: frozenset[str]"),
         ("return getattr(_THIS_MODULE, name)", "return globals()[name]"),
         ("        if name not in self.NAMES:\n            raise AttributeError(name)\n", ""),
+        (  # right parts, wrong order: the check never runs
+            "        if name not in self.NAMES:\n            raise AttributeError(name)\n        return getattr(_THIS_MODULE, name)\n",
+            "        return getattr(_THIS_MODULE, name)\n        if name not in self.NAMES:\n            raise AttributeError(name)\n",
+        ),
+        ("frozenset({'a'})", "frozenset(dir(sys))"),
         ("_THIS_MODULE = sys.modules[__name__]", "_THIS_MODULE = sys"),
         ("_CHAT_COMPLETION_DEPS = _ChatCompletionDeps()\n", ""),
     ],
