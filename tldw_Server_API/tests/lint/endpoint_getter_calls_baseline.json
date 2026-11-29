@@ -71,7 +71,7 @@
   "api/v1/endpoints/notifications.py": {"calls": 2, "reason": null},
   "api/v1/endpoints/org_invites.py": {"calls": 2, "reason": null},
   "api/v1/endpoints/orgs.py": {"calls": 21, "reason": null},
-  "api/v1/endpoints/persona.py": {"calls": 15, "reason": null},
+  "api/v1/endpoints/persona.py": {"calls": 14, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_prompts.py": {"calls": 1, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_status.py": {"calls": 1, "reason": null},
   "api/v1/endpoints/prompts.py": {"calls": 4, "reason": null},

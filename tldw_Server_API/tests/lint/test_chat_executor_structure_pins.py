@@ -481,6 +481,7 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Persona/live_stream_events.py",
         "core/Persona/live_stream_helpers.py",
         "core/Persona/live_stream_state.py",
+        "core/Persona/live_stream_tools.py",
         "core/Persona/live_stream_voice.py",
     ),
     "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
