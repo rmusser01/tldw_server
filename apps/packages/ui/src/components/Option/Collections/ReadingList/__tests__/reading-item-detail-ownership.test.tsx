@@ -379,13 +379,20 @@ describe("Reading detail drawer selection ownership", { timeout: 15000 }, () => 
     await screen.findByRole("heading", { name: "Article A" })
     editNotes("Unsaved A")
     fireEvent.click(screen.getByRole("button", { name: "Close" }))
-    expect(await screen.findByRole("button", { name: "Discard" })).toBeInTheDocument()
+    const discard = await screen.findByRole("button", { name: "Discard" })
+    const dialog = discard.closest<HTMLElement>("[role='dialog']")!
     expect(message.error).toHaveBeenCalledWith("Save failed on A")
     expect(useCollectionsStore.getState().currentItem?.id).toBe("A")
     select("B")
-    await screen.findByRole("heading", { name: "Article B" })
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument()
-    )
+    await waitFor(() => {
+      if (dialog.isConnected) expect(dialog).toHaveClass("ant-zoom-leave-active")
+    })
+    fireEvent.click(discard)
+    expect(useCollectionsStore.getState().selectedItemId).toBe("B")
+    // jsdom needs the browser's animation-end notification to unmount an animated dialog.
+    fireEvent.animationEnd(dialog)
+    fireEvent(dialog, new Event("webkitAnimationEnd", { bubbles: true }))
+    await waitFor(() => expect(discard).not.toBeInTheDocument())
+    expect(await screen.findByRole("heading", { name: "Article B" })).toBeInTheDocument()
   })
 })
