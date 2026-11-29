@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import uuid as uuid_module
 from dataclasses import dataclass
 from datetime import datetime
@@ -8,11 +9,16 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import startup_integrity
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
-from tldw_Server_API.app.core.AuthNZ.settings import get_profile, get_settings
+from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres, get_profile, get_settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import DatabaseError, UserNotFoundError, UsersDB
+
+# Locked or deactivated accounts, whose background work is paused (TASK-15701). The same text on both backends
+# (SQLite accepts FALSE since 3.23); a NULL is_active counts as inactive, as sign-in refuses a falsy is_active.
+_BLOCKED_USER_IDS_SQL = "SELECT id FROM users WHERE security_locked_at IS NOT NULL OR NOT COALESCE(is_active, FALSE)"
 
 
 @dataclass
@@ -666,3 +672,28 @@ class AuthnzUsersRepo:
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(f"AuthnzUsersRepo.remove_role_if_present failed: {exc}")
             raise
+
+
+def read_blocked_user_ids_sync(database_url: str, *, auth_mode: str, timeout_seconds: float) -> frozenset[int]:
+    """The ids of locked or deactivated users, read synchronously on the calling thread (TASK-15701).
+
+    Raises when the read fails, a missing SQLite file included; ``blocked_owners`` turns that into its fail-open
+    warning. Never call it on an event-loop thread.
+    """
+    if _database_url_is_postgres(database_url):
+        import psycopg
+
+        with psycopg.connect(
+            database_url,
+            connect_timeout=int(timeout_seconds),
+            options=f"-c statement_timeout={int(timeout_seconds * 1000)}",
+        ) as conn:
+            rows = conn.execute(_BLOCKED_USER_IDS_SQL).fetchall()
+    else:
+        path = startup_integrity._resolve_authnz_sqlite_path(database_url=database_url, auth_mode=auth_mode)
+        if path is None or not path.exists():
+            raise FileNotFoundError(f"AuthNZ SQLite database not found: {path}")
+        uri = startup_integrity._sqlite_ro_uri(path)
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=timeout_seconds)) as conn:
+            rows = conn.execute(_BLOCKED_USER_IDS_SQL).fetchall()
+    return frozenset(int(row[0]) for row in rows)

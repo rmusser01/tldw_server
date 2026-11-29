@@ -1,4 +1,5 @@
-"""TASK-15679: the account-lock columns (migration 109, users write guard) and the lock rule.
+"""TASK-15679: the account-lock columns (migration 109, users write guard) and the lock rule; TASK-15701: the
+blocked-owner cache that pauses a locked or deactivated account's background work.
 
 The state tests (those taking ``lock_db``) also run against PostgreSQL: test_account_lock_postgres.py
 imports them and supplies its own ``lock_db``.
@@ -6,15 +7,18 @@ imports them and supplies its own ``lock_db``.
 
 import asyncio
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
-from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, migrations
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, migrations
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import blocked_owner_ids, blocked_owner_keys, owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     AccountSecurityLockedError,
     StaleCredentialError,
@@ -36,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRep
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+from tldw_Server_API.app.core.AuthNZ.repos import users_repo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -43,6 +48,7 @@ from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_us
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError
 from tldw_Server_API.app.services.auth_service import update_user_password_hash
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
 OLD, NEW = "old@example.com", "new@example.com"
@@ -684,6 +690,205 @@ async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
     other_user_id = await _user(lock_db, "other", "other@example.com")
     assert await repo.email_in_use_by_another_user("Old@Example.COM", user_id=other_user_id) is True
     assert await repo.email_in_use_by_another_user("Old@Example.COM", user_id=lock_db.user_id) is False
+
+
+# --- the blocked-owner cache (TASK-15701) -------------------------------------------------
+# The first five tests run on PostgreSQL too (test_account_lock_postgres.py imports them). The other seven stay
+# SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline and the fork, none of
+# which depends on the backend. No test sleeps or polls: they replace the clock and join threads.
+
+
+def _down(*_args, **_kwargs):
+    raise OSError("down")
+
+
+def _warnings():
+    found = []
+    return found, logger.add(lambda m: found.append(str(m)), level="WARNING")
+
+
+def _refresh_threads():
+    return [t for t in threading.enumerate() if t.name == blocked_owners.REFRESH_THREAD_NAME]
+
+
+def _join_refreshes(skip=None):
+    """Wait for every refresh thread except ``skip``; no test leaves one running."""
+    for thread in _refresh_threads():
+        if thread is not skip:
+            thread.join(5)
+
+
+def _fake_clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(blocked_owners, "_monotonic", lambda: now[0])
+    return now
+
+
+async def test_blocked_owner_ids_lists_locked_and_deactivated_users(lock_db) -> None:
+    other = await create_authnz_test_user(lock_db.pool, username="gone", email="gone@example.com", is_active=False)
+    bystander = await create_authnz_test_user(lock_db.pool, username="here", email="here@example.com")
+    assert await set_lock(lock_db.user_id) is not None
+    ids = await asyncio.to_thread(blocked_owner_ids)
+    assert lock_db.user_id in ids and other in ids and bystander not in ids
+    assert await asyncio.to_thread(blocked_owner_keys) == tuple(sorted(str(i) for i in ids))
+
+
+async def test_unlock_is_seen_after_the_next_read(lock_db) -> None:
+    await lock_user(lock_db.user_id)
+    assert await owner_blocked_async(lock_db.user_id)
+    await unlock_user(lock_db.user_id)
+    blocked_owners.invalidate()
+    assert not await owner_blocked_async(lock_db.user_id)
+
+
+async def test_owner_blocked_reads_ids_given_as_int_or_digit_string(lock_db) -> None:
+    await lock_user(lock_db.user_id)
+    for value in (lock_db.user_id, str(lock_db.user_id), f" {lock_db.user_id} "):
+        assert await owner_blocked_async(value)
+    for value in (None, "system", "", "99999999999", "²"):
+        assert not await owner_blocked_async(value)
+
+
+async def test_lookup_failure_keeps_the_last_set_and_logs(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    assert await owner_blocked_async(lock_db.user_id)
+    found, sink = _warnings()
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _down)
+    blocked_owners.invalidate()
+    try:
+        assert await owner_blocked_async(lock_db.user_id)
+    finally:
+        logger.remove(sink)
+    assert any("not refreshed" in w and "OSError" in w for w in found)
+
+
+async def test_on_the_event_loop_the_read_runs_in_a_background_thread(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    loop_thread, threads = threading.get_ident(), []
+    real = users_repo.read_blocked_user_ids_sync
+
+    def _recording(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _recording)
+    blocked_owners.reset()  # on PostgreSQL the app's lifespan (tests/AuthNZ/conftest.py:1404) may have read already
+    assert blocked_owner_keys() is None  # the first read for this key, asked on the loop
+    _join_refreshes()
+    assert blocked_owner_keys() == (str(lock_db.user_id),)
+    assert threads and loop_thread not in threads
+
+
+async def test_first_lookup_failure_pauses_nothing_and_logs(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _down)
+    found, sink = _warnings()
+    try:
+        assert await asyncio.to_thread(blocked_owner_ids) == frozenset()
+    finally:
+        logger.remove(sink)
+    assert any("Background pause off" in w and "OSError" in w for w in found)
+
+
+async def test_settings_that_do_not_load_pause_nothing_and_log(lock_db, monkeypatch) -> None:
+    def _no_settings():
+        raise ValueError("JWT_SECRET_KEY must be set")
+
+    monkeypatch.setattr(blocked_owners, "get_settings", _no_settings)
+    found, sink = _warnings()
+    try:
+        assert await asyncio.to_thread(blocked_owner_ids) == frozenset()
+        assert blocked_owner_keys() == ()  # on the loop: never None, so a claim is not held
+    finally:
+        logger.remove(sink)
+    assert any("ValueError" in w for w in found)
+
+
+async def test_single_user_mode_reads_nothing(lock_db, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", lambda *a, **k: calls.append(1) or frozenset({1}))
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    reset_settings()
+    assert await asyncio.to_thread(blocked_owner_ids) == frozenset()
+    assert await asyncio.to_thread(blocked_owner_keys) == ()
+    assert blocked_owner_keys() == ()  # called on the loop: not None, so single-user claims never back off
+    assert not calls
+
+
+def _hung_reader(release: threading.Event, then):
+    def _read(*args, **kwargs):
+        release.wait(10)
+        return then(*args, **kwargs)
+
+    return _read
+
+
+async def test_a_hung_first_read_stops_holding_claims_after_its_deadline(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    release, now = threading.Event(), _fake_clock(monkeypatch)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, users_repo.read_blocked_user_ids_sync))
+    found, sink = _warnings()
+    try:
+        assert blocked_owner_keys() is None
+        now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
+        assert blocked_owner_keys() == () and blocked_owner_keys() == ()
+    finally:
+        release.set()
+        _join_refreshes()
+        logger.remove(sink)
+    assert sum("Background pause not applied yet" in w for w in found) == 1
+
+
+async def test_a_late_first_read_applies_when_it_finishes(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    release, now = threading.Event(), _fake_clock(monkeypatch)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, users_repo.read_blocked_user_ids_sync))
+    try:
+        assert blocked_owner_keys() is None
+        now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
+        assert blocked_owner_keys() == ()
+    finally:
+        release.set()
+        _join_refreshes()
+    assert blocked_owner_keys() == (str(lock_db.user_id),)
+
+
+async def test_a_refresh_after_a_hung_one_applies(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    release, now = threading.Event(), _fake_clock(monkeypatch)
+    real = users_repo.read_blocked_user_ids_sync
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, lambda *_a, **_k: frozenset()))
+    assert blocked_owner_keys() is None
+    [hung] = _refresh_threads()
+    try:
+        now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
+        monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", real)
+        assert blocked_owner_keys() == ()  # past the deadline: the hung refresh is abandoned and a second one starts
+        _join_refreshes(skip=hung)
+        assert blocked_owner_keys() == (str(lock_db.user_id),)  # the second refresh stored while the first hangs
+    finally:
+        release.set()
+        hung.join(5)
+    assert blocked_owner_keys() == (str(lock_db.user_id),)  # the hung refresh's late frozenset() was dropped
+
+
+async def test_a_forked_child_starts_its_own_refresh(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    release = threading.Event()
+    real = users_repo.read_blocked_user_ids_sync
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, lambda *_a, **_k: frozenset()))
+    assert blocked_owner_keys() is None  # a refresh is now running in a thread the "child" will not have
+    [parent] = _refresh_threads()
+    try:
+        blocked_owners._after_fork_in_child()
+        monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", real)
+        blocked_owner_keys()  # the parent's mark is gone, so this starts the child's own refresh
+        _join_refreshes(skip=parent)
+        assert blocked_owner_keys() == (str(lock_db.user_id),)
+    finally:
+        release.set()
+        parent.join(5)
+    assert blocked_owner_keys() == (str(lock_db.user_id),)  # the parent's refresh, released late, stored nothing
 
 
 # --- the audit write (SQLite only: tests/AuthNZ/conftest.py stubs audit for PostgreSQL tests) ------
