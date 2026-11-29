@@ -310,28 +310,19 @@ async def test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sle
 async def test_a_take_back_cancelled_during_its_wait_stays_unlocked(lock_db, monkeypatch) -> None:
     """The take-back has won its compare-and-set; a cancellation while it waits for valid_after to begin leaves the
     account as the completed take-back left it, not locked again (TASK-15685 criterion 8)."""
-    compare_and_set, real_sleep = AuthnzUsersRepo.clear_security_lock, asyncio.sleep
-    state = {"won": False, "cancelled": False}
+    waited = []
 
-    async def _record_the_win(self, user_id, **kwargs):
-        state["won"] = await compare_and_set(self, user_id, **kwargs)
-        return state["won"]
-
-    async def _cancelled_while_waiting(delay, *args, **kwargs):
-        if state["won"] and not state["cancelled"]:
-            state["cancelled"] = True
-            raise asyncio.CancelledError()
-        await real_sleep(delay, *args, **kwargs)
+    async def _cancelled_while_waiting(valid_after):
+        waited.append(valid_after)  # clear_lock waits only after its compare-and-set has won
+        raise asyncio.CancelledError()
 
     await _move_email(lock_db, NEW)
     await set_lock(lock_db.user_id)
-    await asyncio.sleep(1.01 - time.time() % 1)  # so the compare-and-set does not end in valid_after's second
-    monkeypatch.setattr(AuthnzUsersRepo, "clear_security_lock", _record_the_win)
-    monkeypatch.setattr(account_lock.asyncio, "sleep", _cancelled_while_waiting)
+    monkeypatch.setattr(account_lock, "_wait_until_begun", _cancelled_while_waiting)
     with pytest.raises(asyncio.CancelledError):
         await clear_lock(lock_db.user_id, take_back=OLD)
     row = await _row(lock_db)
-    assert state["cancelled"] and row["security_locked_at"] is None and row["email"] == OLD
+    assert waited and row["security_locked_at"] is None and row["email"] == OLD
     assert parse_iso_utc(row["credentials_valid_after"]) is not None
 
 
