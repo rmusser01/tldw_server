@@ -42,6 +42,7 @@ export const ActiveSessionsSettings = () => {
   // Read in the initializer (StrictMode runs it twice), removed in an effect.
   const [landing] = useState(() => readUnlockLanding())
   useEffect(() => clearUnlockLanding(), [])
+  const [suspendedCount, setSuspendedCount] = useState(0)
   const resetPendingRef = useRef(false)
   // Modal.confirm restores focus to its (now disabled) trigger as it closes, so the bulk
   // action moves focus to the heading in afterClose, not in onOk.
@@ -279,12 +280,24 @@ export const ActiveSessionsSettings = () => {
           {landing === "taken_back"
             ? t(
                 "settings:activeSessions.takenBackBody",
-                "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. API keys created in the 7 days before the lock or the email change stay suspended until you restore them below. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it."
+                "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it."
               )
             : t(
                 "settings:activeSessions.unlockedBody",
-                "Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. API keys created in the 7 days before the lock stay suspended until you restore them below. If you did not lock the account yourself, set a new password."
+                "Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. If you did not lock the account yourself, set a new password."
               )}
+          {suspendedCount > 0 &&
+            ` ${
+              landing === "taken_back"
+                ? t(
+                    "settings:activeSessions.takenBackKeysHint",
+                    "API keys created in the 7 days before the lock or the email change stay suspended until you restore them below."
+                  )
+                : t(
+                    "settings:activeSessions.unlockedKeysHint",
+                    "API keys created in the 7 days before the lock stay suspended until you restore them below."
+                  )
+            }`}
         </Alert>
       )}
       <div className="my-4 flex flex-wrap items-start justify-end gap-2">
@@ -321,7 +334,7 @@ export const ActiveSessionsSettings = () => {
       )}
       {body}
       {config?.authMode !== "single-user" && sessions?.some((s) => s.is_current) && (
-        <SuspendedApiKeys formatTime={formatTime} />
+        <SuspendedApiKeys formatTime={formatTime} onCount={setSuspendedCount} />
       )}
     </div>
   )

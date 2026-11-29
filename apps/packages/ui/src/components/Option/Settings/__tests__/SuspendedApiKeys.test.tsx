@@ -33,7 +33,7 @@ const key = (over: Partial<UserApiKey>): UserApiKey => ({
 })
 const active = key({ id: 8, name: "active-key", key_prefix: "tldw_zz99", suspended_at: null })
 
-const renderKeys = async () => {
+const renderKeys = async (onCount?: (n: number) => void) => {
   const i18n = createInstance()
   await i18n.use(ICUWithInterpolation).init({
     lng: "en",
@@ -45,7 +45,7 @@ const renderKeys = async () => {
   })
   return render(
     <I18nextProvider i18n={i18n}>
-      <SuspendedApiKeys formatTime={(iso) => `at ${iso}`} />
+      <SuspendedApiKeys formatTime={(iso) => `at ${iso}`} onCount={onCount} />
     </I18nextProvider>
   )
 }
@@ -113,6 +113,17 @@ describe("SuspendedApiKeys", () => {
     await waitFor(() => expect(screen.queryByText("tldw_ab12")).toBeNull())
     expect(screen.getByRole("status")).toHaveTextContent("Restored deploy-key. It works again.")
     expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports the number of suspended rows after load and one fewer after a restore", async () => {
+    const user = userEvent.setup()
+    const onCount = vi.fn()
+    restore.mockResolvedValue(key({ suspended_at: null }))
+    await renderKeys(onCount)
+    await screen.findByText("deploy-key")
+    expect(onCount).toHaveBeenLastCalledWith(1)
+    await user.click(screen.getByRole("button", { name: "Restore deploy-key" }))
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(0))
   })
 
   it("asks for a browser sign-in on interactive_session_required", async () => {

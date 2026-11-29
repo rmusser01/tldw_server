@@ -180,6 +180,55 @@ describe("ActiveSessionsSettings", () => {
     )
   })
 
+  describe("the keys sentence of the notice", () => {
+    const suspended = {
+      id: 7,
+      name: "deploy-key",
+      key_prefix: "tldw_ab12",
+      created_at: "2026-11-20T10:00:00Z",
+      last_used_at: null,
+      last_used_ip: null,
+      suspended_at: "2026-11-25T10:00:00Z"
+    }
+    const keysSentence = /stay suspended until you restore them below/
+
+    it("is in the unlocked notice while a suspended key is listed", async () => {
+      vi.mocked(listApiKeys).mockResolvedValue([suspended])
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await screen.findByText("deploy-key")
+      expect(await screen.findByText(keysSentence)).toBeInTheDocument()
+    })
+
+    it("is in the take-back notice while a suspended key is listed", async () => {
+      vi.mocked(listApiKeys).mockResolvedValue([suspended])
+      sessionStorage.setItem("tldw:unlock-landing", landing("taken_back"))
+      await renderPage()
+      await screen.findByText("deploy-key")
+      expect(await screen.findByText(/the lock or the email change stay suspended until you restore them below/)).toBeInTheDocument()
+    })
+
+    it("is left out when no key is suspended, and the rest of the notice stays", async () => {
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(1))
+      await act(async () => {})
+      expect(screen.getByText("Your account is unlocked")).toBeInTheDocument()
+      expect(screen.getByText(/If you did not lock the account yourself, set a new password\./)).toBeInTheDocument()
+      expect(screen.queryByText(keysSentence)).toBeNull()
+    })
+
+    it("is left out when the key list answers 403", async () => {
+      vi.mocked(listApiKeys).mockRejectedValue({ status: 403 })
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(1))
+      await act(async () => {})
+      expect(screen.getByText("Your account is unlocked")).toBeInTheDocument()
+      expect(screen.queryByText(keysSentence)).toBeNull()
+    })
+  })
+
   it("loads the key list only for a browser session in multi-user mode", async () => {
     await renderPage()
     await screen.findByText("Safari on iOS")

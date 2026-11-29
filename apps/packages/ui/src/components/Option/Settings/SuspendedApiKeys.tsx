@@ -11,9 +11,12 @@ import {
 import { errorCode } from "@/services/tldw/session-identity"
 
 export const SuspendedApiKeys = ({
-  formatTime
+  formatTime,
+  onCount
 }: {
   formatTime: (iso: string) => string
+  /** Reports how many suspended keys are listed, whenever that changes. */
+  onCount?: (count: number) => void
 }): JSX.Element | null => {
   const { t } = useTranslation(["settings", "common"])
   const [keys, setKeys] = useState<UserApiKey[]>([])
@@ -31,6 +34,10 @@ export const SuspendedApiKeys = ({
       setKeys([])
     }
   }, [])
+
+  useEffect(() => {
+    onCount?.(keys.length)
+  }, [keys.length, onCount])
 
   useEffect(() => {
     void load()
