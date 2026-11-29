@@ -237,11 +237,11 @@ describe("ItemsTab accessibility baseline", () => {
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: BBC title" }))
-    fireEvent.click(screen.getByRole("button", { name: "Mark as reviewed" }))
+    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent(
-        "Reviewed"
+        "Read"
       )
     })
   }, 15_000)
@@ -254,13 +254,13 @@ describe("ItemsTab accessibility baseline", () => {
     })
 
     expect(
-      screen.getByRole("button", { name: "Mark selected as reviewed" })
+      screen.getByRole("button", { name: "Mark selected as read" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark page as reviewed" })
+      screen.getByRole("button", { name: "Mark page as read" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark all filtered updates" })
+      screen.getByRole("button", { name: "Mark all matching as read" })
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Shortcuts" })).toBeInTheDocument()
 

@@ -1497,7 +1497,7 @@ export const SourcesTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal })}
+        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal, count: sourcesTotal })}
       </div>
       {sourcesTotal > sourcesPageSize && (
         <Pagination
@@ -1505,7 +1505,7 @@ export const SourcesTab: React.FC = () => {
           pageSize={sourcesPageSize}
           total={sourcesTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total })}
+          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total })}
           onChange={(page, pageSize) => {
             setSourcesPage(page)
             if (pageSize !== sourcesPageSize) {
@@ -1773,7 +1773,7 @@ export const SourcesTab: React.FC = () => {
                   total: sourcesTotal,
                   showSizeChanger: true,
                   showTotal: (total) =>
-                    t("watchlists:sources.totalItems", "{{total}} sources", { total }),
+                    t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total }),
                   onChange: (page, pageSize) => {
                     setSourcesPage(page)
                     if (pageSize !== sourcesPageSize) {

@@ -354,7 +354,7 @@
         "candidatePreview": {
           "title": "Feed sample preview",
           "loading": "Loading sample candidates...",
-          "summary": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items.",
+          "summary": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items.",
           "empty": "No sample candidates returned yet. You can still add the collection and validate with a test run.",
           "error": "Could not load feed sample preview right now. You can still add the collection and use a test run to verify results."
         },
@@ -927,7 +927,15 @@
     "runPartialTitle": "Run finished with problems",
     "runPartialDescription": "Run #{{id}}: {{hint}}",
     "runPartialGroupedTitle": "Runs finished with problems",
-    "runPartialGroupedDescription": "{{count}} runs had feeds with problems."
+    "runPartialGroupedDescription": "{{count}} runs had feeds with problems.",
+    "runCompletedGroupedDescription_one": "{{count}} run completed successfully.",
+    "runCompletedGroupedDescription_other": "{{count}} runs completed successfully.",
+    "runFailedGroupedDescription_one": "{{count}} run failed. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} runs failed. {{hint}}",
+    "runStalledDescription_one": "{{count}} run appears stalled. {{hint}}",
+    "runStalledDescription_other": "{{count}} runs appear stalled. {{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} run had feeds with problems.",
+    "runPartialGroupedDescription_other": "{{count}} runs had feeds with problems."
   },
   "errors": {
     "retry": "Retry",
@@ -1077,7 +1085,9 @@
       "run": "Run #{{id}}",
       "job": "Monitor #{{id}}"
     },
-    "emptyInboxNoRules": "Alerts appear here when an update matches one of your rules."
+    "emptyInboxNoRules": "Alerts appear here when an update matches one of your rules.",
+    "totalItems_one": "{{total}} alert",
+    "totalItems_other": "{{total}} alerts"
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1100,7 +1110,15 @@
     "openActivityFailures": "Open Activity ({{count}} failed)",
     "articlesUnread": "unread",
     "showAllViews": "Show all views",
-    "showAllViewsTooltip": "Give every view its own tab"
+    "showAllViewsTooltip": "Give every view its own tab",
+    "feedsSummary_one": "{{count}} feed",
+    "feedsSummary_other": "{{count}} feeds",
+    "monitorsActive_one": "{{count}} monitor active",
+    "monitorsActive_other": "{{count}} monitors active",
+    "articlesPending_one": "{{count}} update pending",
+    "articlesPending_other": "{{count}} updates pending",
+    "attentionTooltip_one": "{{count}} item needs attention",
+    "attentionTooltip_other": "{{count}} items need attention"
   },
   "help": {
     "docs": "Watchlists docs",
@@ -1300,7 +1318,7 @@
       "testSourceErrorHintNetwork": "Check server connectivity, then run Test Feed again.",
       "testSourceErrorHintGeneric": "Review URL and feed type, then retry. If this persists, check server logs.",
       "testSourceSummary": "Test Summary",
-      "testSourceSummaryDescription": "{{total}} preview item{{plural}}, {{ingestable}} ingestable, {{filtered}} filtered.",
+      "testSourceSummaryDescription": "{{total}} preview item{{plural}}, {{ingestable}} to collect, {{filtered}} left out by filters.",
       "type": "Type",
       "typeRequired": "Please select a type",
       "forumDisabledHelp": "Forum monitoring is coming soon. Use RSS Feed or Website for now.",
@@ -1313,7 +1331,19 @@
     "setUpBriefingCta": "Or set up a briefing in one go",
     "selectAllAria": "Select all feeds on this page",
     "showAdvancedDetails": "Show tags",
-    "hideAdvancedDetails": "Hide tags"
+    "hideAdvancedDetails": "Hide tags",
+    "totalItems_one": "{{total}} feed",
+    "totalItems_other": "{{total}} feeds",
+    "undoBulkDeleteTitle_one": "{{count}} feed deleted",
+    "undoBulkDeleteTitle_other": "{{count}} feeds deleted",
+    "bulkUpdated_one": "{{count}} feed updated",
+    "bulkUpdated_other": "{{count}} feeds updated",
+    "bulkDeleted_one": "{{count}} feed deleted",
+    "bulkDeleted_other": "{{count}} feeds deleted",
+    "undoBulkMoveTitle_one": "Moved {{count}} feed",
+    "undoBulkMoveTitle_other": "Moved {{count}} feeds",
+    "undoBulkToggleTitle_one": "Updated {{count}} feed",
+    "undoBulkToggleTitle_other": "Updated {{count}} feeds"
   },
   "groups": {
     "title": "Groups",
@@ -1451,7 +1481,7 @@
       "presetHint": "Presets prefill template and delivery defaults. Structured review groups content into non-overlapping sections for easier scanning.",
       "previewLoadError": "Could not load sample candidates for this monitor.",
       "previewCreateHint": "Save this monitor once to load sample candidates for live filter preview.",
-      "previewSummary": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items.",
+      "previewSummary": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items.",
       "liveSummaryTitle": "Live setup summary",
       "liveSummary": {
         "name": "Monitor",
@@ -1493,7 +1523,7 @@
     "preview": {
       "button": "Preview",
       "title": "Monitor Preview",
-      "summary": "{{total}} candidates: {{ingestable}} ingestable, {{filtered}} filtered",
+      "summary": "{{total}} sample items: {{ingestable}} to collect, {{filtered}} left out by filters",
       "empty": "No preview data available",
       "columns": {
         "title": "Title",
@@ -1507,7 +1537,9 @@
       "reportsTabOnly": "Kept in Reports",
       "templateDefault": "Standard layout",
       "templateNamed": "Layout: {{name}}"
-    }
+    },
+    "totalItems_one": "{{total}} monitor",
+    "totalItems_other": "{{total}} monitors"
   },
   "filters": {
     "noFilters": "No filters configured. All items will be included.",
@@ -1530,7 +1562,7 @@
     "preview": {
       "title": "Sample filter preview",
       "loading": "Loading sample candidates...",
-      "summary": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items.",
+      "summary": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items.",
       "empty": "No sample candidates available.",
       "unavailable": "Sample preview unavailable."
     },
@@ -1652,13 +1684,15 @@
       "partial": "Partly completed"
     },
     "statusAria": "Run status: {{status}}",
-    "progressAria": "Run ingestion progress {{percent}} percent",
+    "progressAria": "Run collection progress {{percent}} percent",
     "live": {
       "loadError": "Activity refresh failed.",
       "statusChangedSingle": "Run #{{id}} status changed to {{status}}.",
       "statusChangedMultiple": "{{count}} runs changed status.",
       "cancelRunSuccess": "Run #{{id}} cancelled.",
-      "cancelRunError": "Failed to cancel run #{{id}}."
+      "cancelRunError": "Failed to cancel run #{{id}}.",
+      "statusChangedMultiple_one": "{{count}} run changed status.",
+      "statusChangedMultiple_other": "{{count}} runs changed status."
     },
     "exportOptions": "Export options",
     "columns": {
@@ -1684,7 +1718,7 @@
         "started": "Started",
         "finished": "Finished",
         "itemsFound": "Items Found",
-        "itemsIngested": "Items Ingested",
+        "itemsIngested": "Collected",
         "itemsFiltered": "Items Filtered",
         "monitor": "Monitor",
         "outputs": "Reports",
@@ -1698,9 +1732,9 @@
       "noItems": "No items found",
       "itemsError": "Failed to load items",
       "itemsUpdateError": "Failed to update item",
-      "toggleReviewedAria": "Toggle reviewed for {{title}}",
-      "reviewed": "Reviewed",
-      "needsReview": "Needs review",
+      "toggleReviewedAria": "Mark read or unread: {{title}}",
+      "reviewed": "Read",
+      "needsReview": "Unread",
       "openSource": "Open source",
       "retryTriggered": "Retry started as run #{{id}}.",
       "retryError": "Failed to retry run",
@@ -1771,10 +1805,10 @@
       "itemsColumns": {
         "title": "Title",
         "status": "Status",
-        "reviewed": "Reviewed",
+        "reviewed": "Read",
         "source": "Source",
         "published": "Published",
-        "created": "Ingested"
+        "created": "Collected"
       },
       "itemsSourceReference": "#{{id}}",
       "reportsProduced": "Reports produced by this run: {{count}}",
@@ -1785,7 +1819,9 @@
       "itemsStatusFiltered": "Excluded by filters",
       "itemsStatusSummaryOnly": "Summary only",
       "titleForMonitor": "{{monitor}}, run #{{id}}",
-      "titleForRun": "Run #{{id}}"
+      "titleForRun": "Run #{{id}}",
+      "itemsTotal_one": "{{total}} item",
+      "itemsTotal_other": "{{total}} items"
     },
     "sources": {
       "title": "Feeds in this run",
@@ -1798,7 +1834,9 @@
       "count": "{{ingested}} of {{found}}",
       "edit": "Edit feed",
       "editAria": "Edit feed: {{name}}"
-    }
+    },
+    "totalItems_one": "{{total}} run",
+    "totalItems_other": "{{total}} runs"
   },
   "items": {
     "description": "Review collected updates, alert matches, and briefing candidates across your watchlists.",
@@ -1809,7 +1847,7 @@
     "unreadToday": "New today",
     "today": "Collected today",
     "unread": "All Unread",
-    "reviewedOnly": "Reviewed",
+    "reviewedOnly": "Read",
     "alertMatches": "Alert matches",
     "queuedForBriefing": "Queued for briefing",
     "unreadCount": "{{count}} unread",
@@ -1840,9 +1878,9 @@
     "noSummary": "No summary available",
     "totalItems": "{{total}} items",
     "selectPrompt": "Select an item to view its content",
-    "reviewed": "Reviewed",
+    "reviewed": "Read",
     "rowStatusUnread": "Unread",
-    "rowStatusReviewed": "Reviewed",
+    "rowStatusReviewed": "Read",
     "rowAriaLabel": "{{title}}. {{state}}. Source: {{source}}.",
     "published": "Published: {{date}}",
     "unknownDate": "Unknown",
@@ -1866,49 +1904,49 @@
       "generateError": "Failed to generate report from queued items.",
       "generateReport": "Generate report from queue"
     },
-    "markReviewed": "Mark as reviewed",
-    "markUnreviewed": "Mark as unreviewed",
-    "markedReviewed": "Marked as reviewed",
-    "markedUnreviewed": "Marked as unreviewed",
+    "markReviewed": "Mark as read",
+    "markUnreviewed": "Mark as unread",
+    "markedReviewed": "Marked as read",
+    "markedUnreviewed": "Marked as unread",
     "updateError": "Failed to update item",
     "noUrlHint": "This item does not include an original URL.",
     "pageSizeLabel": "Items per page",
     "batch": {
       "selectPage": "Select page",
       "selectedCount": "{{count}} selected",
-      "markSelected": "Mark selected as reviewed",
-      "markPage": "Mark page as reviewed",
-      "markAllFiltered": "Mark all filtered updates",
+      "markSelected": "Mark selected as read",
+      "markPage": "Mark page as read",
+      "markAllFiltered": "Mark all matching as read",
       "scopeSummary": "Selected: {{selected}} unread • This page: {{page}} unread • All filtered: {{allFiltered}} unread.",
       "scope": {
         "selected": "selected item{{plural}}",
         "page": "updates on this page",
         "allFiltered": "all filtered updates"
       },
-      "noSelected": "Select one or more items to review.",
-      "noPage": "All updates on this page are already reviewed.",
-      "noFiltered": "No matching unread updates to review.",
-      "confirmSelectedTitle": "Mark selected updates as reviewed?",
-      "confirmPageTitle": "Mark this page of updates as reviewed?",
-      "confirmAllFilteredTitle": "Mark all filtered updates as reviewed?",
-      "confirmDescriptionScoped": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as reviewed.",
-      "confirmDescription": "This will mark {{count}} update{{plural}} as reviewed.",
-      "completedScoped": "Marked {{count}} {{scope}} as reviewed.",
-      "incompleteScoped": "Marked {{success}} {{scope}} as reviewed; more matching updates may remain.",
-      "partialScoped": "Marked {{success}} {{scope}} as reviewed; {{failed}} failed.",
-      "failedScoped": "Failed to mark {{scope}} as reviewed.",
+      "noSelected": "Select one or more unread updates.",
+      "noPage": "All updates on this page are already read.",
+      "noFiltered": "No unread updates match.",
+      "confirmSelectedTitle": "Mark selected updates as read?",
+      "confirmPageTitle": "Mark this page of updates as read?",
+      "confirmAllFilteredTitle": "Mark all filtered updates as read?",
+      "confirmDescriptionScoped": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as read.",
+      "confirmDescription": "This will mark {{count}} update{{plural}} as read.",
+      "completedScoped": "Marked {{count}} {{scope}} as read.",
+      "incompleteScoped": "Marked {{success}} {{scope}} as read; more matching updates may remain.",
+      "partialScoped": "Marked {{success}} {{scope}} as read; {{failed}} failed.",
+      "failedScoped": "Failed to mark {{scope}} as read.",
       "collectingAllFiltered": "Preparing unread updates that match current filters...",
-      "progressLabel": "Batch review progress",
+      "progressLabel": "Marking updates as read",
       "progressRunning": "Processing {{processed}} of {{total}} items ({{succeeded}} succeeded, {{failed}} failed).",
-      "progressComplete": "Batch review complete: {{succeeded}} succeeded, {{failed}} failed.",
-      "progressIncomplete": "Batch review partial: {{succeeded}} succeeded; more matching updates may remain.",
-      "progressPartial": "Batch review complete: {{succeeded}} succeeded, {{failed}} failed.",
-      "progressFailed": "Batch review failed: {{failed}} failed.",
+      "progressComplete": "Done: {{succeeded}} marked as read, {{failed}} failed.",
+      "progressIncomplete": "{{succeeded}} marked as read; more matching updates may remain.",
+      "progressPartial": "Done: {{succeeded}} marked as read, {{failed}} failed.",
+      "progressFailed": "Could not mark {{failed}} updates as read.",
       "retryFailed": "Retry {{count}} failed",
       "dismissProgress": "Dismiss",
-      "completed": "Marked {{count}} item{{plural}} as reviewed.",
-      "partial": "Marked {{success}} item{{successPlural}} as reviewed; {{failed}} failed.",
-      "failed": "Failed to mark updates as reviewed.",
+      "completed": "Marked {{count}} item{{plural}} as read.",
+      "partial": "Marked {{success}} item{{successPlural}} as read; {{failed}} failed.",
+      "failed": "Failed to mark updates as read.",
       "progress": {
         "label": "Batch progress",
         "count": "{{processed}} / {{total}}",
@@ -1944,19 +1982,19 @@
       "defaults": {
         "unreadToday": "Unread today",
         "highPriority": "High-priority",
-        "needsReview": "Needs review"
+        "needsReview": "All unread"
       }
     },
     "shortcuts": {
       "button": "Shortcuts",
       "title": "Keyboard shortcuts",
       "helpHint": "Keyboard shortcuts (?)",
-      "hintStrip": "Shortcuts: j/k navigate, space toggles reviewed, o opens original update, ? shows help.",
+      "hintStrip": "Shortcuts: j/k navigate, space marks read or unread, o opens original update, ? shows help.",
       "openPanel": "View all",
       "dismissHint": "Dismiss",
       "restoreHint": "Show shortcut hints",
       "nextPrevious": "Move to next or previous update in the list.",
-      "toggleReviewed": "Toggle reviewed state for the selected update.",
+      "toggleReviewed": "Mark the selected update read or unread.",
       "openOriginal": "Open the selected update in a new tab.",
       "refresh": "Refresh feeds, updates, and smart counts.",
       "newFlow": "Start a new feed flow by opening Add Feed.",
@@ -1978,7 +2016,9 @@
       "retry": "Check {{feed}} again",
       "retried": "Feed checked. New text appears if it could be read.",
       "retryError": "Could not check this feed. Try again later."
-    }
+    },
+    "totalItems_one": "{{total}} item",
+    "totalItems_other": "{{total}} items"
   },
   "reports": {
     "builder": {
@@ -2026,7 +2066,11 @@
     "table": {
       "sourceCount": "{{count}} sources",
       "alertCount": "{{count}} alerts",
-      "weakWarningCount": "{{count}} weak evidence warnings"
+      "weakWarningCount": "{{count}} weak evidence warnings",
+      "sourceCount_one": "{{count}} source",
+      "sourceCount_other": "{{count}} sources",
+      "alertCount_one": "{{count}} alert",
+      "alertCount_other": "{{count}} alerts"
     },
     "evidence": {
       "title": "Evidence snapshot",
@@ -2041,8 +2085,8 @@
       "legacyDescription": "This older report was created before evidence snapshots were available.",
       "errorTitle": "Evidence snapshot unavailable",
       "empty": "No report evidence available",
-      "reviewed": "Reviewed",
-      "needsReview": "Needs review",
+      "reviewed": "Read",
+      "needsReview": "Unread",
       "queued": "Queued",
       "excludedTrail": "Excluded trail",
       "noExcluded": "No excluded updates captured.",
@@ -2052,7 +2096,7 @@
         "source": "Source",
         "published": "Published",
         "alerts": "Alert evidence",
-        "state": "Review/queue state",
+        "state": "Read and queued",
         "link": "Link"
       }
     }

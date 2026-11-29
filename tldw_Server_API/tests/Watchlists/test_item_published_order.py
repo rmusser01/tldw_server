@@ -97,14 +97,32 @@ def test_unread_first_orders_each_group_by_publish_date(items_db):
     assert titles(db, "unread_first") == ["newer", "older", "read"]  # nosec B101 - pytest assertion
 
 
-def test_legacy_text_dates_fall_back_to_collection_time(items_db):
+def store_raw_date(db, item, text):
+    """Put back what releases before publish-date normalization stored."""
+    db.backend.execute("UPDATE scraped_items SET published_at = ? WHERE id = ?", (text, item.id))
+
+
+def test_dates_stored_before_normalization_are_converted_once_on_open(items_db):
+    db, record = items_db
+    newest = record("newest", None)
+    oldest = record("oldest", None)
+    store_raw_date(db, newest, "Sat, 28 Nov 2026 09:00:00 +0000")
+    store_raw_date(db, oldest, "Tue, 13 Oct 2026 23:24:53 +0000")
+    record("middle", "2026-11-20T12:00:00Z")
+
+    db._ensure_schema_and_tag_identity()
+
+    assert titles(db, "published_desc") == ["newest", "middle", "oldest"]  # nosec B101 - pytest assertion
+    assert db.get_item(oldest.id).published_at == "2026-10-13T23:24:53+00:00"  # nosec B101 - pytest assertion
+
+
+def test_unreadable_dates_fall_back_to_collection_time(items_db):
     db, record = items_db
     legacy = record("legacy", None)
     record("future-dated", "2999-01-01T00:00:00Z")
     record("old", "2001-01-01T00:00:00Z")
-    db.backend.execute(
-        "UPDATE scraped_items SET published_at = ? WHERE id = ?",
-        ("Tue, 13 Oct 2026 23:24:53 +0000", legacy.id),
-    )
+    store_raw_date(db, legacy, "yesterday-ish")
+
+    db._ensure_schema_and_tag_identity()
 
     assert titles(db, "published_desc") == ["future-dated", "legacy", "old"]  # nosec B101 - pytest assertion

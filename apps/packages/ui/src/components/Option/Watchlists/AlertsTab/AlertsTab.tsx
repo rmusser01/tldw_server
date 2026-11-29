@@ -669,7 +669,7 @@ export const AlertsTab: React.FC = () => {
             pageSize={ALERTS_PAGE_SIZE}
             total={alertsTotal}
             showSizeChanger={false}
-            showTotal={(total) => t("watchlists:alerts.totalItems", "{{total}} alerts", { total })}
+            showTotal={(total) => t("watchlists:alerts.totalItems", "{{total}} alerts", { total, count: total })}
             onChange={setAlertsPage}
           />
         )}

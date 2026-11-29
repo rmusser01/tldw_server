@@ -87,7 +87,7 @@ const buildPreflightWarnings = (
   if (queuedItems.some((item) => !item.reviewed)) {
     warnings.push({
       code: "unreviewed_updates",
-      label: "One or more queued updates have not been reviewed.",
+      label: "One or more queued updates are unread.",
       severity: "warning"
     })
   }
@@ -388,7 +388,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                   <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                     <span>{item.title || `Update #${item.id}`}</span>
                     <div className="flex flex-wrap gap-1">
-                      {item.reviewed ? <Tag color="green">Reviewed</Tag> : <Tag color="gold">Needs review</Tag>}
+                      {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
                       {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
                     </div>
                   </div>

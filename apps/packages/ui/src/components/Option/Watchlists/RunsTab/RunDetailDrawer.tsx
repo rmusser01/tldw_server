@@ -928,7 +928,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total: itemsTotal })}
+        {t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total: itemsTotal, count: itemsTotal })}
       </div>
       {itemsTotal > itemsPageSize && (
         <Pagination
@@ -936,7 +936,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           pageSize={itemsPageSize}
           total={itemsTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total })}
+          showTotal={(total) => t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total, count: total })}
           onChange={(page, size) => setItemsPagination({ runId, page, size })}
         />
       )}

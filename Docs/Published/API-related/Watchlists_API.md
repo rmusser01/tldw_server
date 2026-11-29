@@ -475,6 +475,19 @@ Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4
 - Set `ingest_prefs.persist_to_media_db=true` to persist items into the Media DB.
 - Items track status: `ingested`, `filtered`, `duplicate`, or `error`.
 
+### Run status
+
+A finished run is `succeeded`, `partial`, `failed` or `cancelled` (see `Docs/ADR/109-watchlists-partial-runs.md`):
+
+- `partial`: at least one source had a problem and at least one was usable. The briefing is still produced, and `error_msg` says how many feeds had problems.
+- `failed`: no source was usable, or the run itself failed. No briefing is produced.
+
+`stats.source_statuses` lists every source with its `status`, `error`, `items_found` and `items_ingested`. `error:backoff` is a source waiting to retry after errors; `deferred` is a source waiting because its feed is unchanged or asked for a delay.
+
+### Testing a web page as a feed
+
+When `POST /sources/test` or `POST /sources/{source_id}/test` is given a web page that links to feeds, `diagnostics.suggested_feed_urls` lists them so a client can offer the right address.
+
 ## Outputs
 
 Create a base report from a run:

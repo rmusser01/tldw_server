@@ -4,7 +4,7 @@
 **Date:** 2026-11-28
 **Decision owner:** Repository maintainer
 **Related task:** TASK-15695
-**Related plan:** IMPLEMENTATION_PLAN_watchlists_ux_remediation.md
+**Related plan:** None; stages are recorded in TASK-15695
 
 ## Decision
 

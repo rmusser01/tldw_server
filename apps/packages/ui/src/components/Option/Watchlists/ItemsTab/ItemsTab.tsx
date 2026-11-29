@@ -2774,7 +2774,7 @@ export const ItemsTab: React.FC = () => {
                 showSizeChanger={false}
                 size="small"
                 showTotal={(total) =>
-                  t("watchlists:items.totalItems", "{{total}} items", { total })
+                  t("watchlists:items.totalItems", "{{total}} items", { total, count: total })
                 }
               />
             </div>

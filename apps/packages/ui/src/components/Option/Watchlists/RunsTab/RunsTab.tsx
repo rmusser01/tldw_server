@@ -946,7 +946,7 @@ export const RunsTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:runs.totalItems", "{{total}} runs", { total: runsTotal })}
+        {t("watchlists:runs.totalItems", "{{total}} runs", { total: runsTotal, count: runsTotal })}
       </div>
       {runsTotal > runsPageSize && (
         <Pagination
@@ -954,7 +954,7 @@ export const RunsTab: React.FC = () => {
           pageSize={runsPageSize}
           total={runsTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:runs.totalItems", "{{total}} runs", { total })}
+          showTotal={(total) => t("watchlists:runs.totalItems", "{{total}} runs", { total, count: total })}
           onChange={(page, pageSize) => {
             setRunsPage(page)
             if (pageSize !== runsPageSize) {
@@ -1160,7 +1160,7 @@ export const RunsTab: React.FC = () => {
             total: runsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
-              t("watchlists:runs.totalItems", "{{total}} runs", { total }),
+              t("watchlists:runs.totalItems", "{{total}} runs", { total, count: total }),
             onChange: (page, pageSize) => {
               setRunsPage(page)
               if (pageSize !== runsPageSize) {

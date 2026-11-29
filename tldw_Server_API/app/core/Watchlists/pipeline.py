@@ -1277,7 +1277,7 @@ async def run_watchlist_job(
                             )
                         else:
                             source_status = "error:processing"
-                            source_error = f"{processing_failure_count} article(s) failed extraction or persistence"
+                            source_error = f"{processing_failure_count} article(s) could not be read or saved"
                     if not _run_is_cancelled(db, run.id):
                         # A failed item must remain fetchable on the next real retry.
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
