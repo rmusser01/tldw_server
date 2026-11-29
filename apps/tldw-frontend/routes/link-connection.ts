@@ -1,9 +1,10 @@
 import type { AuthConnectionAttempt } from "@/services/tldw/auth-connection-target"
 import { resolveWebUiQuickstartServerUrl } from "@/services/tldw/browser-networking"
 
-// This deployment's own server, from its own configuration only: the app's
-// origin (its API proxy) in quickstart mode, otherwise the build-time address
-// the start-up seeding stores as the URL hint. Never the link or the query.
+// This deployment's own server, never the link or the query: the app's origin
+// (its API proxy) in quickstart mode, otherwise the URL hint the start-up
+// seeding stores (the server this browser last saved, else the address the
+// app was built or started with).
 const deploymentServerUrl = async (): Promise<string | null> => {
   try {
     const quickstart = resolveWebUiQuickstartServerUrl({

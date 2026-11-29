@@ -1167,4 +1167,8 @@ Links in the mail: `grep -ho 'http://127.0.0.1:8080/auth/[a-z-]*?token=[A-Za-z0-
 - The locked notice is reworded so it stays true after an unlock elsewhere.
 - Active sessions reads a server time without a zone designator as UTC (the sessions' `created_at` and `last_activity`, the keys' `created_at`).
 - `hosted-placeholder-routes.spec.ts` expects the path once: `RoutePlaceholder` has shown it once when the planned and requested paths match since #2897.
-- The live walk-through ran before the final fix wave, not after it; the coordinator repeats it after these fixes.
+- The live walk-through ran before the final fix wave and was repeated after it, with CSRF on for the whole run and with browsers that never connected in the default and quickstart modes: every step passed. Both spec files of Step 12 ran (`hosted-placeholder-routes` 6 passed; `route-heading-governance` 8 passed, which covers primary-navigation routes only, not the two auth pages).
+- The `tldwServerUrl` hint is not only a build-time address: the seeding prefers the server this browser last saved (`tldw-api-host`) and falls back to `NEXT_PUBLIC_API_URL`, then `http://127.0.0.1:8000`.
+- The reset page's "server not configured" refusal says the browser is not connected, as the link page does (pre-PR review).
+- The branch was rebased onto `dev` before the final test runs, and `Docs/Published/ADR/109-watchlists-partial-runs.md` with the mirror's ADR README is refreshed in its own commit: `dev` added ADR 109 without its mirror, which fails three tests in `tests/Docs`. Unrelated to the lock.
+- AC 10 of TASK-15698 no longer requires the screenshots to be in the PR: the PR lists each step's result, and the screenshots are attached to it or named in it.

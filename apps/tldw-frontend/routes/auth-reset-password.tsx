@@ -31,7 +31,9 @@ const refusalFor = (error: unknown): Refusal => {
   const message = String((error as { message?: unknown } | null)?.message ?? "")
   // Checked before the status tests: this error can also carry status 400.
   if (/server not configured/i.test(message)) {
-    return { text: "Could not reach the server. Check your connection and try again." }
+    return {
+      text: "This browser is not connected to a tldw server yet. Connect it in Settings, then open the link again."
+    }
   }
   if (status === 400) {
     const detail = serverDetail(error)

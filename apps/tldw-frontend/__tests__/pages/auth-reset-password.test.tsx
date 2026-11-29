@@ -118,12 +118,12 @@ describe("/auth/reset-password", () => {
     expect(screen.getByRole("link", { name: "Go to sign-in" })).toHaveAttribute("href", "/login")
   })
 
-  it("says the browser is not connected before calling it a network error", async () => {
+  it("says the browser is not connected, not that the server is unreachable", async () => {
     authMock.resetPassword.mockRejectedValue(new Error("tldw server not configured"))
     await fill()
     submit()
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not reach the server. Check your connection and try again."
+      "This browser is not connected to a tldw server yet. Connect it in Settings, then open the link again."
     )
   })
 
