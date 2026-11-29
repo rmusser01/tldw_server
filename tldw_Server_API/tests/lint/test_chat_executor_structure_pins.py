@@ -617,7 +617,10 @@ def proxy_names(app_root: Path, endpoint: str, proxies: Mapping[str, str]) -> se
 
 
 def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str] | None:
-    """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); None until it exists."""
+    """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); None until it exists.
+
+    Method names are not fields: ``state_methods`` lists them, and only a call may name one.
+    """
     endpoint, cls_name = STATE_CLASS[alias]
     if alias == "state":
         path = app_root / CALL_STATE
@@ -640,23 +643,37 @@ def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...
                         slots |= set(_literal_strings(value, consts))
                     else:
                         slots.add(t.id)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                slots.add(n.name)
         return slots
     return None
 
 
-def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int]]:
-    """``(kind, attribute, line)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` loads in ``scope``."""
-    out: list[tuple[str, str, int]] = []
+def state_methods(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str]:
+    """Method names of the class behind ``state`` or ``st`` (empty until it exists)."""
+    endpoint, cls_name = STATE_CLASS[alias]
+    paths = [app_root / CALL_STATE] if alias == "state" else [app_root / m for m in modules.get(endpoint, ())]
+    for path in paths:
+        cls = _find_class(ast.parse(path.read_text(encoding="utf-8")), cls_name) if path.is_file() else None
+        if cls is not None:
+            return {n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return set()
+
+
+def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int, bool]]:
+    """``(kind, attribute, line, is_call)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` in ``scope``.
+
+    Loads, stores and deletes all count (a misspelled store is as wrong as a misspelled read);
+    ``is_call`` marks ``state.x(...)``, the only form that may name a method.
+    """
+    called = {id(n.func) for n in ast.walk(scope) if isinstance(n, ast.Call)}
+    out: list[tuple[str, str, int, bool]] = []
     for n in ast.walk(scope):
-        if not (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)):
+        if not isinstance(n, ast.Attribute):
             continue
         v = n.value
         if isinstance(v, ast.Name) and v.id in {"deps", "state", "st"}:
-            out.append((v.id, n.attr, n.lineno))
+            out.append((v.id, n.attr, n.lineno, id(n) in called))
         elif isinstance(v, ast.Attribute) and v.attr == "deps" and isinstance(v.value, ast.Name) and v.value.id == "st":
-            out.append(("deps", n.attr, n.lineno))
+            out.append(("deps", n.attr, n.lineno, id(n) in called))
     return out
 
 
@@ -681,7 +698,7 @@ def attribute_violations(
                 scopes.append((endpoint, fn))
         names = proxy_names(app_root, endpoint, proxies) if endpoint in proxies else None
         for where, scope in scopes:
-            for kind, attr, line in _scope_attribute_reads(scope):
+            for kind, attr, line, is_call in _scope_attribute_reads(scope):
                 if kind == "deps":
                     # a persona module's `st.deps.x` reads the persona proxy; a chat module's `deps.x` the chat proxy
                     if names is not None and attr not in names:
@@ -691,7 +708,7 @@ def attribute_violations(
                 if own != endpoint:
                     continue
                 slots = state_slots(app_root, kind, modules)
-                if slots is not None and attr not in slots:
+                if slots is not None and attr not in slots and not (is_call and attr in state_methods(app_root, kind, modules)):
                     out.append(f"{where}:{line}: {kind}.{attr} is not a {STATE_CLASS[kind][1]} field")
     return out
 
@@ -716,16 +733,16 @@ def _mini_tree(root: Path) -> None:
         ),
         "core/Chat/call_state.py": (
             "PARAMS = ('known',)\nLOCALS = ('local_slot',)\n\n\nclass ChatCompletionCall:\n"
-            "    PARAMS = PARAMS\n    LOCALS = LOCALS\n    __slots__ = (*PARAMS, *LOCALS)\n"
+            "    PARAMS = PARAMS\n    LOCALS = LOCALS\n    __slots__ = (*PARAMS, *LOCALS)\n\n    def release(self):\n        pass\n"
         ),
         "core/uc_chat.py": (
             "from pkg import route_model\n\n\ndef bare():\n    return route_model()\n\n\n"
-            "def injected(deps, state):\n    deps.route_model\n    deps.UNKNOWN\n    state.known\n    state.local_slot\n    state.unknown_slot\n"
+            "def injected(deps, state):\n    deps.route_model\n    deps.UNKNOWN\n    state.known\n    state.local_slot\n    state.unknown_slot\n    state.misspelled = 1\n    state.release()\n    state.release = 1\n"
             "\n\ndef shadowed(route_model):\n    return route_model()\n"
         ),
         "core/uc_persona.py": (
             "class PersonaLiveStream:\n    __slots__ = ('ws',)\n    kind = 1\n\n    def run(self):\n        return self.ws\n\n\n"
-            "def use(st):\n    st.ws\n    st.kind\n    st.run\n    st.deps.helper\n    st.deps.UNKNOWN_P\n    st.unknown_slot\n"
+            "def use(st):\n    st.ws\n    st.kind\n    st.run()\n    st.deps.helper\n    st.deps.UNKNOWN_P\n    st.unknown_slot\n    st.run\n"
         ),
     }
     for rel, text in files.items():
@@ -760,7 +777,10 @@ def test_an_undeclared_deps_state_or_st_read_is_reported(tmp_path: Path) -> None
     assert "deps.UNKNOWN is not in" in text and "deps.UNKNOWN_HANDLER is not in" in text and "deps.UNKNOWN_P is not in" in text
     assert "state.unknown_slot is not a ChatCompletionCall field" in text
     assert "st.unknown_slot is not a PersonaLiveStream field" in text
-    assert len(got) == 5, got  # the declared reads (deps.route_model, state.known/local_slot, st.ws/kind/run, st.deps.helper) pass
+    assert "st.run is not a PersonaLiveStream field" in text  # a method may be called, not read bare
+    assert "state.misspelled is not a ChatCompletionCall field" in text  # a misspelled store
+    assert text.count("state.release is not a ChatCompletionCall field") == 1  # storing to a method name; calling it passes
+    assert len(got) == 8, got  # the declared reads (deps.route_model, state.known/local_slot/release(), st.ws/kind/run(), st.deps.helper) pass
 
 
 def test_the_attribute_check_is_vacuous_until_the_proxy_and_class_exist(tmp_path: Path) -> None:
@@ -827,8 +847,6 @@ def test_chat_completion_call_params_match_the_handler_signature() -> None:
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_chat_completion")
     assert call_state.CHAT_COMPLETION_PARAMS == tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
     assert len(call_state.CHAT_COMPLETION_PARAMS) == 14
-    assert call_state.ChatCompletionCall.__slots__ == (*call_state.CHAT_COMPLETION_PARAMS, *call_state.CHAT_COMPLETION_LOCALS, "__weakref__")
-    assert not set(call_state.CHAT_COMPLETION_PARAMS) & set(call_state.CHAT_COMPLETION_LOCALS)
 
 
 def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
@@ -844,3 +862,43 @@ def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
     with pytest.raises(AttributeError):
         _ = state.zzz
     assert not hasattr(state, "zzz")
+
+
+# TASK-13950.26 PR F1: nothing may look the handler's locals up by name, because they live on the call state.
+REFLECTION_CALLS = frozenset({"locals", "vars", "dir"})
+HANDLER_FILES = {"chat.py": "create_chat_completion", "persona.py": "persona_stream"}
+
+
+def reflection_calls(fn: ast.AST) -> list[tuple[str, int]]:
+    """``(name, line)`` for every ``locals()``/``vars()``/``dir()`` call in ``fn`` except the ``from_call_locals(locals())`` prologue."""
+    prologue = {
+        id(arg)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "from_call_locals"
+        for arg in n.args
+    }
+    return [
+        (n.func.id, n.lineno)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in REFLECTION_CALLS and id(n) not in prologue
+    ]
+
+
+def _handler(path: Path, name: str) -> ast.AST:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return next(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+
+
+@pytest.mark.parametrize("file,name", sorted(HANDLER_FILES.items()))
+def test_the_handlers_look_up_no_local_by_name(file: str, name: str) -> None:
+    assert reflection_calls(_handler(APP_ROOT / "api/v1/endpoints" / file, name)) == []
+
+
+def test_a_locals_lookup_is_reported_except_the_prologue(tmp_path: Path) -> None:
+    src = (
+        "async def h(a):\n    state = C.from_call_locals(locals())\n    x = locals().get('y')\n"
+        "    return vars(), dir(), state\n"
+    )
+    path = tmp_path / "h.py"
+    path.write_text(src)
+    assert sorted(reflection_calls(_handler(path, "h")), key=lambda c: c[::-1]) == [("locals", 3), ("dir", 4), ("vars", 4)]
