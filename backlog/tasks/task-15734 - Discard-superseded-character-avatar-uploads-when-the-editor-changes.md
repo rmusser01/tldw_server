@@ -9,6 +9,7 @@ labels:
 references:
 - TASK-15723.542
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3744
 - apps/packages/ui/src/components/Option/Characters/AvatarField.tsx
 ---
 
@@ -33,6 +34,8 @@ Checked all 91 open pull requests, including complete paths for PRs over the 100
 The upload picker now owns its current FileReader. Switching source, restoring a stored image, resetting AntD Form or closing the field unmounts the picker and aborts the read. A retired reader cannot change the form, display a stale error, or clear a newer upload’s loading state. All six ownership cases passed including an actual FileReader encoding a valid PNG. A separate mounted CharactersManager Create workflow confirmed the submitted client payload kept the selected URL through a delayed file completion.
 A separate mounted CharactersManager Edit check started with a stored inline avatar, cleared it, started a replacement, entered a new URL and released the previous read. The client update received the correct record ID, original version 4, chosen URL and no inline bytes. Scoped TypeScript (including the regression tests) and formatting passed. ESLint had zero errors and the same pre-existing explicit-any warning in image generation as the untouched baseline. Bandit had no Python files in the changed directory.
 All nine focused tests across upload ownership, upload size and avatar generation alerts passed with no skips. Both end-to-end component checks exercised real Create/Edit forms and their mocked HTTP-client boundaries. The temporary probes used isolated fixtures and required no credentials or server writes. The six permanent ownership cases include a real FileReader round trip. This internal lifecycle correction needs no API or user-documentation change.
+The broad Characters run for PR #3744 returned 249 passed, three failed and one pre-existing skipped Quick Chat case across 22 files. The existing expression-image scroll assertion failed identically on clean dev and commit 1adb5ff6f1. It asserts before a requestAnimationFrame callback runs. A disposable base fixture passed after waiting for the actual scroll. The two timed-out world-book error/pending cases passed in isolation on the exact PR head in 6.2s/7.4s and on dev in 6.4s/5.7s.
+The full baseline run on dev 0cb8fe10 covered 248 cases with two workers. All 21 tracked Characters test files matched the source commit by blob hash. Dev had 246 passed, one failed (the expression-image scroll assertion), and one existing skipped private Quick Chat test. All corresponding outcomes on the implementation matched except the two world-book cases that timed out in the broad run and passed on both isolated retries. The broad implementation run contained five ownership regressions. The final nine-case focused run includes all six permanent ownership cases and the existing avatar generation/size regressions, with zero failures or skips.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
