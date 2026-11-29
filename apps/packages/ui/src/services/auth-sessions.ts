@@ -69,3 +69,27 @@ export const lockUnavailableReason = (error: unknown): string | undefined => {
   const reason = (error as { details?: { detail?: { reason?: unknown } } }).details?.detail?.reason
   return typeof reason === "string" ? reason : undefined
 }
+
+export type UserApiKey = {
+  id: number
+  name: string | null
+  key_prefix: string | null
+  created_at: string | null
+  last_used_at: string | null
+  last_used_ip: string | null
+  suspended_at: string | null
+}
+
+export const API_KEY_NOT_SUSPENDED_CODE = "api_key_not_suspended"
+
+export const listApiKeys = (): Promise<UserApiKey[]> =>
+  bgRequest<UserApiKey[]>({
+    path: toAllowedPath("/api/v1/users/api-keys"),
+    method: "GET"
+  })
+
+export const unsuspendApiKey = (id: number): Promise<UserApiKey> =>
+  bgRequest<UserApiKey>({
+    path: toAllowedPath(`/api/v1/users/api-keys/${id}/unsuspend`),
+    method: "POST"
+  })

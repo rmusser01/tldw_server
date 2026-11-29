@@ -37,6 +37,18 @@ describe("auth-sessions client", () => {
     expect(mocks.bgRequest).toHaveBeenCalledWith({ path: "/api/v1/auth/sessions", method: "GET" })
   })
 
+  it("lists API keys and restores one by id", async () => {
+    mocks.bgRequest.mockResolvedValue([{ id: 7 }])
+    const { listApiKeys, unsuspendApiKey } = await withMockedBg()
+    await expect(listApiKeys()).resolves.toEqual([{ id: 7 }])
+    expect(mocks.bgRequest).toHaveBeenLastCalledWith({ path: "/api/v1/users/api-keys", method: "GET" })
+    await unsuspendApiKey(7)
+    expect(mocks.bgRequest).toHaveBeenLastCalledWith({
+      path: "/api/v1/users/api-keys/7/unsuspend",
+      method: "POST"
+    })
+  })
+
   it("revokes one session", async () => {
     mocks.bgRequest.mockResolvedValue({ message: "ok" })
     const { revokeAuthSession } = await withMockedBg()
