@@ -28,9 +28,14 @@ def _item(item_id, title, *, feed=None, media=None, published="2026-11-29T10:00:
         ("OpenAI releases new reasoning model for developers", "OpenAI releases a new reasoning model for all developers"),
         ("Fed raises rates | Reuters", "Fed raises rates – BBC News"),
         ("東京で大規模な停電が発生しました", "東京で大規模な停電が発生しました"),
+        ("Jensen Huang Is Back as Nvidia CEO", "Why Trump Put Jensen Huang Back in Charge at Nvidia"),
+        (
+            "Jensen Huang Apologizes to Nvidia Employees in First All-Hands Since His Return",
+            "Jensen Huang Apologizes to Nvidia Employees, Says He Is in Therapy",
+        ),
     ],
 )
-def test_near_identical_headlines_from_two_feeds_are_one_story(first, second):
+def test_closely_matching_headlines_from_two_feeds_are_one_story(first, second):
     assert group_stories([_item(1, first), _item(2, second)], {}) == [[1, 2]]  # nosec B101 - pytest assertion
 
 
@@ -39,6 +44,8 @@ def test_near_identical_headlines_from_two_feeds_are_one_story(first, second):
     [
         ("OpenAI releases new reasoning model for developers", "Anthropic releases new coding model for enterprises"),
         ("Weekly roundup", "Daily roundup"),
+        ("What it is like to be at the top of the world", "Why it is hard to be at the top of the charts"),
+        ("Jensen Huang Is Back as Nvidia CEO", "Jensen Huang sells Nvidia shares worth millions"),
         ("Breaking news", "Breaking news"),
         ("Apple reports record quarter", "Apple reports weak quarter as iPhone sales fall sharply"),
         (None, None),

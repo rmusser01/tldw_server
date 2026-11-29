@@ -455,7 +455,7 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 
 `GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
 
-`GET /items/stories` groups the given items that report the same story. Two items are linked when they come from different feeds within three days and share a claim cluster, or have the same or a near-identical headline. Items in no story are left out. Claim clusters only exist for items saved to the Media DB with claims extracted and clusters built.
+`GET /items/stories` groups the given items that report the same story. Two items are linked when they come from different feeds within three days and share a claim cluster, or have closely matching headlines (at least four shared content words, covering 80% of the shorter one). Items in no story are left out. Claim clusters only exist for items saved to the Media DB with claims extracted and clusters built.
 
 When `include_alert_summary=true`, each item may include:
 - `total`, `unread`, `read`, and `dismissed` alert counts.

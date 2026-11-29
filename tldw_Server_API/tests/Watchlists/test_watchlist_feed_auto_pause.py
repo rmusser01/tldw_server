@@ -215,3 +215,34 @@ def test_feeds_paused_before_this_status_existed_are_labelled(monkeypatch, tmp_p
 
     assert db.get_source(source.id).status == "paused:404"  # nosec B101 - pytest assertion
     assert db.get_source(switched_off.id).status == "error:404"  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_check_now_that_pauses_the_feed_is_a_failure(monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints.watchlists import check_sources_now
+    from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import SourcesCheckNowRequest
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+
+    db, _job, (source,) = _monitor(monkeypatch, tmp_path, 9813)
+    db.update_source_scrape_meta(source.id, consec_errors=LIMIT - 1)
+    _answer(monkeypatch, lambda _url: {"status": 404, "items": []})
+
+    result = await check_sources_now(
+        payload=SourcesCheckNowRequest(source_ids=[source.id]),
+        current_user=User(id=9813, username="reader", email=None, is_active=True),
+        db=db,
+    )
+
+    assert (result.success, result.failed) == (0, 1)  # nosec B101 - pytest assertion
+    assert result.items[0].detail == "paused:404"  # nosec B101 - pytest assertion
+
+
+def test_a_report_does_not_count_a_paused_feed_as_checked():
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Watchlists.briefing_fulfillment import _source_counts
+
+    statuses = [{"status": "ok"}, {"status": "paused:404"}, {"status": "error:503"}]
+    run = SimpleNamespace(stats_json=json.dumps({"source_statuses": statuses}))
+
+    assert _source_counts(run) == {"succeeded": 1, "failed": 1, "deferred": 1}  # nosec B101 - pytest assertion
