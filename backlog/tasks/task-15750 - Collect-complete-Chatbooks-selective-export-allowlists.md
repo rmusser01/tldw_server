@@ -44,6 +44,7 @@ Only distinct IDs accumulate across pages. Missing rows or identifiers, skipped 
 The unchanged baseline passed 46 existing tests across seven shared suites. The final branch passed 58 tests across eight shared suites, including all custom selection, error, retry and explicit-ID controls together with existing full-account backup, import, settings, job and API client tests. Both mounted Next routes, /chatbooks and /chatbooks-playground, separately produced 101 distinct evaluation IDs. Nine server allowlist and full-account contract tests, two evaluation listing tests and two generated-document listing tests passed. Scoped TypeScript and ESLint passed. Lint reported 35 inherited warnings, down from 40 on dev. Both new service files passed Prettier. The English web and extension messages match the rendered fallback. Bandit targets Python and could not parse the four changed TypeScript/TSX sources; the change includes no Python.
 
 The review covered 113 open pull requests with complete file inventories for large PRs. PR #3480 changes the synchronous import response and its identity mappings. The ADR assessment identified proposed ADR-069 as the applicable frontend API path contract. This repair preserves the current selective-export request schema and adds no durable architecture decision.
+Published against dev in https://github.com/rmusser01/tldw_server/pull/3762.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
