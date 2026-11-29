@@ -42,7 +42,7 @@ offline evaluation paths share.
 | `session_materialization.py` | Creates or resumes persisted Persona sessions, ensures default profiles, builds scope snapshots, and normalizes session preferences. |
 | `session_manager.py` | Process-local live session snapshots, turns, pending plans, and runtime preferences. |
 | `live_control.py` | Focus/stop/list helpers for Persona Live control sessions and active Buddy target state. |
-| `live_stream_helpers.py` | Pure helpers for the Persona live-stream WebSocket handler (settings readers, policy and step normalizers, audio and state-hint helpers); re-exported from `endpoints/persona.py`. |
+| `live_stream_helpers.py` | Pure helpers for the Persona live-stream WebSocket handler (settings readers, policy and step normalizers, audio and state-hint helpers); `endpoints/persona.py` imports them, and re-exports only the few that its tests read. |
 | `live_stream_state.py` | `PersonaLiveStream`, the per-call state of the live-stream handler (one slot per former local), the methods bound on it, and `read_persona_stream_limits`. |
 | `live_stream_events.py` | Auth revalidation and the event emitters of the live-stream handler, as `PersonaLiveStream` methods. |
 | `live_stream_voice.py` | Session records, voice runtime and STT/wake state of the live-stream handler, as `PersonaLiveStream` methods. |

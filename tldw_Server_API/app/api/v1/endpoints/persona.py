@@ -167,7 +167,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.MCP_unified import MCPRequest
 from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
-from tldw_Server_API.app.core.Persona import live_conversation  # noqa: F401
+from tldw_Server_API.app.core.Persona import live_conversation  # noqa: F401  tests read it here
 from tldw_Server_API.app.core.Persona.buddy import (
     build_persona_buddy_summary,
 )
@@ -193,7 +193,7 @@ from tldw_Server_API.app.core.Persona.exemplar_ingestion import (
     build_transcript_exemplar_candidates,
 )
 from tldw_Server_API.app.core.Persona.exemplar_runtime import (
-    resolve_persona_exemplar_runtime_context,  # noqa: F401
+    resolve_persona_exemplar_runtime_context,  # noqa: F401  read through _PersonaStreamDeps
 )
 from tldw_Server_API.app.core.Persona.live_control import (
     create_or_resume_live_session,
@@ -203,7 +203,7 @@ from tldw_Server_API.app.core.Persona.live_control import (
     stop_live_session,
 )
 from tldw_Server_API.app.core.Persona.live_stt import (
-    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401
+    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401  read through _PersonaStreamDeps
 )
 from tldw_Server_API.app.core.Persona.live_voice_runtime import (
     persona_live_voice_registry,
@@ -266,7 +266,7 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     normalize_persona_activity_surface,
     record_persona_session_started,
 )
-from tldw_Server_API.app.core.Skills.context_integration import handle_skill_tool_call  # noqa: F401
+from tldw_Server_API.app.core.Skills.context_integration import handle_skill_tool_call  # noqa: F401  read through _PersonaStreamDeps
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -302,13 +302,12 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _PERSONA_RUNTIME_EXPLORER_SELECTED_KEY,
     _PERSONA_RUNTIME_MODES,
     _PERSONA_SETTING_READ_EXCEPTIONS,
-    _PERSONA_STATE_FIELD_LABELS,  # noqa: F401
     _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
     _PERSONA_STATE_MEMORY_TYPES,
     _PERSONA_STATE_MEMORY_TYPE_TO_FIELD,
     _bounded_client_message_id,
     _bounded_label,
-    _chunk_persona_audio_bytes,  # noqa: F401
+    _chunk_persona_audio_bytes,  # noqa: F401  tests read it here
     _clamp_persona_live_float,
     _clamp_persona_live_int,
     _coerce_bool,
@@ -316,30 +315,20 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _evaluate_step_policy,
     _get_persona_memory_top_k,
     _get_persona_session_scopes,
-    _get_persona_state_hint_max_chars,  # noqa: F401
-    _get_persona_state_hint_per_doc_max_chars,  # noqa: F401
     _get_persona_state_rows,
     _increment_persona_metric,
     _log_persona_setting_fallback,
-    _match_persona_wake_phrase,  # noqa: F401
-    _max_base64_length_for_decoded_bytes,  # noqa: F401
+    _match_persona_wake_phrase,  # noqa: F401  tests read it here
     _normalize_persisted_persona_session_preferences,
-    _normalize_persona_state_hint_text,  # noqa: F401
-    _normalize_persona_wake_phrase,  # noqa: F401
+    _normalize_persona_wake_phrase,  # noqa: F401  tests read it here
     _normalize_ws_identifier,
     _persona_int_setting,
-    _persona_live_voice_commit_message,  # noqa: F401
-    _persona_visual_override_payload_from_tool_result,  # noqa: F401
-    _project_base64_decoded_size,  # noqa: F401
+    _persona_live_voice_commit_message,  # noqa: F401  tests read it here
+    _persona_visual_override_payload_from_tool_result,  # noqa: F401  tests read it here
     _redacted_id_for_logs,
-    _resolve_step_action_name,  # noqa: F401
     _runtime_safe_denial_plan,
-    _safe_persona_visual_override_reason,  # noqa: F401
-    _safe_persona_visual_override_state,  # noqa: F401
-    _send_persona_live_audio_pair,  # noqa: F401
+    _send_persona_live_audio_pair,  # noqa: F401  tests read it here
     _send_voice_session_unavailable,
-    _skill_policy_rules_for_step,  # noqa: F401
-    _summarize_retention_value,  # noqa: F401
 )
 from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 
