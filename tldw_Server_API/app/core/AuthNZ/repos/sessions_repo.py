@@ -6,7 +6,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError, StaleCredentialError
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
@@ -132,9 +132,15 @@ class AuthnzSessionsRepo:
         access_jti: str | None,
         refresh_jti: str | None,
         max_live_sessions: int,
+        credential_checked_at: int | None = None,
     ) -> tuple[int, list[dict[str, Any]]]:
         """
         Insert a session, first revoking live sessions so at most ``max_live_sessions`` remain.
+
+        Nothing is written for a locked account (``AccountSecurityLockedError``) or when
+        ``credential_checked_at``, the whole second at which the sign-in read the account, is before
+        ``credentials_valid_after`` (``StaleCredentialError``): an unlock or take-back completed after
+        that read. ``None`` checks the lock only.
 
         Count, eviction and insert share one transaction, serialized per user:
         PostgreSQL takes a per-user advisory lock first (READ COMMITTED, so every
@@ -153,6 +159,9 @@ class AuthnzSessionsRepo:
         refresh_jti, expires_at, refresh_expires_at, last_activity, created_at, device_id``)
         for blacklisting after commit.
         """
+        # account_lock imports the repos, so the rule is imported here.
+        from tldw_Server_API.app.core.AuthNZ.account_lock import assert_account_not_locked
+
         is_postgres = self._is_postgres_backend()
         try:
             async with self.db_pool.transaction() as conn:
@@ -161,21 +170,27 @@ class AuthnzSessionsRepo:
                     # lock holder's commit, which REPEATABLE READ / SERIALIZABLE would hide.
                     await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     await acquire_schema_lock(conn.execute, SESSION_CAP_LOCK_NAMESPACE, str(user_id))
-                    # FOR SHARE waits for an uncommitted lock; a plain READ COMMITTED read would miss it.
-                    locked_at = await conn.fetchval(
-                        "SELECT security_locked_at FROM users WHERE id = $1 FOR SHARE", user_id
+                    # FOR SHARE waits for an uncommitted lock or unlock; a plain READ COMMITTED read would miss it.
+                    row = await conn.fetchrow(
+                        "SELECT security_locked_at, credentials_valid_after FROM users WHERE id = $1 FOR SHARE",
+                        user_id,
                     )
-                    if locked_at is not None:
-                        raise AccountSecurityLockedError()
+                else:
+                    cursor = await conn.execute(
+                        "SELECT security_locked_at, credentials_valid_after FROM users WHERE id = ?", (user_id,)
+                    )
+                    row = await cursor.fetchone()
+                if row is not None:
+                    assert_account_not_locked(
+                        {"security_locked_at": row[0], "credentials_valid_after": row[1]},
+                        token_iat=credential_checked_at,
+                    )
+                if is_postgres:
                     live = await conn.fetchval(
                         f"SELECT COUNT(*) FROM sessions WHERE user_id = $1 AND {LIVE_SESSION_PREDICATE_PG}",
                         user_id,
                     )
                 else:
-                    cursor = await conn.execute("SELECT security_locked_at FROM users WHERE id = ?", (user_id,))
-                    row = await cursor.fetchone()
-                    if row is not None and row[0] is not None:
-                        raise AccountSecurityLockedError()
                     cursor = await conn.execute(
                         f"SELECT COUNT(*) FROM sessions WHERE user_id = ? AND {LIVE_SESSION_PREDICATE_SQLITE}",
                         (user_id,),
@@ -243,6 +258,12 @@ class AuthnzSessionsRepo:
                 return new_id, evicted
         except AccountSecurityLockedError:
             raise  # a refusal, not a persistence failure
+        except StaleCredentialError:
+            logger.info(
+                "Session for user {} refused: the sign-in read the account before its last unlock or take-back",
+                user_id,
+            )
+            raise
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.bind(
                 operation="create_session_record_with_cap",
