@@ -538,7 +538,7 @@ class WorkflowEngine:
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
         """Cooperatively wait while run is paused; break if cancel is requested.
 
-        An active run whose owner is locked or deactivated is cancelled instead (TASK-15701). A cancelled run whose
+        An active run whose owner is locked or deactivated is cancelled instead (TASK-15771). A cancelled run whose
         cancel flag is unset (cancel() could not write it) gets the flag, so its step loop stops.
         """
         while True:
@@ -2265,7 +2265,7 @@ class WorkflowEngine:
             if not run:
                 return
             if run.status == "cancelled" and run.status_reason == blocked_owners.OWNER_BLOCKED_REASON:
-                return  # nothing goes out in a blocked owner's name: the URL may be an intruder's (TASK-15701)
+                return  # nothing goes out in a blocked owner's name: the URL may be an intruder's (TASK-15771)
             import json as _json
             outputs = None
             try:

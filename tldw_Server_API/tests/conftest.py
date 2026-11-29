@@ -397,7 +397,7 @@ def _reset_usage_quota_resolver_cache():
 @pytest.fixture(autouse=True)
 def _reset_blocked_owner_cache():
     """Each test starts with no blocked-owner snapshot, and no refresh an earlier test left running can store one
-    (TASK-15701). Imported here, not at module level, so collection does not import the AuthNZ settings."""
+    (TASK-15771). Imported here, not at module level, so collection does not import the AuthNZ settings."""
     from tldw_Server_API.app.core.AuthNZ import blocked_owners
 
     blocked_owners.reset()

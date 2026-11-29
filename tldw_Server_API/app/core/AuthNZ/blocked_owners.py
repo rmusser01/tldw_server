@@ -1,4 +1,4 @@
-"""Which accounts' background work is paused (TASK-15701): the security-locked and the deactivated.
+"""Which accounts' background work is paused (TASK-15771): the security-locked and the deactivated.
 
 One per-process snapshot of the blocked user ids, read synchronously from the AuthNZ database at most every
 ``BLOCKED_OWNER_CACHE_SECONDS``. The read never runs on an event-loop thread: there the current snapshot is

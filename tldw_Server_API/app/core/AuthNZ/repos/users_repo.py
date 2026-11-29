@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
 from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres, get_profile, get_settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import DatabaseError, UserNotFoundError, UsersDB
 
-# Locked or deactivated accounts, whose background work is paused (TASK-15701). The same text on both backends
+# Locked or deactivated accounts, whose background work is paused (TASK-15771). The same text on both backends
 # (SQLite accepts FALSE since 3.23); a NULL is_active counts as inactive, as sign-in refuses a falsy is_active.
 _BLOCKED_USER_IDS_SQL = "SELECT id FROM users WHERE security_locked_at IS NOT NULL OR NOT COALESCE(is_active, FALSE)"
 
@@ -675,7 +675,7 @@ class AuthnzUsersRepo:
 
 
 def read_blocked_user_ids_sync(database_url: str, *, auth_mode: str, timeout_seconds: float) -> frozenset[int]:
-    """The ids of locked or deactivated users, read synchronously on the calling thread (TASK-15701).
+    """The ids of locked or deactivated users, read synchronously on the calling thread (TASK-15771).
 
     Raises when the read fails, a missing SQLite file included; ``blocked_owners`` turns that into its fail-open
     warning. Never call it on an event-loop thread.

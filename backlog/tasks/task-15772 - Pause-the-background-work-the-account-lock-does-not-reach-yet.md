@@ -1,18 +1,18 @@
 ---
-id: TASK-15702
+id: TASK-15772
 title: Pause the background work the account lock does not reach yet
 status: To Do
 labels:
 - authnz
 - security
 dependencies:
-- TASK-15701
+- TASK-15771
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-TASK-15701 pauses Jobs claims, scheduled fires, core Scheduler tasks, webhook retries and workflow runs of a locked or deactivated account. Not paused: the embeddings workers on Redis Streams (core/Embeddings/services/redis_worker.py _worker_loop); detached in-process tasks (evaluation runs, research, sandbox, persona, WebSub push ingestion); claims-alert emails (services/claims_alerts_scheduler.py run_claims_alerts_once); WebSub renewal (core/Watchlists/websub.py renew_expiring_subscriptions); jobs already executing (no cooperative pause).
+TASK-15771 pauses Jobs claims, scheduled fires, core Scheduler tasks, webhook retries and workflow runs of a locked or deactivated account. Not paused: the embeddings workers on Redis Streams (core/Embeddings/services/redis_worker.py _worker_loop); detached in-process tasks (evaluation runs, research, sandbox, persona, WebSub push ingestion); claims-alert emails (services/claims_alerts_scheduler.py run_claims_alerts_once); WebSub renewal (core/Watchlists/websub.py renew_expiring_subscriptions); jobs already executing (no cooperative pause).
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -27,6 +27,8 @@ TASK-15701 pauses Jobs claims, scheduled fires, core Scheduler tasks, webhook re
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Renumbered from TASK-15702 on 2026-11-29 together with TASK-15771 (was TASK-15701): the old id was below the highest id of the open pull requests and not yet on dev, so another branch could have taken it.
+2026-11-29, minors of the scoped re-review of TASK-15771's final fix round, not fixed there: (1) WorkflowEngine.cancel reads the run's recorded subprocesses before its status write, guarded only by the engine's non-critical exception tuple, so a database error in that read aborts the cancel before it is applied; the next attempt or the orphan reaper cancels again. (2) A subprocess recorded between that read and the sweep is not terminated by cancel(); the adapter that started it polls for the cancel and kills it itself while the engine lives. (3) No test pins that a cancel that does not apply terminates nothing.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
