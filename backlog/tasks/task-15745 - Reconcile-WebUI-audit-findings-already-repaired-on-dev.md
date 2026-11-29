@@ -39,12 +39,13 @@ Validation on current dev included 15 targeted component/service cases across th
 The full Next navigation folder passed 89 tests across 18 suites. The directory check covered all 31 menu destinations, including 29 under /settings. ESLint passed for both changed test files.
 Settings regression coverage and verified dispositions are in https://github.com/rmusser01/tldw_server/pull/3758 against dev.
 Repo2Txt (.324, .326) was repaired by eb0c8c9e52 under TASK-13260.278.18.83.45 C07. On 0cb8fe10f7 one Next route test, 44 checked-in shared tests and nine mounted route probes passed. Two Chromium journeys on the actual Next page confirmed Cancel then Local ZIP ignores late GitHub work, a multilingual download is byte-exact (135 bytes), and embedded-NUL binary content disables Copy and Download. GitHub replies were controlled locally. The frontend route and providers were identical on dev 99bb66c1ae. The separate 5,000-row tree finding remains tracked in TASK-15723.325.
+Notification stream ownership (.329). The upstream lifecycle provider and inbox integration (ac3fe93dd8 and a62e468822) already share one transport. The mounted shell, actual inbox and toast bridge opened one subscription. Leaving the inbox preserved shell toasts; leaving the shell closed the subscription exactly once. The added regression passed with all 79 lifecycle, toast and connectivity cases on the dev implementation. One separate controlled check delivered the same event ID again after the toast flushed. Dev displayed a second toast despite using one transport. The identical check passed on the follow-up in https://github.com/rmusser01/tldw_server/pull/3767, which suppresses the replay at the provider. The audit acceptance criterion for single delivery depends on that repair.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Verified six upstream fixes against the corresponding workflows on dev, including Repo2Txt provider cancellation and UTF-8 downloads. Added regressions for every Settings navigation destination and the Data Management keyboard and refresh journey.
+Verified the upstream Prompt Studio, Settings, Media Analysis, Quick Ingest and two Repo2Txt repairs. Added regressions covering every Settings navigation destination, the Data Management keyboard journey, and the lifetime of the shared notification transport. The upstream transport repair still needed the replay handling submitted in PR #3767 to guarantee one toast per event ID.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
