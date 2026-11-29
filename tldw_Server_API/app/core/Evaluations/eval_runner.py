@@ -10,6 +10,7 @@ Handles:
 """
 
 import asyncio
+import base64
 import os
 import re
 import statistics
@@ -19,6 +20,7 @@ from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
 from loguru import logger
 
@@ -39,11 +41,19 @@ from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_pr
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
+from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_ephemeral_collection
 
 # Import existing evaluation modules
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import _CANONICAL_METRIC_FOR_ALIAS, RAGEvaluator
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
 from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
+from tldw_Server_API.app.core.Evaluations.run_state import (
+    can_transition_run_status,
+    normalize_run_status,
+)
+from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
+from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
@@ -54,20 +64,13 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     split_system_message,
 )
 from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
-from tldw_Server_API.app.core.Evaluations.run_state import (
-    can_transition_run_status,
-    normalize_run_status,
-)
-from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
-from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     is_runtime_issued_provider_call_credentials,
 )
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
 from tldw_Server_API.app.core.RAG.rag_custom_metrics import get_custom_metrics
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import (
@@ -787,7 +790,8 @@ class EvaluationRunner:
             chunk_index_stats = None
             try:
                 if base_namespace:
-                    collection_name = f"{base_namespace}_{cfg_id}"
+                    # Leave room for pgvector's owner prefix, including a UUID owner.
+                    collection_name = base64.b32encode(uuid4().bytes).decode("ascii")[:22].lower()
                     chunk_index_stats = await self._build_ephemeral_index(
                         collection_name=collection_name,
                         samples=samples,
@@ -799,7 +803,14 @@ class EvaluationRunner:
                     # Register ephemeral collection with TTL
                     try:
                         ttl = int(rp.get("ephemeral_ttl_seconds") or 86400)
-                        self.db.register_ephemeral_collection(collection_name, ttl_seconds=ttl, run_id=run_id, namespace=base_namespace)
+                        await asyncio.to_thread(
+                            self.db.register_ephemeral_collection,
+                            collection_name,
+                            ttl_seconds=ttl,
+                            run_id=run_id,
+                            namespace=base_namespace,
+                            user_id=resolved_user_id,
+                        )
                     except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as re:
                         logger.warning(f"Failed to register ephemeral collection {collection_name}: {re}")
             except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
@@ -1037,6 +1048,8 @@ class EvaluationRunner:
                 },
                 "per_sample": per_sample,
             }
+            if chunk_index_stats is not None:
+                config_summary["collection_name"] = collection_name
             per_config_results.append(config_summary)
             leaderboard.append({
                 "config_id": cfg_id,
@@ -1084,9 +1097,9 @@ class EvaluationRunner:
                 await adapter.initialize()
                 for cname in built_collections:
                     try:
-                        await adapter.delete_collection(cname)
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as ce:
-                        logger.warning(f"Failed to delete collection {cname}: {ce}")
+                        await delete_ephemeral_collection(self.db, adapter, cname, user_id=resolved_user_id)
+                    except Exception as exc:  # noqa: BLE001 - registry entries remain retryable
+                        logger.bind(error_type=type(exc).__name__).warning("Failed to delete evaluation collection")
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Ephemeral collection cleanup skipped: {e}")
 

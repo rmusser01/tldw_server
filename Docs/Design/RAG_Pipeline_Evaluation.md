@@ -111,7 +111,7 @@ Fields that can be swept accept a single value or list; validators normalize to 
   - Acceptable formats:
     - Array of strings: `["doc text 1", "doc text 2", ...]` (auto IDs assigned)
     - Array of objects: `[{"id": "doc_1", "text": "..."}, ...]`
-- When `index_namespace` is set, the runner creates ephemeral collections per configuration: `{index_namespace}_{cfg_id}`.
+- With `index_namespace` set, each configuration build gets a new physical collection, including retries of the same run. The registry retains the requested namespace and run ID. Each successful build reports its physical `collection_name` alongside `config_id` in `by_config`.
 - Set `cleanup_collections: true` to delete these collections after the run.
 
 ### Sample Dataset with Corpus
