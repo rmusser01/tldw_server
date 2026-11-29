@@ -31,6 +31,7 @@ Each visit owns its artifact, bundle, and trust reads. Late successes, failures 
 Verification on origin/dev 0cb8fe10. The 28 original console and client tests passed before edits. New tests reproduced obsolete content, unhandled read rejections, duplicate submissions, unrelated titles, and failed linked-title recovery before their fixes. Five focused WebUI suites passed 50 tests, touched-file ESLint and scoped TypeScript passed, and two related backend tests passed. A FastAPI/SQLite probe populated 25 recent runs plus a distinct older run, recovered exactly its question, and confirmed another owner receives no filtered row. Bandit does not parse the four changed TypeScript files. No Python code changed.
 The full WebUI command with three workers and first-failure bail stopped after 2,412 passes on the unchanged VNAssetsWorkbench trusted memory receipt recovery case (5 s timeout). Running that case against the original dev VN component and test reproduced the same timeout; the two file hashes matched. The remaining full-suite files were unverified.
 A full rerun of the unchanged VNAssetsWorkbench file passed 255 of 257. Both the account-switch and server-switch variants of the memory-receipt case timed out individually against the matching dev sources.
+Implementation and verification are available in PR https://github.com/rmusser01/tldw_server/pull/3747 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
