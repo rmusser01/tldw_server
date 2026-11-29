@@ -33,6 +33,7 @@ The WebUI entry at apps/tldw-frontend/pages/audio.tsx redirects to /speech. apps
 At 0cb8fe10f705ab2b14e46925783c4fdc49b53a51 four of the five new Speech cases failed. A late grant started one recorder and stopped neither of two tracks. The same tracks stayed live after a newer recorder started. A late denial posted one global error on the newer screen. Switching to Listen while waiting retained the microphone owner. The current-denial retry control and all five existing Speech audio-source cases passed. All 102 open PR file lists were checked. The microphone start handler at the head of #3269 matched dev byte for byte. #2630 and #3727 changed streaming TTS WebSockets. The independent Document Workspace narration audit is TASK-15723.214.
 
 The Speech playground now retires its pending microphone request when its recording controls leave the page or become hidden. Browser grants still use the requested device and native permission prompt. Each abandoned grant stops only the tracks it received. Existing active recordings keep the ordinary Stop and transcription behavior. ADR required: no. The change follows the established audio capture coordinator, per-device preferences and browser permission contract.
+Implementation and verification are available in PR https://github.com/rmusser01/tldw_server/pull/3755 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
