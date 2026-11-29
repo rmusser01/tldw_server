@@ -4,10 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -15,8 +12,6 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Callable
-from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -174,7 +169,6 @@ from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.MCP_unified import MCPRequest
 from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
-from tldw_Server_API.app.core.MCP_unified.persona_scope import normalize_persona_scope_payload
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.Persona import live_conversation
 from tldw_Server_API.app.core.Persona.buddy import (
@@ -227,8 +221,6 @@ from tldw_Server_API.app.core.Persona.live_voice_runtime import (
     persona_live_voice_registry,
 )
 from tldw_Server_API.app.core.Persona.policy_evaluator import (
-    default_allow_rules,
-    evaluate_canonical_policy,
     normalize_policy_rules,
 )
 from tldw_Server_API.app.core.Persona.runtime_explorer import (
@@ -282,12 +274,6 @@ from tldw_Server_API.app.core.Persona.visual_starter_catalog import (
     PersonaVisualStarterCatalogError,
     PersonaVisualStarterCatalogService,
 )
-from tldw_Server_API.app.core.Persona.visuals import (
-    MAX_TRIGGER_DURATION_MS,
-    MIN_TRIGGER_DURATION_MS,
-    VISUAL_STATE_IDS,
-    custom_visual_state_id_error,
-)
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     normalize_persona_activity_surface,
     record_persona_session_started,
@@ -321,7 +307,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
 import tldw_Server_API.app.core.Image_Generation.adapter_registry as _adapter_registry
 import tldw_Server_API.app.core.MCP_unified as _MCP_unified
-import tldw_Server_API.app.core.Metrics as _Metrics
 import tldw_Server_API.app.core.Persona.buddy as _buddy
 import tldw_Server_API.app.core.Persona.memory_integration as _memory_integration
 import tldw_Server_API.app.core.Persona.session_manager as _session_manager
@@ -329,17 +314,91 @@ import tldw_Server_API.app.core.Personalization.companion_context as _companion_
 import tldw_Server_API.app.core.Streaming.streams as _streams
 import tldw_Server_API.app.core.feature_flags as _feature_flags
 import tldw_Server_API.app.core.http_client as _http_client
+from tldw_Server_API.app.core.Persona.live_stream_helpers import (
+    _DEFAULT_PERSONA_ID,
+    _PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY,
+    _PERSONA_RUNTIME_EXPLORER_SELECTED_KEY,
+    _PERSONA_RUNTIME_MODES,
+    _PERSONA_SETTING_READ_EXCEPTIONS,
+    _PERSONA_STATE_FIELD_LABELS,  # noqa: F401
+    _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+    _PERSONA_STATE_MEMORY_TYPES,
+    _PERSONA_STATE_MEMORY_TYPE_TO_FIELD,
+    _PERSONA_WAKE_BEHAVIORS,
+    _PERSONA_WAKE_DEACTIVATION_REASONS,
+    _PERSONA_WS_ALLOWED_STEP_TYPES,
+    _PERSONA_WS_REQUIRED_NOTICE_LEVELS,
+    _apply_persona_live_trigger_phrases,
+    _bounded_client_message_id,
+    _bounded_label,
+    _build_persona_state_hint_lines,
+    _build_persona_state_identity_answer,
+    _build_stored_steps_with_policy,
+    _build_tool_result,
+    _chunk_persona_audio_bytes,
+    _clamp_persona_live_float,
+    _clamp_persona_live_int,
+    _coerce_bool,
+    _decode_audio_chunk,
+    _default_session_policy_rules,
+    _evaluate_step_policy,
+    _get_persona_memory_top_k,
+    _get_persona_session_scopes,
+    _get_persona_state_hint_max_chars,  # noqa: F401
+    _get_persona_state_hint_per_doc_max_chars,  # noqa: F401
+    _get_persona_state_rows,
+    _get_persona_tts_chunk_size_bytes,
+    _get_persona_tts_max_chunks,
+    _get_persona_tts_max_in_flight_chunks,
+    _get_persona_tts_max_total_bytes,
+    _get_session_preferences_with_activity_surface,
+    _increment_persona_metric,
+    _join_applied_context_labels,
+    _load_persona_scope_metadata_for_session,
+    _load_persona_state_hints_for_runtime,
+    _log_persona_setting_fallback,
+    _match_persona_wake_phrase,
+    _max_base64_length_for_decoded_bytes,  # noqa: F401
+    _memory_mode_allows_personalization_retrieval,
+    _metric_reason_bucket,
+    _normalize_persisted_persona_session_preferences,
+    _normalize_persona_state_hint_text,  # noqa: F401
+    _normalize_persona_step_type,
+    _normalize_persona_wake_phrase,  # noqa: F401
+    _normalize_voice_runtime_config,
+    _normalize_ws_identifier,
+    _persona_identity_query_requested,
+    _persona_int_setting,
+    _persona_live_forward_delta,
+    _persona_live_session_summary_snapshot,
+    _persona_live_voice_commit_message,
+    _persona_turn_client_message_id,
+    _persona_visual_override_payload_from_tool_result,
+    _project_base64_decoded_size,  # noqa: F401
+    _redacted_id_for_logs,
+    _resolve_step_action_name,  # noqa: F401
+    _runtime_explorer_notice_message,
+    _runtime_explorer_notice_reason_code,
+    _runtime_safe_denial_plan,
+    _safe_persona_visual_override_reason,  # noqa: F401
+    _safe_persona_visual_override_state,  # noqa: F401
+    _send_persona_live_audio_pair,
+    _send_voice_session_unavailable,
+    _session_policy_rules_from_preferences,
+    _skill_policy_rules_for_step,  # noqa: F401
+    _summarize_retention_value,  # noqa: F401
+    _summarize_tool_result_for_retention,
+    _translate_persona_tool_request,
+)
 
 router = APIRouter()
 
-_persona_turn_client_message_id: ContextVar[str | None] = ContextVar("persona_turn_client_message_id", default=None)
 
 _PERSONA_KNOWN_TOOLS = {
     "ingest_url",
     "rag_search",
     "summarize",
 }
-_DEFAULT_PERSONA_ID = "research_assistant"
 _DEFAULT_PERSONA_NAME = "Research Assistant"
 _DEFAULT_PERSONA_DESCRIPTION = "Helps ingest, search, and summarize content"
 _DEFAULT_PERSONA_DEFAULT_TOOLS = ["ingest_url", "rag_search", "summarize"]
@@ -350,20 +409,8 @@ _DEFAULT_PERSONA_POLICY_RULES: list[dict[str, Any]] = [
     {"rule_kind": "mcp_tool", "rule_name": "notes.create", "allowed": True, "require_confirmation": True},
 ]
 _EXPLICIT_SCOPE_RULE_TYPES = {"conversation_id", "character_id", "media_id", "note_id"}
-_PERSONA_RUNTIME_MODES = {"session_scoped", "persistent_scoped"}
-_PERSONA_WS_REQUIRED_NOTICE_LEVELS = {"info", "warning", "error"}
-_PERSONA_WS_ALLOWED_STEP_TYPES = {"mcp_tool", "skill", "rag_query", "final_answer"}
 _PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S = 2.0
 _PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS = 30.0
-_PERSONA_WAKE_BEHAVIORS = {"one_shot", "continuous", "push_to_talk_after_wake"}
-_PERSONA_WAKE_DEACTIVATION_REASONS = {
-    "disarmed",
-    "stop_live_voice",
-    "persona_switch",
-    "tab_switch",
-    "route_leave",
-    "session_close",
-}
 _PERSONA_VISUAL_TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled", "quarantined"}
 _PERSONA_VISUAL_PACK_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024
 _PERSONA_VISUAL_IMPORT_PREVIEW_ARCHIVE_EXTENSIONS = {
@@ -373,68 +420,13 @@ _PERSONA_VISUAL_IMPORT_PREVIEW_ARCHIVE_EXTENSIONS = {
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _PERSONA_CONNECTION_ALLOWED_AUTH_TYPES = {"none", "bearer", "api_key", "basic", "custom_header"}
 _PERSONA_CONNECTION_TEST_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
-_PERSONA_STATE_FIELD_TO_MEMORY_TYPE = {
-    "soul_md": "persona_state_soul",
-    "identity_md": "persona_state_identity",
-    "heartbeat_md": "persona_state_heartbeat",
-}
-_PERSONA_STATE_MEMORY_TYPES = set(_PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
-_PERSONA_STATE_MEMORY_TYPE_TO_FIELD = {
-    memory_type: field_name
-    for field_name, memory_type in _PERSONA_STATE_FIELD_TO_MEMORY_TYPE.items()
-}
-_PERSONA_STATE_FIELD_LABELS = {
-    "soul_md": "soul",
-    "identity_md": "identity",
-    "heartbeat_md": "heartbeat",
-}
-_PERSONA_RUNTIME_EXPLORER_SELECTED_KEY = "_runtime_explorer_selected"
-_PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY = "_runtime_explorer_diagnostics"
 _PERSONA_RUNTIME_SAFE_DENIAL_TEXT = RuntimeExplorerConfig().safe_denial_text
 _PERSONA_RUNTIME_EXPLORER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-
-
-def _bounded_label(value: Any, *, allowed: set[str], fallback: str) -> str:
-    candidate = str(value or "").strip().lower()
-    if candidate in allowed:
-        return candidate
-    return fallback
 
 
 def _persona_runtime_mode_value(value: Any) -> str:
     """Normalize stored Persona runtime mode values for public responses."""
     return _bounded_label(value, allowed=_PERSONA_RUNTIME_MODES, fallback="session_scoped")
-
-
-def _redacted_id_for_logs(raw_id: Any) -> str:
-    text = str(raw_id or "").strip()
-    if not text:
-        return "na"
-    digest = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()
-    return digest[:12]
-
-
-def _metric_reason_bucket(reason_code: Any) -> str:
-    candidate = str(reason_code or "").strip().upper()
-    allowed = {
-        "POLICY_DENIED",
-        "POLICY_SCOPE_MISSING",
-        "POLICY_EXPORT_DISABLED",
-        "POLICY_DELETE_DISABLED",
-        "POLICY_PERSONA_NO_RULES",
-        "POLICY_PERSONA_NO_MATCH",
-        "POLICY_PERSONA_EXPLICIT_DENY",
-        "POLICY_SESSION_NO_RULES",
-        "POLICY_SESSION_NO_MATCH",
-        "POLICY_SESSION_EXPLICIT_DENY",
-        "POLICY_SKILL_NO_RULES",
-        "POLICY_SKILL_NO_MATCH",
-        "POLICY_SKILL_EXPLICIT_DENY",
-        "POLICY_INVALID_ACTION",
-    }
-    if candidate in allowed:
-        return candidate.lower()
-    return "other"
 
 
 def _runtime_explorer_safe_token(value: Any, *, fallback: str = "other") -> str:
@@ -486,56 +478,6 @@ def _runtime_explorer_diagnostics_payload(result: RuntimeExplorationResult) -> d
     return payload
 
 
-def _runtime_explorer_notice_reason_code(diagnostics: dict[str, Any]) -> str | None:
-    fallback = str(diagnostics.get("fallback") or "")
-    if fallback == "hard_safe_denial" or bool(diagnostics.get("safe_denial")):
-        return "RUNTIME_EXPLORER_SAFE_DENIAL"
-    if fallback == "circuit_open" or bool(diagnostics.get("circuit_open")):
-        return "RUNTIME_EXPLORER_CIRCUIT_OPEN"
-    if fallback == "soft_existing_behavior":
-        return "RUNTIME_EXPLORER_FALLBACK"
-    return None
-
-
-def _runtime_explorer_notice_message(diagnostics: dict[str, Any]) -> str:
-    reason_code = _runtime_explorer_notice_reason_code(diagnostics)
-    if reason_code == "RUNTIME_EXPLORER_SAFE_DENIAL":
-        return "Persona runtime explorer selected a safe denial."
-    if reason_code == "RUNTIME_EXPLORER_CIRCUIT_OPEN":
-        return "Persona runtime explorer is temporarily paused after repeated failures; using existing planning."
-    return "Persona runtime explorer fell back to existing planning."
-
-
-def _increment_persona_metric(metric_name: str, labels: dict[str, str]) -> None:
-    safe_labels = {str(k): str(v) for k, v in labels.items()}
-    with contextlib.suppress(Exception):
-        _Metrics.increment_counter(metric_name, 1, labels=safe_labels)
-
-
-_PERSONA_SETTING_READ_EXCEPTIONS = (AttributeError, ImportError, TypeError, ValueError)
-
-
-def _log_persona_setting_fallback(key: str, default: int | float, exc: Exception) -> None:
-    logger.debug(
-        "Falling back to default persona setting {}={} after config read failure: {}",
-        key,
-        default,
-        exc,
-    )
-
-
-def _persona_int_setting(key: str, default: int, min_val: int, max_val: int) -> int:
-    """Read an integer persona setting, then clamp it into the supported range."""
-    try:
-        from tldw_Server_API.app.core.config import settings as _app_settings
-
-        value = int(_app_settings.get(key, default))
-    except _PERSONA_SETTING_READ_EXCEPTIONS as exc:
-        _log_persona_setting_fallback(key, default, exc)
-        value = default
-    return max(min_val, min(value, max_val))
-
-
 def _persona_float_setting(
     key: str,
     default: float,
@@ -559,18 +501,6 @@ def _persona_float_setting(
 
 def _get_persona_max_tool_steps() -> int:
     return _persona_int_setting("PERSONA_MAX_TOOL_STEPS", 3, 1, 20)
-
-
-def _get_persona_memory_top_k() -> int:
-    return _persona_int_setting("PERSONA_MEMORY_TOP_K", 3, 1, 10)
-
-
-def _get_persona_state_hint_max_chars() -> int:
-    return _persona_int_setting("PERSONA_STATE_HINT_MAX_CHARS", 1024, 128, 8192)
-
-
-def _get_persona_state_hint_per_doc_max_chars() -> int:
-    return _persona_int_setting("PERSONA_STATE_HINT_PER_DOC_MAX_CHARS", 384, 64, 2048)
 
 
 def _get_persona_state_doc_max_chars() -> int:
@@ -599,22 +529,6 @@ def _get_persona_audio_chunk_max_bytes() -> int:
 def _get_persona_audio_chunks_per_minute() -> int:
     # Browser capture emits 4096 samples at 16 kHz (~235 chunks/minute).
     return _persona_int_setting("PERSONA_AUDIO_CHUNKS_PER_MINUTE", 300, 1, 1200)
-
-
-def _get_persona_tts_chunk_size_bytes() -> int:
-    return _persona_int_setting("PERSONA_TTS_CHUNK_SIZE_BYTES", 8192, 256, 65536)
-
-
-def _get_persona_tts_max_chunks() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_CHUNKS", 16, 1, 256)
-
-
-def _get_persona_tts_max_total_bytes() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_TOTAL_BYTES", 131072, 1024, 2_097_152)
-
-
-def _get_persona_tts_max_in_flight_chunks() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_IN_FLIGHT_CHUNKS", 4, 1, 32)
 
 
 def _get_persona_ws_auth_revalidate_interval_s() -> float:
@@ -775,21 +689,6 @@ def _sanitize_persona_runtime_plan(raw_plan: Any) -> dict[str, Any]:
     return {"steps": steps}
 
 
-def _runtime_safe_denial_plan(message: str) -> dict[str, Any]:
-    return {
-        "steps": [
-            {
-                "idx": 0,
-                "step_type": "final_answer",
-                "tool": "summarize",
-                "args": {"text": str(message or "I cannot safely proceed with that request.")},
-                "description": "Decline unsafe runtime candidate",
-                "why": "Runtime exploration found a hard policy or safety violation.",
-            }
-        ]
-    }
-
-
 def _apply_persona_runtime_explorer_to_plan(
     *,
     base_plan: dict[str, Any],
@@ -868,27 +767,6 @@ def _apply_persona_runtime_explorer_to_plan(
         fallback_plan[_PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY] = runtime_diagnostics
         return fallback_plan
     return base_plan
-
-
-def _get_persona_session_scopes(*, allow_export: bool, allow_delete: bool) -> set[str]:
-    scopes = {"read", "write:preview"}
-    if allow_export:
-        scopes.add("write:export")
-    if allow_delete:
-        scopes.add("write:delete")
-    return scopes
-
-
-def _normalize_persona_step_type(value: Any, *, tool_name: str) -> str:
-    candidate = str(value or "").strip().lower()
-    if candidate in {"mcp_tool", "skill", "rag_query", "final_answer"}:
-        return candidate
-    normalized_tool = str(tool_name or "").strip().lower()
-    if normalized_tool == "rag_search":
-        return "rag_query"
-    if normalized_tool == "summarize":
-        return "final_answer"
-    return "mcp_tool"
 
 
 async def _run_persona_db_call(func, *args, **kwargs):
@@ -1326,44 +1204,6 @@ def _build_dry_run_safety_gate(
     )
 
 
-def _default_session_policy_rules() -> list[dict[str, Any]]:
-    # Explicit session rules keep the intersection model deterministic.
-    return [
-        *default_allow_rules("mcp_tool"),
-        *default_allow_rules("skill"),
-    ]
-
-
-def _session_policy_rules_from_preferences(preferences: dict[str, Any] | None) -> list[dict[str, Any]]:
-    if isinstance(preferences, dict) and "session_policy_rules" in preferences:
-        return normalize_policy_rules(preferences.get("session_policy_rules"))
-    return _default_session_policy_rules()
-
-
-def _normalize_persisted_persona_session_preferences(preferences: Any) -> dict[str, Any]:
-    if not isinstance(preferences, dict):
-        return {}
-    normalized: dict[str, Any] = {}
-    if "use_memory_context" in preferences:
-        normalized["use_memory_context"] = _coerce_bool(preferences.get("use_memory_context"), default=True)
-    if "use_companion_context" in preferences:
-        normalized["use_companion_context"] = _coerce_bool(preferences.get("use_companion_context"), default=True)
-    if "use_persona_state_context" in preferences:
-        normalized["use_persona_state_context"] = _coerce_bool(
-            preferences.get("use_persona_state_context"),
-            default=True,
-        )
-    if "memory_top_k" in preferences:
-        try:
-            normalized_top_k = int(preferences.get("memory_top_k"))
-        except (TypeError, ValueError):
-            normalized_top_k = _get_persona_memory_top_k()
-        normalized["memory_top_k"] = max(1, normalized_top_k)
-    if "session_policy_rules" in preferences:
-        normalized["session_policy_rules"] = normalize_policy_rules(preferences.get("session_policy_rules"))
-    return normalized
-
-
 def _merge_persisted_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for payload in payloads:
@@ -1408,19 +1248,6 @@ def _default_persisted_persona_session_preferences(profile: dict[str, Any] | Non
             "memory_top_k": _get_persona_memory_top_k(),
         }
     )
-
-
-def _resolve_step_action_name(
-    *,
-    step_type: str,
-    tool_name: str,
-    args: dict[str, Any] | None,
-) -> str:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name=tool_name)
-    if normalized_step_type in {"mcp_tool", "rag_query"}:
-        resolved_name, _ = _translate_persona_tool_request(tool_name, args or {})
-        return str(resolved_name or tool_name or "").strip().lower()
-    return str(tool_name or "").strip().lower()
 
 
 def _admit_persona_stream_session_id(
@@ -1504,41 +1331,6 @@ def _load_persona_policy_rules_for_session(
         return dict(default_payload)
 
 
-def _get_session_preferences_with_activity_surface(
-    *,
-    session_manager: Any,
-    session_id: str,
-    user_id: str,
-    persisted_preferences: Any = None,
-    persisted_activity_surface: Any = None,
-) -> tuple[dict[str, Any], str]:
-    runtime_preferences = dict(
-        session_manager.get_preferences(
-            session_id=session_id,
-            user_id=user_id,
-        )
-    )
-    merged_preferences = dict(runtime_preferences)
-    merged_preferences.update(
-        _normalize_persisted_persona_session_preferences(persisted_preferences)
-    )
-    activity_surface = normalize_persona_activity_surface(
-        runtime_preferences.get("companion_activity_surface", persisted_activity_surface)
-    )
-    merged_preferences["companion_activity_surface"] = activity_surface
-    if merged_preferences == runtime_preferences:
-        return merged_preferences, activity_surface
-
-    updated_preferences = merged_preferences
-    with contextlib.suppress(Exception):
-        updated_preferences = session_manager.update_preferences(
-            session_id=session_id,
-            user_id=user_id,
-            preferences=merged_preferences,
-        )
-    return dict(updated_preferences), activity_surface
-
-
 def _persist_persona_session_preferences(
     db: CharactersRAGDB | None,
     *,
@@ -1573,229 +1365,6 @@ def _persist_persona_session_preferences(
             exc,
         )
     return merged_preferences
-
-
-def _skill_policy_rules_for_step(
-    *,
-    step_type: str,
-) -> list[dict[str, Any]]:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name="")
-    if normalized_step_type == "skill":
-        return default_allow_rules("skill")
-    return default_allow_rules("mcp_tool")
-
-
-def _evaluate_step_policy(
-    *,
-    step_type: str,
-    tool_name: str,
-    args: dict[str, Any] | None,
-    persona_policy_rules: list[dict[str, Any]],
-    session_policy_rules: list[dict[str, Any]],
-    session_scopes: set[str],
-    allow_export: bool,
-    allow_delete: bool,
-) -> dict[str, Any]:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name=tool_name)
-    action_name = _resolve_step_action_name(step_type=normalized_step_type, tool_name=tool_name, args=args)
-    skill_policy_rules = _skill_policy_rules_for_step(step_type=normalized_step_type)
-    return evaluate_canonical_policy(
-        step_type=normalized_step_type,
-        action_name=action_name,
-        persona_policy_rules=persona_policy_rules,
-        session_policy_rules=session_policy_rules,
-        skill_policy_rules=skill_policy_rules,
-        session_scopes=session_scopes,
-        allow_export=allow_export,
-        allow_delete=allow_delete,
-    )
-
-
-def _build_tool_result(
-    *,
-    ok: bool,
-    output: Any = None,
-    error: str | None = None,
-    reason_code: str | None = None,
-    policy: dict[str, Any] | None = None,
-    approval: dict[str, Any] | None = None,
-    external_access: dict[str, Any] | None = None,
-    path_scope: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "ok": bool(ok),
-        "output": output,
-        # Canonical wire key is `output`; keep `result` as a temporary compatibility alias.
-        "result": output,
-    }
-    if error is not None:
-        payload["error"] = str(error)
-    if reason_code:
-        payload["reason_code"] = str(reason_code)
-    if isinstance(policy, dict):
-        payload["policy"] = dict(policy)
-    if isinstance(approval, dict):
-        payload["approval"] = dict(approval)
-    if isinstance(external_access, dict):
-        payload["external_access"] = dict(external_access)
-    if isinstance(path_scope, dict):
-        payload["path_scope"] = dict(path_scope)
-    return payload
-
-
-def _summarize_retention_value(value: Any) -> tuple[str, int | None, int | None, str]:
-    value_type = type(value).__name__
-    if value is None:
-        return value_type, 0, None, "na"
-    if isinstance(value, str):
-        digest = hashlib.sha1(value.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, len(value), None, digest
-    if isinstance(value, (bytes, bytearray)):
-        raw = bytes(value)
-        digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]
-        return value_type, len(raw), None, digest
-    if isinstance(value, dict):
-        signature = f"dict:{len(value)}"
-        digest = hashlib.sha1(signature.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, None, len(value), digest
-    if isinstance(value, (list, tuple, set)):
-        signature = f"{value_type}:{len(value)}"
-        digest = hashlib.sha1(signature.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, None, len(value), digest
-    text = str(value)
-    digest = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-    return value_type, len(text), None, digest
-
-
-def _summarize_tool_result_for_retention(result_payload: dict[str, Any] | None) -> str:
-    payload = dict(result_payload or {})
-    output_value = payload.get("output")
-    if "output" not in payload:
-        output_value = payload.get("result")
-    output_type, output_char_count, output_item_count, output_digest = _summarize_retention_value(output_value)
-    error_text = str(payload.get("error") or "").strip()
-    error_digest = (
-        hashlib.sha1(error_text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        if error_text
-        else "na"
-    )
-    summary = {
-        "ok": bool(payload.get("ok", False)),
-        "reason_code": str(payload.get("reason_code") or ""),
-        "output_type": output_type,
-        "output_char_count": output_char_count,
-        "output_item_count": output_item_count,
-        "output_digest": output_digest,
-        "error_present": bool(error_text),
-        "error_char_count": len(error_text),
-        "error_digest": error_digest,
-    }
-    return json.dumps(summary, ensure_ascii=True, sort_keys=True)
-
-
-def _max_base64_length_for_decoded_bytes(max_decoded_bytes: int) -> int:
-    safe_limit = max(0, int(max_decoded_bytes))
-    return ((safe_limit + 2) // 3) * 4
-
-
-def _project_base64_decoded_size(encoded_payload: str) -> int:
-    payload = str(encoded_payload or "")
-    payload_len = len(payload)
-    if payload_len <= 0:
-        return 0
-    if payload_len % 4 != 0:
-        return ((payload_len + 3) // 4) * 3
-
-    padding = 0
-    if payload.endswith("=="):
-        padding = 2
-    elif payload.endswith("="):
-        padding = 1
-    return (payload_len // 4) * 3 - padding
-
-
-def _decode_audio_chunk(bytes_base64: str, *, max_decoded_bytes: int) -> bytes:
-    encoded = str(bytes_base64 or "").strip()
-    if not encoded:
-        raise ValueError("bytes_base64 is required")
-    max_encoded_bytes = _max_base64_length_for_decoded_bytes(max_decoded_bytes)
-    if len(encoded) > max_encoded_bytes:
-        raise ValueError(
-            f"Audio chunk encoded payload exceeds max bytes ({len(encoded)} > {max_encoded_bytes})"
-        )
-    projected_decoded = _project_base64_decoded_size(encoded)
-    if projected_decoded > max_decoded_bytes:
-        raise ValueError(
-            "Audio chunk projected decoded size exceeds max bytes "
-            f"({projected_decoded} > {max_decoded_bytes})"
-        )
-    try:
-        decoded = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValueError("Invalid base64 payload for audio chunk") from exc
-    if len(decoded) > max_decoded_bytes:
-        raise ValueError(
-            f"Audio chunk exceeds max bytes ({len(decoded)} > {max_decoded_bytes})"
-        )
-    return decoded
-
-
-def _coerce_bool(value: Any, *, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on", "enabled"}:
-            return True
-        if normalized in {"false", "0", "no", "off", "disabled"}:
-            return False
-    return default
-
-
-def _normalize_ws_identifier(raw_value: Any, *, fallback: str, max_len: int = 128) -> str:
-    candidate = str(raw_value or "").strip()
-    if not candidate:
-        return fallback
-    safe = "".join(ch for ch in candidate if ch.isalnum() or ch in {"-", "_", ":", "."})
-    if not safe:
-        return fallback
-    return safe[:max_len]
-
-
-def _bounded_client_message_id(raw_value: Any) -> str | None:
-    return str(raw_value or "").strip()[:128] or None
-
-
-def _persona_live_voice_commit_message(
-    *,
-    session_id: str,
-    transcript: str,
-    source: str,
-    commit_source: str,
-    client_message_id: Any = None,
-) -> dict[str, Any]:
-    msg: dict[str, Any] = {
-        "session_id": session_id,
-        "transcript": transcript,
-        "source": source,
-        "commit_source": commit_source,
-    }
-    bounded_client_message_id = _bounded_client_message_id(client_message_id)
-    if bounded_client_message_id:
-        msg["client_message_id"] = bounded_client_message_id
-    return msg
-
-
-def _memory_mode_allows_personalization_retrieval(runtime_mode: str, *, session_exists: bool) -> bool:
-    normalized = str(runtime_mode or "").strip().lower()
-    if normalized == "persistent_scoped":
-        return True
-    # Backward compatibility for pre-session-scaffold clients that don't create persisted sessions first.
-    return not (normalized == "session_scoped" and session_exists)
 
 
 def _require_current_user_id(current_user: User) -> str:
@@ -1853,64 +1422,6 @@ def _open_persona_ws_db(user_id: str) -> CharactersRAGDB | None:
     except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
         logger.debug("persona ws scope DB init skipped: {}", exc)
         return None
-
-
-def _load_persona_scope_metadata_for_session(
-    db: CharactersRAGDB | None,
-    *,
-    session_id: str,
-    user_id: str,
-) -> dict[str, Any] | None:
-    if db is None:
-        return None
-    sid = str(session_id or "").strip()
-    uid = str(user_id or "").strip()
-    if not sid or not uid:
-        return None
-    try:
-        row = db.get_persona_session(sid, user_id=uid, include_deleted=False)
-    except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
-        logger.debug(
-            "persona ws scope lookup skipped for session_hash {}: {}",
-            _redacted_id_for_logs(sid),
-            exc,
-        )
-        return None
-    if not row:
-        return None
-    payload = normalize_persona_scope_payload(row.get("scope_snapshot") or {})
-    if not payload:
-        return None
-    payload["persona_id"] = str(row.get("persona_id") or "")
-    return payload
-
-
-def _translate_persona_tool_request(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    normalized = str(name or "").strip().lower()
-    if normalized == "rag_search":
-        query = str(arguments.get("query") or "").strip()
-        try:
-            limit = int(arguments.get("limit") or 20)
-        except (TypeError, ValueError):
-            limit = 20
-        try:
-            offset = int(arguments.get("offset") or 0)
-        except (TypeError, ValueError):
-            offset = 0
-        translated: dict[str, Any] = {
-            "query": query,
-            "limit": max(1, min(limit, 100)),
-            "offset": max(0, offset),
-            "sources": ["media", "chats", "notes"],
-        }
-        if isinstance(arguments.get("sources"), list):
-            candidate_sources = [str(s).strip() for s in arguments["sources"] if str(s).strip()]
-            if candidate_sources:
-                translated["sources"] = candidate_sources
-        if isinstance(arguments.get("filters"), dict):
-            translated["filters"] = dict(arguments["filters"])
-        return "knowledge.search", translated
-    return name, arguments
 
 
 def _build_scope_snapshot(rules: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, object]]:
@@ -2255,75 +1766,6 @@ def _build_persona_visual_generation_readiness(
         enabled_backends=enabled_backends,
         reasons=reasons,
     )
-
-
-def _persona_visual_override_payload_from_tool_result(
-    *,
-    tool_name: str,
-    result: dict[str, Any],
-    persona_id: str,
-    session_id: str,
-) -> dict[str, Any] | None:
-    """Extract a bounded visual-state override from a successful MCP trigger result."""
-    if str(tool_name or "") != "persona_visuals.trigger_state":
-        return None
-    if not isinstance(result, dict) or result.get("ok") is False:
-        return None
-    payload = result.get("output")
-    if not isinstance(payload, dict):
-        payload = result.get("result")
-    if not isinstance(payload, dict) or payload.get("type") != "visual_state_override":
-        return None
-
-    state = _safe_persona_visual_override_state(
-        payload.get("state") or payload.get("visual_state")
-    )
-    if state is None:
-        return None
-
-    try:
-        duration_ms = int(payload.get("duration_ms", 1500))
-    except (TypeError, ValueError):
-        duration_ms = 1500
-    duration_ms = max(MIN_TRIGGER_DURATION_MS, min(MAX_TRIGGER_DURATION_MS, duration_ms))
-
-    resolved_persona_id = str(payload.get("persona_id") or persona_id or "").strip()
-    resolved_session_id = str(payload.get("session_id") or session_id or "").strip()
-    if not resolved_persona_id or not resolved_session_id:
-        return None
-
-    reason = _safe_persona_visual_override_reason(payload.get("reason"))
-    return {
-        "type": "visual_state_override",
-        "persona_id": resolved_persona_id,
-        "session_id": resolved_session_id,
-        "state": state,
-        "duration_ms": duration_ms,
-        "reason": reason,
-        "tool": "persona_visuals.trigger_state",
-    }
-
-
-def _safe_persona_visual_override_state(value: Any) -> str | None:
-    """Return a built-in or safe custom visual state ID for runtime payloads."""
-    state = str(value or "").strip()
-    if not state:
-        return None
-    if state in VISUAL_STATE_IDS:
-        return state
-    if custom_visual_state_id_error(state) is None:
-        return state
-    return None
-
-
-def _safe_persona_visual_override_reason(value: Any) -> str:
-    """Return a bounded, single-line reason for trace-safe runtime payloads."""
-    if value is not None and not isinstance(value, str):
-        return "persona_visuals.trigger_state"
-    reason = " ".join(str(value or "persona_visuals.trigger_state").split())
-    if not reason:
-        return "persona_visuals.trigger_state"
-    return reason[:200]
 
 
 def _persona_visual_pack_to_response(
@@ -2863,144 +2305,6 @@ def _persona_state_history_response_from_rows(
     return PersonaStateHistoryResponse(persona_id=str(persona_id or ""), entries=entries)
 
 
-def _get_persona_state_rows(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    persona_id: str,
-) -> list[dict[str, Any]]:
-    return db.list_persona_memory_entries(
-        user_id=user_id,
-        persona_id=persona_id,
-        include_archived=False,
-        include_deleted=False,
-        limit=500,
-        offset=0,
-    )
-
-
-def _normalize_persona_state_hint_text(text: Any, *, max_chars: int) -> str:
-    value = " ".join(str(text or "").strip().split())
-    safe_limit = max(1, int(max_chars))
-    if len(value) <= safe_limit:
-        return value
-    suffix = "... [truncated]"
-    if safe_limit <= len(suffix):
-        return value[:safe_limit]
-    return f"{value[: safe_limit - len(suffix)]}{suffix}"
-
-
-def _load_persona_state_hints_for_runtime(
-    db: CharactersRAGDB | None,
-    *,
-    user_id: str,
-    persona_id: str,
-    runtime_mode: str,
-) -> dict[str, str]:
-    if db is None:
-        return {}
-    if str(runtime_mode or "").strip().lower() != "persistent_scoped":
-        return {}
-
-    per_doc_limit = _get_persona_state_hint_per_doc_max_chars()
-    total_limit = _get_persona_state_hint_max_chars()
-    try:
-        rows = _get_persona_state_rows(
-            db,
-            user_id=user_id,
-            persona_id=persona_id,
-        )
-    except Exception as exc:
-        logger.debug(
-            "persona state hint lookup skipped for persona_hash {}: {}",
-            _redacted_id_for_logs(persona_id),
-            exc,
-        )
-        return {}
-
-    out: dict[str, str] = {}
-    total_used = 0
-    for row in rows:
-        memory_type = str(row.get("memory_type") or "").strip()
-        if memory_type not in _PERSONA_STATE_MEMORY_TYPES:
-            continue
-        field_name = _PERSONA_STATE_MEMORY_TYPE_TO_FIELD.get(memory_type)
-        label = _PERSONA_STATE_FIELD_LABELS.get(str(field_name or ""), "")
-        if not field_name or not label or label in out:
-            continue
-        normalized = _normalize_persona_state_hint_text(
-            row.get("content"),
-            max_chars=per_doc_limit,
-        )
-        if not normalized:
-            continue
-        projected = total_used + len(normalized)
-        if projected > total_limit:
-            remaining = total_limit - total_used
-            if remaining <= 0:
-                break
-            normalized = _normalize_persona_state_hint_text(normalized, max_chars=remaining)
-            if not normalized:
-                break
-            projected = total_used + len(normalized)
-        out[label] = normalized
-        total_used = projected
-    return out
-
-
-def _persona_identity_query_requested(text: str) -> bool:
-    lowered = str(text or "").strip().lower()
-    if not lowered:
-        return False
-    signals = (
-        "who are you",
-        "your identity",
-        "your personality",
-        "about yourself",
-        "what are your values",
-        "how should you behave",
-    )
-    return any(signal in lowered for signal in signals)
-
-
-def _build_persona_state_identity_answer(state_hints: dict[str, str]) -> str:
-    if not state_hints:
-        return "I don't have persistent persona state configured yet."
-    fragments: list[str] = []
-    if state_hints.get("identity"):
-        fragments.append(f"Identity: {state_hints['identity']}")
-    if state_hints.get("soul"):
-        fragments.append(f"Soul: {state_hints['soul']}")
-    if state_hints.get("heartbeat"):
-        fragments.append(f"Heartbeat: {state_hints['heartbeat']}")
-    answer = " ".join(fragment.strip() for fragment in fragments if fragment.strip())
-    return _normalize_persona_state_hint_text(answer, max_chars=_get_persona_state_hint_max_chars())
-
-
-def _build_persona_state_hint_lines(state_hints: dict[str, str]) -> list[str]:
-    if not isinstance(state_hints, dict):
-        return []
-    lines: list[str] = []
-    for field_name in ("identity", "soul", "heartbeat"):
-        value = str(state_hints.get(field_name) or "").strip()
-        if not value:
-            continue
-        label = field_name.capitalize()
-        lines.append(f"- {label}: {value}")
-    return lines
-
-
-def _join_applied_context_labels(labels: list[str]) -> str:
-    compact = [str(label or "").strip() for label in labels if str(label or "").strip()]
-    if not compact:
-        return ""
-    if len(compact) == 1:
-        return compact[0]
-    if len(compact) == 2:
-        return f"{compact[0]} and {compact[1]}"
-    return f"{', '.join(compact[:-1])}, and {compact[-1]}"
-
-
 def _replace_persona_state_docs(
     db: CharactersRAGDB,
     *,
@@ -3362,44 +2666,6 @@ def _persona_session_export_from_db(
     )
 
 
-def _persona_live_forward_delta(previous_snapshot: str, next_snapshot: str) -> str:
-    previous = str(previous_snapshot or "").strip()
-    current = str(next_snapshot or "").strip()
-    if not current:
-        return ""
-    if not previous:
-        return current
-    if current.startswith(previous):
-        return current[len(previous) :].strip()
-    return ""
-
-
-def _clamp_persona_live_float(
-    value: Any,
-    *,
-    default: float,
-    min_value: float,
-    max_value: float,
-) -> float:
-    try:
-        return max(min_value, min(max_value, float(value)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _clamp_persona_live_int(
-    value: Any,
-    *,
-    default: int,
-    min_value: int,
-    max_value: int,
-) -> int:
-    try:
-        return int(max(min_value, min(max_value, int(value))))
-    except (TypeError, ValueError):
-        return default
-
-
 def _create_persona_live_turn_detector(*, voice_runtime: dict[str, Any] | None) -> Any:
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
         SileroTurnDetector,
@@ -3438,33 +2704,6 @@ def _create_persona_live_turn_detector(*, voice_runtime: dict[str, Any] | None) 
     )
 
 
-def _apply_persona_live_trigger_phrases(
-    transcript: str,
-    *,
-    trigger_phrases: list[str] | None,
-) -> tuple[bool, str]:
-    normalized_transcript = str(transcript or "").strip()
-    normalized_phrases = [
-        str(phrase or "").strip()
-        for phrase in list(trigger_phrases or [])
-        if str(phrase or "").strip()
-    ]
-    if not normalized_phrases:
-        return True, normalized_transcript
-
-    lowered_transcript = normalized_transcript.lower()
-    matched = any(phrase.lower() in lowered_transcript for phrase in normalized_phrases)
-    if not matched:
-        return False, normalized_transcript
-
-    cleaned = normalized_transcript
-    for phrase in normalized_phrases:
-        pattern = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
-        cleaned = pattern.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return True, cleaned
-
-
 def _get_persona_wake_no_command_timeout_s() -> float:
     """Return the bounded wake activation grace period for one-shot wake modes."""
     try:
@@ -3474,65 +2713,6 @@ def _get_persona_wake_no_command_timeout_s() -> float:
         )
     except (TypeError, ValueError):
         return 30.0
-
-
-def _normalize_persona_wake_phrase(value: object) -> str:
-    """Normalize wake phrases so client-reported matches can be compared safely."""
-    text = re.sub(r"[^\w\s]+|_", " ", str(value or "").strip().lower())
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def _match_persona_wake_phrase(
-    matched_phrase: object,
-    configured_phrases: list[str] | None,
-) -> str | None:
-    """Return the configured phrase matching a client wake activation, if any."""
-    normalized_match = _normalize_persona_wake_phrase(matched_phrase)
-    if not normalized_match:
-        return None
-    for phrase in configured_phrases or []:
-        candidate = str(phrase or "").strip()
-        if not candidate:
-            continue
-        if _normalize_persona_wake_phrase(candidate) == normalized_match:
-            return candidate
-    return None
-
-
-def _chunk_persona_audio_bytes(
-    audio_bytes: bytes,
-    *,
-    chunk_size_bytes: int,
-    max_chunks: int,
-    max_total_bytes: int,
-) -> list[bytes]:
-    if not audio_bytes:
-        return []
-    data = bytes(audio_bytes)
-    if max_total_bytes > 0:
-        data = data[:max_total_bytes]
-    if not data:
-        return []
-    size = max(1, int(chunk_size_bytes))
-    chunks = [data[i : i + size] for i in range(0, len(data), size)]
-    if max_chunks > 0:
-        chunks = chunks[:max_chunks]
-    return chunks
-
-
-async def _send_persona_live_audio_pair(
-    *, stream: Any, header: dict[str, Any], audio: bytes,
-    send_lock: asyncio.Lock, may_send: Callable[[], bool],
-) -> bool:
-    """Keep each audio ownership envelope adjacent to its binary payload."""
-    async with send_lock:
-        if not may_send():
-            return False
-        await stream.send_json(header)
-        if not may_send():
-            return False
-        await stream.ws.send_bytes(audio)
-        return True
 
 
 async def _prepare_persona_live_tts(voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None) -> None:
@@ -8080,154 +7260,6 @@ async def persona_session_export(
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         raise _to_http_exception(exc, action="export persona session") from exc
-
-
-def _persona_live_session_summary_snapshot(
-    voice_runtime: dict[str, Any] | None,
-) -> dict[str, Any]:
-    runtime = dict(voice_runtime or {})
-    return {
-        "auto_commit_enabled": _coerce_bool(runtime.get("enable_vad"), default=True),
-        "vad_threshold": _clamp_persona_live_float(
-            runtime.get("vad_threshold"),
-            default=0.5,
-            min_value=0.0,
-            max_value=1.0,
-        ),
-        "min_silence_ms": _clamp_persona_live_int(
-            runtime.get("vad_min_silence_ms"),
-            default=250,
-            min_value=50,
-            max_value=10_000,
-        ),
-        "turn_stop_secs": _clamp_persona_live_float(
-            runtime.get("vad_turn_stop_secs"),
-            default=0.2,
-            min_value=0.05,
-            max_value=10.0,
-        ),
-        "min_utterance_secs": _clamp_persona_live_float(
-            runtime.get("vad_min_utterance_secs"),
-            default=0.4,
-            min_value=0.0,
-            max_value=10.0,
-        ),
-    }
-
-
-def _normalize_voice_runtime_config(msg: dict[str, Any]) -> dict[str, Any]:
-    voice_payload = msg.get("voice") if isinstance(msg.get("voice"), dict) else {}
-    stt_payload = msg.get("stt") if isinstance(msg.get("stt"), dict) else {}
-    tts_payload = msg.get("tts") if isinstance(msg.get("tts"), dict) else {}
-
-    normalized_trigger_phrases: list[str] = []
-    seen_phrases: set[str] = set()
-    for raw_phrase in voice_payload.get("trigger_phrases") or []:
-        phrase = str(raw_phrase or "").strip()
-        if not phrase or phrase in seen_phrases:
-            continue
-        seen_phrases.add(phrase)
-        normalized_trigger_phrases.append(phrase)
-
-    return {
-        "trigger_phrases": normalized_trigger_phrases,
-        "auto_resume": _coerce_bool(voice_payload.get("auto_resume"), default=False),
-        "barge_in": _coerce_bool(voice_payload.get("barge_in"), default=False),
-        "wake_behavior": _bounded_label(
-            voice_payload.get("wake_behavior"),
-            allowed=_PERSONA_WAKE_BEHAVIORS,
-            fallback="one_shot",
-        ),
-        "stt_language": str(stt_payload.get("language") or "").strip() or None,
-        "stt_model": str(stt_payload.get("model") or "").strip() or None,
-        "enable_vad": _coerce_bool(stt_payload.get("enable_vad"), default=True),
-        "vad_threshold": _clamp_persona_live_float(
-            stt_payload.get("vad_threshold"),
-            default=0.5,
-            min_value=0.0,
-            max_value=1.0,
-        ),
-        "vad_min_silence_ms": _clamp_persona_live_int(
-            stt_payload.get("min_silence_ms"),
-            default=250,
-            min_value=50,
-            max_value=10_000,
-        ),
-        "vad_turn_stop_secs": _clamp_persona_live_float(
-            stt_payload.get("turn_stop_secs"),
-            default=0.2,
-            min_value=0.05,
-            max_value=10.0,
-        ),
-        "vad_min_utterance_secs": _clamp_persona_live_float(
-            stt_payload.get("min_utterance_secs"),
-            default=0.4,
-            min_value=0.0,
-            max_value=10.0,
-        ),
-        "tts_provider": str(tts_payload.get("provider") or "").strip() or None,
-        "tts_voice": str(tts_payload.get("voice") or "").strip() or None,
-        "tts_model": str(tts_payload.get("model") or "").strip() or None,
-        "text_only_due_to_tts_failure": False,
-    }
-
-
-def _build_stored_steps_with_policy(
-    steps: list[Any], *, persona_policy_rules: list[dict[str, Any]],
-    session_policy_rules: list[dict[str, Any]], session_scopes: set[str],
-    allow_export: bool, allow_delete: bool,
-) -> tuple[list[dict[str, Any]], bool]:
-    stored: list[dict[str, Any]] = []
-    denied = False
-    for step in steps:
-        step_type = _normalize_persona_step_type(step.step_type, tool_name=step.tool)
-        policy = _evaluate_step_policy(
-            step_type=step_type,
-            tool_name=step.tool,
-            args=step.args,
-            persona_policy_rules=persona_policy_rules,
-            session_policy_rules=session_policy_rules,
-            session_scopes=session_scopes,
-            allow_export=allow_export,
-            allow_delete=allow_delete,
-        )
-        if not bool(policy.get("allow", False)):
-            denied = True
-            _increment_persona_metric(
-                "persona_ws_policy_denials_total",
-                {
-                    "step_type": _bounded_label(
-                        step_type,
-                        allowed=_PERSONA_WS_ALLOWED_STEP_TYPES,
-                        fallback="mcp_tool",
-                    ),
-                    "reason": _metric_reason_bucket(policy.get("reason_code")),
-                },
-            )
-        stored.append(
-            {
-                "idx": step.idx,
-                "step_type": step_type,
-                "tool": step.tool,
-                "args": step.args,
-                "description": step.description,
-                "why": step.why,
-                "policy": policy,
-            }
-        )
-    return stored, denied
-
-
-async def _send_voice_session_unavailable(
-    stream: Any, *, session_id: str, client_message_id: str | None,
-) -> None:
-    """Settle a failed preparation without admitting an unowned voice session."""
-    await stream.send_json({
-        "event": "voice_readiness", "session_id": session_id,
-        "client_message_id": client_message_id, "ready": False,
-        "reason_code": "VOICE_SESSION_UNAVAILABLE",
-        "message": "Connect an active Persona Live session before starting voice.",
-    })
 
 
 @router.websocket("/stream")
