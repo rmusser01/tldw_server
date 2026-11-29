@@ -402,3 +402,35 @@ def test_the_handlers_safe_error_holds_no_private_exception_in_its_frames(
     assert response.status_code == 503
     (safe,) = seen
     assert _held_private(safe, private) == ([], None, None)
+
+
+def test_mock_provider_detection_compares_the_endpoint_capture(
+    authenticated_client, mock_chacha_db, setup_dependencies, monkeypatch
+):
+    """TEST_MODE answers an openai call with the mock reply unless ``chat_service.perform_chat_api_call`` was replaced.
+
+    The handler decides by comparing that attribute with the function the endpoint captured at import (D2): a
+    replaced function must run, once, and its reply must be returned.
+    """
+    body = {**_BODY, "api_provider": "openai", "model": "gpt-4o-mini"}
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-mock-key-12345")
+
+    unpatched = authenticated_client.post("/api/v1/chat/completions", json=body)
+    assert unpatched.status_code == 200, unpatched.text
+    assert unpatched.json()["choices"][0]["message"]["content"] == "Mock response: hi"
+
+    ran = []
+
+    def marker_call(**kwargs):
+        ran.append(kwargs["api_endpoint"])
+        return {
+            "id": "marker", "object": "chat.completion", "model": "m", "usage": dict(_USAGE),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "marker reply"}, "finish_reason": "stop"}],
+        }
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", marker_call)
+    patched = authenticated_client.post("/api/v1/chat/completions", json=body)
+
+    assert patched.status_code == 200, patched.text
+    assert ran == ["openai"]
+    assert patched.json()["choices"][0]["message"]["content"] == "marker reply"
