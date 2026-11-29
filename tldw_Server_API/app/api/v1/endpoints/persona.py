@@ -208,7 +208,7 @@ from tldw_Server_API.app.core.Persona.live_control import (
     stop_live_session,
 )
 from tldw_Server_API.app.core.Persona.live_stt import (
-    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,
+    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401
 )
 from tldw_Server_API.app.core.Persona.live_stt import (
     normalize_persona_live_stt_audio as _normalize_persona_live_stt_audio,
@@ -295,7 +295,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_command_router,
     get_voice_resolution_stats,
     get_voice_top_commands,
-    record_persona_live_voice_event,
     save_voice_command,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -334,7 +333,7 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _build_persona_state_identity_answer,
     _build_stored_steps_with_policy,
     _build_tool_result,
-    _chunk_persona_audio_bytes,
+    _chunk_persona_audio_bytes,  # noqa: F401
     _clamp_persona_live_float,
     _clamp_persona_live_int,
     _coerce_bool,
@@ -369,7 +368,6 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _persona_identity_query_requested,
     _persona_int_setting,
     _persona_live_forward_delta,
-    _persona_live_session_summary_snapshot,
     _persona_live_voice_commit_message,
     _persona_turn_client_message_id,
     _persona_visual_override_payload_from_tool_result,
@@ -381,7 +379,7 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _runtime_safe_denial_plan,
     _safe_persona_visual_override_reason,  # noqa: F401
     _safe_persona_visual_override_state,  # noqa: F401
-    _send_persona_live_audio_pair,
+    _send_persona_live_audio_pair,  # noqa: F401
     _send_voice_session_unavailable,
     _session_policy_rules_from_preferences,
     _skill_policy_rules_for_step,  # noqa: F401
@@ -7276,6 +7274,12 @@ class _PersonaStreamDeps:
     NAMES: frozenset[str] = frozenset(
         {
             "_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S",
+            "_PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS",
+            "_create_persona_live_stt_transcriber",
+            "_create_persona_live_turn_detector",
+            "_generate_persona_live_tts_audio",
+            "_load_persona_policy_rules_for_session",
+            "_prepare_persona_live_tts",
             "_resolve_authenticated_user_id",
         }
     )
@@ -7395,36 +7399,7 @@ async def persona_stream(
         st.persona_id = "research_assistant"
         st.ws_event_seq_by_session: dict[str, int] = defaultdict(int)
 
-        def _mark_live_control_stream_connected(session_id: str) -> None:
-            sid = str(session_id or "").strip()
-            if not sid:
-                return
-            if sid in st.observed_live_control_session_ids:
-                return
-            st.observed_live_control_session_ids.add(sid)
-            loop = asyncio.get_running_loop()
-
-            async def notify_stopped() -> None:
-                st.turn_locks.pop(sid, None)
-                _cleanup_persona_live_stt_state(sid)
-                _clear_persona_live_wake_state(sid)
-                _cancel_persona_live_processing_notice(sid)
-                with contextlib.suppress(Exception):
-                    await st.stream.send_json({"event": "notice", "session_id": sid,
-                                            "reason_code": "SESSION_TERMINAL", "level": "info",
-                                            "message": "Persona session stopped."})
-
-            def schedule_stop() -> None:
-                task = asyncio.create_task(notify_stopped())
-                st.owned_control_tasks.add(task)
-                task.add_done_callback(st.owned_control_tasks.discard)
-
-            persona_live_stream_registry.mark_connected(
-                user_id=st.authenticated_user_id,
-                session_id=sid,
-                connection_id=st.voice_connection_id,
-                on_stop=lambda: loop.call_soon_threadsafe(schedule_stop),
-            )
+        _mark_live_control_stream_connected = st._mark_live_control_stream_connected
 
         _api_key_scope_allows = st._api_key_scope_allows
 
@@ -7513,541 +7488,34 @@ async def persona_stream(
                 return False
             return True
 
-        async def _record_turn(
-            *,
-            session_id: str,
-            role: str,
-            content: str,
-            turn_type: str,
-            metadata: dict[str, Any] | None = None,
-            persist_as_memory: bool = False,
-            persist_personalization: bool = True,
-            persona_id_override: str | None = None,
-            runtime_mode_override: str | None = None,
-            scope_snapshot_id_override: str | None = None,
-            memory_kind: str | None = None,
-            parent_turn_id: str | None = None,
-        ) -> dict[str, Any]:
-            _ensure_current_turn(session_id)
-            effective_persona_id = str(persona_id_override or st.persona_id or "").strip() or st.persona_id
-            effective_runtime_mode = str(runtime_mode_override or "session_scoped").strip().lower()
-            effective_scope_snapshot_id = str(scope_snapshot_id_override or "").strip() or None
-            should_store_memory = bool(
-                persist_as_memory
-                and effective_runtime_mode == "persistent_scoped"
-                and str(memory_kind or "").strip().lower() == "summary"
-            )
-            prepared = st.session_manager.prepare_turn(
-                role=role,
-                content=content,
-                turn_type=turn_type,
-                metadata=metadata,
-            )
-            runtime_session = st.session_manager.get(session_id)
-            allow_unpersisted = bool(
-                runtime_session is not None and not runtime_session.persisted and turn_type != "assistant_reply"
-            )
-            snapshot = await run_quiescent_operation(
-                asyncio.to_thread(
-                    chacha_operation(independent=True)(st.persona_scope_db.persona_transcript_store.append_persona_transcript_turn),
-                    session_id=session_id,
-                    user_id=st.connection_user_id,
-                    persona_id=effective_persona_id,
-                    turn=prepared,
-                    parent_turn_id=parent_turn_id,
-                    allow_unpersisted=allow_unpersisted,
-                )
-            )
-            _ensure_current_turn(session_id)
-            if snapshot is None:
-                prepared = st.session_manager.append_turn(
-                    session_id=session_id,
-                    user_id=st.connection_user_id,
-                    persona_id=effective_persona_id,
-                    role=role,
-                    content=content,
-                    turn_type=turn_type,
-                    metadata=metadata,
-                    ephemeral_only=True,
-                )
-            else:
-                for retired in snapshot.pop("invalidations", []):
-                    st.session_manager.publish_transcript(user_id=st.connection_user_id, snapshot=retired)
-                if not st.session_manager.publish_transcript(
-                    user_id=st.connection_user_id, snapshot=snapshot, touch=True, expected_turn=prepared
-                ):
-                    raise ConflictError("Persona runtime retired before transcript publication.")
-            if persist_personalization:
-                _ = await asyncio.to_thread(
-                    _memory_integration.persist_persona_turn,
-                    user_id=st.authenticated_user_id,
-                    session_id=session_id,
-                    persona_id=effective_persona_id,
-                    role=role,
-                    content=content,
-                    turn_type=turn_type,
-                    metadata=metadata,
-                    store_as_memory=should_store_memory,
-                    runtime_mode=effective_runtime_mode,
-                    scope_snapshot_id=effective_scope_snapshot_id,
-                )
-            return prepared
+        _record_turn = st._record_turn
 
-        async def _emit_persona_live_tts_for_assistant_text(
-            *,
-            session_id: str,
-            assistant_text: str,
-        ) -> None:
-            voice_key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
-            if not persona_live_voice_registry.is_ready(**voice_key):
-                return
-            preferences = st.session_manager.get_preferences(
-                session_id=session_id,
-                user_id=st.connection_user_id,
-            )
-            if str(preferences.get("last_turn_type") or "").strip().lower() != "voice_commit":
-                return
-            state = st.persona_live_stt_state_by_session.get(session_id) or {}
-            voice_runtime = state.get("voice_runtime")
-            voice_turn_id = _persona_turn_client_message_id.get() or state.get("client_message_id")
-            if not isinstance(voice_runtime, dict):
-                return
-            if bool(voice_runtime.get("text_only_due_to_tts_failure")):
-                return
+        _emit_persona_live_tts_for_assistant_text = st._emit_persona_live_tts_for_assistant_text
 
-            provider = str(voice_runtime.get("tts_provider") or "").strip().lower()
-            voice = str(voice_runtime.get("tts_voice") or "").strip() or None
-            if not provider or provider == "browser":
-                return
+        _cleanup_persona_live_stt_state = st._cleanup_persona_live_stt_state
 
-            try:
-                audio_bytes, audio_format = await _generate_persona_live_tts_audio(
-                    assistant_text,
-                    provider=provider,
-                    model=voice_runtime.get("tts_model"),
-                    voice=voice,
-                    user_id=int(st.authenticated_user_id),
-                    auth_request=st.ws,
-                    response_format="mp3",
-                )
-                if not audio_bytes:
-                    raise RuntimeError("TTS returned no audio")
-            except Exception as exc:
-                updated_voice_runtime = dict(voice_runtime)
-                updated_voice_runtime["text_only_due_to_tts_failure"] = True
-                state["voice_runtime"] = updated_voice_runtime
-                persona_live_voice_registry.clear(
-                    user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
-                )
-                with contextlib.suppress(Exception):
-                    st.session_manager.update_preferences(
-                        session_id=session_id,
-                        user_id=st.connection_user_id,
-                        preferences={"voice_runtime": updated_voice_runtime},
-                    )
-                logger.debug("Persona Live TTS unavailable; error_type={}", type(exc).__name__)
-                _mark_persona_live_processing_progress(session_id)
-                await _upsert_persona_live_session_summary_safe(
-                    session_id=session_id,
-                    voice_runtime=updated_voice_runtime,
-                    text_only_tts_increment=1,
-                )
-                await _emit_notice(
-                    session_id=session_id,
-                    level="warning",
-                    reason_code="TTS_UNAVAILABLE_TEXT_ONLY",
-                    client_message_id=voice_turn_id,
-                    message="Live TTS unavailable for this session. Continuing in text-only mode.",
-                )
-                return
+        _clear_persona_live_commit_state = st._clear_persona_live_commit_state
 
-            tts_chunks = _chunk_persona_audio_bytes(
-                audio_bytes,
-                chunk_size_bytes=st.tts_chunk_size_bytes,
-                max_chunks=st.tts_max_chunks,
-                max_total_bytes=st.tts_max_total_bytes,
-            )
+        _reset_persona_live_active_turn = st._reset_persona_live_active_turn
 
-            def may_send_audio() -> bool:
-                _ensure_current_turn(session_id)
-                return (
-                    persona_live_voice_registry.is_ready(**voice_key)
-                    and st.persona_live_stt_state_by_session.get(session_id) is state
-                    and state.get("client_message_id") == voice_turn_id
-                )
+        _clear_persona_live_wake_state = st._clear_persona_live_wake_state
 
-            total_chunks = len(tts_chunks)
-            for idx, chunk in enumerate(tts_chunks):
-                _ensure_current_turn(session_id)
-                if not persona_live_voice_registry.is_ready(**voice_key) or st.persona_live_stt_state_by_session.get(session_id) is not state:
-                    return
-                if st.tts_in_flight_by_session[session_id] >= st.tts_max_in_flight_chunks:
-                    await _emit_notice(
-                        session_id=session_id,
-                        client_message_id=voice_turn_id,
-                        level="warning",
-                        reason_code="TTS_BACKPRESSURE_DROP",
-                        message=f"Dropping TTS chunk due to in-flight limit ({st.tts_max_in_flight_chunks})",
-                    )
-                    break
+        _get_active_persona_live_wake_state = st._get_active_persona_live_wake_state
 
-                chunk_seq = st.tts_seq_by_session[session_id]
-                st.tts_seq_by_session[session_id] += 1
-                chunk_id = uuid.uuid4().hex
-                st.tts_in_flight_by_session[session_id] += 1
-                try:
-                    sent = await _send_persona_live_audio_pair(
-                        stream=st.stream,
-                        header={
-                            "event": "tts_audio",
-                            "session_id": session_id,
-                            "client_message_id": voice_turn_id,
-                            "audio_format": str(audio_format or "mp3"),
-                            "chunk_id": chunk_id,
-                            "chunk_index": idx,
-                            "chunk_count": total_chunks,
-                            "seq": chunk_seq,
-                            "timestamp_ms": int(time.time() * 1000),
-                        },
-                        audio=chunk, send_lock=st.tts_audio_send_lock, may_send=may_send_audio,
-                    )
-                    if not sent:
-                        return
-                except Exception:
-                    await _emit_notice(
-                        session_id=session_id, client_message_id=voice_turn_id,
-                        level="warning", message="Speech audio delivery failed. Start voice again to retry.",
-                        reason_code="TTS_SEND_FAILED",
-                    )
-                    break
-                finally:
-                    st.tts_in_flight_by_session[session_id] = max(
-                        0, st.tts_in_flight_by_session[session_id] - 1
-                    )
+        _get_saved_wake_phrases_for_session = st._get_saved_wake_phrases_for_session
 
-        def _cleanup_persona_live_stt_state(session_id: str) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-            state = st.persona_live_stt_state_by_session.pop(session_id, None)
-            transcriber = state.get("transcriber") if isinstance(state, dict) else None
-            turn_detector = state.get("turn_detector") if isinstance(state, dict) else None
-            if transcriber is not None:
-                with contextlib.suppress(Exception):
-                    transcriber.cleanup()
-                st.persona_retired_recognizers[:] = [
-                    runtime for runtime in st.persona_retired_recognizers
-                    if getattr(runtime, "recognition_pending", False) is True
-                ]
-                if getattr(transcriber, "recognition_pending", False) is True:
-                    st.persona_retired_recognizers.append(transcriber)
-            if turn_detector is not None:
-                with contextlib.suppress(Exception):
-                    turn_detector.reset()
-            st.voice_transcript_buffer_by_session.pop(session_id, None)
+        _prepare_persona_live_voice = st._prepare_persona_live_voice
 
-        def _clear_persona_live_commit_state(state: dict[str, Any]) -> None:
-            state["current_utterance_committed"] = False
-            state["current_commit_source"] = None
-            state["committed_transcript"] = ""
+        _current_persona_live_transcript = st._current_persona_live_transcript
 
-        def _reset_persona_live_active_turn(session_id: str, *, preserve_after_auto_commit: bool = False) -> None:
-            state = st.persona_live_stt_state_by_session.get(session_id) or {}
-            transcriber = state.get("transcriber")
-            turn_detector = state.get("turn_detector")
-            carry_audio = getattr(transcriber, "audio_after_auto_commit", None)
-            state["pending_audio"] = (
-                carry_audio() if preserve_after_auto_commit and callable(carry_audio) else b""
-            )
-            state.pop("auto_commit_client_message_id", None)
-            if transcriber is not None:
-                with contextlib.suppress(Exception):
-                    transcriber.reset()
-            if turn_detector is not None:
-                with contextlib.suppress(Exception):
-                    turn_detector.reset()
-            st.voice_transcript_buffer_by_session.pop(session_id, None)
-
-        def _clear_persona_live_wake_state(session_id: str) -> None:
-            st.persona_live_wake_state_by_session.pop(session_id, None)
-
-        def _get_active_persona_live_wake_state(session_id: str) -> dict[str, Any] | None:
-            state = st.persona_live_wake_state_by_session.get(session_id)
-            if not isinstance(state, dict):
-                return None
-            expires_at = state.get("expires_at_monotonic")
-            if isinstance(expires_at, (int, float)) and time.monotonic() > float(expires_at):
-                _clear_persona_live_wake_state(session_id)
-                return None
-            return state
-
-        async def _get_saved_wake_phrases_for_session(session_id: str) -> list[str]:
-            runtime_context = await asyncio.to_thread(
-                chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                st.persona_scope_db,
-                session_id=session_id,
-                user_id=st.authenticated_user_id,
-            )
-            if not bool(runtime_context.get("session_exists")):
-                return []
-            runtime_persona_id = str(runtime_context.get("persona_id") or "").strip()
-            if not runtime_persona_id or st.persona_scope_db is None:
-                return []
-            profile = await asyncio.to_thread(
-                chacha_operation(independent=True)(st.persona_scope_db.get_persona_profile),
-                runtime_persona_id,
-                user_id=st.authenticated_user_id,
-                include_deleted=False,
-            )
-            if not isinstance(profile, dict):
-                return []
-            voice_defaults = profile.get("voice_defaults")
-            if not isinstance(voice_defaults, dict):
-                return []
-            return [
-                str(phrase or "").strip()
-                for phrase in voice_defaults.get("voice_chat_trigger_phrases") or []
-                if str(phrase or "").strip()
-            ]
-
-        async def _prepare_persona_live_voice(*, session_id: str, client_message_id: str | None, token: str) -> None:
-            """Prepare only owned real services; stale worker completion never grants readiness."""
-            key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
-            transcriber = None
-            installed = False
-            initialization_cleanup_claimed = threading.Event()
-            reason_code = "VOICE_CONVERSATION_UNAVAILABLE"
-            message = "Voice requires server-configured credentials for the default Chat provider and model. Configure them in server Chat settings."
-            try:
-                from tldw_Server_API.app.core.Persona.live_conversation import (
-                    require_persona_voice_conversation_credentials,
-                )
-
-                await asyncio.to_thread(require_persona_voice_conversation_credentials)
-                if not persona_live_voice_registry.is_preparing(**key, token=token):
-                    return
-                voice_runtime = st.persona_live_voice_configs.get(session_id)
-                if not isinstance(voice_runtime, dict):
-                    reason_code = "VOICE_CONFIG_REQUIRED"
-                    message = "Save Persona Live voice settings before starting voice."
-                    raise ValueError("Voice configuration required")
-                reason_code = "VOICE_STT_UNAVAILABLE"
-                message = "The selected speech model could not load. Install its local model and dependencies or select another speech model."
-                transcriber = _create_persona_live_stt_transcriber(voice_runtime=voice_runtime)
-                from tldw_Server_API.app.core.Chat.streaming_utils import await_bounded_owned_operation
-
-                async def cleanup_abandoned_initialization() -> None:
-                    try:
-                        await asyncio.to_thread(transcriber.cleanup)
-                    finally:
-                        st.persona_voice_initialization_pending.clear()
-
-                st.persona_voice_initialization_pending.set()
-                try:
-                    await await_bounded_owned_operation(
-                        asyncio.to_thread(transcriber.initialize),
-                        timeout_seconds=_PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS,
-                        timeout_message="Persona speech model initialization timed out",
-                        on_abandoned=cleanup_abandoned_initialization,
-                        cleanup_claimed=initialization_cleanup_claimed,
-                    )
-                finally:
-                    if not initialization_cleanup_claimed.is_set():
-                        st.persona_voice_initialization_pending.clear()
-                if not persona_live_voice_registry.is_preparing(**key, token=token):
-                    return
-                reason_code = "VOICE_TTS_UNAVAILABLE"
-                message = "The selected speech output could not prepare. Check its provider, model, voice, credentials and dependencies in audio settings."
-                await _prepare_persona_live_tts(voice_runtime, user_id=int(st.authenticated_user_id), auth_request=st.ws)
-                if not persona_live_voice_registry.is_preparing(**key, token=token):
-                    return
-                turn_detector = None
-                try:
-                    turn_detector = await asyncio.to_thread(_create_persona_live_turn_detector, voice_runtime=voice_runtime)
-                except Exception:
-                    # Manual Send now remains a real supported speech path without VAD.
-                    turn_detector = None
-                if not persona_live_voice_registry.is_preparing(**key, token=token):
-                    return
-                context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), st.persona_scope_db,
-                    session_id=session_id, user_id=st.authenticated_user_id,
-                )
-                if not context.get("session_exists") or context.get("session_terminal"):
-                    persona_live_voice_registry.clear(**key)
-                    return
-                if not persona_live_voice_registry.complete_preparation(**key, token=token):
-                    return
-                _cleanup_persona_live_stt_state(session_id)
-                st.persona_live_stt_state_by_session[session_id] = {
-                    "transcriber": transcriber, "turn_detector": turn_detector,
-                    "voice_runtime": voice_runtime, "current_utterance_committed": False,
-                    "current_commit_source": None, "committed_transcript": "",
-                    "manual_mode_notice_sent": False, "manual_mode_reason": "vad_unavailable",
-                    "client_message_id": client_message_id,
-                }
-                installed = True
-                await st.stream.send_json({
-                    "event": "voice_readiness", "session_id": session_id,
-                    "client_message_id": client_message_id, "ready": True,
-                    "reason_code": "VOICE_READY", "message": "Voice runtime is ready. Microphone capture may now be started.",
-                })
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                # Clear only this attempt; an older failure cannot revoke its replacement.
-                if persona_live_voice_registry.fail_preparation(**key, token=token):
-                    with contextlib.suppress(Exception):
-                        await st.stream.send_json({
-                            "event": "voice_readiness", "session_id": session_id,
-                            "client_message_id": client_message_id, "ready": False,
-                            "reason_code": reason_code, "message": message,
-                        })
-            finally:
-                if transcriber is not None and not installed and not initialization_cleanup_claimed.is_set():
-                    with contextlib.suppress(Exception):
-                        await asyncio.to_thread(transcriber.cleanup)
-
-        def _current_persona_live_transcript(session_id: str) -> str:
-            buffered = str(st.voice_transcript_buffer_by_session.get(session_id) or "").strip()
-            if buffered:
-                return buffered
-            state = st.persona_live_stt_state_by_session.get(session_id) or {}
-            transcriber = state.get("transcriber")
-            if transcriber is None:
-                return ""
-            with contextlib.suppress(Exception):
-                return str(transcriber.get_full_transcript() or "").strip()
-            return ""
-
-        async def _resolve_persona_live_event_persona_id(session_id: str) -> str | None:
-            if st.persona_scope_db is None or not st.authenticated_user_id:
-                return None
-            try:
-                runtime_context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    st.persona_scope_db,
-                    session_id=session_id,
-                    user_id=st.authenticated_user_id,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "persona live analytics persona resolution failed for session {}: {}",
-                    session_id,
-                    exc,
-                )
-                return None
-            normalized_persona_id = str(runtime_context.get("persona_id") or "").strip()
-            return normalized_persona_id or None
+        _resolve_persona_live_event_persona_id = st._resolve_persona_live_event_persona_id
 
 
-        async def _upsert_persona_live_session_summary_safe(
-            *,
-            session_id: str,
-            voice_runtime: dict[str, Any] | None = None,
-            commit_source: str | None = None,
-            manual_mode_required_increment: int = 0,
-            text_only_tts_increment: int = 0,
-            finalize: bool = False,
-            persona_id: str | None = None,
-        ) -> None:
-            if st.persona_scope_db is None or not st.authenticated_user_id:
-                return
-            try:
-                user_id_int = int(str(st.authenticated_user_id))
-            except (TypeError, ValueError):
-                return
-            persona_id_value = persona_id or await _resolve_persona_live_event_persona_id(session_id)
-            if not persona_id_value:
-                return
-            snapshot = (
-                _persona_live_session_summary_snapshot(voice_runtime)
-                if isinstance(voice_runtime, dict)
-                else {}
-            )
-            st.persona_live_summary_sessions_seen.add(session_id)
-            try:
-                await run_quiescent_operation(asyncio.to_thread(
-                    chacha_operation(independent=True)(st.persona_scope_db.upsert_persona_live_voice_session_summary),
-                    user_id=user_id_int,
-                    persona_id=persona_id_value,
-                    session_id=session_id,
-                    auto_commit_enabled=snapshot.get("auto_commit_enabled"),
-                    vad_threshold=snapshot.get("vad_threshold"),
-                    min_silence_ms=snapshot.get("min_silence_ms"),
-                    turn_stop_secs=snapshot.get("turn_stop_secs"),
-                    min_utterance_secs=snapshot.get("min_utterance_secs"),
-                    commit_source=commit_source,
-                    manual_mode_required_increment=manual_mode_required_increment,
-                    text_only_tts_increment=text_only_tts_increment,
-                    finalize=finalize,
-                ))
-            except Exception as exc:
-                logger.debug(
-                    "persona live session summary update skipped for session {}: {}",
-                    session_id,
-                    exc,
-                )
+        _upsert_persona_live_session_summary_safe = st._upsert_persona_live_session_summary_safe
 
-        async def _record_persona_live_voice_event_safe(
-            *,
-            session_id: str,
-            event_type: str,
-            commit_source: str | None = None,
-            persona_id: str | None = None,
-        ) -> None:
-            if st.persona_scope_db is None or not st.authenticated_user_id:
-                return
-            try:
-                user_id_int = int(str(st.authenticated_user_id))
-            except (TypeError, ValueError):
-                return
-            persona_id_value = persona_id or await _resolve_persona_live_event_persona_id(session_id)
-            if not persona_id_value:
-                return
-            try:
-                await run_quiescent_operation(asyncio.to_thread(
-                    chacha_operation(independent=True)(record_persona_live_voice_event),
-                    st.persona_scope_db,
-                    user_id=user_id_int,
-                    persona_id=persona_id_value,
-                    session_id=session_id,
-                    event_type=event_type,
-                    commit_source=commit_source,
-                ))
-            except Exception as exc:
-                logger.debug(
-                    "persona live analytics event skipped for session {}: {}",
-                    session_id,
-                    exc,
-                )
+        _record_persona_live_voice_event_safe = st._record_persona_live_voice_event_safe
 
-        async def _ensure_persona_live_manual_mode_notice(
-            session_id: str,
-            state: dict[str, Any],
-        ) -> None:
-            runtime = state.get("voice_runtime") or {}
-            if not _coerce_bool(runtime.get("enable_vad"), default=True):
-                return
-            if bool(state.get("manual_mode_notice_sent")):
-                return
-            state["manual_mode_notice_sent"] = True
-            # Write first, then notify: a client may close on the notice (TASK-13896).
-            await _record_persona_live_voice_event_safe(
-                session_id=session_id,
-                event_type="manual_mode_required",
-            )
-            await _upsert_persona_live_session_summary_safe(
-                session_id=session_id,
-                voice_runtime=state.get("voice_runtime") if isinstance(state, dict) else None,
-                manual_mode_required_increment=1,
-            )
-            await _emit_notice(
-                session_id=session_id,
-                client_message_id=state.get("client_message_id"),
-                level="warning",
-                reason_code="VOICE_MANUAL_MODE_REQUIRED",
-                message="Server VAD unavailable for this live session. Use Send now to commit heard speech manually.",
-                details=str(state.get("manual_mode_reason") or "vad_unavailable"),
-            )
+        _ensure_persona_live_manual_mode_notice = st._ensure_persona_live_manual_mode_notice
 
         async def _commit_persona_live_turn(
             *,
