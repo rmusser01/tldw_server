@@ -26,6 +26,7 @@ The Watchlists, standalone WebUI and shared hooks independently schedule the sam
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Product follow-up to TASK-15723.6 and TASK-15723.222 in #3732, on dev 0cb8fe10f7. ADR assessment: existing React hooks and scoped TanStack Query operations continue to own timers and cancellation.
 On dev five of eight initial regression cases failed. A mounted picker made seven chat requests for six keystrokes (initial browse and each prefix). The repaired picker makes two, including the initial browse. Real Zustand and TanStack Query exercise rapid typing, late responses, source switching, clear, unmount and RAG. The form adapter was exercised with a mounted Ant Design form and reset. UI suite 96/96, Next-run focused 9/9, Watchlists accessibility 120/120 and scale 57/57. Scoped TypeScript and ESLint passed. Bandit found no Python changes. User-facing APIs and documentation are unchanged.
+Published with source identity and document filtering in https://github.com/rmusser01/tldw_server/pull/3764 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
