@@ -20,6 +20,8 @@ TASK-15701 pauses Jobs claims, scheduled fires, core Scheduler tasks, webhook re
 - [ ] #1 Each listed producer skips a locked or deactivated owner, or ADR 104 records why it does not
 - [ ] #2 Claims-alert emails and WebSub renewal are not sent for a blocked owner, proven by tests
 - [ ] #3 After an audio-briefing task was skipped for a blocked owner, the run-audio endpoint shows failed with the reason, not completed with no audio (api/v1/endpoints/watchlists.py get_run_audio)
+- [ ] #4 blocked_owners: every refresh runs in the background thread, callers off the event loop only wait for it, and a read that hangs is replaced at most once per 30 seconds (today a new read starts about every 5 seconds while reads hang, and waiting callers hold default-executor threads)
+- [ ] #5 A skipped scheduled-task automation fire of a blocked owner leaves a record the owner can see (today only a debug log line; a one-shot automation due during the lock is lost without a trace)
 <!-- AC:END -->
 
 ## Implementation Notes
