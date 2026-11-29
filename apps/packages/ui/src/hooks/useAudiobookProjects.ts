@@ -7,8 +7,8 @@ import {
   deleteAudiobookProject,
   duplicateAudiobookProject,
   markProjectOpened,
-  storeChapterAudio,
-  getChapterAudioBlob,
+  saveAudiobookProjectWithAudio,
+  getAudiobookProjectWithAudio,
   serializeChapters,
   createEmptyProject
 } from "@/db/dexie/audiobook-projects"
@@ -107,8 +107,10 @@ export function useCurrentProject() {
   // Load project from database into store
   const loadProject = useCallback(
     async (id: string) => {
-      const project = await getAudiobookProjectById(id)
-      if (!project) return false
+      const saved = await getAudiobookProjectWithAudio(id)
+      if (!saved) return false
+      const { project, assets } = saved
+      const byId = new Map(assets.map((asset) => [asset.id, asset]))
 
       // Clear existing state
       revokeAllAudioUrls()
@@ -123,36 +125,16 @@ export function useCurrentProject() {
       setDefaultVoiceConfig(project.defaultVoiceConfig)
 
       // Load chapters with their audio blobs
-      const chaptersWithAudio: AudioChapter[] = await Promise.all(
-        project.chapters.map(async (ch) => {
-          const assetId = project.chapterAudioAssetIds[ch.id]
-          let audioBlob: Blob | undefined
-          let audioUrl: string | undefined
-
-          if (assetId && ch.status === "completed") {
-            audioBlob = (await getChapterAudioBlob(assetId)) || undefined
-            if (audioBlob) {
-              audioUrl = URL.createObjectURL(audioBlob)
-            }
-          }
-
-          return {
-            id: ch.id,
-            title: ch.title,
-            content: ch.content,
-            order: ch.order,
-            voiceConfig: ch.voiceConfig,
-            status: ch.status,
-            audioBlob,
-            audioUrl,
-            audioDuration: ch.audioDuration,
-            errorMessage: ch.errorMessage,
-            requestedBackend: ch.requestedBackend,
-            actualBackend: ch.actualBackend,
-            fallbackUsed: ch.fallbackUsed
-          }
-        })
-      )
+      const chaptersWithAudio: AudioChapter[] = project.chapters.map((chapter) => {
+        const assetId = project.chapterAudioAssetIds?.[chapter.id]
+        const audioBlob =
+          chapter.status === "completed" && assetId ? byId.get(assetId)?.blob : undefined
+        return {
+          ...chapter,
+          audioBlob,
+          audioUrl: audioBlob ? URL.createObjectURL(audioBlob) : undefined
+        }
+      })
 
       setChapters(chaptersWithAudio)
 
@@ -165,6 +147,8 @@ export function useCurrentProject() {
       setCurrentProjectId,
       setProjectTitle,
       setProjectAuthor,
+      setProjectDescription,
+      setProjectCoverImageUrl,
       setRawContent,
       setDefaultVoiceConfig,
       setChapters,
@@ -177,49 +161,13 @@ export function useCurrentProject() {
     async (id?: string) => {
       const targetId = id || projectId || crypto.randomUUID()
       const now = Date.now()
-      const existingProject = projectId
-        ? await getAudiobookProjectById(targetId)
-        : undefined
-
-      // Store chapter audio blobs
-      const existingAssetIds = existingProject?.chapterAudioAssetIds || {}
-      const chapterAudioAssetIds: Record<string, string> = {}
-
+      const audio = new Map<string, Blob>()
       for (const chapter of chapters) {
-        if (chapter.status !== "completed") continue
-
-        if (chapter.audioBlob) {
-          const result = await storeChapterAudio(
-            targetId,
-            chapter.id,
-            chapter.audioBlob
-          )
-          if (result.assetId) {
-            chapterAudioAssetIds[chapter.id] = result.assetId
-          } else if (existingAssetIds[chapter.id]) {
-            chapterAudioAssetIds[chapter.id] = existingAssetIds[chapter.id]
-            console.warn(
-              "Audiobook assets storage cap reached; keeping existing asset."
-            )
-          }
-          continue
-        }
-
-        if (existingAssetIds[chapter.id]) {
-          chapterAudioAssetIds[chapter.id] = existingAssetIds[chapter.id]
+        if (chapter.status === "completed" && chapter.audioBlob) {
+          audio.set(chapter.id, chapter.audioBlob)
         }
       }
-
-      // Determine project status
-      const completedCount = chapters.filter((ch) => ch.status === "completed").length
-      let status: AudiobookProject["status"] = "draft"
-      if (completedCount > 0 && completedCount === chapters.length) {
-        status = "completed"
-      } else if (completedCount > 0) {
-        status = "in_progress"
-      }
-
-      const project: AudiobookProject = {
+      await saveAudiobookProjectWithAudio({
         id: targetId,
         title: projectTitle,
         author: projectAuthor,
@@ -227,15 +175,11 @@ export function useCurrentProject() {
         coverImageUrl: projectCoverImageUrl || undefined,
         rawContent,
         chapters: serializeChapters(chapters),
-        chapterAudioAssetIds,
         defaultVoiceConfig,
-        status,
         totalDuration: getTotalDuration(),
-        createdAt: existingProject?.createdAt || now,
+        createdAt: now,
         updatedAt: now
-      }
-
-      await upsertAudiobookProject(project)
+      }, audio)
       setCurrentProjectId(targetId)
 
       // Invalidate queries

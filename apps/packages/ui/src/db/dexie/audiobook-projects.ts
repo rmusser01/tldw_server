@@ -99,6 +99,54 @@ export async function getAudiobookProjectById(
   return await db.audiobookProjects.get(id)
 }
 
+function completionStatus(
+  chapters: SerializedAudioChapter[]
+): AudiobookProject["status"] {
+  const completed = chapters.filter((chapter) => chapter.status === "completed").length
+  if (completed === 0) return "draft"
+  return completed === chapters.length ? "completed" : "in_progress"
+}
+
+function hasPlayableAudio(
+  asset: AudiobookChapterAsset | undefined,
+  chapterId: string
+): asset is AudiobookChapterAsset {
+  return asset?.chapterId === chapterId && asset.blob?.size > 0
+}
+
+/** Read the metadata and audio from the same snapshot, including old incomplete saves. */
+export async function getAudiobookProjectWithAudio(id: string) {
+  return db.transaction("r", [db.audiobookProjects, db.audiobookChapterAssets], async () => {
+    const project = await getAudiobookProjectById(id)
+    if (!project) return undefined
+
+    const assets = await getChapterAssetsByProject(id)
+    const byId = new Map(assets.map((asset) => [asset.id, asset]))
+    const chapterAudioAssetIds = { ...project.chapterAudioAssetIds }
+    let missingAudio = false
+    const chapters = project.chapters.map((chapter) => {
+      if (chapter.status !== "completed") return chapter
+      const asset = byId.get(chapterAudioAssetIds[chapter.id])
+      if (hasPlayableAudio(asset, chapter.id)) return chapter
+      missingAudio = true
+      delete chapterAudioAssetIds[chapter.id]
+      return { ...chapter, status: "pending" as const, audioDuration: undefined }
+    })
+    if (!missingAudio) return { project, assets }
+    const restored = {
+      ...project,
+      chapters,
+      chapterAudioAssetIds,
+      status: completionStatus(chapters),
+      totalDuration: chapters.reduce(
+        (duration, chapter) => duration + (chapter.audioDuration || 0),
+        0
+      )
+    }
+    return { project: restored, assets }
+  })
+}
+
 /**
  * Serialize local Audiobook Studio project structure for server migration.
  *
@@ -108,12 +156,11 @@ export async function getAudiobookProjectById(
 export async function serializeLegacyAudiobookProjectForMigration(
   id: string
 ): Promise<LegacyAudiobookProjectMigrationPayload> {
-  const project = await getAudiobookProjectById(id)
-  if (!project) {
+  const saved = await getAudiobookProjectWithAudio(id)
+  if (!saved) {
     throw new Error(`Legacy audiobook project not found: ${id}`)
   }
-
-  const assets = await getChapterAssetsByProject(id)
+  const { project, assets } = saved
 
   return {
     migration_schema_version: AUDIOBOOK_MIGRATION_SCHEMA_VERSION,
@@ -147,7 +194,7 @@ export async function serializeLegacyAudiobookProjectForMigration(
       mime_type: asset.mimeType,
       size_bytes: asset.sizeBytes,
       created_at: asset.createdAt,
-      has_blob: Boolean(asset.blob)
+      has_blob: Boolean(asset.blob?.size)
     }))
   }
 }
@@ -298,44 +345,96 @@ export async function getAudiobookAssetsTotalBytes(): Promise<number> {
   return assets.reduce((sum, asset) => sum + (asset.sizeBytes || 0), 0)
 }
 
-/**
- * Store chapter audio blob
- */
+/** Write replacements under their existing IDs so previously saved references stay valid. */
+async function writeChapterAudio(
+  projectId: string,
+  blobs: ReadonlyMap<string, Blob>,
+  existing: AudiobookChapterAsset[]
+): Promise<Map<string, string> | null> {
+  const byChapter = new Map(existing.map((asset) => [asset.chapterId, asset]))
+  let addedBytes = 0
+  const updates: AudiobookChapterAsset[] = []
+  for (const [chapterId, blob] of blobs) {
+    if (!blob.size) {
+      throw new DOMException(
+        "Chapter audio is empty. Regenerate the chapter and save again.",
+        "NotReadableError"
+      )
+    }
+    const previous = byChapter.get(chapterId)
+    addedBytes += blob.size - (previous?.sizeBytes || 0)
+    updates.push({
+      id: previous?.id || crypto.randomUUID(),
+      projectId,
+      chapterId,
+      mimeType: blob.type || "audio/mpeg",
+      sizeBytes: blob.size,
+      blob,
+      createdAt: Date.now()
+    })
+  }
+  if (addedBytes > 0) {
+    const totalBytes = await getAudiobookAssetsTotalBytes()
+    if (totalBytes + addedBytes > AUDIOBOOK_STORAGE_CAP_BYTES) return null
+  }
+  if (updates.length) await db.audiobookChapterAssets.bulkPut(updates)
+  return new Map(updates.map((asset) => [asset.chapterId, asset.id]))
+}
+
 export async function storeChapterAudio(
   projectId: string,
   chapterId: string,
   blob: Blob
 ): Promise<{ assetId: string | null; stored: boolean }> {
-  const sizeBytes = blob.size
-  const totalBytes = await getAudiobookAssetsTotalBytes()
+  if (!blob.size) return { assetId: null, stored: false }
+  return db.transaction("rw", db.audiobookChapterAssets, async () => {
+    const existing = await getChapterAssetsByProject(projectId)
+    const saved = await writeChapterAudio(projectId, new Map([[chapterId, blob]]), existing)
+    return { assetId: saved?.get(chapterId) ?? null, stored: saved !== null }
+  })
+}
 
-  if (totalBytes + sizeBytes > AUDIOBOOK_STORAGE_CAP_BYTES) {
-    return { assetId: null, stored: false }
-  }
-
-  // Check if there's already an asset for this chapter and delete it
-  const existing = await db.audiobookChapterAssets
-    .where("projectId")
-    .equals(projectId)
-    .filter((asset) => asset.chapterId === chapterId)
-    .first()
-
-  if (existing) {
-    await db.audiobookChapterAssets.delete(existing.id)
-  }
-
-  const asset: AudiobookChapterAsset = {
-    id: crypto.randomUUID(),
-    projectId,
-    chapterId,
-    mimeType: blob.type || "audio/mpeg",
-    sizeBytes,
-    blob,
-    createdAt: Date.now()
-  }
-
-  await db.audiobookChapterAssets.put(asset)
-  return { assetId: asset.id, stored: true }
+/** Publish the metadata and every chapter's audio together, or leave the previous save intact. */
+export async function saveAudiobookProjectWithAudio(
+  project: Omit<AudiobookProject, "status" | "chapterAudioAssetIds">,
+  blobs: ReadonlyMap<string, Blob>
+): Promise<void> {
+  await db.transaction("rw", [db.audiobookProjects, db.audiobookChapterAssets], async () => {
+    const previous = await getAudiobookProjectById(project.id)
+    const previousAssets = await getChapterAssetsByProject(project.id)
+    const previousById = new Map(previousAssets.map((asset) => [asset.id, asset]))
+    const saved = await writeChapterAudio(project.id, blobs, previousAssets)
+    if (!saved) {
+      throw new DOMException(
+        "The 200 MiB audiobook storage limit was reached. Free space and save again.",
+        "QuotaExceededError"
+      )
+    }
+    const chapterAudioAssetIds: Record<string, string> = {}
+    for (const chapter of project.chapters) {
+      if (chapter.status !== "completed") continue
+      const writtenId = saved.get(chapter.id)
+      if (writtenId) {
+        chapterAudioAssetIds[chapter.id] = writtenId
+      } else {
+        const asset = previousById.get(previous?.chapterAudioAssetIds?.[chapter.id] ?? "")
+        if (!hasPlayableAudio(asset, chapter.id)) {
+          throw new DOMException(
+            `Audio for "${chapter.title}" is missing. Regenerate the chapter and save again.`,
+            "NotReadableError"
+          )
+        }
+        chapterAudioAssetIds[chapter.id] = asset.id
+      }
+    }
+    await upsertAudiobookProject({
+      ...previous,
+      ...project,
+      chapterAudioAssetIds,
+      status: completionStatus(project.chapters),
+      createdAt: previous?.createdAt ?? project.createdAt
+    })
+  })
 }
 
 /**
