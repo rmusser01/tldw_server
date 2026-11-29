@@ -1279,7 +1279,7 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
         )
     try:
         old_runs = runs_on(gh, pr.head_sha)
-        # Spec 4.4: the license status first, so each gate's await_license finds it (when
+        # Spec 4.4: the license status first, so each gate's license wait finds it (when
         # LICENSE_FIRST_CI_ENABLED is true). Then the gates: approving their held runs is what makes
         # their checks count (S4). Then the other held runs go (D1), then the old head's live runs.
         dispatch_license(gh, rebased, log)
@@ -1592,9 +1592,10 @@ def _retry(gh: GhApi, pr: PrState, action: Action, log: Callable[[str], None], s
         True if the PR was evicted.
     """
     listed = "".join(f"\n- {u}" for u in action.links)
-    # The license first, as on a start (spec 4.4): with LICENSE_FIRST_CI_ENABLED a gate's
-    # await_license waits for it. (Re-enabling license-first also needs a gate the license refused
-    # to be re-run in full: a failed-jobs re-run keeps the old await_license verdict.)
+    # The license first, as on a start (spec 4.4): with LICENSE_FIRST_CI_ENABLED each gate's license
+    # wait polls for it. (Re-enabling license-first also needs a gate the license refused to be
+    # re-run in full: a failed-jobs re-run keeps the old verdict, because the job that waited, the
+    # `changes` job or an await_license job (TASK-15735), succeeded with a negative one.)
     for name in sorted(action.contexts, key=lambda n: BY_NAME[n].kind != "status"):
         ctx = BY_NAME[name]
         if ctx.kind == "status":

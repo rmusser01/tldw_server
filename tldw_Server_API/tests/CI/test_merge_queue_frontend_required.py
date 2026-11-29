@@ -83,20 +83,14 @@ def test_gate_job_is_not_skipped_when_change_detection_did_not_succeed():
     """GitHub counts a skipped required job as satisfied, so `changes` must stay out of the `if`.
 
     The gate runs whenever `changes` was started, so it always has a result to judge, and also
-    when the license wait did not pass, so that case goes red too (TASK-13502).
+    when the license wait did not pass, so that case goes red too (TASK-13502). The wait is the
+    first step of `changes` (TASK-15735), which therefore runs on every run and has no condition.
     """
     jobs = _jobs()
-    gate_if = _normalized(jobs[GATE]["if"])
-    changes_if = _normalized(jobs["changes"]["if"])
-    assert "needs.changes" not in gate_if
-    license_arm = _normalized(
-        "(github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-        "needs.await_license.outputs.license_passed != 'true')"
-    )
-    assert changes_if.endswith("))")
-    assert gate_if == changes_if[:-1] + "||" + license_arm + ")"
-    assert gate_if.startswith("always()&&!cancelled()&&")
-    assert "changes" in _needs(jobs[GATE])
+    assert "if" not in jobs["changes"]
+    assert not _needs(jobs["changes"])
+    assert _normalized(jobs[GATE]["if"]) == "always()&&!cancelled()"
+    assert _needs(jobs[GATE]) == ["changes", "frontend-unit-tests"]
     assert "continue-on-error" not in jobs[GATE]
 
 
@@ -112,8 +106,7 @@ def test_gate_first_step_refuses_a_license_wait_that_did_not_pass():
     refusal = _jobs()[GATE]["steps"][0]
     assert refusal["name"] == LICENSE_GUARD
     assert _normalized(refusal["if"]) == _normalized(
-        "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-        "needs.await_license.outputs.license_passed != 'true'"
+        "github.event_name == 'pull_request' && needs.changes.outputs.license_passed != 'true'"
     )
     assert "exit 1" in refusal["run"] and "::error::" in refusal["run"]
 

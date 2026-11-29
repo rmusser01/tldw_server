@@ -1,0 +1,99 @@
+name: License First Gate
+description: >-
+  Wait for the license audit's verdict on the pull request head and report whether it passed,
+  so a job can start its own work only after the audit has passed.
+
+# The license audit must pass before any gate runs (license-first). This is that wait. It runs
+# inside the first job of backend-, frontend-, security-, e2e- and coverage-required and of
+# pre-commit (TASK-15735), and is all license-first-await.yml does for the other gate workflows.
+#
+# It is a step rather than a job of its own because the account's hosted runners are shared and
+# often all busy: every job that starts after another job waits in the queue again. As a job, the
+# wait used a few seconds of runner time but cost every required workflow one whole extra queue
+# wait.
+#
+# The caller must check out the repository first (a local action is read from the workspace),
+# and its job needs `statuses: read`.
+
+inputs:
+  enforce:
+    description: >-
+      'true' to wait for the audit's commit status on the pull request head. 'false' when
+      license-first ordering does not apply to the run (LICENSE_FIRST_CI_ENABLED is not 'true',
+      or the run is not a pull_request run): the gate then passes at once, as the old
+      await_license job did by being skipped. Any other value fails closed.
+    required: true
+
+outputs:
+  license_passed:
+    description: "'true' if the license audit passed for this PR head (or ordering does not apply), else 'false'."
+    value: ${{ steps.wait.outputs.license_passed }}
+
+runs:
+  using: composite
+  steps:
+    - id: wait
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CONTEXT: frontend-license-policy/trusted/${{ github.base_ref }}
+        ENFORCE: ${{ inputs.enforce }}
+      run: |
+        set -euo pipefail
+
+        # Ordering is only enforced when license-first is switched on, and only on the
+        # pull_request path. Otherwise behave exactly as before rather than blocking every gate.
+        case "${ENFORCE}" in
+          true) ;;
+          false)
+            echo "license-first ordering does not apply to this run; not gating on the audit"
+            echo "license_passed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+            ;;
+          *)
+            echo "::error::license-first-gate needs enforce 'true' or 'false', got '${ENFORCE}'; refusing to admit the gates."
+            echo "license_passed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+            ;;
+        esac
+
+        if [[ -z "${HEAD_SHA}" ]]; then
+          echo "::error::No pull_request head SHA; refusing to admit the gates."
+          echo "license_passed=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        # The audit posts its verdict as a commit status on the PR head. Poll
+        # until it is decided; a missing or pending status is not a pass.
+        #
+        # Read with real jq rather than `gh api --jq`: gh's built-in filter
+        # has no --arg, so passing one makes the call fail. Errors are NOT
+        # suppressed here -- swallowing them once already turned a working
+        # status into a permanent "missing" and skipped every gate.
+        for attempt in $(seq 1 60); do
+          if ! payload="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status")"; then
+            echo "::error::Could not read commit status for ${HEAD_SHA}."
+            echo "license_passed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          state="$(printf '%s' "${payload}" | jq -r --arg c "${CONTEXT}" \
+                    'first(.statuses[] | select(.context == $c) | .state) // "missing"')"
+          case "${state}" in
+            success)
+              echo "license audit passed for ${HEAD_SHA}"
+              echo "license_passed=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+              ;;
+            failure|error)
+              echo "::error::License audit ${state} for ${HEAD_SHA}; gates will not run."
+              echo "license_passed=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+              ;;
+          esac
+          echo "attempt ${attempt}: license status is '${state}', waiting"
+          sleep 15
+        done
+
+        echo "::error::License audit did not report within 15 minutes."
+        echo "license_passed=false" >> "${GITHUB_OUTPUT}"

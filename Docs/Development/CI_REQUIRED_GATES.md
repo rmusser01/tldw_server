@@ -93,10 +93,18 @@ and check current behaviour rather than assuming.
   (`Helper_Scripts/ci/check_backlog_task_ids.py`, TASK-13960). That job runs on every PR, backlog-only ones
   included, so a duplicate id turns `backend-required` red even when no backend path changed. Its log names
   each file; renumber the newer one with `task renumber` (AGENTS.md, Backlog.md Task Tracking).
-- If the gate's own license wait (`await_license`) is cancelled, fails, or reports a negative verdict, the gate reports
-  failure. Each required workflow has its own `await_license` job, so a runner that never picks one up affects only
+- If the gate's own license wait is cancelled, fails, or reports a negative verdict, the gate reports
+  failure. Each required workflow has its own license wait, so a runner that never picks one up affects only
   that workflow. Before TASK-13502 only `backend-required` reported this; the other five were skipped and read as
   passed (seen on #3188, where `container-build-check` showed as satisfied with nothing built).
+- Where the license wait runs: in `backend-required`, `frontend-required`, `security-required`, `e2e-required`,
+  `coverage-required` and `pre-commit` it is the first step of the first job (`changes`, or `run-pre-commit`), and
+  every later step and job checks its `license_passed` output (TASK-15735). Hosted runners are shared across the
+  account and often all busy, so each job that starts after another waits in the queue again: the separate
+  `await_license` job took about 3 seconds of runner time but cost each of those workflows one whole extra queue
+  wait. `container-build-check`, `E2E Critical` and the other pull-request workflows still wait in an
+  `await_license` job (`license-first-await.yml`). Both forms run one composite action,
+  `.github/actions/license-first-gate`.
 
 Examples:
 

@@ -244,16 +244,17 @@ def test_conditional_required_lanes_run_whenever_change_detection_ran() -> None:
         (".github/workflows/e2e-required.yml", "e2e-required"),
     ):
         job = _load(workflow_path)["jobs"][job_name]
-        expected_needs = ["changes", "admission", "await_license"]
+        expected_needs = ["changes"]
         if job_name == "coverage-required":
             expected_needs += ["global-coverage", "authnz-coverage"]
         assert job["needs"] == expected_needs
         condition = " ".join(job["if"].split())
-        assert "needs.changes.result" not in condition
-        assert (
-            "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-            "needs.await_license.outputs.license_passed != 'true'"
-        ) in condition
+        # Neither the `changes` result nor the license verdict, which `changes` reports since
+        # TASK-15735: the first steps judge both.
+        assert "needs.changes" not in condition
+        assert " ".join(job["steps"][0]["if"].split()) == (
+            "github.event_name == 'pull_request' && needs.changes.outputs.license_passed != 'true'"
+        )
         assert [step["name"] for step in job["steps"][:2]] == [
             "Require the license audit to have passed",
             "Require change detection to have succeeded",
@@ -328,8 +329,9 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     unit_job = jobs["frontend-unit-tests"]
     steps = unit_job["steps"]
 
-    # License-first: every gated job also waits on the license audit (await_license).
-    assert unit_job["needs"] == ["changes", "admission", "await_license"]
+    # License-first: the wait is the first step of `changes` (TASK-15735), whose verdict this reads.
+    assert unit_job["needs"] == ["changes"]
+    assert "needs.changes.outputs.license_passed == 'true'" in unit_job["if"]
     assert unit_job["timeout-minutes"] == 60
     assert unit_job["strategy"] == {
         "fail-fast": False,
@@ -416,7 +418,7 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     assert Path("apps/patches/jsdom@28.1.0.patch").is_file()
 
     final_job = jobs["frontend-required"]
-    assert final_job["needs"] == ["changes", "admission", "frontend-unit-tests", "await_license"]
+    assert final_job["needs"] == ["changes", "frontend-unit-tests"]
     assert final_job["timeout-minutes"] == 120
     final_steps = final_job["steps"]
     assert not any(step.get("name") == "Run frontend unit tests" for step in final_steps)
