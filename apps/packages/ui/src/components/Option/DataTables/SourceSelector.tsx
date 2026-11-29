@@ -13,6 +13,7 @@ import {
 import { MessageSquare, FileText, Search, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
+import { useDebounce } from "@/hooks/useDebounce"
 import { useDataTablesStore } from "@/store/data-tables"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { DataTableSource, DataTableSourceType } from "@/types/data-tables"
@@ -59,6 +60,9 @@ export const SourceSelector: React.FC = () => {
   const selectedSources = useDataTablesStore((s) => s.selectedSources)
   const activeSourceType = useDataTablesStore((s) => s.activeSourceType)
   const sourceSearchQuery = useDataTablesStore((s) => s.sourceSearchQuery)
+  const debouncedSearch = useDebounce(sourceSearchQuery, 300)
+  const search = sourceSearchQuery === "" ? "" : debouncedSearch
+  const waitingForSearch = search !== sourceSearchQuery
 
   // Store actions
   const addSource = useDataTablesStore((s) => s.addSource)
@@ -103,15 +107,15 @@ export const SourceSelector: React.FC = () => {
   )
 
   const sourcesQuery = useQuery<DataTableSource[]>({
-    queryKey: ["dataTables", "sources", activeSourceType, sourceSearchQuery],
-    enabled: activeSourceType !== "rag_query",
+    queryKey: ["dataTables", "sources", activeSourceType, search],
+    enabled: activeSourceType !== "rag_query" && !waitingForSearch,
     staleTime: 30 * 1000,
     queryFn: async ({ signal }) => {
       if (activeSourceType === "chat") {
         const chats = await tldwClient.listChats(
           {
             limit: 50,
-            search: sourceSearchQuery || undefined
+            search: search || undefined
           },
           { signal }
         )
@@ -124,10 +128,10 @@ export const SourceSelector: React.FC = () => {
       }
       if (activeSourceType === "document") {
         const mediaTypes = Array.from(DOCUMENT_MEDIA_TYPES)
-        const response = sourceSearchQuery
+        const response = search
           ? await tldwClient.searchMedia(
               {
-                query: sourceSearchQuery,
+                query: search,
                 fields: ["title", "content"],
                 media_types: mediaTypes
               },
@@ -173,7 +177,7 @@ export const SourceSelector: React.FC = () => {
   const lastErrorAtRef = useRef(0)
 
   useEffect(() => {
-    if (!sourcesQuery.isError || !sourcesQuery.error) return
+    if (waitingForSearch || !sourcesQuery.isError || !sourcesQuery.error) return
     if (sourcesQuery.errorUpdatedAt === lastErrorAtRef.current) return
     lastErrorAtRef.current = sourcesQuery.errorUpdatedAt
 
@@ -188,12 +192,13 @@ export const SourceSelector: React.FC = () => {
     console.error("[SourceSelector] Failed to fetch items", {
       error,
       activeSourceType,
-      sourceSearchQuery
+      sourceSearchQuery: search
     })
     message.error(t("dataTables:fetchError", "Failed to load items"))
   }, [
     activeSourceType,
-    sourceSearchQuery,
+    search,
+    waitingForSearch,
     sourcesQuery.error,
     sourcesQuery.errorUpdatedAt,
     sourcesQuery.isError,
@@ -203,7 +208,7 @@ export const SourceSelector: React.FC = () => {
   const availableItems =
     activeSourceType === "rag_query" ? [] : sourcesQuery.data ?? []
   const sourcesError =
-    activeSourceType !== "rag_query" && sourcesQuery.isError
+    activeSourceType !== "rag_query" && !waitingForSearch && sourcesQuery.isError
       ? sourcesQuery.error instanceof Error
         ? sourcesQuery.error.message
         : t("dataTables:sourceLoadErrorFallback", "Failed to load sources")
@@ -219,11 +224,11 @@ export const SourceSelector: React.FC = () => {
         label: t("dataTables:sourceLoadErrorTypeLabel", "Source type"),
         value: activeSourceTypeLabel
       },
-      ...(sourceSearchQuery.trim()
+      ...(search.trim()
         ? [
             {
               label: t("dataTables:sourceLoadErrorSearchLabel", "Search"),
-              value: sourceSearchQuery.trim()
+              value: search.trim()
             }
           ]
         : []),
@@ -235,10 +240,10 @@ export const SourceSelector: React.FC = () => {
         )
       }
     ]
-  }, [activeSourceTypeLabel, sourceSearchQuery, sourcesError, t])
+  }, [activeSourceTypeLabel, search, sourcesError, t])
   const loading =
     activeSourceType !== "rag_query" &&
-    (sourcesQuery.isLoading || sourcesQuery.isFetching)
+    (waitingForSearch || sourcesQuery.isLoading || sourcesQuery.isFetching)
 
   // Handle RAG query submission
   const handleRagSearch = useCallback(() => {
