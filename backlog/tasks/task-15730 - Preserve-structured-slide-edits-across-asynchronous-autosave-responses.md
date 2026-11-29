@@ -1,7 +1,7 @@
 ---
 id: TASK-15730
 title: Preserve structured slide edits across asynchronous autosave responses
-status: In Progress
+status: Done
 labels:
 - webui
 - presentations
@@ -34,6 +34,7 @@ Reproduced on 0cb8fe10f7 with the real store and deferred transports. Plan: add 
 Implementation: the store identifies each newly loaded structured project and counts editable draft changes. The hook admits one PATCH at a time. A response advances the accepted ETag without replacing edits made during that PATCH. Conflict reads merge the current draft and preserve remote additions. An abandoned editor or replaced load cannot deliver a late result into the next one. A current failed save remains dirty, shows its error and retries after another edit.
 Verification: eight new permanent cases failed against the original implementation at 0cb8fe10f7. The finished suite has ten new cases, including both successful and failing late delivery, reopen with identical ID and ETag, an unmounted workspace, and edits during conflict retrieval and retry. All 431 Presentation Studio cases in 21 Vitest files passed, including the pinned real Monaco fixtures. The temporary Vitest filesystem allowlist granted access to the preinstalled dependency tree. Scoped TypeScript and package ESLint checks passed. Git patch whitespace validation passed. No Python sources changed; scoped Bandit has no applicable files.
 The direct repository Vitest configuration also passed all 27 autosave and presentation-store cases. A separate TypeScript control compiling only unchanged Watchlists fixtures reproduces TS2322 in OverviewTab/__tests__/pipeline-wizard-sources.test.ts:132 (existing versus new) and RunsTab/__tests__/run-notifications.test.ts:17 (partial is outside RunStatus). The touched TypeScript files and their import closure passed with no diagnostics. The structured-slide fix does not modify these Watchlists fixtures.
+Published for review in https://github.com/rmusser01/tldw_server/pull/3738.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -44,10 +45,10 @@ Structured-slide autosave preserves intervening edits, sends them under the newl
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
