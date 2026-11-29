@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react"
 import { App as AntdApp, ConfigProvider, Empty } from "antd"
 import { StyleProvider } from "@ant-design/cssinjs"
 import { QueryClientProvider } from "@tanstack/react-query"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { useTheme } from "@/hooks/useTheme"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
 import { useSplashScreen } from "@/hooks/useSplashScreen"
@@ -131,7 +132,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           />
         )}
         direction={direction}>
-        {includeAntdApp ? <AntdApp>{content}</AntdApp> : content}
+        <LiveAnnouncer>
+          {includeAntdApp ? <AntdApp>{content}</AntdApp> : content}
+        </LiveAnnouncer>
         {splash.visible && splash.card ? (
           <React.Suspense fallback={null}>
             <SplashOverlay

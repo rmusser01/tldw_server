@@ -141,6 +141,21 @@ describe('AppProviders', () => {
     expect(screen.queryByTestId('notification-toast-bridge')).not.toBeInTheDocument();
   });
 
+  it('announces feedback from WebUI route children', async () => {
+    const { AppProviders } = await import('@web/components/AppProviders');
+    const { useAnnounce } = await import('@/components/a11y/LiveAnnouncer');
+    function AnnouncementTrigger() {
+      const announce = useAnnounce();
+      return <button type="button" onClick={() => announce('Chat exported.')}>Export chat</button>;
+    }
+
+    render(<AppProviders><AnnouncementTrigger /></AppProviders>);
+    const polite = screen.getByTestId('live-announcer-polite');
+    expect(polite).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole('button', { name: 'Export chat' }));
+    expect(polite).toHaveTextContent('Chat exported.');
+  });
+
   it('does not request hidden splash visuals', async () => {
     const { AppProviders } = await import('@web/components/AppProviders');
     render(

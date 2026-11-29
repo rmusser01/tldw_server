@@ -1,5 +1,5 @@
 import React from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/hooks/useTheme", () => ({
@@ -42,6 +42,7 @@ vi.mock("@/components/Common/SplashScreen/SplashOverlay", () => {
 
 import { SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
 import { AppShell } from "../AppShell"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { useSetting } from "@/hooks/useSetting"
 import { clearSetting } from "@/services/settings/registry"
 import {
@@ -58,6 +59,20 @@ const SplashPreference = () => {
 const Router: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <>{children}</>
 )
+
+const FeedbackActions = () => {
+  const announce = useAnnounce()
+  return (
+    <>
+      <button type="button" onClick={() => announce("Saved")}>Show success</button>
+      <button type="button" onClick={() => announce("Could not save", "assertive")}>Show error</button>
+      <button type="button" onClick={() => {
+        announce("First export completed")
+        announce("Second export completed")
+      }}>Show both exports</button>
+    </>
+  )
+}
 
 const originalVisibilityStateDescriptor = Object.getOwnPropertyDescriptor(
   Document.prototype,
@@ -89,6 +104,41 @@ describe("AppShell splash integration", () => {
         originalVisibilityStateDescriptor
       )
     }
+  })
+
+  it.each([true, false])("hosts stable live regions with the Ant Design app enabled=%s", (includeAntdApp) => {
+    render(
+      <AppShell router={Router} direction="ltr" emptyDescription="No data" includeAntdApp={includeAntdApp}>
+        <FeedbackActions />
+      </AppShell>
+    )
+    const polite = screen.getByTestId("live-announcer-polite")
+    const assertive = screen.getByTestId("live-announcer-assertive")
+    expect(polite).toHaveAttribute("aria-live", "polite")
+    expect(assertive).toHaveAttribute("aria-live", "assertive")
+    expect(polite).toBeEmptyDOMElement()
+    expect(assertive).toBeEmptyDOMElement()
+
+    const success = screen.getByRole("button", { name: "Show success" })
+    success.focus()
+    fireEvent.click(success)
+    expect(polite).toHaveTextContent("Saved")
+    expect(success).toHaveFocus()
+    const previous = polite.firstElementChild
+    fireEvent.click(success)
+    expect(polite.children).toHaveLength(2)
+    expect(polite.firstElementChild).toBe(previous)
+    expect(polite.lastElementChild).not.toBe(previous)
+    expect(polite).toHaveTextContent("Saved")
+
+    fireEvent.click(screen.getByRole("button", { name: "Show both exports" }))
+    expect(Array.from(polite.children, node => node.textContent).slice(-2)).toEqual([
+      "First export completed", "Second export completed"
+    ])
+
+    fireEvent.click(screen.getByRole("button", { name: "Show error" }))
+    expect(assertive).toHaveTextContent("Could not save")
+    expect(polite).toHaveTextContent("Saved")
   })
 
   it("does not import optional visuals for hidden application content", () => {

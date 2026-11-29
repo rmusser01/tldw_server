@@ -1,6 +1,7 @@
 import React from "react"
 import { message, Tooltip, Modal } from "antd"
 import { useQueryClient } from "@tanstack/react-query"
+import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   ChevronLeft,
   Circle,
@@ -241,6 +242,7 @@ export const SidepanelChatSidebar = ({
   onClose
 }: SidepanelChatSidebarProps) => {
   const { t } = useTranslation(["common", "sidepanel"])
+  const announce = useAnnounce()
   const queryClient = useQueryClient()
   const togglePinned = useSidepanelChatTabsStore(
     (state) => state.togglePinned
@@ -764,7 +766,10 @@ export const SidepanelChatSidebar = ({
     async (tabId: string, format: TranscriptFormat) => {
       const tab = tabs.find((t) => t.id === tabId)
       if (!tab?.serverChatId && !tab?.historyId) {
-        message.error(t("sidepanel:contextMenu.exportUnsaved", "This chat isn't saved yet, so there is nothing to export."))
+        showAnnouncedMessage(message, "error", t(
+          "sidepanel:contextMenu.exportUnsaved",
+          "This chat isn't saved yet, so there is nothing to export."
+        ), announce)
         return
       }
       const serverChatId = tab.serverChatId
@@ -772,6 +777,8 @@ export const SidepanelChatSidebar = ({
       await runChatExport({
         chatId: serverChatId || historyId!,
         t,
+        announce,
+        isCurrent: () => mountedRef.current && (owner?.isCurrent() ?? true),
         run: () => serverChatId
           ? exportServerChat(serverChatId, format, {
               title: tab.label,
@@ -780,7 +787,7 @@ export const SidepanelChatSidebar = ({
           : format === "json" ? exportTabToJSON(historyId) : exportTabToMarkdown(historyId)
       })
     },
-    [owner, tabs, t]
+    [announce, owner, tabs, t]
   )
   const handleExportJSON = React.useCallback((tabId: string) => void exportTab(tabId, "json"), [exportTab])
   const handleExportMarkdown = React.useCallback((tabId: string) => void exportTab(tabId, "markdown"), [exportTab])
