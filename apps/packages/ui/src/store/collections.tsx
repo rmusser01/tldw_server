@@ -15,6 +15,7 @@ import type {
   TemplateType,
   TemplateFormat,
   ImportSource,
+  ReadingImportJobResponse,
   ExportFormat as CollectionExportFormat
 } from "@/types/collections"
 
@@ -80,7 +81,14 @@ interface TemplatesState {
   generatedFormat: TemplateFormat | null
 }
 
+export interface TrackedReadingImport {
+  source: ImportSource
+  mergeTags: boolean
+  job?: ReadingImportJobResponse
+}
+
 interface ImportExportState {
+  importOwner: string | null
   // Import wizard
   importSource: ImportSource | null
   importFile: File | null
@@ -227,7 +235,10 @@ export type CollectionsState = ReadingListState &
   TemplatesActions &
   ImportExportActions &
   FeatureFlagsActions &
-  UIActions
+  UIActions & {
+    // The route resets wizard controls. Server jobs remain addressable for their owner.
+    readingImports: ReadonlyMap<string, TrackedReadingImport>
+  }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Initial State
@@ -290,6 +301,7 @@ const initialTemplatesState: TemplatesState = {
 const initialImportExportState: ImportExportState = {
   importSource: null,
   importFile: null,
+  importOwner: null,
   importInProgress: false,
   importError: null,
   importResult: null,
@@ -331,6 +343,7 @@ const initialState = {
 
 export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set) => ({
   ...initialState,
+  readingImports: new Map(),
 
   // ─────────────────────────────────────────────────────────────────────────
   // Reading List Actions
@@ -594,6 +607,24 @@ export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set
 
   resetStore: () => set(initialState)
 }))
+
+/** Compare the pending submission or accepted job before updating this owner's receipt. */
+export function replaceReadingImport(
+  owner: string,
+  previous: TrackedReadingImport | undefined,
+  next?: TrackedReadingImport
+): boolean {
+  const { readingImports, importOwner } = useCollectionsStore.getState()
+  if (readingImports.get(owner) !== previous) return false
+  const updated = new Map(readingImports)
+  if (next) updated.set(owner, next)
+  else updated.delete(owner)
+  useCollectionsStore.setState({
+    readingImports: updated,
+    ...(importOwner === owner ? { importInProgress: Boolean(next) } : {})
+  })
+  return true
+}
 
 // Expose for debugging
 if (typeof window !== "undefined") {

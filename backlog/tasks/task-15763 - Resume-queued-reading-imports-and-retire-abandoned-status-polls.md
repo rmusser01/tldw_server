@@ -1,0 +1,48 @@
+---
+id: TASK-15763
+title: Resume queued reading imports and retire abandoned status polls
+status: Done
+labels:
+- webui
+- collections
+- reliability
+references:
+- TASK-15723.108
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Repair the Collections reading import journey identified by TASK-15723.108. A user who leaves after the server accepts a job can return to a disabled upload with no status request. A status request that finishes after leaving can also keep polling the retired view.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Leaving before the first status check and returning resumes the same accepted import. Completion makes its summary and the next import available.
+- [x] #2 An inactive panel, a retired request, or a change of connection cannot publish status into another import or schedule further polling for it.
+- [x] #3 Terminal job outcomes and recoverable status failures keep the upload and retry controls usable without duplicating a submitted job.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+On dev 99bb66c1ae, the original mounted probes made zero GETs after returning before the first poll and three GETs after leaving during the first request. All 17 new mounted route cases and the authenticated client regression failed on that same baseline. An upload asserting the wrong account was accepted with HTTP 202 before the backend fix.
+The Collections store keeps a small in-memory entry per verified server/account. It records the selected source and tag option, then the numeric ID, optional UUID and state on acceptance. A pending POST can settle while the route is away. An active import tab checks the same job and retires requests on unmount, tab change or authority change. The existing scoped transport handles credentials. The upload and numeric status routes apply the existing optional expected-user check. Status 403 and 404 allow an explicit new attempt. Transient errors retry the same GET. Terminal failures retain partial counts and allow another import.
+The 679 related shared tests and 14 Python checks passed, including a separate FastAPI ASGI ownership probe. Chromium on the shipping /collections page used the real loopback server and standard reading worker with all smoke API stubs disabled. There was one authenticated multipart POST 202, no GET before returning to a hidden tab, no additional GET while on another route, and a final GET 200 with one item imported. TypeScript, new-test formatting, diff checks and production Bandit passed. ESLint reported zero errors and the same 87 inherited warnings. Ruff reported the same two pre-existing import-sort diagnostics in the backend files. The test-only Bandit results were pytest assertions.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An accepted reading import resumes when the user returns to its tab or the Collections route. Pending writes and status reads stay with the verified connection, and late responses cannot replace another job. The receipt lasts for the current browser document and contains only the job identity and submission options. Existing upload and retry controls handle terminal and recoverable outcomes. The existing user interaction needs no additional product documentation.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->
