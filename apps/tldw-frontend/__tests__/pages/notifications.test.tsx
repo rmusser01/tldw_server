@@ -117,7 +117,7 @@ describe('NotificationsPage', () => {
                 dismissed_at: null,
               },
             ],
-        total: 1,
+        total: only_snoozed ? 0 : 1,
       })
     );
     mocks.getUnreadCount.mockResolvedValue({ unread_count: 2 });
@@ -136,6 +136,242 @@ describe('NotificationsPage', () => {
 
     expect(source).toContain("dynamic(() => import('@web/components/notifications/NotificationsRoute'), { ssr: false })");
     expect(source.trim().split('\n')).toHaveLength(3);
+  });
+
+  describe('paged notification history', () => {
+    type PageRequest = { limit: number; offset: number; only_snoozed?: boolean; signal?: AbortSignal };
+    const row = (index: number, snoozed = false) => ({
+      id: (snoozed ? 3000 : 2000) - index,
+      title: (snoozed ? 'Snoozed ' : 'Active ') + index,
+      message: 'Fixture notification', kind: 'reminder_due', severity: 'info',
+      created_at: new Date(Date.UTC(2026, 10, 29) - index * 1000).toISOString(),
+      dismissed_at: snoozed ? '2026-11-29T01:00:00Z' : null, read_at: null,
+    });
+    const history = (activeCount: number, snoozedCount = 0) => {
+      const active = Array.from({ length: activeCount }, (_, i) => row(i + 1));
+      const snoozed = Array.from({ length: snoozedCount }, (_, i) => row(i + 1, true));
+      const page = ({ limit, offset, only_snoozed }: PageRequest) => {
+        const source = only_snoozed ? snoozed : active;
+        const items = source.slice(offset, offset + limit).map(item => ({ ...item }));
+        const next = offset + items.length;
+        return { items, total: source.length, offset, limit, has_more: next < source.length,
+          next_offset: next < source.length ? next : null };
+      };
+      mocks.listNotifications.mockImplementation(async request => page(request));
+      return { active, snoozed, page };
+    };
+    const controls = (title: string) => within(screen.getByText(title, { selector: 'h2' }).closest('li')!);
+    const more = (snoozed = false) => screen.getByRole('button', {
+      name: snoozed ? 'Load more snoozed notifications' : 'Load more notifications',
+    });
+    const showSnoozed = () => screen.getByRole('button', { name: /Show snoozed/ });
+
+    it('reaches and acts on row 101 in each list with independent bounded requests', async () => {
+      const user = userEvent.setup();
+      history(101, 101);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      expect(screen.queryByText('Active 101')).toBeNull();
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(2);
+      await user.click(more());
+      await user.click(controls('Active 101').getByRole('button', { name: 'Mark read' }));
+      expect(mocks.markNotificationsRead).toHaveBeenCalledWith([1899]);
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(3);
+      await user.click(showSnoozed());
+      expect(screen.queryByText('Snoozed 101')).toBeNull();
+      await user.click(more(true));
+      await user.click(controls('Snoozed 101').getByRole('button', { name: 'Cancel snooze' }));
+      expect(mocks.cancelNotificationSnooze).toHaveBeenCalledWith(2899);
+      expect(mocks.listNotifications.mock.calls.map(([p]) => [p.only_snoozed ?? false, p.offset, p.limit])).toEqual([
+        [false, 0, 100], [true, 0, 100], [false, 100, 100], [true, 100, 100],
+      ]);
+    });
+
+    it.each([false, true])('keeps a failed page local to its list and accepts a keyboard retry (snoozed %s)', async snoozed => {
+      const user = userEvent.setup();
+      const { page } = history(101, 101);
+      let fail!: (error: Error) => void;
+      let attempts = 0;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (Boolean(p.only_snoozed) === snoozed && p.offset === 100 && ++attempts === 1) {
+          return new Promise((_resolve, reject) => { fail = reject; });
+        }
+        return Promise.resolve(page(p));
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(showSnoozed());
+      await user.click(more(!snoozed));
+      expect(screen.getByText(snoozed ? 'Active 101' : 'Snoozed 101')).toBeInTheDocument();
+      more(snoozed).focus();
+      await user.keyboard('{Enter}');
+      const label = snoozed ? 'snoozed notifications' : 'notifications';
+      const pending = screen.getByRole('button', { name: 'Loading more ' + label + '…' });
+      expect(pending).toHaveAttribute('aria-disabled', 'true');
+      await user.keyboard('{Enter}');
+      expect(attempts).toBe(1);
+      await act(async () => fail(new Error('Page temporarily unavailable')));
+      expect(screen.getByText(/Page temporarily unavailable/)).toBeInTheDocument();
+      expect(screen.getByText('Active 1')).toBeInTheDocument();
+      const retry = screen.getByRole('button', { name: 'Retry loading ' + label });
+      expect(retry).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText(snoozed ? 'Snoozed 101' : 'Active 101')).toBeInTheDocument();
+      expect(attempts).toBe(2);
+    });
+
+    it('retains expanded history through duplicate live events and an authoritative refresh', async () => {
+      const user = userEvent.setup();
+      const { active } = history(205);
+      const view = render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      expect(screen.getByText('Active 200')).toBeInTheDocument();
+      const fresh = row(0);
+      active.unshift(fresh);
+      const event = { event: 'notification', id: fresh.id, payload: { ...fresh, notification_id: fresh.id } };
+      mocks.lifecycle.events = [{ sequence: 1, event }, { sequence: 2, event }];
+      view.rerender(<NotificationsPage />);
+      expect(screen.getAllByText('Active 0')).toHaveLength(1);
+      expect(screen.getByText('Active 200')).toBeInTheDocument();
+      mocks.lifecycle.events.push({ sequence: 3, event: { event: 'notifications_coalesced' } });
+      mocks.lifecycle.events = [...mocks.lifecycle.events];
+      view.rerender(<NotificationsPage />);
+      await waitFor(() => expect(mocks.listNotifications.mock.calls.filter(([p]) => !p.only_snoozed && p.offset === 0)).toHaveLength(2));
+      await user.click(more());
+      expect(await screen.findByText('Active 205')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+      expect(mocks.listNotifications.mock.calls.every(([p]) => p.limit <= 100)).toBe(true);
+    });
+
+    it('continues at the corrected offset after moving and removing loaded rows', async () => {
+      const user = userEvent.setup();
+      const { active, snoozed } = history(102, 101);
+      mocks.snoozeNotification.mockImplementation(async (id: number) => {
+        const [moved] = active.splice(active.findIndex(item => item.id === id), 1);
+        snoozed.unshift({ ...moved, dismissed_at: '2026-11-29T01:00:00Z' });
+        return { run_at: '2026-11-29T01:15:00Z' };
+      });
+      mocks.dismissNotification.mockImplementation(async (id: number) => {
+        active.splice(active.findIndex(item => item.id === id), 1);
+        return { dismissed: true };
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(controls('Active 1').getByRole('button', { name: 'Snooze 15m' }));
+      await user.click(controls('Active 2').getByRole('button', { name: 'Dismiss' }));
+      await user.click(more());
+      expect(screen.getByText('Active 101')).toBeInTheDocument();
+      expect(screen.getByText('Active 102')).toBeInTheDocument();
+      expect(screen.queryByText('Active 2')).toBeNull();
+      await user.click(showSnoozed());
+      await user.click(more(true));
+      expect(screen.getAllByText('Active 1')).toHaveLength(1);
+      expect(screen.getByText('Snoozed 101')).toBeInTheDocument();
+    });
+
+    it('rechecks an in-flight continuation when a dismissal shifts its offset', async () => {
+      const user = userEvent.setup();
+      const { active, page } = history(103);
+      let finish!: () => void;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (!p.only_snoozed && p.offset === 100) {
+          return new Promise(resolve => { finish = () => resolve(page(p)); });
+        }
+        return Promise.resolve(page(p));
+      });
+      mocks.dismissNotification.mockImplementation(async (id: number) => {
+        active.splice(active.findIndex(item => item.id === id), 1);
+        return { dismissed: true };
+      });
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      await user.click(controls('Active 1').getByRole('button', { name: 'Dismiss' }));
+      await act(async () => finish());
+      expect(await screen.findByText('Active 101')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 103')).toHaveLength(1);
+      expect(screen.queryByText('Active 1')).toBeNull();
+      expect(mocks.listNotifications).toHaveBeenCalledWith(expect.objectContaining({ offset: 99, limit: 100 }));
+    });
+
+    it('repairs the loaded prefix if another device removes a row before the next page', async () => {
+      const user = userEvent.setup();
+      const { active } = history(102);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      active.shift();
+      await user.click(more());
+      expect(await screen.findByText('Active 101')).toBeInTheDocument();
+      expect(screen.getByText('Active 102')).toBeInTheDocument();
+      expect(screen.queryByText('Active 1')).toBeNull();
+      expect(mocks.listNotifications.mock.calls.every(([p]) => p.limit <= 100)).toBe(true);
+    });
+
+    it('keeps previously seen IDs through a burst without fetching the whole account', async () => {
+      const user = userEvent.setup();
+      const { active } = history(205);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      active.unshift(...Array.from({ length: 250 }, (_, index) => row(index - 250)));
+      const before = mocks.listNotifications.mock.calls.length;
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByText('Active -250')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+      expect(mocks.listNotifications.mock.calls.slice(before).filter(([p]) => !p.only_snoozed)
+        .map(([p]) => [p.offset, p.limit])).toEqual([[0, 100], [100, 100]]);
+      await user.click(more());
+      expect(screen.getByText('Active -1')).toBeInTheDocument();
+      expect(screen.getAllByText('Active 1')).toHaveLength(1);
+      expect(screen.getAllByText('Active 200')).toHaveLength(1);
+    });
+
+    it('refreshes expanded active and snoozed rows after another client moves and cancels them', async () => {
+      const user = userEvent.setup();
+      const { active, snoozed } = history(101, 101);
+      render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      await user.click(showSnoozed());
+      await user.click(more(true));
+      const moved = active.pop()!;
+      snoozed.splice(1, 1);
+      snoozed.push({ ...moved, dismissed_at: '2026-11-29T01:00:00Z' });
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(controls('Active 101').getByRole('button', { name: 'Cancel snooze' })).toBeInTheDocument());
+      expect(screen.getAllByText('Active 101')).toHaveLength(1);
+      expect(screen.getByText('Snoozed 101')).toBeInTheDocument();
+      expect(screen.queryByText('Snoozed 2')).toBeNull();
+    });
+
+    it.each(['success', 'failure'])('discards an old account\'s pending next-page %s', async outcome => {
+      const user = userEvent.setup();
+      const { page } = history(101);
+      let finish!: () => void;
+      let signal!: AbortSignal;
+      mocks.listNotifications.mockImplementation((p: PageRequest) => {
+        if (p.offset === 0) return Promise.resolve(page(p));
+        signal = p.signal!;
+        return new Promise((resolve, reject) => {
+          finish = () => outcome === 'success' ? resolve(page(p)) : reject(new Error('Old account failed'));
+        });
+      });
+      const view = render(<NotificationsPage />);
+      await screen.findByText('Active 1');
+      await user.click(more());
+      mocks.lifecycle.scopeKey = 'notifications:server-a:user-b';
+      mocks.listNotifications.mockImplementation(async (p: PageRequest) => ({
+        items: p.only_snoozed ? [] : [{ ...row(0), title: 'Replacement account' }], total: p.only_snoozed ? 0 : 1,
+      }));
+      view.rerender(<NotificationsPage />);
+      await screen.findByText('Replacement account');
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish());
+      expect(screen.queryByText('Old account failed')).toBeNull();
+      expect(screen.queryByText('Active 101')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Retry loading notifications' })).toBeNull();
+    });
   });
 
   it('renders unread count and marks notification read', async () => {
