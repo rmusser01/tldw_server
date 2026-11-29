@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import {
   Card,
   Table,
@@ -31,7 +32,11 @@ import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConf
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
 import { useAdminRequestScope, useAdminMutation } from "./admin-request-scope"
 
-type WorkspaceProps = { config: TldwConfig; onGuardError: (error: unknown) => void }
+type WorkspaceProps = {
+  config: TldwConfig
+  onGuardError: (error: unknown) => void
+  onReadError: (error: unknown) => void
+}
 
 // ── Types ──
 
@@ -43,11 +48,9 @@ interface Org {
   created_at?: string
 }
 
-interface OrgMember {
-  user_id: number
-  username?: string
-  role: string
-  joined_at?: string
+interface OrgMember extends TeamMember {
+  added_at?: string | null
+  joined_at?: string | null
 }
 
 interface Team {
@@ -59,7 +62,7 @@ interface Team {
 
 interface TeamMember {
   user_id: number
-  username?: string
+  username?: string | null
   role: string
 }
 
@@ -83,10 +86,29 @@ const pageTotal = (result: any, rows: any[], pageSize: number, offset: number): 
   return offset + rows.length + (rows.length >= pageSize ? 1 : 0)
 }
 
+const membershipRoleOptions = (t: TFunction) => [
+  { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
+  { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
+  { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
+  { value: "member", label: t("settings:adminOrgs.roleMember", "Member") }
+]
+
+const memberIdentityColumns = (members: TeamMember[], t: TFunction) => [
+  { title: t("settings:adminOrgs.colUserId", "User ID"), dataIndex: "user_id", key: "user_id", width: 100 },
+  ...(members.some(member => member.username) ? [{
+    title: t("settings:adminOrgs.colUsername", "Username"),
+    dataIndex: "username",
+    key: "username",
+    render: (name?: string) => name || "—"
+  }] : [])
+]
+
 // ── Org Members Sub-Table ──
 
-const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError }) => {
+const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<OrgMember[]>([])
   const [loading, setLoading] = useState(false)
   const [addModalOpen, setAddModalOpen] = useState(false)
@@ -118,13 +140,14 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
       setTotal(pageTotal(result, rows, pageSize, offset))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setMembers([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Organization members unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onGuardError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize])
 
   useEffect(() => { void loadMembers() }, [loadMembers])
 
@@ -156,18 +179,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
   })
 
   const columns = [
-    {
-      title: t("settings:adminOrgs.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: t("settings:adminOrgs.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
+    ...memberIdentityColumns(members, t),
     {
       title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
@@ -180,20 +192,18 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           style={{ width: 130 }}
           disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
-            { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
-            { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-            { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-          ]}
+          options={roleOptions}
         />
       )
     },
     {
       title: t("settings:adminOrgs.colJoined", "Joined"),
-      dataIndex: "joined_at",
-      key: "joined_at",
-      render: (v: string) => (v ? new Date(v).toLocaleDateString() : "\u2014")
+      key: "added_at",
+      render: (_value: unknown, member: OrgMember) => {
+        const timestamp = member.added_at ?? member.joined_at
+        const date = timestamp ? new Date(timestamp) : null
+        return date && Number.isFinite(date.getTime()) ? date.toLocaleDateString() : "—"
+      }
     },
     {
       title: t("settings:adminOrgs.colActions", "Actions"),
@@ -217,7 +227,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong>{t("settings:adminOrgs.orgMembers", "Organization Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
@@ -226,7 +236,13 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
         </Space>
       </div>
       {loadError && <Alert variant="error" title={t("settings:adminOrgs.OrgMembersTableUnavailable", "Organization members unavailable")}>
-        <Space orientation="vertical"><span>{loadError}</span><Button onClick={() => void loadMembers()}>{t("common:retry", "Retry")}</Button></Space>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
       </Alert>}
       <Table
         dataSource={members}
@@ -262,12 +278,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           </Form.Item>
           <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
-                { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
-                { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-                { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -278,8 +289,10 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
 
 // ── Team Members Sub-Table ──
 
-const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, onGuardError }) => {
+const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<TeamMember[]>([])
   const [loading, setLoading] = useState(false)
   const [addModalOpen, setAddModalOpen] = useState(false)
@@ -312,13 +325,14 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
       setTotal(pageTotal(result, rows, pageSize, offset))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setMembers([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Team members unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, teamId, onGuardError, page, pageSize])
+  }, [captureScope, teamId, onReadError, page, pageSize])
 
   useEffect(() => { void loadMembers() }, [loadMembers])
 
@@ -350,18 +364,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
   })
 
   const columns = [
-    {
-      title: t("settings:adminOrgs.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: t("settings:adminOrgs.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
+    ...memberIdentityColumns(members, t),
     {
       title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
@@ -374,11 +377,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           style={{ width: 130 }}
           disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
-            { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-            { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-          ]}
+          options={roleOptions}
         />
       )
     },
@@ -404,7 +403,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong>{t("settings:adminOrgs.teamMembers", "Team Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
@@ -413,7 +412,13 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
         </Space>
       </div>
       {loadError && <Alert variant="error" title={t("settings:adminOrgs.TeamMembersTableUnavailable", "Team members unavailable")}>
-        <Space orientation="vertical"><span>{loadError}</span><Button onClick={() => void loadMembers()}>{t("common:retry", "Retry")}</Button></Space>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
       </Alert>}
       <Table
         dataSource={members}
@@ -449,11 +454,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           </Form.Item>
           <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
-                { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-                { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -464,7 +465,13 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
 
 // ── Teams Sub-Table (inside org expanded row) ──
 
-const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError }) => {
+type TeamsTableProps = WorkspaceProps & {
+  orgId: number
+  expandedTeamIds: readonly React.Key[]
+  onExpandTeams: (ids: readonly React.Key[]) => void
+}
+
+const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds, onExpandTeams }: TeamsTableProps) => {
   const { t } = useTranslation(["settings", "common"])
   const [teams, setTeams] = useState<Team[]>([])
   const [loading, setLoading] = useState(false)
@@ -497,13 +504,14 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
       setTotal(pageTotal(result, rows, pageSize, offset))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setTeams([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Teams unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onGuardError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize])
 
   useEffect(() => { void loadTeams() }, [loadTeams])
 
@@ -569,7 +577,11 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
         }}
         size="small"
         expandable={{
-          expandedRowRender: (team: Team) => <TeamMembersTable key={team.id} teamId={team.id} config={config} onGuardError={onGuardError} />
+          defaultExpandedRowKeys: expandedTeamIds,
+          onExpandedRowsChange: onExpandTeams,
+          expandedRowRender: (team: Team) => (
+            <TeamMembersTable teamId={team.id} config={config} onGuardError={onGuardError} onReadError={onReadError} />
+          )
         }}
       />
       <Modal
@@ -616,6 +628,14 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const captureScope = useAdminRequestScope(config)
   const orgsRequest = useRef(0)
+  const directorySearch = useRef<string | undefined>(undefined)
+  const directoryCheck = useRef<Promise<void> | null>(null)
+  const directoryRefresh = useRef<HTMLButtonElement>(null)
+  const guardRetry = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef(false)
+  // Save selection IDs across a directory denial. Rows are fetched again after access returns.
+  const expandedOrgs = useRef<readonly React.Key[]>([])
+  const expandedTeams = useRef(new Map<number, readonly React.Key[]>())
   const [orgsError, setOrgsError] = useState<string | null>(null)
 
   const markAdminGuardFromError = useCallback((err: any) => {
@@ -625,11 +645,12 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const { runMutation, mutating } = useAdminMutation(captureScope, markAdminGuardFromError)
 
-  const loadOrgs = useCallback(async (search?: string) => {
+  const loadOrgs = useCallback(async (search?: string, retryGuard = false) => {
     const scope = captureScope()
     if (!scope) return
     const request = ++orgsRequest.current
     const current = () => !scope.abortSignal.aborted && request === orgsRequest.current
+    directorySearch.current = search
     setOrgsLoading(true)
     setOrgsError(null)
     try {
@@ -639,6 +660,10 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
       if (!current()) return
       setOrgs(Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.organizations ?? [])
       setOrgsTotal(typeof result?.total === "number" ? result.total : null)
+      if (retryGuard) {
+        returnFocus.current = document.activeElement === guardRetry.current
+        setAdminGuard(null)
+      }
     } catch (error) {
       if (!current()) return
       markAdminGuardFromError(error)
@@ -649,7 +674,24 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     }
   }, [captureScope, markAdminGuardFromError])
 
+  const onReadError = useCallback((error: unknown) => {
+    if (deriveAdminGuardFromError(error) !== "forbidden") {
+      markAdminGuardFromError(error)
+      return
+    }
+    // A roster can be forbidden while its directory remains accessible.
+    if (!directoryCheck.current) {
+      directoryCheck.current = loadOrgs(directorySearch.current).finally(() => { directoryCheck.current = null })
+    }
+  }, [loadOrgs, markAdminGuardFromError])
+
   useEffect(() => { void loadOrgs() }, [loadOrgs])
+  useEffect(() => {
+    if (!adminGuard && returnFocus.current) {
+      directoryRefresh.current?.focus()
+      returnFocus.current = false
+    }
+  }, [adminGuard])
 
   const handleSearch = () => { void loadOrgs(searchText || undefined) }
 
@@ -700,7 +742,12 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
   if (adminGuard === "forbidden") {
     return (
       <Alert variant="error" title={t("settings:adminOrgs.forbiddenTitle", "Access Denied")}>
-        {t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}
+        <Space orientation="vertical">
+          <span>{t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}</span>
+          <Button autoFocus ref={guardRetry} loading={orgsLoading} onClick={() => void loadOrgs(directorySearch.current, true)}>
+            {t("common:retry", "Retry")}
+          </Button>
+        </Space>
       </Alert>
     )
   }
@@ -734,7 +781,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
               size="small"
               allowClear
             />
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => loadOrgs(searchText || undefined)}>
+            <Button ref={directoryRefresh} size="small" icon={<ReloadOutlined />} onClick={() => void loadOrgs(searchText || undefined)}>
               {t("common:refresh", "Refresh")}
             </Button>
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOrgModalOpen(true)}>
@@ -771,10 +818,19 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
           pagination={orgs.length > 20 ? { pageSize: 20 } : false}
           size="small"
           expandable={{
+            defaultExpandedRowKeys: expandedOrgs.current,
+            onExpandedRowsChange: ids => { expandedOrgs.current = ids },
             expandedRowRender: (org: Org) => (
               <div style={{ paddingLeft: 16 }}>
-                <OrgMembersTable key={org.id} orgId={org.id} config={config} onGuardError={markAdminGuardFromError} />
-                <TeamsTable key={org.id} orgId={org.id} config={config} onGuardError={markAdminGuardFromError} />
+                <OrgMembersTable orgId={org.id} config={config} onGuardError={markAdminGuardFromError} onReadError={onReadError} />
+                <TeamsTable
+                  orgId={org.id}
+                  config={config}
+                  onGuardError={markAdminGuardFromError}
+                  onReadError={onReadError}
+                  expandedTeamIds={expandedTeams.current.get(org.id) ?? []}
+                  onExpandTeams={ids => { expandedTeams.current.set(org.id, ids) }}
+                />
               </div>
             )
           }}
