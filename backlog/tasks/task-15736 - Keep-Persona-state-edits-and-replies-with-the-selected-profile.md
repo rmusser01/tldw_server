@@ -29,6 +29,7 @@ High-priority follow-up to TASK-15723.102 from audit PR #3732. On dev 0cb8fe10f7
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This repair keeps the existing per-persona state and history REST contracts and the existing navigation/discard policy. ADR-045 and ADR-046 govern separate Live session handoff/runtime work. The two historical deferred hook cases failed on freshly fetched origin/dev. None of 97 open PRs changes the state hook.
 The full file lists of 97 open PRs included 14 PRs over 100 files and no implementation of the historical finding. PRs #2869 and #3269 also edit sidepanel-persona.tsx, but their state editor controls match dev and their hooks apply an unguarded save response. Package-route tests use controlled authenticated-API and WebSocket fixtures.
+Implementation and verification are available in PR https://github.com/rmusser01/tldw_server/pull/3749 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
