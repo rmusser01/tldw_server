@@ -236,6 +236,78 @@ def test_csrf_middleware_rotates_unbound_cookie(monkeypatch):
         reset_settings()
 
 
+_CSRF_REFUSAL = {"detail": "CSRF token validation failed"}
+# Each email-link route's own answer to a request a never-signed-in browser can send.
+_EMAIL_LINK_ROUTES = [
+    ("/api/v1/auth/magic-link/request", {"email": "nobody@example.com"}, 200),
+    ("/api/v1/auth/forgot-password", {"email": "nobody@example.com"}, 200),
+    ("/api/v1/auth/magic-link/verify", {"token": "not-a-link-token"}, 400),
+    ("/api/v1/auth/reset-password", {"token": "not-a-reset-token", "new_password": "Str0ng-Pass!2026x"}, 400),
+]
+
+
+@pytest.fixture
+async def multi_user_csrf_client(tmp_path, monkeypatch, fresh_services):
+    """The real multi-user app with CSRF on, as a default server runs it."""
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
+
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users.db'}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-csrf-email-link-secret-1234567890")
+    monkeypatch.setenv("CSRF_ENABLED", "1")
+    monkeypatch.setenv("ENABLE_REGISTRATION", "false")  # an unknown address gets no mail
+    monkeypatch.setenv("DEFER_HEAVY_STARTUP", "true")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(Path(pool.db_path))
+    app = reload_app_main().app  # the middleware reads CSRF_ENABLED when the app is built
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        reset_settings()
+
+
+@pytest.mark.parametrize(("path", "body", "status"), _EMAIL_LINK_ROUTES)
+def test_email_link_routes_are_not_refused_by_csrf(multi_user_csrf_client, path, body, status):
+    """They run before any session exists and act only on the token or address in their body."""
+    multi_user_csrf_client.cookies.clear()
+
+    response = multi_user_csrf_client.post(path, json=body)
+
+    assert response.json() != _CSRF_REFUSAL
+    assert response.status_code == status, response.text
+
+
+def test_unauthenticated_json_post_elsewhere_is_still_refused_by_csrf(multi_user_csrf_client):
+    multi_user_csrf_client.cookies.clear()
+
+    response = multi_user_csrf_client.post(
+        "/api/v1/auth/register",
+        json={"username": "mallory", "email": "mallory@example.com", "password": "Str0ng-Pass!2026x"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == _CSRF_REFUSAL
+
+
+def test_no_other_route_starts_with_an_exempt_email_link_path(multi_user_csrf_client):
+    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+    exempt = {path for path, _body, _status in _EMAIL_LINK_ROUTES}
+    paths = {getattr(route, "path", "") for route in iter_served_routes(multi_user_csrf_client.app.routes)}
+
+    assert exempt <= paths
+    assert {path for path in paths if any(path.startswith(e) for e in exempt)} == exempt
+
+
 @pytest.mark.asyncio
 async def test_csrf_binding_ignores_revoked_jwt(monkeypatch):
     from fastapi import FastAPI
