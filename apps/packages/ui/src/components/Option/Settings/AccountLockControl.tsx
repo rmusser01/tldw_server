@@ -165,7 +165,7 @@ export const AccountLockControl = (): JSX.Element | null => {
             <li>
               {t(
                 "settings:activeSessions.lockConfirm7",
-                "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (`reset_admin_password`), can unlock it."
+                "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (reset_admin_password), can unlock it."
               )}
             </li>
           )}

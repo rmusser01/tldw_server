@@ -121,7 +121,9 @@ describe("AccountLockControl", () => {
     mocks.accessToken = tokenFor({ role: "admin" })
     await renderControl()
     fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
-    expect(await screen.findByRole("dialog")).toHaveTextContent("You are an administrator.")
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (reset_admin_password), can unlock it."
+    )
   })
 
   it("renders nothing while availability loads", async () => {

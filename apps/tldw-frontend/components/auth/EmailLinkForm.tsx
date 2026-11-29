@@ -5,6 +5,9 @@ import {
   serverDetail
 } from "@/services/auth-errors"
 
+/** The shape of an email address, as the sign-in and link pages read one. */
+export const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+$/
+
 const EMPTY_EMAIL_MESSAGE = "Enter the email address of the account."
 const SENT_FALLBACK = "If the account exists, a link has been sent."
 
@@ -12,15 +15,16 @@ const SENT_FALLBACK = "If the account exists, a link has been sent."
 const sendFailureMessage = (err: unknown): string => {
   const status = (err as { status?: unknown } | null)?.status
   const message = String((err as { message?: unknown } | null)?.message ?? "")
+  // Checked before the status tests (the request core can answer 400 with it),
+  // and before the unreachable test (classifyAuthError counts it as unreachable).
+  if (/server not configured/i.test(message)) {
+    return "This browser is not connected to a tldw server yet. Connect it in Settings, then try again."
+  }
   if (status === 422) return "Enter a valid email address."
   if (status === 400) {
     return serverDetail(err).includes("only available in multi-user mode")
       ? "This server does not use emailed links. Sign in with your API key in Settings."
       : "Could not send the link. Check the address and try again."
-  }
-  // Checked before the next test: classifyAuthError counts it as unreachable.
-  if (/server not configured/i.test(message)) {
-    return "This browser is not connected to a tldw server yet. Connect it in Settings, then try again."
   }
   if (isServerUnreachableError(err)) {
     return "Could not reach the server. Check your connection and try again."
@@ -37,6 +41,11 @@ export function EmailLinkForm(props: {
 }) {
   const { emailLabel, submitLabel, send, initialEmail = "" } = props
   const [email, setEmail] = React.useState(initialEmail)
+  // The field follows the caller's address until the user types in it.
+  const edited = React.useRef(false)
+  React.useEffect(() => {
+    if (!edited.current) setEmail(initialEmail)
+  }, [initialEmail])
   const [sent, setSent] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -75,7 +84,10 @@ export function EmailLinkForm(props: {
           type="email"
           autoComplete="email"
           value={email}
-          onChange={(event) => setEmail(event.target.value)}
+          onChange={(event) => {
+            edited.current = true
+            setEmail(event.target.value)
+          }}
           aria-invalid={error === EMPTY_EMAIL_MESSAGE ? true : undefined}
           aria-describedby={error ? lineId : undefined}
           className="mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-primary"

@@ -487,7 +487,7 @@
     "lockConfirm4": "An unlock link goes to {addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.",
     "lockConfirm5": "To come back, open that link. It works once and expires; the sign-in page can send a new one.",
     "lockConfirm6": "API keys created in the 7 days before the lock stay suspended after you unlock, until you restore them here.",
-    "lockConfirm7": "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (`reset_admin_password`), can unlock it.",
+    "lockConfirm7": "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (reset_admin_password), can unlock it.",
     "lockInteractive": "Sign in from a browser to lock the account.",
     "lockCheckFailed": "Could not check whether the account can be locked. Reload the page to try again.",
     "lockFailed": "Could not lock the account. Try again.",

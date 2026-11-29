@@ -108,7 +108,7 @@ const ResetPasswordLanding = () => {
         ) : (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-text">
-              Choose a new password. Setting it signs out every session of the account, including this one.
+              Choose a new password. Setting it signs out every signed-in session of the account.
             </p>
             <p className="text-sm text-text-muted">{RULES}</p>
             <form className="space-y-3" onSubmit={handleSubmit} noValidate>

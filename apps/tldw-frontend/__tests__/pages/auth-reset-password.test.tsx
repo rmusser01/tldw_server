@@ -57,6 +57,12 @@ describe("/auth/reset-password", () => {
     )
   })
 
+  it("says what setting the password signs out, true in a browser not signed in to the account", async () => {
+    render(<ResetPasswordPage />)
+    expect(await screen.findByText(
+      "Choose a new password. Setting it signs out every signed-in session of the account.")).toBeInTheDocument()
+  })
+
   it("shows the password rules before anything is typed", async () => {
     render(<ResetPasswordPage />)
     expect(await screen.findByText(/Use a long, unique password/)).toBeInTheDocument()

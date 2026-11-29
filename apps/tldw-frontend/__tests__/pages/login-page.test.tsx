@@ -159,7 +159,7 @@ describe("LoginPage (#2919)", () => {
       "If the account exists, a sign-in link has been sent"
     )
     await lockedSignIn("alice@example.com")
-    expect(screen.getByRole("alert")).toHaveTextContent("This account is locked")
+    expect(screen.getByRole("alert")).toHaveTextContent("This account was locked and this browser was signed out.")
     expect(screen.getByLabelText("Email address of the account")).toHaveValue(
       "alice@example.com"
     )
@@ -185,14 +185,16 @@ describe("LoginPage (#2919)", () => {
   it("shows the stored locked notice before any sign-in", async () => {
     localStorage.setItem("tldw:account-locked", "locked")
     render(<LoginPage />)
-    expect(await screen.findByRole("alert")).toHaveTextContent("To unlock it, open the link")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      'This account was locked and this browser was signed out. If it is still locked, open the link in the "Your account was locked" email, or send a new one below. If you have already unlocked it, sign in.'
+    )
   })
 
   it("says when the unlock email could not be sent", async () => {
     localStorage.setItem("tldw:account-locked", "mail-failed")
     render(<LoginPage />)
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "the unlock email could not be sent"
+      'This account was locked and this browser was signed out, but the unlock email could not be sent. If it is still locked, use "Send me a new link" below to get one. If you have already unlocked it, sign in.'
     )
   })
 
@@ -221,6 +223,41 @@ describe("LoginPage (#2919)", () => {
     await lockedSignIn("alice@example.com")
     fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
     expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument()
+  })
+
+  it.each([
+    [Object.assign(new Error("tldw server not configured"), { status: 400 }),
+      "This browser is not connected to a tldw server yet. Connect it in Settings, then try again."],
+    [Object.assign(new Error("Bad Request (POST /x)"), { status: 400,
+      details: { detail: "Magic link sign-in is only available in multi-user mode" } }),
+    "This server does not use emailed links. Sign in with your API key in Settings."],
+    [Object.assign(new Error("Bad Request (POST /x)"), { status: 400, details: { detail: "Something else" } }),
+      "Could not send the link. Check the address and try again."]
+  ])("words a 400 from the new-link request by its cause (%#)", async (error, text) => {
+    authMock.requestMagicLink.mockRejectedValue(error)
+    await lockedSignIn("alice@example.com")
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it("fills the shown locked panel with the address typed at a later refused sign-in", async () => {
+    localStorage.setItem("tldw:account-locked", "locked")
+    await lockedSignIn("alice@example.com")
+    await waitFor(() => expect(authMock.login).toHaveBeenCalled())
+    expect(screen.getByLabelText("Email address of the account")).toHaveValue("alice@example.com")
+  })
+
+  it("keeps an address typed into the locked panel itself", async () => {
+    localStorage.setItem("tldw:account-locked", "locked")
+    authMock.login.mockRejectedValue(lockedError())
+    render(<LoginPage />)
+    const field = await screen.findByLabelText("Email address of the account")
+    fireEvent.change(field, { target: { value: "owner@example.com" } })
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice@example.com" } })
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.login).toHaveBeenCalled())
+    expect(field).toHaveValue("owner@example.com")
   })
 
   it("Forgot password? mails a reset link and shows the server's answer", async () => {

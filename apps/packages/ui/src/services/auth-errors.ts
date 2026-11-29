@@ -72,7 +72,7 @@ export const serverDetail = (error: unknown): string => {
   return typeof detail === "string" ? detail : ""
 }
 
-export const isRecoverableAuthConfigError =(error: unknown): boolean => {
+export const isRecoverableAuthConfigError = (error: unknown): boolean => {
   const status = extractStatusFromError(error)
   if (status === 401 || status === 403) {
     return true

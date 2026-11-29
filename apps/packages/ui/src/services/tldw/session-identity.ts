@@ -87,10 +87,11 @@ export const errorCode = (error: unknown): string | undefined => {
 // could not be sent) is never downgraded to "locked".
 export const ACCOUNT_LOCKED_CODE = "account_locked"
 export type AccountLockedNotice = "locked" | "mail-failed"
+// Worded to stay true after the account is unlocked elsewhere: the stored notice outlives the lock.
 export const ACCOUNT_LOCKED_MESSAGE =
-  'This account is locked, and every session was signed out. To unlock it, open the link in the "Your account was locked" email. If the link has expired or did not arrive, send a new one.'
+  'This account was locked and this browser was signed out. If it is still locked, open the link in the "Your account was locked" email, or send a new one below. If you have already unlocked it, sign in.'
 export const ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE =
-  "This account is locked, but the unlock email could not be sent. Send a new link to the account's email address."
+  'This account was locked and this browser was signed out, but the unlock email could not be sent. If it is still locked, use "Send me a new link" below to get one. If you have already unlocked it, sign in.'
 
 const ACCOUNT_LOCKED_KEY = "tldw:account-locked"
 

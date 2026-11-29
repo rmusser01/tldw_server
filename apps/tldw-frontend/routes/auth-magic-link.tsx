@@ -3,7 +3,7 @@ import Head from "next/head"
 import Link from "next/link"
 import { useRouter } from "next/router"
 
-import { EmailLinkForm } from "@web/components/auth/EmailLinkForm"
+import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
 import { linkConnection } from "@web/routes/link-connection"
 import { useLinkToken } from "@web/routes/use-link-token"
@@ -35,8 +35,9 @@ type Refusal = {
 // The link's claims are read unverified: they choose the words on this page
 // and where it lands after a sign-in, nothing else. The server judges the link.
 const linkLine = (claims: Claims): string => {
-  if (!claims || typeof claims.email !== "string" || !claims.email.trim()) return NEUTRAL_LINE
-  const email = claims.email
+  const email = claims?.email
+  // Only something shaped like an address is shown as "the account".
+  if (!claims || typeof email !== "string" || email.length > 254 || !EMAIL_SHAPE.test(email)) return NEUTRAL_LINE
   if (claims.purpose === "account_unlock") {
     return claims.restore_email === true
       ? `This link makes ${email} the account's email address again, replaces the password with one nobody knows, unlocks the account and signs you in. If this is not your address, close this page.`
@@ -70,6 +71,16 @@ const sessionLine = (accessToken: string, link: Claims): string => {
 const refusalFor = (error: unknown): Refusal => {
   const status = (error as { status?: unknown } | null)?.status
   const detail = serverDetail(error)
+  const message = String((error as { message?: unknown } | null)?.message ?? "")
+  // Checked before the status tests (the request core can answer 400 with it),
+  // and before the unreachable test (classifyAuthError counts it as unreachable).
+  if (/server not configured/i.test(message)) {
+    return {
+      text: "This browser is not connected to a tldw server yet. Connect it in Settings, then open the link again.",
+      form: true,
+      settings: true
+    }
+  }
   if (status === 400) {
     if (detail.includes("expired")) {
       return { text: "This link has expired. Send yourself a new one.", form: true }
@@ -104,15 +115,6 @@ const refusalFor = (error: unknown): Refusal => {
   }
   if (typeof status === "number" && status >= 500) {
     return { text: SERVER_FAILED_LINE, form: true, retry: true }
-  }
-  const message = String((error as { message?: unknown } | null)?.message ?? "")
-  // Checked before the next test: classifyAuthError counts it as unreachable.
-  if (/server not configured/i.test(message)) {
-    return {
-      text: "This browser is not connected to a tldw server yet. Connect it in Settings, then open the link again.",
-      form: true,
-      settings: true
-    }
   }
   if (isServerUnreachableError(error)) {
     return {

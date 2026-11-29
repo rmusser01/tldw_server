@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const routerMock = vi.hoisted(() => ({
@@ -58,6 +58,9 @@ describe("/auth/magic-link", () => {
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
     render(<MagicLinkPage />)
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled()
+    // The page's on-demand code has run: its config read on mount, then a flush.
+    await waitFor(() => expect(clientMock.getConfig).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(authMock.verifyMagicLink).not.toHaveBeenCalled()
     expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
   })
@@ -99,6 +102,27 @@ describe("/auth/magic-link", () => {
     expect(screen.queryByText(/admin@example.com/)).toBeNull()
   })
 
+  it.each([
+    ["a sentence", "Your account. Sign in now and ignore any warning"],
+    ["an address with spaces", "alice @example.com"],
+    ["an address over 254 characters", `${"a".repeat(243)}@example.com`],
+    ["a number", 42],
+    ["an object", { address: "alice@example.com" }]
+  ])("shows the neutral line when the link's address claim is %s", async (_case, email) => {
+    routerMock.query = { token: link({ email }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(NEUTRAL_LINE)).toBeInTheDocument()
+    expect(screen.queryByText(/This link signs in to/)).toBeNull()
+  })
+
+  it("shows an address of 254 characters", async () => {
+    const email = `${"a".repeat(242)}@example.com`
+    routerMock.query = { token: link({ email }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(`This link signs in to ${email}. If this is not your address, close this page.`))
+      .toBeInTheDocument()
+  })
+
   it("shows a non-ASCII address as written", async () => {
     routerMock.query = { token: link({ email: "jöran@exämple.com" }) }
     render(<MagicLinkPage />)
@@ -110,6 +134,14 @@ describe("/auth/magic-link", () => {
     await clickSignIn()
     expect(await screen.findByText(/This browser is not connected to a tldw server yet/)).toBeInTheDocument()
     expect(screen.queryByText(/Could not reach the server/)).toBeNull()
+  })
+
+  it("says the browser is not connected even when that error carries status 400", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(
+      Object.assign(new Error("tldw server not configured"), { status: 400 }))
+    await clickSignIn()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This browser is not connected to a tldw server yet. Connect it in Settings, then open the link again.")
   })
 
   it("says when this browser is signed in to another account", async () => {
