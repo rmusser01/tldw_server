@@ -45,6 +45,7 @@ Separate helper limit for .412 acceptance criterion 2. On this dev revision and 
 Validation on unmodified dev used 229 passing existing tests across 16 suites and 14 targeted real-Dexie checks across four disposable suites. The two direct-helper interruption observations above are additional. Existing coverage includes 18 Next title checks, 128 shared header and branch checks, 51 on-device and settings checks, and 32 migration and drawer ownership checks. The duplicate search covered 109 open PRs and their overlapping hunks. PR #3746 changes chat backup import/export ownership. ADR-049 governs local chat ownership. The implementation respects the existing architecture. Bandit and compile checks apply to executable sources, and the only changed file is this Markdown record.
 
 The local runtime used Node 25.6.0, React 18.3.1, Vitest 4.0.18, Dexie 4.2.1 and a disposable IndexedDB test adapter. The application used synthetic local conversations and attachments.
+Published with the related upstream audit reconciliation in https://github.com/rmusser01/tldw_server/pull/3758 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
