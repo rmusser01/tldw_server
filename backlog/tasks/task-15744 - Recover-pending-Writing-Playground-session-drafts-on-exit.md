@@ -33,6 +33,7 @@ Store unacknowledged payloads in the application QueryClient while that account 
 
 ADR assessment. Reviewed Docs/ADR/README.md. This repair reuses the established authenticated session API, optimistic version header, app QueryClient, account boundary and shared route guard. It adds no durable storage contract or API change requiring a new ADR.
 Follow-up PR https://github.com/rmusser01/tldw_server/pull/3761 targets dev.
+Follow-up verification on the combined checkout from current dev 99bb66c1 using its fresh frozen dependency graph: the exact same 73 Writing suite paths from the original comparison passed 529/529 tests. These include all three previously failing files, WritingActionBar, WritingRevisionQueue and WritingWorldInfoImportControls. The additional four cases come from subsequent integrated test coverage. The original per-branch baseline and native receipt above remain the historical comparison.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
