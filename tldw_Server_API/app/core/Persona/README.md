@@ -42,6 +42,7 @@ offline evaluation paths share.
 | `session_materialization.py` | Creates or resumes persisted Persona sessions, ensures default profiles, builds scope snapshots, and normalizes session preferences. |
 | `session_manager.py` | Process-local live session snapshots, turns, pending plans, and runtime preferences. |
 | `live_control.py` | Focus/stop/list helpers for Persona Live control sessions and active Buddy target state. |
+| `live_stream_helpers.py` | Pure helpers for the Persona live-stream WebSocket handler (settings readers, policy and step normalizers, audio and state-hint helpers); re-exported from `endpoints/persona.py`. |
 | `memory_integration.py` | Persona memory retrieval, turn persistence, tool outcome persistence, and legacy/ChaCha read-write mode handling. |
 | `policy_evaluator.py` | Normalizes and evaluates Persona policy rules for MCP tool and skill actions. |
 | `exemplar_turn_classifier.py` | Classifies latest turns into style, boundary, scenario, and tool-behavior retrieval needs. |
