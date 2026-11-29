@@ -186,9 +186,6 @@ export function useDictionaryEntryRowOperations({
           }
         }
 
-        await queryClient.invalidateQueries({
-          queryKey: ["tldw:listDictionaryEntries", dictionaryId],
-        })
         await queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
       } catch (error: any) {
         notification.error({
@@ -203,7 +200,6 @@ export function useDictionaryEntryRowOperations({
       allEntriesQueryKey,
       bulkGroupName,
       confirmDanger,
-      dictionaryId,
       notification,
       queryClient,
       selectedEntryIds,
@@ -232,9 +228,6 @@ export function useDictionaryEntryRowOperations({
       try {
         await tldwClient.reorderDictionaryEntries(dictionaryId, {
           entry_ids: nextOrderedEntryIds,
-        })
-        await queryClient.invalidateQueries({
-          queryKey: ["tldw:listDictionaryEntries", dictionaryId],
         })
         await queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
       } catch (error: any) {
@@ -288,16 +281,15 @@ export function useDictionaryEntryRowOperations({
       }
 
       const entrySnapshot = { ...entryRecord }
-      const previousEntries = Array.isArray(entries) ? [...entries] : []
-
-      queryClient.setQueryData(entriesQueryKey, (current: unknown) => {
-        const currentEntries = Array.isArray(current) ? current : previousEntries
-        return currentEntries.filter((entry: any) => Number(entry?.id) !== entryId)
-      })
-      queryClient.setQueryData(allEntriesQueryKey, (current: unknown) => {
-        const currentEntries = Array.isArray(current) ? current : allEntries
-        return currentEntries.filter((entry: any) => Number(entry?.id) !== entryId)
-      })
+      const views = [{ queryKey: allEntriesQueryKey, rows: allEntries }]
+      if (entriesQueryKey !== allEntriesQueryKey) {
+        views.push({ queryKey: entriesQueryKey, rows: entries })
+      }
+      for (const { queryKey, rows } of views) {
+        queryClient.setQueryData(queryKey, (current: unknown) =>
+          (Array.isArray(current) ? current : rows).filter((entry) => Number(entry.id) !== entryId)
+        )
+      }
 
       try {
         await deleteEntry(entryId)
@@ -308,30 +300,33 @@ export function useDictionaryEntryRowOperations({
           duration: 10,
           onUndo: async () => {
             const payload = buildRestorableDictionaryEntryPayload(entrySnapshot)
-            const restored = await tldwClient.addDictionaryEntry(dictionaryId, payload)
-            queryClient.setQueryData(entriesQueryKey, (current: unknown) => {
-              const currentEntries = Array.isArray(current) ? current : []
-              return [...currentEntries, restored || { ...entrySnapshot, ...payload }]
-            })
-            queryClient.setQueryData(allEntriesQueryKey, (current: unknown) => {
-              const currentEntries = Array.isArray(current) ? current : []
-              return [...currentEntries, restored || { ...entrySnapshot, ...payload }]
-            })
-            await queryClient.invalidateQueries({
-              queryKey: ["tldw:listDictionaryEntries", dictionaryId],
-            })
+            const response = await tldwClient.addDictionaryEntry(dictionaryId, payload)
+            const restored = response || { ...entrySnapshot, ...payload }
+            for (const { queryKey, rows } of views) {
+              if (!rows.some((row) => Number(row.id) === entryId)) continue
+              queryClient.setQueryData(queryKey, (current: unknown) => {
+                const cached = Array.isArray(current) ? current : []
+                return cached.some((row) => row.id === restored.id) ? cached : [...cached, restored]
+              })
+            }
             await queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
           },
           onDismiss: () => {
-            void queryClient.invalidateQueries({
-              queryKey: ["tldw:listDictionaryEntries", dictionaryId],
-            })
             void queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
           },
         })
       } catch (deleteError: any) {
-        queryClient.setQueryData(entriesQueryKey, () => previousEntries)
-        queryClient.setQueryData(allEntriesQueryKey, () => allEntries)
+        for (const { queryKey, rows } of views) {
+          const originalIndex = rows.findIndex((entry) => Number(entry.id) === entryId)
+          if (originalIndex < 0) continue
+          queryClient.setQueryData(queryKey, (current: unknown) => {
+            if (!Array.isArray(current)) return rows
+            if (current.some((entry) => Number(entry.id) === entryId)) return current
+            // Restore only the rejected deletion, preserving other concurrent edits.
+            const index = Math.min(originalIndex, current.length)
+            return [...current.slice(0, index), rows[originalIndex], ...current.slice(index)]
+          })
+        }
         notification.error({
           message: "Delete failed",
           description:

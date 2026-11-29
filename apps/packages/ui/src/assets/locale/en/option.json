@@ -1,4 +1,9 @@
 {
+  "dictionaries": {
+    "stats": {
+      "initialActivityFailed": "Could not load activity."
+    }
+  },
   "assistant": {
     "trackedPersonaUnavailable": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.",
     "usePersonaOverlay": "Use a persona prompt overlay",
