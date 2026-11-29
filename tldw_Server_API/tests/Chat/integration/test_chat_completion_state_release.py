@@ -49,13 +49,30 @@ def probe(monkeypatch):
 
 
 def test_non_stream_success_frees_the_call_by_refcount(
-    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, probe
+    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, probe, state_refs
 ):
     with _gc_off():
         response = authenticated_client.post("/api/v1/chat/completions", json=_BODY)
         assert response.status_code == 200, response.text
         assert len(probe) == 1
         assert probe[0]() is None
+        (state_ref,) = state_refs  # the call object itself, not only one closure: a slot left set keeps it alive
+        assert state_ref() is None
+
+
+@pytest.fixture
+def state_refs(monkeypatch):
+    """Weak references to every ``ChatCompletionCall`` the handler builds; nothing here keeps a state alive."""
+    refs = []
+    build = call_state.ChatCompletionCall.from_call_locals.__func__
+
+    def spy(cls, values, /):
+        state = build(cls, values)
+        refs.append(weakref.ref(state))
+        return state
+
+    monkeypatch.setattr(call_state.ChatCompletionCall, "from_call_locals", classmethod(spy))
+    return refs
 
 
 @pytest.fixture

@@ -619,7 +619,7 @@ def proxy_names(app_root: Path, endpoint: str, proxies: Mapping[str, str]) -> se
 def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str] | None:
     """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); None until it exists.
 
-    Method names are not fields: ``state_methods`` lists them, and only a call may name one.
+    Method names are not fields: ``state_methods`` lists them, and a method may be read or called, never stored.
     """
     endpoint, cls_name = STATE_CLASS[alias]
     if alias == "state":
@@ -662,18 +662,18 @@ def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int, bool]]:
     """``(kind, attribute, line, is_call)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` in ``scope``.
 
     Loads, stores and deletes all count (a misspelled store is as wrong as a misspelled read);
-    ``is_call`` marks ``state.x(...)``, the only form that may name a method.
+    The last element is True for a store or delete: the only forms that may not name a method (a bound method is a
+    legitimate callback to pass or call).
     """
-    called = {id(n.func) for n in ast.walk(scope) if isinstance(n, ast.Call)}
     out: list[tuple[str, str, int, bool]] = []
     for n in ast.walk(scope):
         if not isinstance(n, ast.Attribute):
             continue
         v = n.value
         if isinstance(v, ast.Name) and v.id in {"deps", "state", "st"}:
-            out.append((v.id, n.attr, n.lineno, id(n) in called))
+            out.append((v.id, n.attr, n.lineno, not isinstance(n.ctx, ast.Load)))
         elif isinstance(v, ast.Attribute) and v.attr == "deps" and isinstance(v.value, ast.Name) and v.value.id == "st":
-            out.append(("deps", n.attr, n.lineno, id(n) in called))
+            out.append(("deps", n.attr, n.lineno, not isinstance(n.ctx, ast.Load)))
     return out
 
 
@@ -698,7 +698,7 @@ def attribute_violations(
                 scopes.append((endpoint, fn))
         names = proxy_names(app_root, endpoint, proxies) if endpoint in proxies else None
         for where, scope in scopes:
-            for kind, attr, line, is_call in _scope_attribute_reads(scope):
+            for kind, attr, line, is_store in _scope_attribute_reads(scope):
                 if kind == "deps":
                     # a persona module's `st.deps.x` reads the persona proxy; a chat module's `deps.x` the chat proxy
                     if names is not None and attr not in names:
@@ -708,7 +708,7 @@ def attribute_violations(
                 if own != endpoint:
                     continue
                 slots = state_slots(app_root, kind, modules)
-                if slots is not None and attr not in slots and not (is_call and attr in state_methods(app_root, kind, modules)):
+                if slots is not None and attr not in slots and not (not is_store and attr in state_methods(app_root, kind, modules)):
                     out.append(f"{where}:{line}: {kind}.{attr} is not a {STATE_CLASS[kind][1]} field")
     return out
 
@@ -737,7 +737,7 @@ def _mini_tree(root: Path) -> None:
         ),
         "core/uc_chat.py": (
             "from pkg import route_model\n\n\ndef bare():\n    return route_model()\n\n\n"
-            "def injected(deps, state):\n    deps.route_model\n    deps.UNKNOWN\n    state.known\n    state.local_slot\n    state.unknown_slot\n    state.misspelled = 1\n    state.release()\n    state.release = 1\n"
+            "def injected(deps, state):\n    deps.route_model\n    deps.UNKNOWN\n    state.known\n    state.local_slot\n    state.unknown_slot\n    state.misspelled = 1\n    state.misspelled_read\n    state.release()\n    state.release = 1\n"
             "\n\ndef shadowed(route_model):\n    return route_model()\n"
         ),
         "core/uc_persona.py": (
@@ -777,10 +777,10 @@ def test_an_undeclared_deps_state_or_st_read_is_reported(tmp_path: Path) -> None
     assert "deps.UNKNOWN is not in" in text and "deps.UNKNOWN_HANDLER is not in" in text and "deps.UNKNOWN_P is not in" in text
     assert "state.unknown_slot is not a ChatCompletionCall field" in text
     assert "st.unknown_slot is not a PersonaLiveStream field" in text
-    assert "st.run is not a PersonaLiveStream field" in text  # a method may be called, not read bare
     assert "state.misspelled is not a ChatCompletionCall field" in text  # a misspelled store
     assert text.count("state.release is not a ChatCompletionCall field") == 1  # storing to a method name; calling it passes
-    assert len(got) == 8, got  # the declared reads (deps.route_model, state.known/local_slot/release(), st.ws/kind/run(), st.deps.helper) pass
+    assert "state.misspelled_read is not a ChatCompletionCall field" in text  # a misspelled read
+    assert len(got) == 8, got  # the declared reads (deps.route_model, state.known/local_slot/release(), st.ws/kind/run, bare st.run) pass
 
 
 def test_the_attribute_check_is_vacuous_until_the_proxy_and_class_exist(tmp_path: Path) -> None:
@@ -902,3 +902,52 @@ def test_a_locals_lookup_is_reported_except_the_prologue(tmp_path: Path) -> None
     path = tmp_path / "h.py"
     path.write_text(src)
     assert sorted(reflection_calls(_handler(path, "h")), key=lambda c: c[::-1]) == [("locals", 3), ("dir", 4), ("vars", 4)]
+
+
+# TASK-13950.26 PR F1: every closure the handler stores on `state` is dropped by release(), or is a known capture-free one.
+CAPTURE_FREE_STORES = frozenset({"provider_requires_api_key", "provider_auth_is_resolved"})  # plain helpers that capture nothing
+
+
+def closure_stores(fn: ast.AST) -> set[str]:
+    """Slot names assigned ``state.x = <nested def | lambda | partial(...)>`` anywhere in the handler."""
+    nested = {n.name for n in ast.walk(fn) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn}
+    out: set[str] = set()
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Assign):
+            continue
+        v = n.value
+        callee = v.func if isinstance(v, ast.Call) else None
+        is_closure = (
+            (isinstance(v, ast.Name) and v.id in nested)
+            or isinstance(v, ast.Lambda)
+            or (isinstance(callee, ast.Name) and callee.id == "partial")
+            or (isinstance(callee, ast.Attribute) and callee.attr == "partial")
+        )
+        if is_closure:
+            out |= {t.attr for t in n.targets if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "state"}
+    return out
+
+
+def unreleased_closure_stores(fn: ast.AST, released: frozenset[str]) -> list[str]:
+    return sorted(closure_stores(fn) - released - CAPTURE_FREE_STORES)
+
+
+def test_release_drops_every_closure_the_handler_stores_on_state() -> None:
+    from tldw_Server_API.app.core.Chat import call_state
+
+    released = frozenset(call_state.CHAT_COMPLETION_CLOSURE_SLOTS)
+    fn = _handler(APP_ROOT / "api/v1/endpoints/chat.py", "create_chat_completion")
+    assert closure_stores(fn)  # the scan is not vacuous
+    assert unreleased_closure_stores(fn, released) == []
+    assert released <= set(call_state.ChatCompletionCall.__slots__)
+
+
+def test_an_unlisted_closure_store_is_reported(tmp_path: Path) -> None:
+    src = (
+        "async def h(state):\n    async def new_cb():\n        return state\n    state.new_cb = new_cb\n"
+        "    state.listed = lambda: state\n    state.p = partial(f, 1)\n    state.q = functools.partial(f)\n"
+        "    state.provider_requires_api_key = lambda: 1\n    state.data = 3\n"
+    )
+    path = tmp_path / "h.py"
+    path.write_text(src)
+    assert unreleased_closure_stores(_handler(path, "h"), frozenset({"listed"})) == ["new_cb", "p", "q"]

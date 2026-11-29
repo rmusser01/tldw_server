@@ -321,9 +321,9 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "validation_request_data",
 )
 
-# The slots that hold a closure, a partial or the response: the handler's nested functions capture the call state
-# and these slots store them, a reference cycle (state -> closure -> state). ``release`` drops exactly these.
-# Plain data stays set: a stream body and the callbacks it runs read it after the handler has returned.
+# The slots whose closures capture the state: the handler's nested functions close over it and these slots store them,
+# a reference cycle (state -> closure -> state). ``release`` drops exactly these. Plain data stays set: a stream body
+# and the callbacks it runs read it after the handler has returned.
 CHAT_COMPLETION_CLOSURE_SLOTS: tuple[str, ...] = (
     "_active_provider_uses_openai_oauth",
     "_await_in_stream_preflight_budget",
