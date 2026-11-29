@@ -10,6 +10,7 @@ references:
 - TASK-15723.210
 - TASK-15723.521
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3768
 ---
 
 ## Description
@@ -31,6 +32,7 @@ The Highlights tab lists the entire reading library and starts one highlight req
 Product follow-up to TASK-15723.210 and .521 from #3732 on dev 99bb66c1ae. ADR assessment: reuse the existing per-user Collections DB access and paging conventions. ADR-069 governs the generated client path and fingerprint.
 Ten mounted workflow cases failed on dev before the fix. A browser integration check additionally caught the new path missing from the scoped transport registry. A permanent regression exercises just the four concrete methods used by the aggregate page, legacy reads and deletion. A separate failing typing test now verifies the 300 ms shared debounce.
 The canonical Python 3.12 OpenAPI exporter matched the dev baseline before generation. The change adds one path and two schemas, with all prior paths and schemas identical. PostgreSQL 18 and SQLite tests cover authority, literal Unicode/percent/underscore text, default colors, stable order and out-of-range totals. Bandit reported zero findings on the touched production scope. ESLint reported no errors and existing explicit-any warnings in the collections domain.
+The backend, generated API contract, browser client and regressions are in https://github.com/rmusser01/tldw_server/pull/3768.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
