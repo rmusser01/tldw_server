@@ -32,8 +32,11 @@ import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConf
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
 import { useAdminRequestScope, useAdminMutation } from "./admin-request-scope"
 
+type RosterPage = { page: number; pageSize: number }
+
 type WorkspaceProps = {
   config: TldwConfig
+  rosterPages: Map<string, RosterPage>
   onGuardError: (error: unknown) => void
   onReadError: (error: unknown) => void
 }
@@ -86,6 +89,42 @@ const pageTotal = (result: any, rows: any[], pageSize: number, offset: number): 
   return offset + rows.length + (rows.length >= pageSize ? 1 : 0)
 }
 
+// Expanded content unmounts on collapse so its reads retire. Keep only the
+// selected page for a subsequent authorized read of this same roster.
+const useRosterPage = (
+  pages: Map<string, RosterPage>, resource: string, refreshButton?: React.RefObject<HTMLButtonElement | null>
+) => {
+  const [{ page, pageSize }, setPage] = useState(() => pages.get(resource) ?? { page: 1, pageSize: 20 })
+  const probedEnd = useRef<number | undefined>(undefined)
+  const pageControl = useRef<Element | null>(null)
+  const changePage = useCallback((page: number, pageSize: number) => {
+    const active = document.activeElement
+    pageControl.current = active?.closest(".ant-pagination") ? active : null
+    const next = { page, pageSize }
+    pages.set(resource, next)
+    setPage(next)
+  }, [pages, resource])
+
+  const totalForPage = useCallback((result: { total?: number } | undefined, rows: unknown[]) => {
+    const offset = (page - 1) * pageSize
+    const total = pageTotal(result, rows, pageSize, offset)
+    const withoutTotal = typeof result?.total !== "number"
+    const end = probedEnd.current
+    probedEnd.current = undefined
+    if (offset > 0 && rows.length === 0 && total <= offset) {
+      if (withoutTotal) probedEnd.current = total
+      if (pageControl.current && document.activeElement === pageControl.current) refreshButton?.current?.focus()
+      changePage(Math.max(1, Math.ceil(total / pageSize)), pageSize)
+    }
+    // The empty lookahead established the exact end for the returning page.
+    // A later explicit refresh can discover records added since that read.
+    if (withoutTotal && rows.length === pageSize && end === offset + rows.length) return end
+    return total
+  }, [changePage, page, pageSize, refreshButton])
+
+  return { page, pageSize, changePage, totalForPage }
+}
+
 const membershipRoleOptions = (t: TFunction) => [
   { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
   { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
@@ -105,17 +144,15 @@ const memberIdentityColumns = (members: TeamMember[], t: TFunction) => [
 
 // ── Org Members Sub-Table ──
 
-const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError, onReadError }) => {
+const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, rosterPages, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
   const roleOptions = membershipRoleOptions(t)
   const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<OrgMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
-  // Server-side paging: the roster no longer needs to arrive in one response.
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:members`, refreshButton)
   const [total, setTotal] = useState(0)
 
 
@@ -137,7 +174,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
       if (!current()) return
       const rows = extractRows(result, "items", "data", "members")
       setMembers(rows)
-      setTotal(pageTotal(result, rows, pageSize, offset))
+      setTotal(totalForPage(result, rows))
     } catch (error) {
       if (!current()) return
       setMembers([])
@@ -147,7 +184,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onReadError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
   useEffect(() => { void loadMembers() }, [loadMembers])
 
@@ -255,10 +292,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
       />
@@ -289,18 +323,17 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
 
 // ── Team Members Sub-Table ──
 
-const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, onGuardError, onReadError }) => {
+const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, rosterPages, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
   const roleOptions = membershipRoleOptions(t)
   const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<TeamMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
   // Server-side paging (the backend honors these once the endpoint adopts
   // limit/offset like its siblings; phantom totals bridge plain arrays).
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage } = useRosterPage(rosterPages, `team:${teamId}:members`)
   const [total, setTotal] = useState(0)
 
 
@@ -431,10 +464,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
       />
@@ -471,15 +501,14 @@ type TeamsTableProps = WorkspaceProps & {
   onExpandTeams: (ids: readonly React.Key[]) => void
 }
 
-const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds, onExpandTeams }: TeamsTableProps) => {
+const TeamsTable = ({ orgId, config, rosterPages, onGuardError, onReadError, expandedTeamIds, onExpandTeams }: TeamsTableProps) => {
   const { t } = useTranslation(["settings", "common"])
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createForm] = Form.useForm()
-  // Server-side paging, mirroring OrgMembersTable.
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:teams`, refreshButton)
   const [total, setTotal] = useState(0)
 
 
@@ -501,7 +530,7 @@ const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds,
       if (!current()) return
       const rows = extractRows(result, "items", "data", "teams")
       setTeams(rows)
-      setTotal(pageTotal(result, rows, pageSize, offset))
+      setTotal(totalForPage(result, rows))
     } catch (error) {
       if (!current()) return
       setTeams([])
@@ -511,7 +540,7 @@ const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds,
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onReadError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
   useEffect(() => { void loadTeams() }, [loadTeams])
 
@@ -548,7 +577,7 @@ const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds,
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong><TeamOutlined /> {t("settings:adminOrgs.teams", "Teams")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setCreateModalOpen(true)}>
@@ -570,18 +599,15 @@ const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds,
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
         expandable={{
           defaultExpandedRowKeys: expandedTeamIds,
           onExpandedRowsChange: onExpandTeams,
-          expandedRowRender: (team: Team) => (
-            <TeamMembersTable teamId={team.id} config={config} onGuardError={onGuardError} onReadError={onReadError} />
-          )
+          expandedRowRender: (team: Team, _index, _indent, expanded) => expanded ? (
+            <TeamMembersTable teamId={team.id} config={config} rosterPages={rosterPages} onGuardError={onGuardError} onReadError={onReadError} />
+          ) : null
         }}
       />
       <Modal
@@ -639,6 +665,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
   // Save selection IDs across a directory denial. Rows are fetched again after access returns.
   const expandedOrgs = useRef<readonly React.Key[]>([])
   const expandedTeams = useRef(new Map<number, readonly React.Key[]>())
+  const rosterPages = useRef(new Map<string, RosterPage>())
   const [orgsError, setOrgsError] = useState<string | null>(null)
 
   const markAdminGuardFromError = useCallback((err: any) => {
@@ -712,6 +739,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     if (view.q !== directory.q) {
       expandedOrgs.current = []
       expandedTeams.current.clear()
+      rosterPages.current.clear()
       setOrgsTotal(0)
     }
     if (view.q !== directory.q || view.page !== directory.page) setOrgs([])
@@ -831,19 +859,20 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
           expandable={{
             defaultExpandedRowKeys: expandedOrgs.current,
             onExpandedRowsChange: ids => { expandedOrgs.current = ids },
-            expandedRowRender: (org: Org) => (
+            expandedRowRender: (org: Org, _index, _indent, expanded) => expanded ? (
               <div style={{ paddingLeft: 16 }}>
-                <OrgMembersTable orgId={org.id} config={config} onGuardError={markAdminGuardFromError} onReadError={onReadError} />
+                <OrgMembersTable orgId={org.id} config={config} rosterPages={rosterPages.current} onGuardError={markAdminGuardFromError} onReadError={onReadError} />
                 <TeamsTable
                   orgId={org.id}
                   config={config}
+                  rosterPages={rosterPages.current}
                   onGuardError={markAdminGuardFromError}
                   onReadError={onReadError}
                   expandedTeamIds={expandedTeams.current.get(org.id) ?? []}
                   onExpandTeams={ids => { expandedTeams.current.set(org.id, ids) }}
                 />
               </div>
-            )
+            ) : null
           }}
         />
       </Card>

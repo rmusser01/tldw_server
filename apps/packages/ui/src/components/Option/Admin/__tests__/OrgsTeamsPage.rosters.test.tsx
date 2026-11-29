@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { ConfigProvider } from "antd"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import OrgsTeamsPage from "../OrgsTeamsPage"
@@ -49,6 +49,48 @@ beforeEach(() => {
 })
 
 describe.each(panels)("$name", { timeout: 20_000 }, (panel) => {
+  it.each(["success", "denial"])("retires a closed read's %s and reopens the selected roster page", async outcome => {
+    const user = userEvent.setup()
+    const secondPage = { user_id: 76, role: "owner" }
+    let finishClosed!: (rows: unknown) => void
+    let denyClosed!: (error: unknown) => void
+    let finishReopened!: (rows: unknown) => void
+    panel.api.mockResolvedValueOnce({ items: [oldRow], total: 40 })
+      .mockResolvedValueOnce({ items: [secondPage], total: 40 })
+      .mockImplementationOnce(() => new Promise((resolve, reject) => { finishClosed = resolve; denyClosed = reject }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishReopened = resolve }))
+    const section = await openPanel(panel)
+    await section.findByText("55", { selector: "td" })
+    fireEvent.click(section.getByTitle("2"))
+    await section.findByText("76", { selector: "td" })
+    section.getByRole("button", { name: /Refresh$/ }).focus()
+    await user.keyboard("{Enter}")
+    const host = screen.getByText(panel.id === 10 ? "Research org" : "Library team").closest("tr")!
+    within(host).getByLabelText("Collapse row").focus()
+    await user.keyboard("{Enter}")
+    const expand = within(host).getByLabelText("Expand row")
+    expect(expand).toHaveFocus()
+    await user.keyboard("{Enter}")
+    const reopened = within((await screen.findByText(panel.name)).parentElement!.parentElement!)
+    expect(reopened.queryByText("76", { selector: "td" })).toBeNull()
+    expect(reopened.getByRole("button", { name: /Add Member$/ })).toBeDisabled()
+    await act(async () => {
+      if (outcome === "denial") denyClosed({ status: 403 })
+      else finishClosed([oldRow])
+    })
+    expect(api.listOrgs).toHaveBeenCalledTimes(1)
+    expect(reopened.queryByRole("alert")).toBeNull()
+    expect(reopened.queryByText("55", { selector: "td" })).toBeNull()
+    expect(reopened.getByRole("button", { name: /Add Member$/ })).toBeDisabled()
+    await act(async () => finishReopened({ items: [newRow], total: 40 }))
+    expect(await reopened.findByText("97", { selector: "td" })).toBeVisible()
+    expect(reopened.getByText("Lead")).toBeVisible()
+    expect(expand).toHaveFocus()
+    expect(panel.api.mock.calls.map(([id, params]) => [id, params.limit, params.offset])).toEqual(
+      [0, 20, 20, 20].map(offset => [panel.id, 20, offset])
+    )
+  })
+
   it("distinguishes an initial denied read from an authorized empty roster", async () => {
     panel.api.mockRejectedValueOnce({ status: 403 }).mockResolvedValue([])
     const section = await openPanel(panel)
@@ -141,6 +183,30 @@ describe.each(panels)("$name", { timeout: 20_000 }, (panel) => {
     }
     expect(panel.api).toHaveBeenCalledTimes(1)
   })
+})
+
+it("rechecks the selected team member page when its organization reopens", async () => {
+  api.listTeamMembers.mockResolvedValueOnce({ items: [oldRow], total: 40 })
+    .mockResolvedValueOnce({ items: [newRow], total: 40 })
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce({ items: [{ user_id: 101, role: "owner" }], total: 40 })
+  const section = await openPanel(panels[1])
+  await section.findByText("55", { selector: "td" })
+  fireEvent.click(section.getByTitle("2"))
+  await section.findByText("97", { selector: "td" })
+  const org = screen.getByText("Research org").closest("tr")!
+  fireEvent.click(within(org).getByLabelText("Collapse row"))
+  fireEvent.click(within(org).getByLabelText("Expand row"))
+  const reopened = within((await screen.findByText("Team Members")).parentElement!.parentElement!)
+  const retry = await reopened.findByRole("button", { name: "Retry" })
+  expect(reopened.queryByText("97", { selector: "td" })).toBeNull()
+  expect(reopened.getByRole("button", { name: /Add Member$/ })).toBeDisabled()
+  fireEvent.click(retry)
+  expect(await reopened.findByText("101", { selector: "td" })).toBeVisible()
+  expect(reopened.getByText("Owner")).toBeVisible()
+  expect(api.listTeamMembers.mock.calls.map(([id, page]) => [id, page.offset])).toEqual(
+    [0, 20, 20, 20].map(offset => [20, offset])
+  )
 })
 
 it("shows legacy usernames and join dates while preferring a canonical timestamp", async () => {

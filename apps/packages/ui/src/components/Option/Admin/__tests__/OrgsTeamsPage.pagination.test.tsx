@@ -4,7 +4,7 @@
 // (limit/offset) instead of assuming the full list arrives in one response.
 
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import OrgsTeamsPage from "../OrgsTeamsPage"
@@ -248,6 +248,46 @@ describe("OrgsTeamsPage server-side pagination (admin perf B-S3)", () => {
       Array(3).fill(["current", 100])
     )
     expect(apiMock.listOrgMembers.mock.calls.map(([id]) => id)).toEqual([101, 101])
+  })
+
+  it.each([
+    { title: "Organization Members", method: "listOrgMembers", path: "members", count: 20 },
+    { title: "Organization Members", method: "listOrgMembers", path: "members", count: 40 },
+    { title: "Teams", method: "listTeams", path: "teams", count: 20 },
+    { title: "Teams", method: "listTeams", path: "teams", count: 40 },
+  ] as const)("restores a complete final legacy page of $title after an empty lookahead at $count", async ({ title, method, path, count }) => {
+    const fixture = Array.from({ length: count }, (_, n) => ({
+      id: n + 1, user_id: n + 1, name: `Roster item ${n + 1}`, username: `Roster item ${n + 1}`, role: "member"
+    }))
+    const requests: number[] = []
+    apiMock[method].mockImplementation(adminMethods[method])
+    apiMock.request.mockImplementation(async ({ path: request }: { path: string }) => {
+      const url = new URL(request, "https://admin-fixture.example.test")
+      expect(url.pathname).toBe(`/api/v1/admin/orgs/1/${path}`)
+      expect(url.searchParams.get("limit")).toBe("20")
+      const offset = Number(url.searchParams.get("offset"))
+      requests.push(offset)
+      return fixture.slice(offset, offset + 20)
+    })
+    const { container } = render(<OrgsTeamsPage />)
+    await screen.findByText("Alpha Org")
+    expect(requests).toEqual([])
+    await expandFirstOrg(container)
+    const section = within(screen.getByText(title).parentElement!.parentElement!)
+    await section.findByText("Roster item 1")
+    expect(requests).toEqual([0])
+    if (count === 40) fireEvent.click(section.getByTitle("Next Page"))
+    await section.findByText(`Roster item ${count}`)
+    section.getByTitle("Next Page").focus()
+    await userEvent.setup().keyboard("{Enter}")
+    const expected = count === 40 ? [0, 20, 40, 20] : [0, 20, 0]
+    await waitFor(() => expect(requests).toEqual(expected))
+    expect(await section.findByText(`Roster item ${count}`)).toBeVisible()
+    expect(section.queryByTitle(String(count / 20 + 1))).toBeNull()
+    if (count === 20) expect(section.getByRole("button", { name: /Refresh$/ })).toHaveFocus()
+    if (count === 40) fireEvent.click(section.getByTitle("1"))
+    expect(await section.findByText("Roster item 1")).toBeVisible()
+    expect(requests).toEqual(count === 40 ? [...expected, 0] : expected)
   })
 
   it("test_org_members_server_pagination: page 2 fetches offset=20 and the footer reports the server total", async () => {
