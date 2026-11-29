@@ -477,7 +477,11 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Chat/completion_preparation.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
-    "api/v1/endpoints/persona.py": ("core/Persona/live_stream_helpers.py",),
+    "api/v1/endpoints/persona.py": (
+        "core/Persona/live_stream_events.py",
+        "core/Persona/live_stream_helpers.py",
+        "core/Persona/live_stream_state.py",
+    ),
     "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected
@@ -944,6 +948,33 @@ def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
     with pytest.raises(AttributeError):
         _ = state.zzz
     assert not hasattr(state, "zzz")
+
+
+def test_persona_live_stream_params_match_the_handler_signature() -> None:
+    from tldw_Server_API.app.core.Persona import live_stream_state
+
+    tree = ast.parse((APP_ROOT / "api/v1/endpoints/persona.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "persona_stream")
+    assert live_stream_state.PARAMS == tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
+    assert live_stream_state.PersonaLiveStream.PARAMS == live_stream_state.PARAMS
+    assert len(live_stream_state.PARAMS) == 2
+    assert not set(live_stream_state.PARAMS) & set(live_stream_state.LOCALS)
+    assert live_stream_state.PersonaLiveStream.__slots__ == (*live_stream_state.PARAMS, *live_stream_state.LOCALS, "deps", "__weakref__")
+
+
+def test_unset_persona_live_stream_slot_reads_like_an_unbound_local() -> None:
+    from tldw_Server_API.app.core.Persona import live_stream_state
+
+    st = live_stream_state.PersonaLiveStream()
+    with pytest.raises(UnboundLocalError):
+        _ = st.ws
+    st = live_stream_state.PersonaLiveStream.from_call_locals({n: n for n in live_stream_state.PARAMS})
+    assert st.ws == "ws"
+    with pytest.raises(UnboundLocalError):
+        _ = st.stream
+    with pytest.raises(AttributeError):
+        _ = st.zzz
+    assert not hasattr(st, "zzz")
 
 
 # TASK-13950.26 PR F1: nothing may look the handler's locals up by name, because they live on the call state.

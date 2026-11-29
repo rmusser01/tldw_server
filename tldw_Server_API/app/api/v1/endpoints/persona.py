@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -145,7 +146,6 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceCommandListResponse,
     VoiceCommandToggleRequest,
 )
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import has_scope, normalize_scope
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     auth_subprotocol,
 )
@@ -327,7 +327,6 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _PERSONA_WAKE_BEHAVIORS,
     _PERSONA_WAKE_DEACTIVATION_REASONS,
     _PERSONA_WS_ALLOWED_STEP_TYPES,
-    _PERSONA_WS_REQUIRED_NOTICE_LEVELS,
     _apply_persona_live_trigger_phrases,
     _bounded_client_message_id,
     _bounded_label,
@@ -390,6 +389,7 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _summarize_tool_result_for_retention,
     _translate_persona_tool_request,
 )
+from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 
 router = APIRouter()
 
@@ -7262,6 +7262,33 @@ async def persona_session_export(
         raise _to_http_exception(exc, action="export persona session") from exc
 
 
+_THIS_MODULE = sys.modules[__name__]
+
+
+class _PersonaStreamDeps:
+    """Call-time view of this module for the code lifted out of ``persona_stream`` into ``core/Persona`` (TASK-13950.26).
+
+    Tests patch these names on this module, so the lifted code reads them here at the moment of the call: the proxy
+    stores nothing and never captures a value.
+    """
+
+    __slots__ = ()
+    NAMES: frozenset[str] = frozenset(
+        {
+            "_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S",
+            "_resolve_authenticated_user_id",
+        }
+    )
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in self.NAMES:
+            raise AttributeError(name)
+        return getattr(_THIS_MODULE, name)
+
+
+_PERSONA_STREAM_DEPS = _PersonaStreamDeps()
+
+
 @router.websocket("/stream")
 async def persona_stream(
     ws: WebSocket,
@@ -7279,10 +7306,13 @@ async def persona_stream(
     - Tool execution requires an authenticated user_id.
     - Connections must authenticate before the stream is accepted.
     """
+    st = _live_state.PersonaLiveStream.from_call_locals(locals())
+    st.deps = _PERSONA_STREAM_DEPS
+
     if not _feature_flags.is_persona_enabled():
         with contextlib.suppress(RuntimeError, OSError):
-            await ws.accept()
-            await ws.send_json(
+            await st.ws.accept()
+            await st.ws.send_json(
                 {
                     "event": "notice",
                     "session_id": "system",
@@ -7293,392 +7323,181 @@ async def persona_stream(
                     "message": "Persona disabled",
                 }
             )
-            await ws.close(code=1000)
+            await st.ws.close(code=1000)
         return
 
-    stream: _streams.WebSocketStream | None = None
-    persona_scope_db: CharactersRAGDB | None = None
-    auth_watchdog_task: asyncio.Task | None = None
-    auth_watchdog_stop: asyncio.Event | None = None
-    auth_revoked_event: asyncio.Event | None = None
-    persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
-    persona_live_voice_configs: dict[str, dict[str, Any]] = {}
-    voice_connection_id = str(uuid.uuid4())
-    owned_turn_tasks: set[asyncio.Task] = set()
-    turn_locks: dict[str, asyncio.Lock] = {}
+    st.stream: _streams.WebSocketStream | None = None
+    st.persona_scope_db: CharactersRAGDB | None = None
+    st.auth_watchdog_task: asyncio.Task | None = None
+    st.auth_watchdog_stop: asyncio.Event | None = None
+    st.auth_revoked_event: asyncio.Event | None = None
+    st.persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
+    st.persona_live_voice_configs: dict[str, dict[str, Any]] = {}
+    st.voice_connection_id = str(uuid.uuid4())
+    st.owned_turn_tasks: set[asyncio.Task] = set()
+    st.turn_locks: dict[str, asyncio.Lock] = {}
     # One per session: held across each read-then-save of the session's preferences.
-    preference_locks: dict[str, asyncio.Lock] = {}
-    owned_control_tasks: set[asyncio.Task] = set()
-    persona_voice_prepare_tasks: set[asyncio.Task[None]] = set()
-    persona_voice_initialization_pending = threading.Event()
-    persona_retired_recognizers: list[Any] = []
-    persona_live_wake_state_by_session: dict[str, dict[str, Any]] = {}
-    persona_live_summary_sessions_seen: set[str] = set()
-    observed_live_control_session_ids: set[str] = set()
-    live_control_stream_user_id = ""
+    st.preference_locks: dict[str, asyncio.Lock] = {}
+    st.owned_control_tasks: set[asyncio.Task] = set()
+    st.persona_voice_prepare_tasks: set[asyncio.Task[None]] = set()
+    st.persona_voice_initialization_pending = threading.Event()
+    st.persona_retired_recognizers: list[Any] = []
+    st.persona_live_wake_state_by_session: dict[str, dict[str, Any]] = {}
+    st.persona_live_summary_sessions_seen: set[str] = set()
+    st.observed_live_control_session_ids: set[str] = set()
+    st.live_control_stream_user_id = ""
     try:
-        user_id, credentials_supplied, auth_ok = await _resolve_authenticated_user_id(ws)
+        user_id, credentials_supplied, auth_ok = await _resolve_authenticated_user_id(st.ws)
         if not auth_ok:
             auth_message = "Authentication failed" if credentials_supplied else "Authentication required"
             logger.info(f"persona stream rejected: {auth_message}")
             with contextlib.suppress(RuntimeError, OSError):
-                await ws.close(code=cookie_websocket_rejection_code(ws) or 4401)
+                await st.ws.close(code=cookie_websocket_rejection_code(st.ws) or 4401)
             return
 
         # Wrap socket for lifecycle and metrics; keep domain payloads unchanged. Browsers need
         # the offered auth marker echoed, never the credential following it.
-        if auth_protocol := auth_subprotocol(ws):
-            await ws.accept(subprotocol=auth_protocol)
-        stream = _streams.WebSocketStream(
-            ws,
+        if auth_protocol := auth_subprotocol(st.ws):
+            await st.ws.accept(subprotocol=auth_protocol)
+        st.stream = _streams.WebSocketStream(
+            st.ws,
             heartbeat_interval_s=0.0,  # disable WS pings for this scaffold
             idle_timeout_s=None,
             close_on_done=False,
             labels={"component": "persona", "endpoint": "persona_ws"},
         )
-        await stream.start()
-        authenticated_user_id = str(user_id or "").strip()
-        if not authenticated_user_id:
+        await st.stream.start()
+        st.authenticated_user_id = str(user_id or "").strip()
+        if not st.authenticated_user_id:
             with contextlib.suppress(RuntimeError, OSError):
-                await stream.ws.close(code=1008)
+                await st.stream.ws.close(code=1008)
             return
-        live_control_stream_user_id = authenticated_user_id
-        conversation_headers = _persona_conversation_headers(ws)
-        auth_watchdog_stop = asyncio.Event()
-        auth_revoked_event = asyncio.Event()
+        st.live_control_stream_user_id = st.authenticated_user_id
+        st.conversation_headers = _persona_conversation_headers(st.ws)
+        st.auth_watchdog_stop = asyncio.Event()
+        st.auth_revoked_event = asyncio.Event()
 
-        async def _is_stream_auth_valid() -> bool:
-            try:
-                revalidated_user_id, _credentials_supplied, revalidated_ok = await _resolve_authenticated_user_id(ws)
-            except Exception as exc:
-                logger.debug("persona stream auth revalidation failed with exception: {}", exc)
-                return False
-            if not revalidated_ok:
-                return False
-            return str(revalidated_user_id or "").strip() == authenticated_user_id
+        _is_stream_auth_valid = st._is_stream_auth_valid
 
-        async def _close_for_auth_revocation() -> None:
-            if auth_revoked_event is not None and auth_revoked_event.is_set():
-                return
-            if auth_revoked_event is not None:
-                auth_revoked_event.set()
-            _increment_persona_metric(
-                "persona_ws_auth_revalidation_total",
-                {"result": "revoked"},
-            )
-            with contextlib.suppress(RuntimeError, OSError):
-                await stream.ws.close(code=1008)
+        _close_for_auth_revocation = st._close_for_auth_revocation
 
-        auth_revalidate_interval_s = _get_persona_ws_auth_revalidate_interval_s()
-        if auth_revalidate_interval_s > 0:
+        st.auth_revalidate_interval_s = _get_persona_ws_auth_revalidate_interval_s()
+        if st.auth_revalidate_interval_s > 0:
 
-            async def _auth_revalidation_watchdog() -> None:
-                if auth_watchdog_stop is None:
-                    return
-                while not auth_watchdog_stop.is_set():
-                    try:
-                        await asyncio.wait_for(
-                            auth_watchdog_stop.wait(),
-                            timeout=auth_revalidate_interval_s,
-                        )
-                        return
-                    except asyncio.TimeoutError:
-                        pass
-                    if not await _is_stream_auth_valid():
-                        await _close_for_auth_revocation()
-                        return
-                    _increment_persona_metric(
-                        "persona_ws_auth_revalidation_total",
-                        {"result": "ok"},
-                    )
+            _auth_revalidation_watchdog = st._auth_revalidation_watchdog
 
-            auth_watchdog_task = asyncio.create_task(_auth_revalidation_watchdog())
+            st.auth_watchdog_task = asyncio.create_task(_auth_revalidation_watchdog())
 
-        persona_scope_db = _open_persona_ws_db(authenticated_user_id)
-        connection_user_id = authenticated_user_id
-        session_manager = _session_manager.get_session_manager()
-        default_session_id = uuid.uuid4().hex
-        persona_id = "research_assistant"
-        ws_event_seq_by_session: dict[str, int] = defaultdict(int)
+        st.persona_scope_db = _open_persona_ws_db(st.authenticated_user_id)
+        st.connection_user_id = st.authenticated_user_id
+        st.session_manager = _session_manager.get_session_manager()
+        st.default_session_id = uuid.uuid4().hex
+        st.persona_id = "research_assistant"
+        st.ws_event_seq_by_session: dict[str, int] = defaultdict(int)
 
         def _mark_live_control_stream_connected(session_id: str) -> None:
             sid = str(session_id or "").strip()
             if not sid:
                 return
-            if sid in observed_live_control_session_ids:
+            if sid in st.observed_live_control_session_ids:
                 return
-            observed_live_control_session_ids.add(sid)
+            st.observed_live_control_session_ids.add(sid)
             loop = asyncio.get_running_loop()
 
             async def notify_stopped() -> None:
-                turn_locks.pop(sid, None)
+                st.turn_locks.pop(sid, None)
                 _cleanup_persona_live_stt_state(sid)
                 _clear_persona_live_wake_state(sid)
                 _cancel_persona_live_processing_notice(sid)
                 with contextlib.suppress(Exception):
-                    await stream.send_json({"event": "notice", "session_id": sid,
+                    await st.stream.send_json({"event": "notice", "session_id": sid,
                                             "reason_code": "SESSION_TERMINAL", "level": "info",
                                             "message": "Persona session stopped."})
 
             def schedule_stop() -> None:
                 task = asyncio.create_task(notify_stopped())
-                owned_control_tasks.add(task)
-                task.add_done_callback(owned_control_tasks.discard)
+                st.owned_control_tasks.add(task)
+                task.add_done_callback(st.owned_control_tasks.discard)
 
             persona_live_stream_registry.mark_connected(
-                user_id=authenticated_user_id,
+                user_id=st.authenticated_user_id,
                 session_id=sid,
-                connection_id=voice_connection_id,
+                connection_id=st.voice_connection_id,
                 on_stop=lambda: loop.call_soon_threadsafe(schedule_stop),
             )
 
-        def _api_key_scope_allows(required_scope: Any) -> bool:
-            """Only a scoped API key is checked per tool, as HTTP's require_api_key_scope does."""
-            key_scopes = getattr(ws.state, "persona_api_key_scopes", None)
-            required = str(required_scope or "").strip().lower()
-            return key_scopes is None or not required or has_scope(normalize_scope(key_scopes), required)
+        _api_key_scope_allows = st._api_key_scope_allows
 
-        def _next_ws_event_meta(session_id: str) -> dict[str, Any]:
-            sid = _normalize_ws_identifier(session_id, fallback=default_session_id)
-            seq = ws_event_seq_by_session[sid]
-            ws_event_seq_by_session[sid] += 1
-            metadata = {
-                "session_id": sid,
-                "timestamp_ms": int(time.time() * 1000),
-                "event_seq": int(seq),
-            }
-            client_message_id = _persona_turn_client_message_id.get()
-            if client_message_id is not None:
-                metadata["client_message_id"] = client_message_id
-            return metadata
+        _next_ws_event_meta = st._next_ws_event_meta
 
-        def _ensure_current_turn(session_id: str) -> None:
-            task = asyncio.current_task()
-            if task in owned_turn_tasks and not live_conversation.persona_live_turn_registry.is_current(
-                user_id=authenticated_user_id, session_id=session_id, task=task,
-            ):
-                raise asyncio.CancelledError
+        _ensure_current_turn = st._ensure_current_turn
 
-        async def _emit_notice(
-            *,
-            session_id: str,
-            level: str = "info",
-            message: str,
-            reason_code: str | None = None,
-            **extra: Any,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            payload: dict[str, Any] = {
-                "event": "notice",
-                **_next_ws_event_meta(session_id),
-                "level": _bounded_label(level, allowed=_PERSONA_WS_REQUIRED_NOTICE_LEVELS, fallback="info"),
-                "message": str(message or ""),
-                "reason_code": str(reason_code) if reason_code else None,
-            }
-            payload.update(extra)
-            await stream.send_json(payload)
+        _emit_notice = st._emit_notice
 
-        async def _emit_assistant_delta(
-            *,
-            session_id: str,
-            text_delta: str,
-            **extra: Any,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "assistant_delta",
-                **_next_ws_event_meta(session_id),
-                "text_delta": str(text_delta or ""),
-            }
-            payload.update(extra)
-            await stream.send_json(payload)
+        _emit_assistant_delta = st._emit_assistant_delta
 
-        async def _emit_tool_plan(
-            *,
-            session_id: str,
-            plan_id: str,
-            steps: list[dict[str, Any]],
-            memory: dict[str, Any],
-            companion: dict[str, Any],
-            persona_id_value: str,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_plan",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "steps": list(steps),
-                "memory": dict(memory or {}),
-                "companion": dict(companion or {}),
-                "persona_id": str(persona_id_value or ""),
-            }
-            await stream.send_json(payload)
+        _emit_tool_plan = st._emit_tool_plan
 
-        async def _emit_tool_call(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            args: dict[str, Any],
-            policy: dict[str, Any],
-            why: str | None = None,
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_call",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                "args": dict(args or {}),
-                "policy": dict(policy or {}),
-                "why": str(why or ""),
-            }
-            await stream.send_json(payload)
-            _schedule_persona_live_processing_notice(
-                session_id=session_id,
-                reason_code="VOICE_TOOL_EXECUTION_PROCESSING",
-                message="Tool execution is still in progress.",
-                tool=str(tool or ""),
-                step_idx=int(step_idx),
-                why=str(why or ""),
-            )
+        _emit_tool_call = st._emit_tool_call
 
-        async def _emit_tool_result(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            result: dict[str, Any],
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_result",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                **dict(result or {}),
-            }
-            payload.setdefault("ok", False)
-            payload.setdefault("output", None)
-            payload.setdefault("result", payload.get("output"))
-            payload.setdefault("reason_code", None)
-            await stream.send_json(payload)
+        _emit_tool_result = st._emit_tool_result
 
-        def _cancel_persona_live_processing_notice(session_id: str) -> None:
-            task = persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-            if task is None:
-                return
-            with contextlib.suppress(Exception):
-                task.cancel()
+        _cancel_persona_live_processing_notice = st._cancel_persona_live_processing_notice
 
-        def _mark_persona_live_processing_progress(session_id: str) -> None:
-            _cancel_persona_live_processing_notice(session_id)
+        _mark_persona_live_processing_progress = st._mark_persona_live_processing_progress
 
-        def _schedule_persona_live_processing_notice(
-            session_id: str,
-            *,
-            reason_code: str = "VOICE_TURN_PROCESSING",
-            message: str = "Still processing this voice turn.",
-            **extra: Any,
-        ) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-            notice_extra = dict(extra or {})
-
-            async def _emit_after_delay() -> None:
-                current_task = asyncio.current_task()
-                try:
-                    await asyncio.sleep(_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S)
-                    if (
-                        persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is not current_task
-                    ):
-                        return
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="info",
-                        reason_code=reason_code,
-                        message=message,
-                        **notice_extra,
-                    )
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    logger.debug(
-                        "persona live processing notice skipped for session {}: {}",
-                        session_id,
-                        exc,
-                    )
-                finally:
-                    if (
-                        persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is current_task
-                    ):
-                        persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-
-            persona_live_processing_notice_tasks_by_session[session_id] = (
-                asyncio.create_task(_emit_after_delay())
-            )
+        _schedule_persona_live_processing_notice = st._schedule_persona_live_processing_notice
 
         await _emit_notice(
-            session_id=default_session_id,
+            session_id=st.default_session_id,
             level="info",
             message="persona stream connected (scaffold)",
             reason_code="WS_CONNECTED",
         )
 
-        allow_export, allow_delete = _get_persona_rbac_flags()
-        session_scopes = _get_persona_session_scopes(
-            allow_export=allow_export,
-            allow_delete=allow_delete,
+        st.allow_export, st.allow_delete = _get_persona_rbac_flags()
+        st.session_scopes = _get_persona_session_scopes(
+            allow_export=st.allow_export,
+            allow_delete=st.allow_delete,
         )
-        allowed_audio_formats = _get_persona_allowed_audio_formats()
-        audio_chunk_max_bytes = _get_persona_audio_chunk_max_bytes()
-        audio_chunks_per_minute = _get_persona_audio_chunks_per_minute()
-        tts_chunk_size_bytes = _get_persona_tts_chunk_size_bytes()
-        tts_max_chunks = _get_persona_tts_max_chunks()
-        tts_max_total_bytes = _get_persona_tts_max_total_bytes()
-        tts_max_in_flight_chunks = _get_persona_tts_max_in_flight_chunks()
-        audio_rate_windows: dict[str, deque[float]] = defaultdict(deque)
-        transcript_seq_by_session: dict[str, int] = defaultdict(int)
-        voice_transcript_buffer_by_session: dict[str, str] = defaultdict(str)
-        tts_seq_by_session: dict[str, int] = defaultdict(int)
-        tts_in_flight_by_session: dict[str, int] = defaultdict(int)
-        tts_audio_send_lock = asyncio.Lock()
-        persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]] = {}
+        st.allowed_audio_formats = _get_persona_allowed_audio_formats()
+        st.audio_chunk_max_bytes = _get_persona_audio_chunk_max_bytes()
+        st.audio_chunks_per_minute = _get_persona_audio_chunks_per_minute()
+        st.tts_chunk_size_bytes = _get_persona_tts_chunk_size_bytes()
+        st.tts_max_chunks = _get_persona_tts_max_chunks()
+        st.tts_max_total_bytes = _get_persona_tts_max_total_bytes()
+        st.tts_max_in_flight_chunks = _get_persona_tts_max_in_flight_chunks()
+        st.audio_rate_windows: dict[str, deque[float]] = defaultdict(deque)
+        st.transcript_seq_by_session: dict[str, int] = defaultdict(int)
+        st.voice_transcript_buffer_by_session: dict[str, str] = defaultdict(str)
+        st.tts_seq_by_session: dict[str, int] = defaultdict(int)
+        st.tts_in_flight_by_session: dict[str, int] = defaultdict(int)
+        st.tts_audio_send_lock = asyncio.Lock()
+        st.persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]] = {}
 
         async def _admit_persona_tool_session(*, session_id: str, context: dict[str, Any]) -> bool:
-            runtime_session = session_manager.get(session_id)
+            runtime_session = st.session_manager.get(session_id)
             if bool(context.get("session_terminal")):
                 await _emit_notice(
                     session_id=session_id, level="error", reason_code="SESSION_TERMINAL", message="Persona session is stopped."
                 )
                 return False
             try:
-                if runtime_session is None or runtime_session.user_id != connection_user_id:
+                if runtime_session is None or runtime_session.user_id != st.connection_user_id:
                     raise ConflictError("Persona runtime is unavailable.")
                 bound_persona = str(context.get("persona_id") or _DEFAULT_PERSONA_ID)
                 persisted = await run_quiescent_operation(
                     asyncio.to_thread(
-                        chacha_operation(independent=True)(persona_scope_db.persona_transcript_store.validate_persona_transcript_session),
+                        chacha_operation(independent=True)(st.persona_scope_db.persona_transcript_store.validate_persona_transcript_session),
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         persona_id=bound_persona,
                         allow_unpersisted=not runtime_session.persisted,
                     )
                 )
                 _ensure_current_turn(session_id)
-                if not session_manager.admit_tool_session(
-                    runtime_session, user_id=connection_user_id, persona_id=bound_persona, persisted=persisted
+                if not st.session_manager.admit_tool_session(
+                    runtime_session, user_id=st.connection_user_id, persona_id=bound_persona, persisted=persisted
                 ):
                     raise ConflictError("Persona runtime changed during review.")
                 if persisted != bool(context.get("session_exists")):
@@ -7710,7 +7529,7 @@ async def persona_stream(
             parent_turn_id: str | None = None,
         ) -> dict[str, Any]:
             _ensure_current_turn(session_id)
-            effective_persona_id = str(persona_id_override or persona_id or "").strip() or persona_id
+            effective_persona_id = str(persona_id_override or st.persona_id or "").strip() or st.persona_id
             effective_runtime_mode = str(runtime_mode_override or "session_scoped").strip().lower()
             effective_scope_snapshot_id = str(scope_snapshot_id_override or "").strip() or None
             should_store_memory = bool(
@@ -7718,21 +7537,21 @@ async def persona_stream(
                 and effective_runtime_mode == "persistent_scoped"
                 and str(memory_kind or "").strip().lower() == "summary"
             )
-            prepared = session_manager.prepare_turn(
+            prepared = st.session_manager.prepare_turn(
                 role=role,
                 content=content,
                 turn_type=turn_type,
                 metadata=metadata,
             )
-            runtime_session = session_manager.get(session_id)
+            runtime_session = st.session_manager.get(session_id)
             allow_unpersisted = bool(
                 runtime_session is not None and not runtime_session.persisted and turn_type != "assistant_reply"
             )
             snapshot = await run_quiescent_operation(
                 asyncio.to_thread(
-                    chacha_operation(independent=True)(persona_scope_db.persona_transcript_store.append_persona_transcript_turn),
+                    chacha_operation(independent=True)(st.persona_scope_db.persona_transcript_store.append_persona_transcript_turn),
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                     persona_id=effective_persona_id,
                     turn=prepared,
                     parent_turn_id=parent_turn_id,
@@ -7741,9 +7560,9 @@ async def persona_stream(
             )
             _ensure_current_turn(session_id)
             if snapshot is None:
-                prepared = session_manager.append_turn(
+                prepared = st.session_manager.append_turn(
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                     persona_id=effective_persona_id,
                     role=role,
                     content=content,
@@ -7753,15 +7572,15 @@ async def persona_stream(
                 )
             else:
                 for retired in snapshot.pop("invalidations", []):
-                    session_manager.publish_transcript(user_id=connection_user_id, snapshot=retired)
-                if not session_manager.publish_transcript(
-                    user_id=connection_user_id, snapshot=snapshot, touch=True, expected_turn=prepared
+                    st.session_manager.publish_transcript(user_id=st.connection_user_id, snapshot=retired)
+                if not st.session_manager.publish_transcript(
+                    user_id=st.connection_user_id, snapshot=snapshot, touch=True, expected_turn=prepared
                 ):
                     raise ConflictError("Persona runtime retired before transcript publication.")
             if persist_personalization:
                 _ = await asyncio.to_thread(
                     _memory_integration.persist_persona_turn,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                     session_id=session_id,
                     persona_id=effective_persona_id,
                     role=role,
@@ -7779,16 +7598,16 @@ async def persona_stream(
             session_id: str,
             assistant_text: str,
         ) -> None:
-            voice_key = {"user_id": authenticated_user_id, "session_id": session_id, "connection_id": voice_connection_id}
+            voice_key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
             if not persona_live_voice_registry.is_ready(**voice_key):
                 return
-            preferences = session_manager.get_preferences(
+            preferences = st.session_manager.get_preferences(
                 session_id=session_id,
-                user_id=connection_user_id,
+                user_id=st.connection_user_id,
             )
             if str(preferences.get("last_turn_type") or "").strip().lower() != "voice_commit":
                 return
-            state = persona_live_stt_state_by_session.get(session_id) or {}
+            state = st.persona_live_stt_state_by_session.get(session_id) or {}
             voice_runtime = state.get("voice_runtime")
             voice_turn_id = _persona_turn_client_message_id.get() or state.get("client_message_id")
             if not isinstance(voice_runtime, dict):
@@ -7807,8 +7626,8 @@ async def persona_stream(
                     provider=provider,
                     model=voice_runtime.get("tts_model"),
                     voice=voice,
-                    user_id=int(authenticated_user_id),
-                    auth_request=ws,
+                    user_id=int(st.authenticated_user_id),
+                    auth_request=st.ws,
                     response_format="mp3",
                 )
                 if not audio_bytes:
@@ -7818,12 +7637,12 @@ async def persona_stream(
                 updated_voice_runtime["text_only_due_to_tts_failure"] = True
                 state["voice_runtime"] = updated_voice_runtime
                 persona_live_voice_registry.clear(
-                    user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                    user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                 )
                 with contextlib.suppress(Exception):
-                    session_manager.update_preferences(
+                    st.session_manager.update_preferences(
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         preferences={"voice_runtime": updated_voice_runtime},
                     )
                 logger.debug("Persona Live TTS unavailable; error_type={}", type(exc).__name__)
@@ -7844,41 +7663,41 @@ async def persona_stream(
 
             tts_chunks = _chunk_persona_audio_bytes(
                 audio_bytes,
-                chunk_size_bytes=tts_chunk_size_bytes,
-                max_chunks=tts_max_chunks,
-                max_total_bytes=tts_max_total_bytes,
+                chunk_size_bytes=st.tts_chunk_size_bytes,
+                max_chunks=st.tts_max_chunks,
+                max_total_bytes=st.tts_max_total_bytes,
             )
 
             def may_send_audio() -> bool:
                 _ensure_current_turn(session_id)
                 return (
                     persona_live_voice_registry.is_ready(**voice_key)
-                    and persona_live_stt_state_by_session.get(session_id) is state
+                    and st.persona_live_stt_state_by_session.get(session_id) is state
                     and state.get("client_message_id") == voice_turn_id
                 )
 
             total_chunks = len(tts_chunks)
             for idx, chunk in enumerate(tts_chunks):
                 _ensure_current_turn(session_id)
-                if not persona_live_voice_registry.is_ready(**voice_key) or persona_live_stt_state_by_session.get(session_id) is not state:
+                if not persona_live_voice_registry.is_ready(**voice_key) or st.persona_live_stt_state_by_session.get(session_id) is not state:
                     return
-                if tts_in_flight_by_session[session_id] >= tts_max_in_flight_chunks:
+                if st.tts_in_flight_by_session[session_id] >= st.tts_max_in_flight_chunks:
                     await _emit_notice(
                         session_id=session_id,
                         client_message_id=voice_turn_id,
                         level="warning",
                         reason_code="TTS_BACKPRESSURE_DROP",
-                        message=f"Dropping TTS chunk due to in-flight limit ({tts_max_in_flight_chunks})",
+                        message=f"Dropping TTS chunk due to in-flight limit ({st.tts_max_in_flight_chunks})",
                     )
                     break
 
-                chunk_seq = tts_seq_by_session[session_id]
-                tts_seq_by_session[session_id] += 1
+                chunk_seq = st.tts_seq_by_session[session_id]
+                st.tts_seq_by_session[session_id] += 1
                 chunk_id = uuid.uuid4().hex
-                tts_in_flight_by_session[session_id] += 1
+                st.tts_in_flight_by_session[session_id] += 1
                 try:
                     sent = await _send_persona_live_audio_pair(
-                        stream=stream,
+                        stream=st.stream,
                         header={
                             "event": "tts_audio",
                             "session_id": session_id,
@@ -7890,7 +7709,7 @@ async def persona_stream(
                             "seq": chunk_seq,
                             "timestamp_ms": int(time.time() * 1000),
                         },
-                        audio=chunk, send_lock=tts_audio_send_lock, may_send=may_send_audio,
+                        audio=chunk, send_lock=st.tts_audio_send_lock, may_send=may_send_audio,
                     )
                     if not sent:
                         return
@@ -7902,28 +7721,28 @@ async def persona_stream(
                     )
                     break
                 finally:
-                    tts_in_flight_by_session[session_id] = max(
-                        0, tts_in_flight_by_session[session_id] - 1
+                    st.tts_in_flight_by_session[session_id] = max(
+                        0, st.tts_in_flight_by_session[session_id] - 1
                     )
 
         def _cleanup_persona_live_stt_state(session_id: str) -> None:
             _cancel_persona_live_processing_notice(session_id)
-            state = persona_live_stt_state_by_session.pop(session_id, None)
+            state = st.persona_live_stt_state_by_session.pop(session_id, None)
             transcriber = state.get("transcriber") if isinstance(state, dict) else None
             turn_detector = state.get("turn_detector") if isinstance(state, dict) else None
             if transcriber is not None:
                 with contextlib.suppress(Exception):
                     transcriber.cleanup()
-                persona_retired_recognizers[:] = [
-                    runtime for runtime in persona_retired_recognizers
+                st.persona_retired_recognizers[:] = [
+                    runtime for runtime in st.persona_retired_recognizers
                     if getattr(runtime, "recognition_pending", False) is True
                 ]
                 if getattr(transcriber, "recognition_pending", False) is True:
-                    persona_retired_recognizers.append(transcriber)
+                    st.persona_retired_recognizers.append(transcriber)
             if turn_detector is not None:
                 with contextlib.suppress(Exception):
                     turn_detector.reset()
-            voice_transcript_buffer_by_session.pop(session_id, None)
+            st.voice_transcript_buffer_by_session.pop(session_id, None)
 
         def _clear_persona_live_commit_state(state: dict[str, Any]) -> None:
             state["current_utterance_committed"] = False
@@ -7931,7 +7750,7 @@ async def persona_stream(
             state["committed_transcript"] = ""
 
         def _reset_persona_live_active_turn(session_id: str, *, preserve_after_auto_commit: bool = False) -> None:
-            state = persona_live_stt_state_by_session.get(session_id) or {}
+            state = st.persona_live_stt_state_by_session.get(session_id) or {}
             transcriber = state.get("transcriber")
             turn_detector = state.get("turn_detector")
             carry_audio = getattr(transcriber, "audio_after_auto_commit", None)
@@ -7945,13 +7764,13 @@ async def persona_stream(
             if turn_detector is not None:
                 with contextlib.suppress(Exception):
                     turn_detector.reset()
-            voice_transcript_buffer_by_session.pop(session_id, None)
+            st.voice_transcript_buffer_by_session.pop(session_id, None)
 
         def _clear_persona_live_wake_state(session_id: str) -> None:
-            persona_live_wake_state_by_session.pop(session_id, None)
+            st.persona_live_wake_state_by_session.pop(session_id, None)
 
         def _get_active_persona_live_wake_state(session_id: str) -> dict[str, Any] | None:
-            state = persona_live_wake_state_by_session.get(session_id)
+            state = st.persona_live_wake_state_by_session.get(session_id)
             if not isinstance(state, dict):
                 return None
             expires_at = state.get("expires_at_monotonic")
@@ -7963,19 +7782,19 @@ async def persona_stream(
         async def _get_saved_wake_phrases_for_session(session_id: str) -> list[str]:
             runtime_context = await asyncio.to_thread(
                 chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                persona_scope_db,
+                st.persona_scope_db,
                 session_id=session_id,
-                user_id=authenticated_user_id,
+                user_id=st.authenticated_user_id,
             )
             if not bool(runtime_context.get("session_exists")):
                 return []
             runtime_persona_id = str(runtime_context.get("persona_id") or "").strip()
-            if not runtime_persona_id or persona_scope_db is None:
+            if not runtime_persona_id or st.persona_scope_db is None:
                 return []
             profile = await asyncio.to_thread(
-                chacha_operation(independent=True)(persona_scope_db.get_persona_profile),
+                chacha_operation(independent=True)(st.persona_scope_db.get_persona_profile),
                 runtime_persona_id,
-                user_id=authenticated_user_id,
+                user_id=st.authenticated_user_id,
                 include_deleted=False,
             )
             if not isinstance(profile, dict):
@@ -7991,7 +7810,7 @@ async def persona_stream(
 
         async def _prepare_persona_live_voice(*, session_id: str, client_message_id: str | None, token: str) -> None:
             """Prepare only owned real services; stale worker completion never grants readiness."""
-            key = {"user_id": authenticated_user_id, "session_id": session_id, "connection_id": voice_connection_id}
+            key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
             transcriber = None
             installed = False
             initialization_cleanup_claimed = threading.Event()
@@ -8005,7 +7824,7 @@ async def persona_stream(
                 await asyncio.to_thread(require_persona_voice_conversation_credentials)
                 if not persona_live_voice_registry.is_preparing(**key, token=token):
                     return
-                voice_runtime = persona_live_voice_configs.get(session_id)
+                voice_runtime = st.persona_live_voice_configs.get(session_id)
                 if not isinstance(voice_runtime, dict):
                     reason_code = "VOICE_CONFIG_REQUIRED"
                     message = "Save Persona Live voice settings before starting voice."
@@ -8019,9 +7838,9 @@ async def persona_stream(
                     try:
                         await asyncio.to_thread(transcriber.cleanup)
                     finally:
-                        persona_voice_initialization_pending.clear()
+                        st.persona_voice_initialization_pending.clear()
 
-                persona_voice_initialization_pending.set()
+                st.persona_voice_initialization_pending.set()
                 try:
                     await await_bounded_owned_operation(
                         asyncio.to_thread(transcriber.initialize),
@@ -8032,12 +7851,12 @@ async def persona_stream(
                     )
                 finally:
                     if not initialization_cleanup_claimed.is_set():
-                        persona_voice_initialization_pending.clear()
+                        st.persona_voice_initialization_pending.clear()
                 if not persona_live_voice_registry.is_preparing(**key, token=token):
                     return
                 reason_code = "VOICE_TTS_UNAVAILABLE"
                 message = "The selected speech output could not prepare. Check its provider, model, voice, credentials and dependencies in audio settings."
-                await _prepare_persona_live_tts(voice_runtime, user_id=int(authenticated_user_id), auth_request=ws)
+                await _prepare_persona_live_tts(voice_runtime, user_id=int(st.authenticated_user_id), auth_request=st.ws)
                 if not persona_live_voice_registry.is_preparing(**key, token=token):
                     return
                 turn_detector = None
@@ -8049,8 +7868,8 @@ async def persona_stream(
                 if not persona_live_voice_registry.is_preparing(**key, token=token):
                     return
                 context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), persona_scope_db,
-                    session_id=session_id, user_id=authenticated_user_id,
+                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), st.persona_scope_db,
+                    session_id=session_id, user_id=st.authenticated_user_id,
                 )
                 if not context.get("session_exists") or context.get("session_terminal"):
                     persona_live_voice_registry.clear(**key)
@@ -8058,7 +7877,7 @@ async def persona_stream(
                 if not persona_live_voice_registry.complete_preparation(**key, token=token):
                     return
                 _cleanup_persona_live_stt_state(session_id)
-                persona_live_stt_state_by_session[session_id] = {
+                st.persona_live_stt_state_by_session[session_id] = {
                     "transcriber": transcriber, "turn_detector": turn_detector,
                     "voice_runtime": voice_runtime, "current_utterance_committed": False,
                     "current_commit_source": None, "committed_transcript": "",
@@ -8066,7 +7885,7 @@ async def persona_stream(
                     "client_message_id": client_message_id,
                 }
                 installed = True
-                await stream.send_json({
+                await st.stream.send_json({
                     "event": "voice_readiness", "session_id": session_id,
                     "client_message_id": client_message_id, "ready": True,
                     "reason_code": "VOICE_READY", "message": "Voice runtime is ready. Microphone capture may now be started.",
@@ -8077,7 +7896,7 @@ async def persona_stream(
                 # Clear only this attempt; an older failure cannot revoke its replacement.
                 if persona_live_voice_registry.fail_preparation(**key, token=token):
                     with contextlib.suppress(Exception):
-                        await stream.send_json({
+                        await st.stream.send_json({
                             "event": "voice_readiness", "session_id": session_id,
                             "client_message_id": client_message_id, "ready": False,
                             "reason_code": reason_code, "message": message,
@@ -8088,10 +7907,10 @@ async def persona_stream(
                         await asyncio.to_thread(transcriber.cleanup)
 
         def _current_persona_live_transcript(session_id: str) -> str:
-            buffered = str(voice_transcript_buffer_by_session.get(session_id) or "").strip()
+            buffered = str(st.voice_transcript_buffer_by_session.get(session_id) or "").strip()
             if buffered:
                 return buffered
-            state = persona_live_stt_state_by_session.get(session_id) or {}
+            state = st.persona_live_stt_state_by_session.get(session_id) or {}
             transcriber = state.get("transcriber")
             if transcriber is None:
                 return ""
@@ -8100,14 +7919,14 @@ async def persona_stream(
             return ""
 
         async def _resolve_persona_live_event_persona_id(session_id: str) -> str | None:
-            if persona_scope_db is None or not authenticated_user_id:
+            if st.persona_scope_db is None or not st.authenticated_user_id:
                 return None
             try:
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
             except Exception as exc:
                 logger.debug(
@@ -8130,10 +7949,10 @@ async def persona_stream(
             finalize: bool = False,
             persona_id: str | None = None,
         ) -> None:
-            if persona_scope_db is None or not authenticated_user_id:
+            if st.persona_scope_db is None or not st.authenticated_user_id:
                 return
             try:
-                user_id_int = int(str(authenticated_user_id))
+                user_id_int = int(str(st.authenticated_user_id))
             except (TypeError, ValueError):
                 return
             persona_id_value = persona_id or await _resolve_persona_live_event_persona_id(session_id)
@@ -8144,10 +7963,10 @@ async def persona_stream(
                 if isinstance(voice_runtime, dict)
                 else {}
             )
-            persona_live_summary_sessions_seen.add(session_id)
+            st.persona_live_summary_sessions_seen.add(session_id)
             try:
                 await run_quiescent_operation(asyncio.to_thread(
-                    chacha_operation(independent=True)(persona_scope_db.upsert_persona_live_voice_session_summary),
+                    chacha_operation(independent=True)(st.persona_scope_db.upsert_persona_live_voice_session_summary),
                     user_id=user_id_int,
                     persona_id=persona_id_value,
                     session_id=session_id,
@@ -8175,10 +7994,10 @@ async def persona_stream(
             commit_source: str | None = None,
             persona_id: str | None = None,
         ) -> None:
-            if persona_scope_db is None or not authenticated_user_id:
+            if st.persona_scope_db is None or not st.authenticated_user_id:
                 return
             try:
-                user_id_int = int(str(authenticated_user_id))
+                user_id_int = int(str(st.authenticated_user_id))
             except (TypeError, ValueError):
                 return
             persona_id_value = persona_id or await _resolve_persona_live_event_persona_id(session_id)
@@ -8187,7 +8006,7 @@ async def persona_stream(
             try:
                 await run_quiescent_operation(asyncio.to_thread(
                     chacha_operation(independent=True)(record_persona_live_voice_event),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     user_id=user_id_int,
                     persona_id=persona_id_value,
                     session_id=session_id,
@@ -8238,7 +8057,7 @@ async def persona_stream(
             source: str,
             client_message_id: Any = None,
         ) -> bool:
-            state = persona_live_stt_state_by_session.get(session_id) or {}
+            state = st.persona_live_stt_state_by_session.get(session_id) or {}
             client_message_id = _bounded_client_message_id(client_message_id) or state.get("client_message_id")
             state["client_message_id"] = client_message_id
             if bool(state.get("current_utterance_committed")):
@@ -8345,9 +8164,9 @@ async def persona_stream(
 
         def _load_pending_retry_approvals(session_id: str) -> dict[str, dict[str, Any]]:
             """Load sanitized pending retry approvals from session preferences."""
-            preferences = session_manager.get_preferences(
+            preferences = st.session_manager.get_preferences(
                 session_id=session_id,
-                user_id=connection_user_id,
+                user_id=st.connection_user_id,
             )
             raw = preferences.get("pending_retry_approvals")
             if not isinstance(raw, dict):
@@ -8385,7 +8204,7 @@ async def persona_stream(
                 "why": str(why or ""),
                 "description": str(description or ""),
             }
-            session_manager.put_retry_approval(session_id=session_id, user_id=connection_user_id, key=key, approval=entry)
+            st.session_manager.put_retry_approval(session_id=session_id, user_id=st.connection_user_id, key=key, approval=entry)
 
         def _consume_pending_retry_approval(
             *,
@@ -8396,8 +8215,8 @@ async def persona_stream(
             session_exists: bool,
         ) -> dict[str, Any] | None:
             key = _pending_retry_key(plan_id=plan_id, step_idx=step_idx, tool_name=tool_name)
-            return session_manager.consume_retry_approval(
-                session_id=session_id, user_id=connection_user_id, key=key, session_exists=session_exists
+            return st.session_manager.consume_retry_approval(
+                session_id=session_id, user_id=st.connection_user_id, key=key, session_exists=session_exists
             )
 
         async def _call_mcp_tool(
@@ -8412,7 +8231,7 @@ async def persona_stream(
             description: str | None = None,
             allowed_tools: list[str] | None = None,
         ) -> dict:
-            if not authenticated_user_id:
+            if not st.authenticated_user_id:
                 _increment_persona_metric(
                     "persona_ws_tool_calls_total",
                     {"kind": "mcp", "status": "auth_required"},
@@ -8457,7 +8276,7 @@ async def persona_stream(
                 await server.initialize()
             audit_metadata = {
                 "mcp_policy_context_enabled": is_mcp_hub_policy_enforcement_enabled(),
-                "persona_id": runtime_persona_id,
+                "persona_id": st.runtime_persona_id,
                 "session_id": session_id,
                 "persona_audit": {
                     "source": "persona_ws",
@@ -8476,9 +8295,9 @@ async def persona_stream(
                 audit_metadata["allowed_tools"] = allowed_tools_effective
             scope_metadata = await asyncio.to_thread(
                 chacha_operation(independent=True)(_load_persona_scope_metadata_for_session),
-                persona_scope_db,
+                st.persona_scope_db,
                 session_id=session_id,
-                user_id=authenticated_user_id,
+                user_id=st.authenticated_user_id,
             )
             if scope_metadata:
                 audit_metadata["persona_scope"] = scope_metadata
@@ -8491,7 +8310,7 @@ async def persona_stream(
                     "persona_ws_scope_resolution_total",
                     {"source": "mcp_tool", "result": "miss"},
                 )
-            resp = await _forward_persona_mcp_request(server, req, ws, authenticated_user_id, audit_metadata)
+            resp = await _forward_persona_mcp_request(server, req, st.ws, st.authenticated_user_id, audit_metadata)
             if resp is None:
                 logger.warning(
                     "Persona MCP tool call returned no response: tool={} mapped_tool={} session_id={} plan_id={}",
@@ -8570,7 +8389,7 @@ async def persona_stream(
             *,
             policy: dict[str, Any],
         ) -> dict[str, Any]:
-            if not authenticated_user_id:
+            if not st.authenticated_user_id:
                 _increment_persona_metric(
                     "persona_ws_tool_calls_total",
                     {"kind": "skill", "status": "auth_required"},
@@ -8609,7 +8428,7 @@ async def persona_stream(
                     policy=policy,
                 )
             try:
-                uid_int = int(str(authenticated_user_id))
+                uid_int = int(str(st.authenticated_user_id))
             except (TypeError, ValueError):
                 return _build_tool_result(
                     ok=False,
@@ -8624,7 +8443,7 @@ async def persona_stream(
                     args=skill_args,
                     user_id=uid_int,
                     base_path=DatabasePaths.get_user_base_directory(uid_int),
-                    db=persona_scope_db,
+                    db=st.persona_scope_db,
                     request_context=None,
                 )
             except Exception as exc:
@@ -8693,7 +8512,7 @@ async def persona_stream(
             )
             _ = await asyncio.to_thread(
                 _memory_integration.persist_tool_outcome,
-                user_id=authenticated_user_id,
+                user_id=st.authenticated_user_id,
                 session_id=session_id,
                 persona_id=persona_id,
                 tool_name=tool_name,
@@ -8820,7 +8639,7 @@ async def persona_stream(
             )
             if visual_override:
                 result["visual_state_override"] = visual_override
-                await stream.send_json(
+                await st.stream.send_json(
                     {
                         "event": "visual_state_override",
                         **_next_ws_event_meta(session_id),
@@ -8986,7 +8805,7 @@ async def persona_stream(
         ) -> None:
             normalized_text = str(text or "").strip()
             original_session_id = msg.get("session_id")
-            session_id = _normalize_ws_identifier(original_session_id, fallback=default_session_id)
+            session_id = _normalize_ws_identifier(original_session_id, fallback=st.default_session_id)
             if str(original_session_id or "").strip() and str(original_session_id).strip() != session_id:
                 await _emit_notice(
                     session_id=session_id,
@@ -9010,12 +8829,12 @@ async def persona_stream(
 
             # Read-then-save of the session's preferences, atomic against confirm_plan's (TASK-13896).
             # Lock order: turn_lock, then this lock; nothing awaited under it takes another lock.
-            async with preference_locks.setdefault(session_id, asyncio.Lock()):
+            async with st.preference_locks.setdefault(session_id, asyncio.Lock()):
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
                 if bool(runtime_context.get("session_terminal", False)):
                     await _emit_notice(
@@ -9038,17 +8857,17 @@ async def persona_stream(
                     "persona_ws_runtime_mode_total",
                     {"mode": runtime_mode, "session_exists": "true" if session_exists else "false"},
                 )
-                _ = session_manager.create(
-                    user_id=connection_user_id,
+                _ = st.session_manager.create(
+                    user_id=st.connection_user_id,
                     persona_id=runtime_persona_id,
                     resume_session_id=session_id,
                     persisted=session_exists,
                 )
                 _mark_live_control_stream_connected(session_id)
                 existing_preferences, activity_surface = _get_session_preferences_with_activity_surface(
-                    session_manager=session_manager,
+                    session_manager=st.session_manager,
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                     persisted_preferences=runtime_context.get("preferences"),
                     persisted_activity_surface=runtime_context.get("activity_surface"),
                 )
@@ -9118,15 +8937,15 @@ async def persona_stream(
                 if "session_policy_rules" in msg:
                     preferences_patch["session_policy_rules"] = session_policy_rules
                 with contextlib.suppress(Exception):
-                    session_manager.update_preferences(
+                    st.session_manager.update_preferences(
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         preferences=preferences_patch,
                     )
                 with contextlib.suppress(Exception):
-                    session_manager.update_preferences(
+                    st.session_manager.update_preferences(
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         preferences={
                             "last_input_source": source,
                             "last_turn_type": turn_type,
@@ -9134,16 +8953,16 @@ async def persona_stream(
                     )
                 _ = await run_quiescent_operation(asyncio.to_thread(
                     chacha_operation(independent=True)(_persist_persona_session_preferences),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                     base_preferences=runtime_context.get("persisted_preferences"),
                     patch_preferences=preferences_patch,
                 ))
             persona_turn_classifier = classify_persona_turn(normalized_text)
             persona_exemplar_context = await resolve_persona_exemplar_runtime_context(
-                persona_scope_db=persona_scope_db,
-                user_id=authenticated_user_id,
+                persona_scope_db=st.persona_scope_db,
+                user_id=st.authenticated_user_id,
                 persona_id=runtime_persona_id,
                 classifier=persona_turn_classifier,
                 current_turn_text=normalized_text,
@@ -9179,7 +8998,7 @@ async def persona_stream(
             memory_context: list[str] = []
             if use_memory_context and memory_allowed_by_mode:
                 memories = _memory_integration.retrieve_top_memories(
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                     query_text=normalized_text,
                     top_k=memory_top_k,
                     persona_id=runtime_persona_id,
@@ -9197,15 +9016,15 @@ async def persona_stream(
             if use_companion_context:
                 companion_context = await asyncio.to_thread(
                     _companion_context.load_companion_context,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                     query=normalized_text,
                 )
             persona_state_hints: dict[str, str] = {}
             if use_persona_state_context and state_context_allowed_by_mode:
                 persona_state_hints = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_state_hints_for_runtime),
-                    persona_scope_db,
-                    user_id=authenticated_user_id,
+                    st.persona_scope_db,
+                    user_id=st.authenticated_user_id,
                     persona_id=runtime_persona_id,
                     runtime_mode=runtime_mode,
                 )
@@ -9299,11 +9118,11 @@ async def persona_stream(
             if session_exists and not live_conversation.requires_tool_plan(normalized_text):
                 try:
                     answer = await live_conversation.complete_persona_turn(
-                        profile_store=persona_scope_db, persona_id=runtime_persona_id,
-                        user_id=authenticated_user_id, app=ws.app, headers=conversation_headers,
-                        client=tuple(ws.client) if ws.client else None,
-                        turns=session_manager.list_turns(
-                            session_id=session_id, user_id=connection_user_id, limit=24,
+                        profile_store=st.persona_scope_db, persona_id=runtime_persona_id,
+                        user_id=st.authenticated_user_id, app=st.ws.app, headers=st.conversation_headers,
+                        client=tuple(st.ws.client) if st.ws.client else None,
+                        turns=st.session_manager.list_turns(
+                            session_id=session_id, user_id=st.connection_user_id, limit=24,
                         ),
                         context_sections=[
                             memory_context, persona_state_hints.values(),
@@ -9326,8 +9145,8 @@ async def persona_stream(
                     return
                 _ensure_current_turn(session_id)
                 current_context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), persona_scope_db,
-                    session_id=session_id, user_id=authenticated_user_id,
+                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), st.persona_scope_db,
+                    session_id=session_id, user_id=st.authenticated_user_id,
                 )
                 if not current_context.get("session_exists") or current_context.get("session_terminal"):
                     return
@@ -9359,7 +9178,7 @@ async def persona_stream(
                 persona_state_fields=persona_state_fields,
                 companion_usage=companion_usage,
                 persona_exemplar_selection=persona_exemplar_selection,
-                runtime_explorer_provider=runtime_explorer_provider,
+                runtime_explorer_provider=st.runtime_explorer_provider,
                 include_diagnostics=True,
             )
             _ensure_current_turn(session_id)
@@ -9387,9 +9206,9 @@ async def persona_stream(
                     reason_code="PLAN_TRUNCATED",
                 )
             try:
-                pending_plan = session_manager.put_plan(
+                pending_plan = st.session_manager.put_plan(
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                     persona_id=runtime_persona_id,
                     plan_id=plan_id,
                     steps=proposed_steps,
@@ -9409,9 +9228,9 @@ async def persona_stream(
                 nonlocal pending_plan
                 safe_plan = _runtime_safe_denial_plan(_get_persona_runtime_explorer_config().safe_denial_text)
                 try:
-                    pending_plan = session_manager.put_plan(
+                    pending_plan = st.session_manager.put_plan(
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         persona_id=runtime_persona_id,
                         plan_id=plan_id,
                         steps=list(safe_plan.get("steps", [])),
@@ -9428,15 +9247,15 @@ async def persona_stream(
                     return None
                 rewritten_steps, _has_safe_denial_policy_denial = _build_stored_steps_with_policy(
                     pending_plan.steps, persona_policy_rules=persona_policy_rules,
-                    session_policy_rules=session_policy_rules, session_scopes=session_scopes,
-                    allow_export=allow_export, allow_delete=allow_delete,
+                    session_policy_rules=session_policy_rules, session_scopes=st.session_scopes,
+                    allow_export=st.allow_export, allow_delete=st.allow_delete,
                 )
                 return rewritten_steps
 
             stored_steps, has_policy_denial = _build_stored_steps_with_policy(
                     pending_plan.steps, persona_policy_rules=persona_policy_rules,
-                    session_policy_rules=session_policy_rules, session_scopes=session_scopes,
-                    allow_export=allow_export, allow_delete=allow_delete,
+                    session_policy_rules=session_policy_rules, session_scopes=st.session_scopes,
+                    allow_export=st.allow_export, allow_delete=st.allow_delete,
                 )
             if runtime_explorer_selected_plan and has_policy_denial:
                 rewritten_steps = await _rewrite_runtime_policy_denial_to_safe_plan()
@@ -9455,8 +9274,8 @@ async def persona_stream(
 
         def _start_persona_live_turn(*, msg: dict[str, Any], text: str,
                                      turn_type: str = "user_message", source: str = "ws") -> None:
-            session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-            turn_lock = turn_locks.setdefault(session_id, asyncio.Lock())
+            session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=st.default_session_id)
+            turn_lock = st.turn_locks.setdefault(session_id, asyncio.Lock())
 
             async def run_owned_turn() -> None:
                 correlation = _persona_turn_client_message_id.set(_bounded_client_message_id(msg.get("client_message_id")))
@@ -9472,7 +9291,7 @@ async def persona_stream(
                     # The retired owner needs a terminal signal even when a
                     # different connection stopped the session. It grants no action.
                     with contextlib.suppress(Exception, asyncio.CancelledError):
-                        await stream.send_json({
+                        await st.stream.send_json({
                             "event": "notice", "session_id": session_id,
                             "client_message_id": _bounded_client_message_id(msg.get("client_message_id")),
                             "reason_code": "TURN_CANCELLED", "level": "info",
@@ -9496,107 +9315,107 @@ async def persona_stream(
                     _persona_turn_client_message_id.reset(correlation)
                     if task is not None:
                         live_conversation.persona_live_turn_registry.release(
-                            user_id=authenticated_user_id, session_id=session_id, task=task,
+                            user_id=st.authenticated_user_id, session_id=session_id, task=task,
                         )
 
             task = asyncio.create_task(run_owned_turn())
-            owned_turn_tasks.add(task)
-            task.add_done_callback(owned_turn_tasks.discard)
+            st.owned_turn_tasks.add(task)
+            task.add_done_callback(st.owned_turn_tasks.discard)
             task.add_done_callback(lambda completed: live_conversation.persona_live_turn_registry.release(
-                user_id=authenticated_user_id, session_id=session_id, task=completed,
+                user_id=st.authenticated_user_id, session_id=session_id, task=completed,
             ))
-            live_conversation.persona_live_turn_registry.register(user_id=authenticated_user_id, session_id=session_id, task=task)
+            live_conversation.persona_live_turn_registry.register(user_id=st.authenticated_user_id, session_id=session_id, task=task)
 
         while True:
-            raw = await stream.receive_text()
+            raw = await st.stream.receive_text()
             try:
-                msg = json.loads(raw)
+                st.msg = json.loads(raw)
             except Exception:
-                msg = {"type": "unknown", "raw": raw}
+                st.msg = {"type": "unknown", "raw": raw}
 
-            mtype = msg.get("type") or msg.get("event") or "unknown"
-            admission_session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
+            st.mtype = st.msg.get("type") or st.msg.get("event") or "unknown"
+            admission_session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
             try:
                 admitted = await run_quiescent_operation(
                     asyncio.to_thread(
                         chacha_operation(independent=True)(_admit_persona_stream_session_id),
-                        persona_scope_db,
-                        session_manager=session_manager,
+                        st.persona_scope_db,
+                        session_manager=st.session_manager,
                         session_id=admission_session_id,
-                        user_id=authenticated_user_id,
-                        connection_session_id=default_session_id,
+                        user_id=st.authenticated_user_id,
+                        connection_session_id=st.default_session_id,
                     )
                 )
             except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
                 logger.bind(error_type=type(exc).__name__).warning("Persona session admission lookup failed")
-                if mtype == "voice_prepare":
+                if st.mtype == "voice_prepare":
                     await _send_voice_session_unavailable(
-                        stream, session_id=admission_session_id,
-                        client_message_id=_bounded_client_message_id(msg.get("client_message_id")),
+                        st.stream, session_id=admission_session_id,
+                        client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     )
                     continue
                 await _emit_notice(
                     session_id=admission_session_id, level="error",
                     reason_code="SESSION_ADMISSION_FAILED",
-                    client_message_id=_bounded_client_message_id(msg.get("client_message_id")),
+                    client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     message="Session ownership could not be checked. Reconnect and try again.",
                 )
                 continue
             if not admitted:
-                if mtype == "voice_prepare":
+                if st.mtype == "voice_prepare":
                     await _send_voice_session_unavailable(
-                        stream, session_id=admission_session_id,
-                        client_message_id=_bounded_client_message_id(msg.get("client_message_id")),
+                        st.stream, session_id=admission_session_id,
+                        client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     )
                     continue
                 await _emit_notice(
                     session_id=admission_session_id, level="error",
                     reason_code="SESSION_ID_UNAVAILABLE",
-                    client_message_id=_bounded_client_message_id(msg.get("client_message_id")),
+                    client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     message="Connect an owned session or use the temporary session ID offered by this connection.",
                 )
                 continue
-            if mtype == "user_message":
-                _start_persona_live_turn(msg=msg, text=msg.get("text") or msg.get("message") or "")
-            elif mtype in {"voice_prepare", "voice_stop"}:
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback="")
-                client_message_id = _bounded_client_message_id(msg.get("client_message_id"))
+            if st.mtype == "user_message":
+                _start_persona_live_turn(msg=st.msg, text=st.msg.get("text") or st.msg.get("message") or "")
+            elif st.mtype in {"voice_prepare", "voice_stop"}:
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback="")
+                client_message_id = _bounded_client_message_id(st.msg.get("client_message_id"))
                 runtime_context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), persona_scope_db,
-                    session_id=session_id, user_id=authenticated_user_id,
+                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), st.persona_scope_db,
+                    session_id=session_id, user_id=st.authenticated_user_id,
                 )
                 if not session_id or not runtime_context.get("session_exists") or runtime_context.get("session_terminal"):
                     await _send_voice_session_unavailable(
-                        stream, session_id=session_id, client_message_id=client_message_id,
+                        st.stream, session_id=session_id, client_message_id=client_message_id,
                     )
                     continue
-                if mtype == "voice_prepare" and (
-                    persona_voice_initialization_pending.is_set()
-                    or any(not task.done() for task in persona_voice_prepare_tasks)
+                if st.mtype == "voice_prepare" and (
+                    st.persona_voice_initialization_pending.is_set()
+                    or any(not task.done() for task in st.persona_voice_prepare_tasks)
                     or any(
                         getattr(runtime, "recognition_pending", False) is True
-                        for runtime in persona_retired_recognizers
+                        for runtime in st.persona_retired_recognizers
                     )
                     or any(
                         getattr(state.get("transcriber"), "recognition_pending", False) is True
-                        for state in persona_live_stt_state_by_session.values()
+                        for state in st.persona_live_stt_state_by_session.values()
                     )
                 ):
-                    await stream.send_json({
+                    await st.stream.send_json({
                         "event": "voice_readiness", "session_id": session_id,
                         "client_message_id": client_message_id, "ready": False,
                         "reason_code": "VOICE_PREPARATION_BUSY",
                         "message": "A voice model is still loading, recognizing speech or cleaning up on this connection. Wait for it to finish, then retry voice.",
                     })
                     continue
-                key = {"user_id": authenticated_user_id, "session_id": session_id, "connection_id": voice_connection_id}
+                key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
                 persona_live_voice_registry.clear(**key)
                 _cleanup_persona_live_stt_state(session_id)
-                if mtype == "voice_stop":
-                    live_conversation.persona_live_turn_registry.cancel(user_id=authenticated_user_id, session_id=session_id)
-                    turn_locks.pop(session_id, None)
+                if st.mtype == "voice_stop":
+                    live_conversation.persona_live_turn_registry.cancel(user_id=st.authenticated_user_id, session_id=session_id)
+                    st.turn_locks.pop(session_id, None)
                     _cancel_persona_live_processing_notice(session_id)
-                    session_manager.clear_plans(session_id=session_id, user_id=connection_user_id)
+                    st.session_manager.clear_plans(session_id=session_id, user_id=st.connection_user_id)
                     _clear_persona_live_wake_state(session_id)
                     await _emit_notice(
                         session_id=session_id, client_message_id=client_message_id,
@@ -9608,14 +9427,14 @@ async def persona_stream(
                 preparation = asyncio.create_task(_prepare_persona_live_voice(
                     session_id=session_id, client_message_id=client_message_id, token=preparation_token,
                 ))
-                persona_voice_prepare_tasks.add(preparation)
-                preparation.add_done_callback(persona_voice_prepare_tasks.discard)
-            elif mtype == "voice_config":
-                original_session_id = msg.get("session_id")
+                st.persona_voice_prepare_tasks.add(preparation)
+                preparation.add_done_callback(st.persona_voice_prepare_tasks.discard)
+            elif st.mtype == "voice_config":
+                original_session_id = st.msg.get("session_id")
                 session_id = _normalize_ws_identifier(original_session_id, fallback="")
                 if not session_id:
                     await _emit_notice(
-                        session_id=default_session_id,
+                        session_id=st.default_session_id,
                         level="error",
                         message="session_id is required",
                         reason_code="SESSION_ID_REQUIRED",
@@ -9630,9 +9449,9 @@ async def persona_stream(
                     )
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
                 if bool(runtime_context.get("session_terminal", False)):
                     await _emit_notice(
@@ -9642,21 +9461,21 @@ async def persona_stream(
                         reason_code="SESSION_TERMINAL",
                     )
                     continue
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                _ = session_manager.create(
-                    user_id=connection_user_id,
-                    persona_id=runtime_persona_id,
+                st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
+                _ = st.session_manager.create(
+                    user_id=st.connection_user_id,
+                    persona_id=st.runtime_persona_id,
                     resume_session_id=session_id,
                 )
                 _mark_live_control_stream_connected(session_id)
-                voice_runtime = _normalize_voice_runtime_config(msg)
-                persona_live_voice_configs[session_id] = voice_runtime
+                voice_runtime = _normalize_voice_runtime_config(st.msg)
+                st.persona_live_voice_configs[session_id] = voice_runtime
                 persona_live_voice_registry.clear(
-                    user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                    user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                 )
-                session_manager.update_preferences(
+                st.session_manager.update_preferences(
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                     preferences={"voice_runtime": voice_runtime},
                 )
                 await _upsert_persona_live_session_summary_safe(
@@ -9671,27 +9490,27 @@ async def persona_stream(
                     message="Voice runtime updated for this live session.",
                     reason_code="VOICE_CONFIG_UPDATED",
                 )
-            elif mtype == "wake_activation":
-                original_session_id = msg.get("session_id")
+            elif st.mtype == "wake_activation":
+                original_session_id = st.msg.get("session_id")
                 session_id = _normalize_ws_identifier(original_session_id, fallback="")
                 if not session_id:
                     await _emit_notice(
-                        session_id=default_session_id,
+                        session_id=st.default_session_id,
                         level="error",
                         message="session_id is required",
                         reason_code="SESSION_ID_REQUIRED",
                     )
                     continue
-                matched_phrase = str(msg.get("matched_phrase") or "").strip()
+                matched_phrase = str(st.msg.get("matched_phrase") or "").strip()
                 detector_kind = _bounded_label(
-                    msg.get("detector_kind"),
+                    st.msg.get("detector_kind"),
                     allowed={"browser_transcript", "native_companion", "test"},
                     fallback="browser_transcript",
                 )
                 saved_phrases = await _get_saved_wake_phrases_for_session(session_id)
-                runtime_preferences = session_manager.get_preferences(
+                runtime_preferences = st.session_manager.get_preferences(
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                 )
                 voice_runtime = runtime_preferences.get("voice_runtime")
                 runtime_phrases = (
@@ -9726,7 +9545,7 @@ async def persona_stream(
                 expires_at: float | None = None
                 if wake_behavior in {"one_shot", "push_to_talk_after_wake"}:
                     expires_at = time.monotonic() + _get_persona_wake_no_command_timeout_s()
-                persona_live_wake_state_by_session[session_id] = {
+                st.persona_live_wake_state_by_session[session_id] = {
                     "wake_behavior": wake_behavior,
                     "matched_phrase": saved_match,
                     "detector_kind": detector_kind,
@@ -9740,18 +9559,18 @@ async def persona_stream(
                     wake_behavior=wake_behavior,
                     detector_kind=detector_kind,
                 )
-            elif mtype == "wake_deactivation":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback="")
+            elif st.mtype == "wake_deactivation":
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback="")
                 if not session_id:
                     await _emit_notice(
-                        session_id=default_session_id,
+                        session_id=st.default_session_id,
                         level="error",
                         message="session_id is required",
                         reason_code="SESSION_ID_REQUIRED",
                     )
                     continue
                 reason = _bounded_label(
-                    msg.get("reason"),
+                    st.msg.get("reason"),
                     allowed=_PERSONA_WAKE_DEACTIVATION_REASONS,
                     fallback="disarmed",
                 )
@@ -9763,13 +9582,13 @@ async def persona_stream(
                     message="Wake activation cleared for this live session.",
                     reason=reason,
                 )
-            elif mtype == "voice_commit":
-                original_session_id = msg.get("session_id")
-                client_message_id = _bounded_client_message_id(msg.get("client_message_id"))
+            elif st.mtype == "voice_commit":
+                original_session_id = st.msg.get("session_id")
+                client_message_id = _bounded_client_message_id(st.msg.get("client_message_id"))
                 session_id = _normalize_ws_identifier(original_session_id, fallback="")
                 if not session_id:
                     await _emit_notice(
-                        session_id=default_session_id,
+                        session_id=st.default_session_id,
                         client_message_id=client_message_id,
                         level="error",
                         message="session_id is required",
@@ -9777,9 +9596,9 @@ async def persona_stream(
                     )
                     continue
                 runtime_context = await asyncio.to_thread(
-                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), persona_scope_db,
+                    chacha_operation(independent=True)(_load_persona_policy_rules_for_session), st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
                 if bool(runtime_context.get("session_terminal", False)):
                     await _emit_notice(
@@ -9792,7 +9611,7 @@ async def persona_stream(
                     continue
                 _cancel_persona_live_processing_notice(session_id)
                 if not persona_live_voice_registry.is_ready(
-                    user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                    user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                 ):
                     await _emit_notice(
                         session_id=session_id, client_message_id=client_message_id,
@@ -9800,7 +9619,7 @@ async def persona_stream(
                         message="Start voice to prepare the selected speech services before sending speech.",
                     )
                     continue
-                state = persona_live_stt_state_by_session.get(session_id) or {}
+                state = st.persona_live_stt_state_by_session.get(session_id) or {}
                 if bool(state.get("current_utterance_committed")) and not _current_persona_live_transcript(
                     session_id
                 ):
@@ -9814,7 +9633,7 @@ async def persona_stream(
                         transcript=str(state.get("committed_transcript") or "").strip() or None,
                     )
                     continue
-                transcript = str(msg.get("transcript") or msg.get("text") or "").strip()
+                transcript = str(st.msg.get("transcript") or st.msg.get("text") or "").strip()
                 if not transcript:
                     transcript = _current_persona_live_transcript(session_id)
                 if not transcript:
@@ -9830,15 +9649,15 @@ async def persona_stream(
                     session_id=session_id,
                     transcript=transcript,
                     commit_source="manual",
-                    source=str(msg.get("source") or "persona_live_voice").strip()
+                    source=str(st.msg.get("source") or "persona_live_voice").strip()
                     or "persona_live_voice",
-                    client_message_id=msg.get("client_message_id"),
+                    client_message_id=st.msg.get("client_message_id"),
                 )
-            elif mtype == "audio_chunk":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                client_message_id = _bounded_client_message_id(msg.get("client_message_id"))
+            elif st.mtype == "audio_chunk":
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
+                client_message_id = _bounded_client_message_id(st.msg.get("client_message_id"))
                 if not persona_live_voice_registry.is_ready(
-                    user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                    user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                 ):
                     await _emit_notice(
                         session_id=session_id, client_message_id=client_message_id,
@@ -9848,9 +9667,9 @@ async def persona_stream(
                     continue
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
                 if bool(runtime_context.get("session_terminal", False)):
                     await _emit_notice(
@@ -9861,7 +9680,7 @@ async def persona_stream(
                         reason_code="SESSION_TERMINAL",
                     )
                     continue
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
+                st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
                 _mark_live_control_stream_connected(session_id)
                 runtime_mode = _bounded_label(
                     runtime_context.get("runtime_mode"),
@@ -9869,8 +9688,8 @@ async def persona_stream(
                     fallback="session_scoped",
                 )
                 runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                audio_format = str(msg.get("audio_format") or "pcm16").strip().lower()
-                if audio_format not in allowed_audio_formats:
+                audio_format = str(st.msg.get("audio_format") or "pcm16").strip().lower()
+                if audio_format not in st.allowed_audio_formats:
                     await _emit_notice(
                         session_id=session_id,
                         client_message_id=client_message_id,
@@ -9882,8 +9701,8 @@ async def persona_stream(
 
                 try:
                     audio_bytes = _decode_audio_chunk(
-                        str(msg.get("bytes_base64") or ""),
-                        max_decoded_bytes=audio_chunk_max_bytes,
+                        str(st.msg.get("bytes_base64") or ""),
+                        max_decoded_bytes=st.audio_chunk_max_bytes,
                     )
                 except ValueError as exc:
                     error_message = str(exc)
@@ -9902,27 +9721,27 @@ async def persona_stream(
                     )
                     continue
 
-                if len(audio_bytes) > audio_chunk_max_bytes:
+                if len(audio_bytes) > st.audio_chunk_max_bytes:
                     await _emit_notice(
                         session_id=session_id,
                         client_message_id=client_message_id,
                         level="error",
                         reason_code="AUDIO_CHUNK_TOO_LARGE",
-                        message=f"Audio chunk exceeds max bytes ({len(audio_bytes)} > {audio_chunk_max_bytes})",
+                        message=f"Audio chunk exceeds max bytes ({len(audio_bytes)} > {st.audio_chunk_max_bytes})",
                     )
                     continue
 
                 now_mono = time.monotonic()
-                session_window = audio_rate_windows[session_id]
+                session_window = st.audio_rate_windows[session_id]
                 while session_window and (now_mono - session_window[0]) >= 60.0:
                     session_window.popleft()
-                if len(session_window) >= audio_chunks_per_minute:
+                if len(session_window) >= st.audio_chunks_per_minute:
                     await _emit_notice(
                         session_id=session_id,
                         client_message_id=client_message_id,
                         level="warning",
                         reason_code="AUDIO_RATE_LIMITED",
-                        message=f"Audio chunk rate limit exceeded ({audio_chunks_per_minute}/minute)",
+                        message=f"Audio chunk rate limit exceeded ({st.audio_chunks_per_minute}/minute)",
                     )
                     continue
                 session_window.append(now_mono)
@@ -9933,10 +9752,10 @@ async def persona_stream(
                 buffer_updated_from_snapshot = False
                 transcript_snapshot_changed = False
                 next_snapshot = ""
-                stt_state = persona_live_stt_state_by_session.get(session_id)
+                stt_state = st.persona_live_stt_state_by_session.get(session_id)
                 if stt_state is None:
                     persona_live_voice_registry.clear(
-                        user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                        user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                     )
                     await _emit_notice(
                         session_id=session_id, client_message_id=client_message_id,
@@ -9957,7 +9776,7 @@ async def persona_stream(
                         if turn_detector is None or not bool(getattr(turn_detector, "available", False)):
                             await _ensure_persona_live_manual_mode_notice(session_id, stt_state)
                         previous_snapshot = str(
-                            voice_transcript_buffer_by_session.get(session_id) or ""
+                            st.voice_transcript_buffer_by_session.get(session_id) or ""
                         ).strip()
                         with logger.contextualize(
                             persona_session_id=session_id, client_message_id=client_message_id,
@@ -9975,7 +9794,7 @@ async def persona_stream(
                         if next_snapshot and bool(stt_state.get("current_utterance_committed")):
                             _clear_persona_live_commit_state(stt_state)
                         transcript_snapshot_changed = next_snapshot != previous_snapshot
-                        voice_transcript_buffer_by_session[session_id] = next_snapshot
+                        st.voice_transcript_buffer_by_session[session_id] = next_snapshot
                         buffer_updated_from_snapshot = True
                         transcript_delta = _persona_live_forward_delta(
                             previous_snapshot,
@@ -10004,7 +9823,7 @@ async def persona_stream(
                         )
                         _cleanup_persona_live_stt_state(session_id)
                         persona_live_voice_registry.clear(
-                            user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id,
+                            user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                         )
                         await _emit_notice(
                             session_id=session_id, client_message_id=client_message_id,
@@ -10014,18 +9833,18 @@ async def persona_stream(
                         )
                         continue
                 if transcript_snapshot_changed:
-                    transcript_seq = transcript_seq_by_session[session_id]
-                    transcript_seq_by_session[session_id] += 1
+                    transcript_seq = st.transcript_seq_by_session[session_id]
+                    st.transcript_seq_by_session[session_id] += 1
                     if not buffer_updated_from_snapshot:
                         existing_buffer = str(
-                            voice_transcript_buffer_by_session.get(session_id) or ""
+                            st.voice_transcript_buffer_by_session.get(session_id) or ""
                         ).strip()
-                        voice_transcript_buffer_by_session[session_id] = (
+                        st.voice_transcript_buffer_by_session[session_id] = (
                             f"{existing_buffer} {transcript_delta}".strip()
                             if existing_buffer
                             else transcript_delta
                         )
-                    await stream.send_json(
+                    await st.stream.send_json(
                         {
                             "event": "partial_transcript",
                             "session_id": session_id,
@@ -10044,15 +9863,15 @@ async def persona_stream(
                         transcript=_current_persona_live_transcript(session_id),
                         commit_source="vad_auto",
                         source="persona_live_voice_auto",
-                        client_message_id=stt_state.get("auto_commit_client_message_id") or msg.get("client_message_id"),
+                        client_message_id=stt_state.get("auto_commit_client_message_id") or st.msg.get("client_message_id"),
                     )
 
-            elif mtype == "confirm_plan":
+            elif st.mtype == "confirm_plan":
                 if not await _is_stream_auth_valid():
                     await _close_for_auth_revocation()
                     break
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                plan_id = _normalize_ws_identifier(msg.get("plan_id"), fallback="")
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
+                plan_id = _normalize_ws_identifier(st.msg.get("plan_id"), fallback="")
                 if not plan_id:
                     await _emit_notice(
                         session_id=session_id,
@@ -10062,7 +9881,7 @@ async def persona_stream(
                     )
                     continue
 
-                approved_steps_raw = msg.get("approved_steps", [])
+                approved_steps_raw = st.msg.get("approved_steps", [])
                 if not isinstance(approved_steps_raw, list):
                     await _emit_notice(
                         session_id=session_id,
@@ -10090,21 +9909,21 @@ async def persona_stream(
 
                 # The session's preferences are read here and saved below in separate worker calls;
                 # the lock keeps a turn's read-then-save from interleaving with this one (TASK-13896).
-                async with preference_locks.setdefault(session_id, asyncio.Lock()):
+                async with st.preference_locks.setdefault(session_id, asyncio.Lock()):
                     runtime_context = await asyncio.to_thread(
                         chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                        persona_scope_db,
+                        st.persona_scope_db,
                         session_id=session_id,
-                        user_id=authenticated_user_id,
+                        user_id=st.authenticated_user_id,
                     )
-                    reviewed_plan = session_manager.get_plan(session_id=session_id, plan_id=plan_id, user_id=connection_user_id)
+                    reviewed_plan = st.session_manager.get_plan(session_id=session_id, plan_id=plan_id, user_id=st.connection_user_id)
                     if reviewed_plan is not None and not await _admit_persona_tool_session(session_id=session_id, context=runtime_context):
                         continue
                     try:
-                        pending_plan = session_manager.consume_plan_for_confirmation(
+                        pending_plan = st.session_manager.consume_plan_for_confirmation(
                             session_id=session_id,
                             plan_id=plan_id,
-                            user_id=connection_user_id,
+                            user_id=st.connection_user_id,
                             session_exists=bool(runtime_context.get("session_exists")),
                             session_terminal=bool(runtime_context.get("session_terminal", False)),
                         )
@@ -10117,7 +9936,7 @@ async def persona_stream(
                         )
                         continue
 
-                    runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
+                    st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
                     runtime_mode = _bounded_label(
                         runtime_context.get("runtime_mode"),
                         allowed=_PERSONA_RUNTIME_MODES,
@@ -10126,25 +9945,25 @@ async def persona_stream(
                     runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
                     persona_policy_rules = normalize_policy_rules(runtime_context.get("policy_rules"))
                     current_preferences, activity_surface = _get_session_preferences_with_activity_surface(
-                        session_manager=session_manager,
+                        session_manager=st.session_manager,
                         session_id=session_id,
-                        user_id=connection_user_id,
+                        user_id=st.connection_user_id,
                         persisted_preferences=runtime_context.get("preferences"),
                         persisted_activity_surface=runtime_context.get("activity_surface"),
                     )
-                    if "session_policy_rules" in msg:
-                        session_policy_rules = normalize_policy_rules(msg.get("session_policy_rules"))
+                    if "session_policy_rules" in st.msg:
+                        session_policy_rules = normalize_policy_rules(st.msg.get("session_policy_rules"))
                         with contextlib.suppress(Exception):
-                            session_manager.update_preferences(
+                            st.session_manager.update_preferences(
                                 session_id=session_id,
-                                user_id=connection_user_id,
+                                user_id=st.connection_user_id,
                                 preferences={"session_policy_rules": session_policy_rules},
                             )
                         _ = await run_quiescent_operation(asyncio.to_thread(
                             chacha_operation(independent=True)(_persist_persona_session_preferences),
-                            persona_scope_db,
+                            st.persona_scope_db,
                             session_id=session_id,
-                            user_id=authenticated_user_id,
+                            user_id=st.authenticated_user_id,
                             base_preferences=runtime_context.get("persisted_preferences"),
                             patch_preferences={"session_policy_rules": session_policy_rules},
                         ))
@@ -10164,9 +9983,9 @@ async def persona_stream(
                         args=step.args,
                         persona_policy_rules=persona_policy_rules,
                         session_policy_rules=session_policy_rules,
-                        session_scopes=session_scopes,
-                        allow_export=allow_export,
-                        allow_delete=allow_delete,
+                        session_scopes=st.session_scopes,
+                        allow_export=st.allow_export,
+                        allow_delete=st.allow_delete,
                     )
                     if not bool(step_policy.get("allow", False)):
                         await _emit_denied_tool_step(
@@ -10176,7 +9995,7 @@ async def persona_stream(
                             step_type=step_type,
                             tool_name=step.tool,
                             step_policy=step_policy,
-                            persona_id=runtime_persona_id,
+                            persona_id=st.runtime_persona_id,
                             runtime_mode_value=runtime_mode,
                             scope_snapshot_id=runtime_scope_snapshot_id,
                         )
@@ -10192,9 +10011,9 @@ async def persona_stream(
                         )
                         _ = await asyncio.to_thread(
                             record_persona_session_summarized,
-                            user_id=authenticated_user_id,
+                            user_id=st.authenticated_user_id,
                             session_id=session_id,
-                            persona_id=runtime_persona_id,
+                            persona_id=st.runtime_persona_id,
                             plan_id=plan_id,
                             step_idx=step.idx,
                             runtime_mode=runtime_mode,
@@ -10209,7 +10028,7 @@ async def persona_stream(
                             turn_type="assistant_delta",
                             metadata={"source": "plan", "step_idx": step.idx, "step_type": step_type},
                             persist_as_memory=True,
-                            persona_id_override=runtime_persona_id,
+                            persona_id_override=st.runtime_persona_id,
                             runtime_mode_override=runtime_mode,
                             scope_snapshot_id_override=runtime_scope_snapshot_id,
                             memory_kind="summary",
@@ -10236,15 +10055,15 @@ async def persona_stream(
                         step_policy=step_policy,
                         why=step.why,
                         description=step.description,
-                        persona_id=runtime_persona_id,
+                        persona_id=st.runtime_persona_id,
                         runtime_mode_value=runtime_mode,
                         scope_snapshot_id=runtime_scope_snapshot_id,
                     )
                     _ = await asyncio.to_thread(
                         record_persona_tool_executed,
-                        user_id=authenticated_user_id,
+                        user_id=st.authenticated_user_id,
                         session_id=session_id,
-                        persona_id=runtime_persona_id,
+                        persona_id=st.runtime_persona_id,
                         plan_id=plan_id,
                         step_idx=step.idx,
                         step_type=step_type,
@@ -10261,13 +10080,13 @@ async def persona_stream(
                         message="No approved steps matched plan",
                         reason_code="APPROVED_STEPS_NO_MATCH",
                     )
-            elif mtype == "retry_tool_call":
+            elif st.mtype == "retry_tool_call":
                 if not await _is_stream_auth_valid():
                     await _close_for_auth_revocation()
                     break
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                plan_id = _normalize_ws_identifier(msg.get("plan_id"), fallback="")
-                tool_name = str(msg.get("tool") or "").strip()
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
+                plan_id = _normalize_ws_identifier(st.msg.get("plan_id"), fallback="")
+                tool_name = str(st.msg.get("tool") or "").strip()
                 if not tool_name:
                     await _emit_notice(
                         session_id=session_id,
@@ -10277,7 +10096,7 @@ async def persona_stream(
                     )
                     continue
                 try:
-                    step_idx = int(msg.get("step_idx"))
+                    step_idx = int(st.msg.get("step_idx"))
                 except (TypeError, ValueError):
                     await _emit_notice(
                         session_id=session_id,
@@ -10287,7 +10106,7 @@ async def persona_stream(
                     )
                     continue
                 step_type = _normalize_persona_step_type(
-                    str(msg.get("step_type") or "mcp_tool"),
+                    str(st.msg.get("step_type") or "mcp_tool"),
                     tool_name=tool_name,
                 )
                 pending_retry = _load_pending_retry_approvals(session_id).get(
@@ -10305,11 +10124,11 @@ async def persona_stream(
                     continue
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db, session_id=session_id, user_id=authenticated_user_id,
+                    st.persona_scope_db, session_id=session_id, user_id=st.authenticated_user_id,
                 )
                 if not await _admit_persona_tool_session(session_id=session_id, context=runtime_context):
                     continue
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
+                st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
                 runtime_mode = _bounded_label(runtime_context.get("runtime_mode"), allowed=_PERSONA_RUNTIME_MODES, fallback="session_scoped")
                 runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
                 try:
@@ -10345,9 +10164,9 @@ async def persona_stream(
                 description = str(pending_retry.get("description") or "").strip() or None
 
                 persona_policy_rules = normalize_policy_rules(runtime_context.get("policy_rules"))
-                current_preferences = session_manager.get_preferences(
+                current_preferences = st.session_manager.get_preferences(
                     session_id=session_id,
-                    user_id=connection_user_id,
+                    user_id=st.connection_user_id,
                 )
                 session_policy_rules = _session_policy_rules_from_preferences(current_preferences)
                 step_policy = _evaluate_step_policy(
@@ -10356,9 +10175,9 @@ async def persona_stream(
                     args=step_args,
                     persona_policy_rules=persona_policy_rules,
                     session_policy_rules=session_policy_rules,
-                    session_scopes=session_scopes,
-                    allow_export=allow_export,
-                    allow_delete=allow_delete,
+                    session_scopes=st.session_scopes,
+                    allow_export=st.allow_export,
+                    allow_delete=st.allow_delete,
                 )
                 if not bool(step_policy.get("allow", False)):
                     await _emit_denied_tool_step(
@@ -10368,7 +10187,7 @@ async def persona_stream(
                         step_type=step_type,
                         tool_name=tool_name,
                         step_policy=step_policy,
-                        persona_id=runtime_persona_id,
+                        persona_id=st.runtime_persona_id,
                         runtime_mode_value=runtime_mode,
                         scope_snapshot_id=runtime_scope_snapshot_id,
                     )
@@ -10384,21 +10203,21 @@ async def persona_stream(
                     step_policy=step_policy,
                     why=why,
                     description=description,
-                    persona_id=runtime_persona_id,
+                    persona_id=st.runtime_persona_id,
                     runtime_mode_value=runtime_mode,
                     scope_snapshot_id=runtime_scope_snapshot_id,
                 )
-            elif mtype == "cancel":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                reason = str(msg.get("reason") or "user_cancelled")
-                live_conversation.persona_live_turn_registry.cancel(user_id=authenticated_user_id, session_id=session_id)
+            elif st.mtype == "cancel":
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
+                reason = str(st.msg.get("reason") or "user_cancelled")
+                live_conversation.persona_live_turn_registry.cancel(user_id=st.authenticated_user_id, session_id=session_id)
                 # Retire the queue even if dispatched work delays cancellation.
                 # A subsequent explicit send must not wait for that old owner.
-                turn_locks.pop(session_id, None)
-                persona_live_voice_registry.clear(user_id=authenticated_user_id, session_id=session_id, connection_id=voice_connection_id)
+                st.turn_locks.pop(session_id, None)
+                persona_live_voice_registry.clear(user_id=st.authenticated_user_id, session_id=session_id, connection_id=st.voice_connection_id)
                 _cleanup_persona_live_stt_state(session_id)
                 _cancel_persona_live_processing_notice(session_id)
-                cleared = session_manager.clear_plans(session_id=session_id, user_id=connection_user_id)
+                cleared = st.session_manager.clear_plans(session_id=session_id, user_id=st.connection_user_id)
                 await _emit_notice(
                     session_id=session_id,
                     level="info",
@@ -10406,21 +10225,21 @@ async def persona_stream(
                     message=f"Cancelled pending work ({cleared} plan(s) cleared): {reason}",
                 )
             else:
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
+                session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
                 runtime_context = await asyncio.to_thread(
                     chacha_operation(independent=True)(_load_persona_policy_rules_for_session),
-                    persona_scope_db,
+                    st.persona_scope_db,
                     session_id=session_id,
-                    user_id=authenticated_user_id,
+                    user_id=st.authenticated_user_id,
                 )
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
+                st.runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
                 runtime_mode = _bounded_label(
                     runtime_context.get("runtime_mode"),
                     allowed=_PERSONA_RUNTIME_MODES,
                     fallback="session_scoped",
                 )
                 runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                session_manager.create(user_id=connection_user_id, persona_id=runtime_persona_id,
+                st.session_manager.create(user_id=st.connection_user_id, persona_id=st.runtime_persona_id,
                                        resume_session_id=session_id, persisted=bool(runtime_context.get("session_exists")))
                 assistant_text = "(scaffold)"
                 await _record_turn(
@@ -10428,9 +10247,9 @@ async def persona_stream(
                     role="assistant",
                     content=assistant_text,
                     turn_type="assistant_delta",
-                    metadata={"echo_type": str(mtype)},
+                    metadata={"echo_type": str(st.mtype)},
                     persist_as_memory=False,
-                    persona_id_override=runtime_persona_id,
+                    persona_id_override=st.runtime_persona_id,
                     runtime_mode_override=runtime_mode,
                     scope_snapshot_id_override=runtime_scope_snapshot_id,
                 )
@@ -10442,60 +10261,60 @@ async def persona_stream(
                     session_id=session_id,
                     level="info",
                     reason_code="ECHO_EVENT",
-                    message=f"echo: {mtype}",
+                    message=f"echo: {st.mtype}",
                 )
 
     except WebSocketDisconnect:
-        if auth_revoked_event is not None and auth_revoked_event.is_set():
+        if st.auth_revoked_event is not None and st.auth_revoked_event.is_set():
             logger.info("Persona stream disconnected after auth revalidation failure")
         else:
             logger.info("Persona stream disconnected")
     except Exception as e:
         logger.warning(f"Persona stream error: {e}")
-        if stream is not None:
+        if st.stream is not None:
             with contextlib.suppress(Exception):
-                await stream.error("internal_error", "Internal error")
+                await st.stream.error("internal_error", "Internal error")
         else:
             with contextlib.suppress(Exception):
-                await ws.close(code=1011)
+                await st.ws.close(code=1011)
     finally:
         # ASGI servers may cancel the request scope on disconnect. Complete
         # owned cleanup under that scope rather than abandoning model workers.
         from anyio import CancelScope
 
         with CancelScope(shield=True):
-            for session_id in list(observed_live_control_session_ids):
-                if live_control_stream_user_id:
-                    persona_live_voice_registry.clear(user_id=live_control_stream_user_id, session_id=session_id, connection_id=voice_connection_id)
+            for session_id in list(st.observed_live_control_session_ids):
+                if st.live_control_stream_user_id:
+                    persona_live_voice_registry.clear(user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id)
                     persona_live_stream_registry.mark_disconnected(
-                        user_id=live_control_stream_user_id, session_id=session_id, connection_id=voice_connection_id,
+                        user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                     )
-            cleanup_tasks = list(owned_control_tasks | owned_turn_tasks | persona_voice_prepare_tasks)
+            cleanup_tasks = list(st.owned_control_tasks | st.owned_turn_tasks | st.persona_voice_prepare_tasks)
             for task in cleanup_tasks:
                 task.cancel()
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
             # Finalize last: the owned turn tasks, which also write summaries, are done.
-            for session_id in list(persona_live_summary_sessions_seen):
+            for session_id in list(st.persona_live_summary_sessions_seen):
                 await _upsert_persona_live_session_summary_safe(
                     session_id=session_id, voice_runtime=None, finalize=True,
                 )
-            if auth_watchdog_stop is not None:
-                auth_watchdog_stop.set()
-            if auth_watchdog_task is not None:
-                auth_watchdog_task.cancel()
+            if st.auth_watchdog_stop is not None:
+                st.auth_watchdog_stop.set()
+            if st.auth_watchdog_task is not None:
+                st.auth_watchdog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await auth_watchdog_task
-            for session_id in list(persona_live_stt_state_by_session.keys()):
+                    await st.auth_watchdog_task
+            for session_id in list(st.persona_live_stt_state_by_session.keys()):
                 _cleanup_persona_live_stt_state(session_id)
-            persona_live_wake_state_by_session.clear()
-            if stream is not None:
+            st.persona_live_wake_state_by_session.clear()
+            if st.stream is not None:
                 with contextlib.suppress(Exception):
-                    await stream.stop()
+                    await st.stream.stop()
                 with contextlib.suppress(Exception):
-                    await stream.ws.close()
-            if persona_scope_db is not None:
+                    await st.stream.ws.close()
+            if st.persona_scope_db is not None:
                 with contextlib.suppress(Exception):
-                    persona_scope_db.close_all_connections()
+                    st.persona_scope_db.close_all_connections()
                 with contextlib.suppress(Exception):
-                    persona_scope_db.close_connection()
+                    st.persona_scope_db.close_connection()
