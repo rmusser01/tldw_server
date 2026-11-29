@@ -10,6 +10,7 @@ references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
 - Docs/superpowers/plans/2026-10-03-notes-chat-ux-remediation-plan.md
+- https://github.com/rmusser01/tldw_server/pull/3731
 ---
 
 ## Description
