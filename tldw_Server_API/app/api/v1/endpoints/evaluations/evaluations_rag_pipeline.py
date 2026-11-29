@@ -3,25 +3,28 @@ RAG pipeline preset and cleanup endpoints extracted from evaluations_unified.
 """
 
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User
 
+import tldw_Server_API.app.core.Evaluations.unified_evaluation_service as _unified_evaluation_service
+import tldw_Server_API.app.core.RAG.rag_service.vector_stores as _vector_stores
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
     create_error_response,
     get_eval_request_user,
     sanitize_error_message,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     PipelineCleanupResponse,
     PipelinePresetCreate,
     PipelinePresetListResponse,
     PipelinePresetResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import to_unix_timestamp
-import tldw_Server_API.app.core.Evaluations.unified_evaluation_service as _unified_evaluation_service
-import tldw_Server_API.app.core.RAG.rag_service.vector_stores as _vector_stores
+from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_ephemeral_collection
 
 pipeline_router = APIRouter()
 
@@ -30,14 +33,6 @@ _PIPELINE_ENDPOINT_EXCEPTIONS = (
     ConnectionError,
     KeyError,
     LookupError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-)
-_PIPELINE_CLEANUP_ITEM_EXCEPTIONS = (
-    ConnectionError,
-    KeyError,
     OSError,
     RuntimeError,
     TypeError,
@@ -206,24 +201,24 @@ async def cleanup_ephemeral_collections(
 ):
     """Delete expired ephemeral collections according to TTL registry."""
     try:
-        svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(current_user.id)
+        user_id = str(current_user.id)
+        svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(user_id)
         db = svc.db
         if db is None:
             raise ValueError("Database not available")
-        expired = db.list_expired_ephemeral_collections()
+        expired = await asyncio.to_thread(db.list_expired_ephemeral_collections, user_id=user_id)
         if not expired:
             return PipelineCleanupResponse(expired_count=0, deleted_count=0)
         from tldw_Server_API.app.core.config import settings as app_settings
-        adapter = _vector_stores.create_from_settings_for_user(app_settings, current_user.id_str)
+        adapter = _vector_stores.create_from_settings_for_user(app_settings, user_id)
         await adapter.initialize()
         deleted = 0
         errors: list[str] = []
         for name in expired:
             try:
-                await adapter.delete_collection(name)
-                db.mark_ephemeral_deleted(name)
+                await delete_ephemeral_collection(db, adapter, name, user_id=user_id)
                 deleted += 1
-            except _PIPELINE_CLEANUP_ITEM_EXCEPTIONS:
+            except Exception:  # noqa: BLE001 - one transient backend error must not block other entries
                 logger.warning("Failed to delete expired collection")
                 errors.append("Collection cleanup failed")
         return PipelineCleanupResponse(expired_count=len(expired), deleted_count=deleted, errors=errors or None)
