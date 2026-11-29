@@ -263,7 +263,6 @@ from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
 from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
 from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
     _PROVIDER_CREDENTIAL_MESSAGES,
-    _admitted_native_provider_error_response,
     _build_chat_error_audit_metadata,
     _model_not_available_detail,
     _provider_credential_error_code,
@@ -315,43 +314,17 @@ from .llm_providers import get_configured_providers
 from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
     _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
     _ChatMacroJobsUnavailableError,
-    _RECENT_CALLS_MIN_CONCURRENT,
-    _RECENT_CALLS_WINDOW_SEC,
-    _active_request_counts,
-    _active_request_guard,
-    _active_request_locks,
-    _decrement_active_request,
-    _find_enabled_chat_macro,
-    _get_active_request_lock,
-    _increment_active_request,
-    _mandatory_audit_unavailable_detail,
-    _maybe_rg_shadow_chat_decision,
-    _recent_calls_by_user,
 )
 from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
     _PERSONA_ID_ALIAS_REMOVAL_DATE,
     _build_persona_alias_deprecation_headers,
     _build_test_mode_chat_response,
-    _build_test_mode_markdown_table_response,
-    _build_test_mode_mermaid_response,
-    _client_asked_for_stream_usage,
-    _extract_assistant_text_from_completion_payload,
-    _extract_text_from_message_content,
-    _get_message_content,
-    _get_message_role,
 )
 from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR,
-    _SystemMessageLockEntry,
     _assemble_persona_runtime_guidance,
     _derive_endpoint_provenance,
     _format_persona_exemplar_guidance,
-    _get_system_message_lock,
-    _normalize_string_list,
     _persist_system_message_if_needed,
-    _release_system_message_lock,
-    _request_has_endpoint_override,
-    _resolve_persona_strategy,
     _system_message_guard,
     _system_message_locks,
 )

@@ -52,6 +52,11 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 - `call_state.py`: the `NonStreamCall` / `StreamCall` state objects.
 - `command_authorization.py`: slash-command authorization decisions for dispatch and command listing.
 - `chat_logging.py`: safe summaries for prompt, content, tool, and exception logs.
+- `call_state.py` also holds `ChatCompletionCall`, the state `create_chat_completion` threads through the use cases below. The endpoint passes them its deps proxy (`_CHAT_COMPLETION_DEPS`), which reads the endpoint module's names at call time so test patches land.
+- `completion_admission.py`: request validation, target resolution, moderation and admission for `POST /chat/completions`; called by `create_chat_completion`.
+- `completion_preparation.py`: builds the context, messages and call arguments for an admitted request; called by `create_chat_completion`.
+- `completion_execution.py`: provider selection, queue admission, the LLM call (streaming and not) and persistence; called by `create_chat_completion`.
+- `api/v1/utils/chat_http_errors.py`: maps exceptions from those use cases to HTTP responses (`chat_completion_error_response`) and the credential-error helpers; called by `create_chat_completion`.
 
 ---
 

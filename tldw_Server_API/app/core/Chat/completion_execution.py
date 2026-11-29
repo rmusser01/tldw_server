@@ -347,33 +347,6 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
                 'Queue admission error for request_id={}: {}', state.request_id, e
             )
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
-    # The request queue system has been initialized in main.py but is not yet
-    # integrated here. Once the central scheduling/queue module is built, this
-    # endpoint should enqueue requests rather than processing them directly.
-    #
-    # Integration points:
-    # 1. Get the request queue instance: queue = get_request_queue()
-    # 2. Determine priority based on user/request type
-    # 3. Enqueue the request with:
-    #    future = await queue.enqueue(
-    #        request_id=request_id,
-    #        request_data={'cleaned_args': cleaned_args, 'request': request_data},
-    #        client_id=client_id,
-    #        priority=priority,
-    #        estimated_tokens=estimated_tokens
-    #    )
-    # 4. Await the future for the result
-    # 5. The queue's worker would call perform_chat_api_call
-    #
-    # Benefits of queue integration:
-    # - Prevents server overload with backpressure
-    # - Allows priority-based processing (e.g., premium users)
-    # - Better resource utilization with controlled concurrency
-    # - Request timeout management
-    # - Queue depth monitoring for scaling decisions
-    #
-    # Current implementation continues with direct processing:
-    # ------------------------------------------------------------------------
 
 
 def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str) -> None:

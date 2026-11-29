@@ -1232,3 +1232,118 @@ def test_a_deps_proxy_that_stores_or_misreads_is_reported(tmp_path: Path, mutati
     assert deps_proxy_violations(tmp_path, proxies) == []
     ep.write_text(_GOOD_PROXY.replace(*mutation))
     assert len(deps_proxy_violations(tmp_path, proxies)) == 1
+
+
+# TASK-13950.26 PR K: `create_chat_completion` only delegates. It owns the call state, the ordered use-case calls and the release.
+SHELL_MAX_LINES = 300
+SHELL_USE_CASES = (
+    "validate_chat_completion_request",
+    "resolve_chat_completion_target",
+    "admit_chat_completion_request",
+    "finish_chat_completion_admission",
+    "prepare_chat_completion_call",
+    "execute_chat_completion",
+)
+SHELL_ERROR_LADDER = "chat_completion_error_response"
+SHELL_SURFACE = "chat.completions"
+
+
+def _module_attribute_calls(fn: ast.AST, name: str) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == name
+        and isinstance(n.func.value, ast.Name)
+    ]
+
+
+def delegating_shell_violations(fn: ast.AST) -> list[str]:
+    """What keeps ``fn`` from being a delegating shell: size, nested defs, a missing or misfed use-case call, a stray surface literal, an unguarded release."""
+    out: list[str] = []
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    if lines > SHELL_MAX_LINES:
+        out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    out.extend(
+        f"nested def {n.name} (line {n.lineno})"
+        for n in body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    )
+    for name in (*SHELL_USE_CASES, SHELL_ERROR_LADDER):
+        calls = _module_attribute_calls(fn, name)
+        if not calls:
+            out.append(f"no module-attribute call to {name}")
+        elif name in SHELL_USE_CASES:
+            for call in calls:
+                args = [a.id if isinstance(a, ast.Name) else None for a in call.args[:2]]
+                if args != ["state", "_CHAT_COMPLETION_DEPS"]:
+                    out.append(f"{name} (line {call.lineno}) is not called with (state, _CHAT_COMPLETION_DEPS, ...)")
+    surface_ok = {
+        id(kw.value)
+        for call in _module_attribute_calls(fn, "execute_chat_completion")
+        for kw in call.keywords
+        if kw.arg == "llm_surface"
+    }
+    out.extend(
+        f"surface literal outside execute_chat_completion's llm_surface (line {n.lineno})"
+        for n in body
+        if isinstance(n, ast.Constant) and n.value == SHELL_SURFACE and id(n) not in surface_ok
+    )
+    if not surface_ok:
+        out.append("execute_chat_completion gets no llm_surface argument")
+    if not any(
+        isinstance(call.func.value, ast.Name) and call.func.value.id == "state"
+        for t in body
+        if isinstance(t, ast.Try)
+        for stmt in t.finalbody
+        for call in _module_attribute_calls(stmt, "release")
+    ):
+        out.append("state.release() is not in a finally")
+    return out
+
+
+def test_create_chat_completion_is_a_delegating_shell() -> None:
+    fn = _handler(APP_ROOT / "api/v1/endpoints/chat.py", "create_chat_completion")
+    assert delegating_shell_violations(fn) == []
+
+
+_GOOD_SHELL = (
+    "async def h(request):\n"
+    "    state = C.from_call_locals(locals())\n"
+    "    try:\n"
+    "        await a.validate_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)\n"
+    "        try:\n"
+    "            return await a.execute_chat_completion(state, _CHAT_COMPLETION_DEPS, llm_surface='chat.completions')\n"
+    "        except Exception as exc:\n"
+    "            return await a.chat_completion_error_response(exc, state)\n"
+    "    finally:\n"
+    "        state.release()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "old,new,expected",
+    [
+        ("    state = C", "    def inner():\n        pass\n    state = C", "nested def inner"),
+        ("await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)", "pass", "no module-attribute call to prepare_chat_completion_call"),
+        ("await a.prepare_chat_completion_call(", "await prepare_chat_completion_call(", "no module-attribute call to prepare_chat_completion_call"),
+        ("return await a.chat_completion_error_response(exc, state)", "raise", "no module-attribute call to chat_completion_error_response"),
+        ("admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)", "admit_chat_completion_request(state)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)", "finish_chat_completion_admission(state, deps)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("    state = C", "    surface = 'chat.completions'\n    state = C", "surface literal outside"),
+        (", llm_surface='chat.completions'", "", "gets no llm_surface"),
+        ("    finally:\n        state.release()\n", "    finally:\n        pass\n    state.release()\n", "state.release() is not in a finally"),
+        ("    try:\n        await a.validate", "    try:\n" + "        pass\n" * 300 + "        await a.validate", "lines, over 300"),
+    ],
+)
+def test_a_handler_that_stops_delegating_is_reported(old: str, new: str, expected: str) -> None:
+    assert delegating_shell_violations(ast.parse(_GOOD_SHELL).body[0]) == []
+    src = _GOOD_SHELL.replace(old, new)
+    assert src != _GOOD_SHELL
+    assert any(expected in v for v in delegating_shell_violations(ast.parse(src).body[0]))
