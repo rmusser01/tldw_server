@@ -187,7 +187,6 @@ async def enrich_output(
     Called by Scheduler as a background task after initial output creation.
     Updates the output artifact's content and metadata in-place.
     """
-    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase as _CollectionsDB
     from tldw_Server_API.app.services.outputs_service import (
         _summarize_text_block,
         classify_items_by_topic,
@@ -197,25 +196,10 @@ async def enrich_output(
         render_output_template,
     )
 
-    try:
-        collections_db = _CollectionsDB.for_user(user_id)
-    except Exception as exc:
-        logger.error(f"enrich_output: failed to get collections DB for user {user_id}: {exc}")
+    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
+    if loaded is None:
         return
-
-    try:
-        output_row = collections_db.get_output_artifact(output_id)
-    except Exception as exc:
-        logger.error(f"enrich_output: failed to load output {output_id}: {exc}")
-        return
-
-    metadata = {}
-    raw_meta = getattr(output_row, "metadata_json", None)
-    if raw_meta:
-        try:
-            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            metadata = {}
+    collections_db, metadata = loaded
 
     # Merge configs from metadata if not passed as arguments
     if grouping_config is None and metadata.get("_enrichment_grouping_config"):
@@ -338,6 +322,41 @@ def _reconstruct_items_data(collections_db: CollectionsDatabase, item_ids: list[
             logger.warning(f"enrich_output: failed to reconstruct item {item_id}: {exc}")
             items.append({"id": item_id, "title": f"Item {item_id}", "tags": []})
     return items
+
+
+def _load_output_metadata(*, output_id: int, user_id: int) -> tuple[CollectionsDatabase, dict[str, Any]] | None:
+    """Open the user's collections store and decode one output's metadata; None (logged) on failure."""
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase as _CollectionsDB
+
+    try:
+        collections_db = _CollectionsDB.for_user(user_id)
+    except Exception as exc:
+        logger.error(f"enrich_output: failed to get collections DB for user {user_id}: {exc}")
+        return None
+
+    try:
+        output_row = collections_db.get_output_artifact(output_id)
+    except Exception as exc:
+        logger.error(f"enrich_output: failed to load output {output_id}: {exc}")
+        return None
+
+    metadata: dict[str, Any] = {}
+    raw_meta = getattr(output_row, "metadata_json", None)
+    if raw_meta:
+        try:
+            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = {}
+    return collections_db, metadata
+
+
+def mark_enrichment_skipped(*, output_id: int, user_id: int, reason: str) -> None:
+    """End a skipped enrichment as failed with ``reason``; the output is kept unenriched."""
+    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
+    if loaded is None:
+        return
+    collections_db, metadata = loaded
+    _update_enrichment_status(collections_db, output_id, metadata, "failed", error=reason)
 
 
 def _update_enrichment_status(

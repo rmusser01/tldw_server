@@ -576,6 +576,85 @@ def _persist_audio_terminal_failure(
     return True
 
 
+def _load_audio_attempt(watchlists_db: Any, metadata: Mapping[str, Any]) -> tuple[Any, Any]:
+    """Parse the four briefing ids of an audio workflow and load its occurrence and attempt."""
+    try:
+        occurrence_id = int(metadata["briefing_occurrence_id"])
+        attempt_id = int(metadata["briefing_attempt_id"])
+        int(metadata["watchlist_job_id"])
+        int(metadata["watchlist_run_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BriefingArtifactsNotReadyError("audio_workflow_identity_missing") from exc
+    return watchlists_db.get_briefing_occurrence(occurrence_id), watchlists_db.get_briefing_attempt(attempt_id)
+
+
+def record_audio_workflow_skipped(*, user_id: int, metadata: Mapping[str, Any], reason: str) -> None:
+    """Close the audio attempt of a skipped audio workflow as failed with ``reason``.
+
+    Returns normally: a dependent delivery task runs only after a completed dependency.
+    """
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    watchlists_db = WatchlistsDatabase.for_user(user_id)
+    occurrence, attempt = _load_audio_attempt(watchlists_db, metadata)
+    _persist_audio_terminal_failure(
+        watchlists_db=watchlists_db,
+        occurrence=occurrence,
+        attempt=attempt,
+        stages=_read_stages(occurrence),
+        state="failed",
+        code=reason,
+        workflow_run_id="",
+    )
+
+
+def record_delivery_skipped(
+    *, user_id: int, occurrence_id: int, requested_adapters: set[str], reason: str
+) -> None:
+    """End a skipped delivery as failed with ``reason`` for each requested (or every configured) adapter.
+
+    The adapter's queued attempt is finalized failed so that delivering again claims a new one.
+    Adapters already successful or unknown are left alone, as ``deliver_briefing_occurrence`` does.
+    """
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    watchlists_db = WatchlistsDatabase.for_user(user_id)
+    occurrence = watchlists_db.get_briefing_occurrence(int(occurrence_id))
+    configured = external_delivery_adapters(_json_object(occurrence.contract_json))
+    stages = _read_stages(occurrence)
+    for adapter in requested_adapters or set(configured):
+        if adapter not in configured or _adapter_outcome(stages, adapter) in {"successful", "unknown"}:
+            continue
+        stage_name = f"deliver:{adapter}"
+        attempt = watchlists_db.get_latest_briefing_attempt(
+            occurrence_id=int(occurrence.id), artifact_version=_artifact_version(stages), adapter=adapter
+        )
+        stage = {
+            "status": "failed",
+            "code": reason,
+            "retryable": True,
+            "finished_at": _utcnow_iso(),
+            "outcome": "failed",
+            "attempt_count": int(attempt.attempt) if attempt is not None else _attempt_count(stages.get(stage_name)),
+        }
+        stages[stage_name] = stage
+        finalized = None
+        if attempt is not None:
+            finalized = watchlists_db.finalize_briefing_attempt(
+                int(attempt.id),
+                expected_states={"intent", "queued"},
+                state="failed",
+                stage_updates={stage_name: stage},
+                configured_delivery_adapters=set(configured),
+                code=reason,
+            )
+        if finalized is not None:
+            occurrence = finalized
+            stages = _read_stages(occurrence)
+        elif attempt is None:
+            occurrence = _save_stages(watchlists_db, occurrence, stages, changed_stage=stage_name)
+
+
 def record_audio_workflow_terminal(
     *,
     user_id: int,
@@ -591,16 +670,11 @@ def record_audio_workflow_terminal(
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
     watchlists_db = watchlists_db or WatchlistsDatabase.for_user(user_id)
-    try:
-        occurrence_id = int(metadata["briefing_occurrence_id"])
-        attempt_id = int(metadata["briefing_attempt_id"])
-        expected_job_id = int(metadata["watchlist_job_id"])
-        expected_run_id = int(metadata["watchlist_run_id"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise BriefingArtifactsNotReadyError("audio_workflow_identity_missing") from exc
+    occurrence, attempt = _load_audio_attempt(watchlists_db, metadata)
+    occurrence_id = int(metadata["briefing_occurrence_id"])
+    expected_job_id = int(metadata["watchlist_job_id"])
+    expected_run_id = int(metadata["watchlist_run_id"])
     request_id = str(metadata.get("audio_request_id") or "").strip()
-    occurrence = watchlists_db.get_briefing_occurrence(occurrence_id)
-    attempt = watchlists_db.get_briefing_attempt(attempt_id)
     workflow_run = workflow_run or workflow_db.get_run(workflow_run_id)
     get_latest_attempt = getattr(watchlists_db, "get_latest_briefing_attempt", None)
     latest_attempt = (
@@ -1027,6 +1101,8 @@ __all__ = [
     "external_delivery_adapters",
     "reconcile_successful_delivery_attempt",
     "assert_audio_dependency_ready",
+    "record_audio_workflow_skipped",
     "record_audio_workflow_terminal",
+    "record_delivery_skipped",
     "schedule_briefing_delivery",
 ]

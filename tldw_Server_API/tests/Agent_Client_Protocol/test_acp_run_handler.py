@@ -9,6 +9,9 @@ from __future__ import annotations
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
 # Patch target: the *source* module where get_runner_client is defined,
 # because the handler imports it lazily inside the function body.
 _RUNNER_CLIENT_PATCH = (
@@ -145,3 +148,15 @@ def test_acp_run_is_registered():
     assert metadata["queue"] == "acp"
     assert metadata["timeout"] == 7200
     assert metadata["max_retries"] == 1
+
+
+@pytest.mark.asyncio
+async def test_acp_run_skips_a_blocked_owner(monkeypatch) -> None:
+    from tldw_Server_API.app.core.Scheduler.handlers.acp import acp_run
+
+    async def _no_runner():
+        raise AssertionError("runner reached")
+
+    monkeypatch.setattr(runner_client, "get_runner_client", _no_runner)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    assert await acp_run({"user_id": 7, "prompt": "x"}) == {"status": "skipped", "reason": "owner_blocked"}
