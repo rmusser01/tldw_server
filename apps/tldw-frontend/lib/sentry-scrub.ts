@@ -1,0 +1,30 @@
+// Mailed sign-in and reset links carry `?token=`. Sentry events and
+// breadcrumbs copy URLs (request.url, query_string, navigation `to`), so
+// every string loses its token values before anything is sent.
+const TOKEN_VALUE = /(\btoken=)[^&#"\\\s]*/g
+
+const isPlainObject = (value: object): boolean => {
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
+ * A copy of `value` in which every string, in plain objects and arrays at any
+ * depth, has its `token=` values replaced by `token=[redacted]`. Circular data
+ * is copied as circular; the input is never changed.
+ */
+export function scrubTokens<T>(value: T): T {
+  const copies = new WeakMap<object, unknown>()
+  const scrub = (item: unknown): unknown => {
+    if (typeof item === "string") return item.replace(TOKEN_VALUE, "$1[redacted]")
+    if (typeof item !== "object" || item === null) return item
+    if (!Array.isArray(item) && !isPlainObject(item)) return item
+    const known = copies.get(item)
+    if (known) return known
+    const copy = (Array.isArray(item) ? [] : {}) as Record<string, unknown>
+    copies.set(item, copy)
+    for (const [key, child] of Object.entries(item)) copy[key] = scrub(child)
+    return copy
+  }
+  return scrub(value) as T
+}

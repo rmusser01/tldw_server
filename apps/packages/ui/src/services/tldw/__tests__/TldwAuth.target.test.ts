@@ -55,7 +55,21 @@ const methods = [
       auth.verifyMagicLink("synthetic-token", context),
     path: "/api/v1/auth/magic-link/verify",
   },
+  {
+    name: "reset request",
+    call: (auth: TldwAuthService, context: AuthConnectionAttempt) =>
+      auth.requestPasswordReset("alice@example.test", context),
+    path: "/api/v1/auth/forgot-password",
+  },
+  {
+    name: "reset",
+    call: (auth: TldwAuthService, context: AuthConnectionAttempt) =>
+      auth.resetPassword("synthetic-token", "synthetic-password", context),
+    path: "/api/v1/auth/reset-password",
+  },
 ]
+// The two requests that publish tokens.
+const signIns = methods.filter((method) => ["password", "verify"].includes(method.name))
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.hosted = false
@@ -132,6 +146,19 @@ it.each(methods)(
   },
 )
 it.each(methods)(
+  "rejects $name when the saved target changes while the request runs",
+  async ({ call }) => {
+    mocks.bgRequest.mockImplementation(async () => {
+      saved = { ...target, serverUrl: "https://other.example.test" }
+      return tokens
+    })
+    await expect(call(new TldwAuthService(), { target })).rejects.toMatchObject(
+      { status: 412 },
+    )
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+  },
+)
+it.each(methods)(
   "rejects late $name results after lifetime cancellation",
   async ({ call }) => {
     const controller = new AbortController()
@@ -146,7 +173,7 @@ it.each(methods)(
     expect(mocks.splash).not.toHaveBeenCalled()
   },
 )
-it.each(methods.filter((method) => method.name !== "request"))(
+it.each(signIns)(
   "rechecks $name inside the awaited token publication",
   async ({ call }) => {
     mocks.updateConfig.mockImplementation(async (_update, assertCurrent) => {
@@ -221,7 +248,7 @@ it.each(methods)(
         noAuth: true,
       }),
     )
-    if (path.endsWith("/request"))
+    if (!signIns.some((method) => method.path === path))
       expect(mocks.updateConfig).not.toHaveBeenCalled()
     else
       expect(saved).toMatchObject({

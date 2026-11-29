@@ -4,14 +4,14 @@
 **Date:** 2026-11-26
 **Backfilled from:** not backfilled
 **Decision owner:** repository owner (design approval 2026-11-23; open questions decided 2026-11-26)
-**Related task:** TASK-15679, TASK-15680, TASK-15678, TASK-15681
-**Related spec/plan:** `Docs/Design/2026-11-23-session-cap-alert-lock-design.md` (section 3), `Docs/superpowers/plans/2026-11-26-account-lock-backend.md`
+**Related task:** TASK-15679, TASK-15680, TASK-15678, TASK-15681, TASK-15698
+**Related spec/plan:** `Docs/Design/2026-11-23-session-cap-alert-lock-design.md` (section 3), `Docs/superpowers/plans/2026-11-26-account-lock-backend.md`, `Docs/superpowers/plans/2026-11-28-account-lock-webui.md`
 
 ## Decision
 
 A signed-in browser session can lock its own account. While the account is locked, every session and token of that account is refused with 423 `account_locked`, API keys stop working, and recently created keys stay suspended after the unlock. Only the link mailed to the account's address (through the existing `POST /api/v1/auth/magic-link/verify`) or an administrator unlocks it. For 7 days after an email change, the link sent to the previous address takes the account back: it restores that address, voids the password, ends every session and every token minted before it, suspends the API keys and removes the SSO links created since a week before the email change or the lock (whichever is earlier), and wins over a link sent to the newer address. It does not remove Telegram links, agent triggers or scheduled workflows the intruder created (see Known limits).
 
-This record covers the server half (PR 3a). The WebUI and admin UI half is PR 3b.
+PR 3a built the server and PR 3b the WebUI and admin UI (see The WebUI).
 
 ## Context
 
@@ -74,6 +74,22 @@ The design asked for an MFA step on unlock. It is not built. Enrolling MFA today
 - Audit events (lock, unlock, lock mail, API-key restore) are written from core through the existing lazy audit helper, so no new import pair enters the layering baseline. Audit failures never fail a lock, an unlock or a sign-in, except the API-key restore, whose audit is mandatory. Session-cap evictions are now audited too.
 - Lock-time work is not touched here: queued and scheduled work that runs for a locked account is PR 4.
 
+## The WebUI
+
+PR 3b adds no route; its two server changes are the lock mail's token line and the CSRF exemption of the email-link routes (both below). What it builds, and what it costs:
+
+- `/auth/magic-link` is a real page in self-hosted mode. Before the button it names the address the link signs in to (only when the link's `email` claim has the shape of an email address and at most 254 characters; otherwise a neutral line) and, for an unlock or take-back link, says what pressing it does; it says when the browser is signed in to another account. It signs in only when the button is pressed, because a mail scanner that opens links would otherwise spend the single-use link, and because anyone can send a link for their own address to someone else. It removes the token from the address bar and the session history entry on load, so reloading the page needs the mail link again (`use-link-token.ts`, shared with `/auth/reset-password`). It lands on Active sessions after an unlock link and on `/` otherwise. A refused link offers "Send me a new link" where a new link can help.
+- The page reads the link token's `purpose` and `restore_email` claims, unverified, to word the page and to choose the landing; nothing is allowed or refused on them. Those two claim names are now a contract with the WebUI: `send_lock_mail` is the only code that sets them. The server tests pin the names (`test_account_lock_endpoint_sqlite.py`, `test_account_unlock_sqlite.py`) and the page's tests pin what it reads, but no test ties the two together, so a rename on the server, with its tests updated, removes the after-unlock notice without a page test failing. The page also reads the token's `email` claim, the address it names, and its `user_id` claim, to say when the browser is already signed in to the link's account; without them it shows the neutral line, or says the link is for another account.
+- `/auth/*` is served with `Referrer-Policy: no-referrer` (`next.config.mjs`), so the token in the page address does not travel in Referer. The browser Sentry config, `sentry.client.config.ts`, replaces `token=` values with `token=[redacted]` in events, transactions and breadcrumbs. That config loads only in webpack builds started with `NEXT_PUBLIC_SENTRY_DSN` set.
+- `/auth/magic-link` and `/auth/reset-password` are public routes in the shell: no layout, no first-run gate, no redirect to `/login`. In hosted mode both keep their placeholders.
+- `POST /api/v1/auth/magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` are exempt from the CSRF check (`excluded_paths` in `csrf_protection.py`), for the reason login and refresh are: a browser calls them before any session exists, they carry no ambient credential (none reads a cookie to tell who the caller is, none sets an authentication cookie, and verify returns its tokens in the body), and each acts only on the token or address in its own body. Before, a multi-user server with CSRF on (the default) refused them with 403 when the WebUI called them, so no mailed link could be redeemed there, nor the token pasted into the Settings field.
+- A browser with no stored connection (the mail opened on another device) can still use the link page's Sign in and "Send me a new link" and the reset page. They first connect it, in multi-user mode, to this deployment's own server: the app's own origin in quickstart mode, otherwise the `tldwServerUrl` hint the start-up seeding stores, which is the server this browser last saved when it has one (`tldw-api-host`) and otherwise the address the app was built or started with (`NEXT_PUBLIC_API_URL`, else `http://127.0.0.1:8000`). It writes the server address and `multi-user`, as a multi-user Save in Settings does, and the request then runs pinned to that target, as the Settings sign-in does (`routes/link-connection.ts`). The address never comes from the link, the query string or the page; with none, the page says the browser is not connected and sends nothing. The connection stays when the request then fails.
+- A 423 `account_locked` on a signed-in request through the shared client's direct runtime, or on a token refresh, ends the browser's session once (the refresh-session invalidation, no retry), and the sign-in page says the account was locked, what to do if it still is, and offers "Send me a new link"; the notice is worded to stay true after an unlock elsewhere. The request core runs this handler only outside hosted mode (its 423 branch checks `!hostedMode`). The Settings and onboarding connection forms show a locked sentence.
+- Active sessions (multi-user mode, browser session) offers "Lock account", or one line saying why it cannot. Locking signs the browser out and opens `/login` (`/settings/tldw` in the extension). If the lock request gets no answer or a 5xx, the page asks for the session list once, and a 423 there counts as locked. The page lists API keys the lock suspended with "Restore" (no Revoke), and once after an unlock link it says what happened, with "Email me a link to set a new password". The notice is passed in `sessionStorage` and is ignored after five minutes; its sentence about suspended keys appears only while the key list shows at least one key. The page makes two requests more than before: lock availability and the key list; a failed key list hides the section.
+- `/auth/reset-password` sets a new password from the reset mail, and the sign-in page has "Forgot password?" (owner decision, 2026-11-28). Before it, no WebUI code called `forgot-password` or `reset-password`.
+- Server Admin (`/admin/server`) shows a "Locked" badge and an "Unlock" action, which uses the step-up dialog and `POST /api/v1/admin/users/{user_id}/security-unlock` (owner decision, 2026-11-28; the standalone `admin-ui/` is TASK-15699).
+- The "Your account was locked" mail now says to copy the token into the "Magic link token" field in Settings. Lock, "Send me a new link" and forgot-password requests wait up to 60 seconds, because the server sends the mail before it answers.
+
 ## Alternatives considered
 
 | Option | Why rejected |
@@ -86,14 +102,17 @@ The design asked for an MFA step on unlock. It is not built. Enrolling MFA today
 | Offer lock without a usable link | A lock the owner cannot undo defeats its purpose. |
 | Require the password to lock | The password may be what leaked. |
 | Restore suspended keys on a new API-keys page | No self-service API-keys page exists; the restore route and the `suspended_at` list field are provided and PR 3b uses the Active sessions page. |
+| Have the server say what an unlock did, for the after-unlock notice | It needs a schema change and an OpenAPI regeneration. PR 3b reads the link's claims instead (see Known limits). |
+| Redeem the link when `/auth/magic-link` loads | A mail scanner would spend the link, unlock the account or, for a take-back link, void the password before the owner reads the mail. PR 3b redeems on a click. |
 
 ## Consequences
 
 - Locking costs the owner one email round trip; the lock itself takes effect before any mail is sent.
 - For 7 days after an email change, whoever holds the previous mailbox can take the account whenever it is locked. An owner who moved away from a compromised mailbox and then locks could lose the account to that mailbox. Locking needs a signed-in session, so the holder of the old mailbox cannot start this alone.
 - The take-back also removes SSO links the owner added in that window, and an administrator re-links them where the provider has no email linking.
-- Until PR 3b, the only way to redeem a link in the WebUI is the token paste field in Settings; the mail template keeps its manual token box for that reason.
-- The follow-up pull request after PR 3a closes TASK-15678 (the password-reset table defect) and TASK-15681 (the take-back races and the admin bulk route). The open Backlog follow-ups are TASK-15680 (MFA), TASK-15682 (SQLite routes that write through a second connection inside a request transaction), TASK-15683 (sweeping what an intruder set up to act later), TASK-15684 (PostgreSQL AuthNZ tests whose pool the app's background pollers can recreate), TASK-15685 (minors of the PR 3a review, and the token and SSO link races below) and TASK-15687 (AuthNZ tests that leak stubs and settings into later tests).
+- The WebUI redeems the link by a click at `/auth/magic-link`; the mail keeps its token box for the "Magic link token" field in Settings, in the WebUI and the extension alike.
+- Redeeming costs one click, and the after-unlock notice depends on two claim names of the link token.
+- The follow-up pull request after PR 3a closes TASK-15678 (the password-reset table defect) and TASK-15681 (the take-back races and the admin bulk route). The open Backlog follow-ups are TASK-15680 (MFA), TASK-15682 (SQLite routes that write through a second connection inside a request transaction), TASK-15683 (sweeping what an intruder set up to act later), TASK-15684 (PostgreSQL AuthNZ tests whose pool the app's background pollers can recreate), TASK-15685 (minors of the PR 3a review, and the token and SSO link races below), TASK-15687 (AuthNZ tests that leak stubs and settings into later tests) and TASK-15699 (show and undo the lock in the standalone `admin-ui/`).
 
 ## Known limits
 
@@ -120,4 +139,20 @@ The design asked for an MFA step on unlock. It is not built. Enrolling MFA today
 - On PostgreSQL the serving catalog checks the reset table's columns, keys and unique `token_hash`, but accepts `timestamp` without time zone for its time columns: a hand-made table of that kind starts, and forgot-password then logs an error and answers 200 without mail.
 - Password reset on SQLite: the session revoke runs just after the response is sent, and if it fails the sessions stay valid until they expire. PostgreSQL revokes inside the request, as before.
 - Lock mail is sent while the request waits; with a hanging mail server the lock request can take up to the SMTP timeout per step.
-- Lock is unavailable without `PUBLIC_WEB_BASE_URL`, and nothing in the WebUI redeems the link by a click until PR 3b.
+- Lock is unavailable without `PUBLIC_WEB_BASE_URL`.
+- An unspent link token stays in the browser's history list and in the web server's and any proxy's access log until it is spent or expires (15 minutes for sign-in and unlock links by default, one hour for reset links); only the address bar and the session history entry are rewritten.
+- The Sentry scrub covers strings only; it does not redact a value stored under a key named `token` in an object, and nothing logs such an object today. Sentry is not loaded by the Turbopack scripts `dev`, `dev:turbopack`, `build`, `build:prod` and `build:dev`, nor by the WebUI image (`build:prod`), so the scrub does not run there. `sentry.server.config.ts` and `sentry.edge.config.ts` call `Sentry.init` without the scrub; no build loads them while the app has no `instrumentation.ts`.
+- The after-unlock notice cannot tell "this link unlocked the account" from "the account was already unlocked when the link was redeemed", so it is worded to hold either way. A take-back link redeemed after a completed take-back, a new password and a second lock unlocks plainly, and the notice then wrongly says the old password no longer works although the new one does.
+- A locked browser that is on a Settings route sees no notice until it opens another route; `/settings/*` is never sent to `/login`.
+- The extension's background worker has no handler for a 423 `account_locked`: a locked account keeps its stored tokens there and every request answers 423 until the user signs out in Settings. A lock from the extension lands on `/settings/tldw`, which says nothing about the lock.
+- Pasting the token into the Settings "Magic link token" field, in the WebUI or the extension, signs in after an unlock without the after-unlock notice.
+- The web-only `apiClient` (`apps/tldw-frontend/lib/api.ts`) has no locked handling; the session ends at the next shared-client request.
+- A WebUI or extension connection that uses an API key instead of a sign-in gets the ordinary 401 for a locked account, as for an invalid key ("API keys" above), so nothing there says the account is locked.
+- A 423 `account_locked` answered to the retry that follows a successful token refresh does not end the session; the next request does.
+- A link that carries the `token` parameter twice is not read and not removed from the address bar.
+- Continuing a link in a browser signed in to another account replaces that browser's stored tokens without signing the other account out: its session stays valid on the server until it expires or is signed out from Active sessions.
+- The Server Admin "Locked" badge gives the lock time to screen readers as a raw ISO timestamp.
+- A failed API-key list, including the 403 every unverified account gets, hides the suspended-keys section, so right after an unlock it looks like "no suspended keys" until the next visit.
+- There is no change-password form, no page for a user's own API keys beyond the suspended ones, and no Revoke for a suspended key.
+- `admin-ui/` shows nothing about a lock (TASK-15699).
+- Hosted mode keeps the placeholder pages in this repository; the hosted distribution's own auth pages are outside it and get none of this PR's pages.

@@ -11,13 +11,23 @@ import {
   revokeOtherAuthSessions,
   type AuthSession
 } from "@/services/auth-sessions"
+import {
+  clearUnlockLanding,
+  readUnlockLanding
+} from "@/services/tldw/session-identity"
+import { tldwAuth } from "@/services/tldw/TldwAuth"
+import { AccountLockControl } from "./AccountLockControl"
+import { SuspendedApiKeys } from "./SuspendedApiKeys"
 
 const timeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short"
 })
+// The server sends some times without a zone designator (the sessions' created_at and
+// last_activity, the keys' created_at); they are UTC, not the browser's local time.
+const ZONE_DESIGNATOR = /(?:Z|[+-]\d{2}:?\d{2})$/i
 const formatTime = (iso: string) => {
-  const date = new Date(iso)
+  const date = new Date(ZONE_DESIGNATOR.test(iso) ? iso : `${iso}Z`)
   return Number.isNaN(date.getTime()) ? iso : timeFormat.format(date)
 }
 
@@ -32,6 +42,11 @@ export const ActiveSessionsSettings = () => {
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
+  // Read in the initializer (StrictMode runs it twice), removed in an effect.
+  const [landing] = useState(() => readUnlockLanding())
+  useEffect(() => clearUnlockLanding(), [])
+  const [suspendedCount, setSuspendedCount] = useState(0)
+  const resetPendingRef = useRef(false)
   // Modal.confirm restores focus to its (now disabled) trigger as it closes, so the bulk
   // action moves focus to the heading in afterClose, not in onOk.
   const focusAfterModalRef = useRef(false)
@@ -78,6 +93,30 @@ export const ActiveSessionsSettings = () => {
     } catch (error) {
       setActionError(isInteractiveRequiredError(error) ? "interactive" : "generic")
     } finally {
+      setBusy(false)
+    }
+  }
+
+  const emailResetLink = async () => {
+    if (resetPendingRef.current) return
+    resetPendingRef.current = true
+    setBusy(true)
+    try {
+      const { email } = await tldwAuth.getCurrentUser()
+      if (!email) {
+        setStatus(
+          t(
+            "settings:activeSessions.resetNoEmail",
+            "This account has no email address. Ask an administrator to set a password."
+          )
+        )
+        return
+      }
+      setStatus(await tldwAuth.requestPasswordReset(email))
+    } catch {
+      setStatus(t("settings:activeSessions.resetFailed", "Could not send the link. Try again."))
+    } finally {
+      resetPendingRef.current = false
       setBusy(false)
     }
   }
@@ -227,7 +266,47 @@ export const ActiveSessionsSettings = () => {
           {t("settings:activeSessions.singleUserNote", "If you did not sign in, rotate your API key.")}
         </p>
       )}
-      <div className="my-4 flex justify-end">
+      {landing && (
+        <Alert
+          variant="success"
+          className="mt-4"
+          title={
+            landing === "taken_back"
+              ? t("settings:activeSessions.takenBackTitle", "Your account is unlocked and its address restored")
+              : t("settings:activeSessions.unlockedTitle", "Your account is unlocked")
+          }
+          action={{
+            label: t("settings:activeSessions.resetLink", "Email me a link to set a new password"),
+            onClick: () => void emailResetLink(),
+            disabled: busy
+          }}>
+          {landing === "taken_back"
+            ? t(
+                "settings:activeSessions.takenBackBody",
+                "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it."
+              )
+            : t(
+                "settings:activeSessions.unlockedBody",
+                "Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. If you did not lock the account yourself, set a new password."
+              )}
+          {suspendedCount > 0 &&
+            ` ${
+              landing === "taken_back"
+                ? t(
+                    "settings:activeSessions.takenBackKeysHint",
+                    "API keys created in the 7 days before the lock or the email change stay suspended until you restore them below."
+                  )
+                : t(
+                    "settings:activeSessions.unlockedKeysHint",
+                    "API keys created in the 7 days before the lock stay suspended until you restore them below."
+                  )
+            }`}
+        </Alert>
+      )}
+      <div className="my-4 flex flex-wrap items-start justify-end gap-2">
+        {config?.authMode !== "single-user" && sessions?.some((s) => s.is_current) && (
+          <AccountLockControl />
+        )}
         <Button disabled={readOnly || busy || others.length === 0} onClick={signOutOthers}>
           {t("settings:activeSessions.signOutOthers", "Sign out all other sessions")}
         </Button>
@@ -257,6 +336,9 @@ export const ActiveSessionsSettings = () => {
         </Alert>
       )}
       {body}
+      {config?.authMode !== "single-user" && sessions?.some((s) => s.is_current) && (
+        <SuspendedApiKeys formatTime={formatTime} onCount={setSuspendedCount} />
+      )}
     </div>
   )
 }

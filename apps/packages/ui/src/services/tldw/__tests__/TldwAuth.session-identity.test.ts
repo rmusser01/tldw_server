@@ -89,6 +89,16 @@ describe("TldwAuthService session identity", () => {
     expect(hasSessionReplacedNotice()).toBe(false)
   })
 
+  it("a successful magic-link sign-in clears the account-locked notice", async () => {
+    const { accountLockedNotice, noteAccountLocked } = await import(
+      "@/services/tldw/session-identity"
+    )
+    noteAccountLocked("mail-failed")
+    const auth = await makeAuth()
+    await auth.verifyMagicLink("synthetic-token")
+    expect(accountLockedNotice()).toBeNull()
+  })
+
   it("records session_replaced when refresh is refused with it", async () => {
     mocks.bgRequest.mockRejectedValue({
       status: 401,

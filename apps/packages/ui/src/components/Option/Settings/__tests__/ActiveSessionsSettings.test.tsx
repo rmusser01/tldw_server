@@ -1,14 +1,17 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Modal } from "antd"
 import { createInstance } from "i18next"
 import { I18nextProvider } from "react-i18next"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { MemoryRouter } from "react-router-dom"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import commonEn from "@/assets/locale/en/common.json"
 import settingsEn from "@/assets/locale/en/settings.json"
 import ICUWithInterpolation from "@/i18n/icu-format"
 import {
+  getLockAvailability,
+  listApiKeys,
   listAuthSessions,
   revokeAuthSession,
   revokeOtherAuthSessions,
@@ -17,14 +20,26 @@ import {
 import { ActiveSessionsSettings } from "../ActiveSessionsSettings"
 
 const mocks = vi.hoisted(() => ({ authMode: "multi-user" }))
+const authMock = vi.hoisted(() => ({
+  logout: vi.fn(),
+  getCurrentUser: vi.fn(),
+  requestPasswordReset: vi.fn()
+}))
 
 vi.mock("@/services/auth-sessions", () => ({
   listAuthSessions: vi.fn(),
   revokeAuthSession: vi.fn(),
   revokeOtherAuthSessions: vi.fn(),
+  getLockAvailability: vi.fn(),
+  lockAccount: vi.fn(),
+  listApiKeys: vi.fn(),
+  unsuspendApiKey: vi.fn(),
+  API_KEY_NOT_SUSPENDED_CODE: "api_key_not_suspended",
+  lockUnavailableReason: () => undefined,
   isInteractiveRequiredError: (e: unknown) =>
     (e as { errorCode?: string })?.errorCode === "interactive_session_required"
 }))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
 vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
   useCanonicalConnectionConfig: () => ({
     config: { authMode: mocks.authMode },
@@ -54,7 +69,7 @@ const other = session({
   last_activity: "2026-11-24T18:30:00Z"
 })
 
-const renderPage = async () => {
+const renderPage = async (entry = "/settings/sessions") => {
   const i18n = createInstance()
   await i18n.use(ICUWithInterpolation).init({
     lng: "en",
@@ -66,22 +81,192 @@ const renderPage = async () => {
   })
   return render(
     <I18nextProvider i18n={i18n}>
-      <ActiveSessionsSettings />
+      <MemoryRouter initialEntries={[entry]}>
+        <ActiveSessionsSettings />
+      </MemoryRouter>
     </I18nextProvider>
   )
 }
 
 const list = vi.mocked(listAuthSessions)
 
+const landing = (kind: string) => JSON.stringify({ kind, at: Date.now() })
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStorage.clear()
+  vi.mocked(listApiKeys).mockResolvedValue([])
   mocks.authMode = "multi-user"
   list.mockResolvedValue([current, other])
   vi.mocked(revokeAuthSession).mockResolvedValue(undefined)
   vi.mocked(revokeOtherAuthSessions).mockResolvedValue({ sessions_revoked: 1 })
+  vi.mocked(getLockAvailability).mockResolvedValue({ available: true, reason: null, sent_to: [] })
 })
 
 describe("ActiveSessionsSettings", () => {
+  it("shows the unlocked notice once", async () => {
+    sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+    const first = await renderPage()
+    expect(await screen.findByText("Your account is unlocked")).toBeInTheDocument()
+    first.unmount()
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(screen.queryByText("Your account is unlocked")).toBeNull()
+  })
+
+  it("shows the take-back notice with the authenticator sentence", async () => {
+    sessionStorage.setItem("tldw:unlock-landing", landing("taken_back"))
+    await renderPage()
+    expect(await screen.findByText(/the password set before the take-back no longer works/)).toBeInTheDocument()
+    expect(screen.getByText(/an authenticator code you never set up/)).toBeInTheDocument()
+  })
+
+  it("reads a server time without a zone as UTC", async () => {
+    const originalTimezone = process.env.TZ
+    process.env.TZ = "America/Los_Angeles"
+    try {
+      list.mockResolvedValue([
+        current,
+        session({ id: 3, created_at: "2026-11-29T08:02:58", last_activity: "2026-11-29T08:02:58Z" })
+      ])
+      await renderPage()
+      const zoneless = await screen.findByTitle("2026-11-29T08:02:58")
+      expect(zoneless.textContent).toBe(screen.getByTitle("2026-11-29T08:02:58Z").textContent)
+    } finally {
+      if (originalTimezone === undefined) delete process.env.TZ
+      else process.env.TZ = originalTimezone
+    }
+  })
+
+  // guard: passes before the notice exists; a query string anyone can craft must never show it
+  it("shows no notice from a crafted query string", async () => {
+    await renderPage("/settings/sessions?unlocked=1&reset=1")
+    await screen.findByText("Safari on iOS")
+    expect(screen.queryByText(/Your account is unlocked/)).toBeNull()
+  })
+
+  // guard: passes before the notice exists; the landing read must not break the page when storage throws
+  it("shows no notice and still renders when storage refuses", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked")
+    })
+    await renderPage()
+    expect(await screen.findByRole("heading", { name: "Active sessions" })).toBeInTheDocument()
+    await screen.findByText("Safari on iOS")
+    expect(screen.queryByText(/Your account is unlocked/)).toBeNull()
+  })
+
+  it("Email me a link to set a new password mails the signed-in address", async () => {
+    const user = userEvent.setup()
+    authMock.getCurrentUser.mockResolvedValue({ id: 1, username: "alice", email: "alice@example.com", is_active: true })
+    authMock.requestPasswordReset.mockResolvedValue("If the email exists, a reset link has been sent")
+    sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+    await renderPage()
+    await user.click(await screen.findByRole("button", { name: "Email me a link to set a new password" }))
+    expect(authMock.requestPasswordReset).toHaveBeenCalledWith("alice@example.com")
+    await waitFor(() =>
+      expect(screen.getByText("If the email exists, a reset link has been sent")).toBeInTheDocument()
+    )
+  })
+
+  it("says so when the account has no email address", async () => {
+    const user = userEvent.setup()
+    authMock.getCurrentUser.mockResolvedValue({ id: 1, username: "alice", is_active: true })
+    sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+    await renderPage()
+    await user.click(await screen.findByRole("button", { name: "Email me a link to set a new password" }))
+    await waitFor(() =>
+      expect(screen.getByText("This account has no email address. Ask an administrator to set a password.")).toBeInTheDocument()
+    )
+    expect(authMock.requestPasswordReset).not.toHaveBeenCalled()
+  })
+
+  it("says so when the reset link cannot be sent", async () => {
+    const user = userEvent.setup()
+    authMock.getCurrentUser.mockResolvedValue({ id: 1, username: "alice", email: "alice@example.com", is_active: true })
+    authMock.requestPasswordReset.mockRejectedValue(new Error("down"))
+    sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+    await renderPage()
+    await user.click(await screen.findByRole("button", { name: "Email me a link to set a new password" }))
+    await waitFor(() =>
+      expect(screen.getByText("Could not send the link. Try again.")).toBeInTheDocument()
+    )
+  })
+
+  describe("the keys sentence of the notice", () => {
+    const suspended = {
+      id: 7,
+      name: "deploy-key",
+      key_prefix: "tldw_ab12",
+      created_at: "2026-11-20T10:00:00Z",
+      last_used_at: null,
+      last_used_ip: null,
+      suspended_at: "2026-11-25T10:00:00Z"
+    }
+    const keysSentence = /stay suspended until you restore them below/
+
+    it("is in the unlocked notice while a suspended key is listed", async () => {
+      vi.mocked(listApiKeys).mockResolvedValue([suspended])
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await screen.findByText("deploy-key")
+      expect(await screen.findByText(keysSentence)).toBeInTheDocument()
+    })
+
+    it("is in the take-back notice while a suspended key is listed", async () => {
+      vi.mocked(listApiKeys).mockResolvedValue([suspended])
+      sessionStorage.setItem("tldw:unlock-landing", landing("taken_back"))
+      await renderPage()
+      await screen.findByText("deploy-key")
+      expect(await screen.findByText(/the lock or the email change stay suspended until you restore them below/)).toBeInTheDocument()
+    })
+
+    it("is left out when no key is suspended, and the rest of the notice stays", async () => {
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(1))
+      await act(async () => {})
+      expect(screen.getByText("Your account is unlocked")).toBeInTheDocument()
+      expect(screen.getByText(/If you did not lock the account yourself, set a new password\./)).toBeInTheDocument()
+      expect(screen.queryByText(keysSentence)).toBeNull()
+    })
+
+    it("is left out when the key list answers 403", async () => {
+      vi.mocked(listApiKeys).mockRejectedValue({ status: 403 })
+      sessionStorage.setItem("tldw:unlock-landing", landing("unlocked"))
+      await renderPage()
+      await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(1))
+      await act(async () => {})
+      expect(screen.getByText("Your account is unlocked")).toBeInTheDocument()
+      expect(screen.queryByText(keysSentence)).toBeNull()
+    })
+  })
+
+  it("loads the key list only for a browser session in multi-user mode", async () => {
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(1))
+  })
+
+  it("does not load the key list on a read-only list or in single-user mode", async () => {
+    list.mockResolvedValue([other])
+    const readOnly = await renderPage()
+    await screen.findByText("Safari on iOS")
+    await act(async () => {})
+    expect(listApiKeys).not.toHaveBeenCalled()
+    readOnly.unmount()
+    list.mockResolvedValue([current, other])
+    mocks.authMode = "single-user"
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    await act(async () => {})
+    expect(listApiKeys).not.toHaveBeenCalled()
+  })
+
   it("renders the loading state, then one row per session with This device on the current row only", async () => {
     await renderPage()
     expect(screen.getByText("Loading your sessions...")).toBeInTheDocument()
@@ -213,6 +398,32 @@ describe("ActiveSessionsSettings", () => {
     await renderPage()
     expect(await screen.findByText("No sessions to show")).toBeInTheDocument()
     expect(screen.getByText("Sessions appear here for browsers signed in to this account.")).toBeInTheDocument()
+  })
+
+  it("loads lock availability only for a browser session in multi-user mode", async () => {
+    const availability = vi.mocked(getLockAvailability)
+    const view = await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(await screen.findByRole("button", { name: "Lock account" })).toBeInTheDocument()
+    expect(availability).toHaveBeenCalledTimes(1)
+    view.unmount()
+
+    // an API-key connection lists sessions but none is current
+    availability.mockClear()
+    list.mockResolvedValue([other])
+    const readOnlyView = await renderPage()
+    await screen.findByText("Sessions are read-only on this connection")
+    expect(screen.queryByRole("button", { name: "Lock account" })).toBeNull()
+    expect(availability).not.toHaveBeenCalled()
+    readOnlyView.unmount()
+
+    availability.mockClear()
+    list.mockResolvedValue([current, other])
+    mocks.authMode = "single-user"
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(screen.queryByRole("button", { name: "Lock account" })).toBeNull()
+    expect(availability).not.toHaveBeenCalled()
   })
 
   it('shows "If you did not sign in, rotate your API key." in single-user mode and not in multi-user mode', async () => {

@@ -72,6 +72,20 @@ export const adminMethods = {
     });
   },
 
+  async securityUnlockAdminUser(
+    userId: number,
+    payload: { reason: string; admin_password?: string },
+    options?: { configSnapshot?: TldwConfig; abortSignal?: AbortSignal },
+  ): Promise<{ unlocked: boolean }> {
+    return await bgRequest<{ unlocked: boolean }>({
+      path: `/api/v1/admin/users/${userId}/security-unlock`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      ...options,
+    });
+  },
+
   async resetAdminUserPassword(
     userId: number,
     payload: {
