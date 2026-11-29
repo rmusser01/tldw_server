@@ -16,6 +16,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Claims_Extraction import claims_jobs
 from tldw_Server_API.app.core.Claims_Extraction.claims_job_contracts import (
     CLAIMS_JOBS_DEFAULT_QUEUE,
@@ -316,11 +317,17 @@ async def run_review_metrics_callback(
         "deduplicated": 0,
         "failed": 0,
     }
+    blocked_ids = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
     try:
         async for owner in _iter_owner_ids(config, start, end, stop):
             if stop.is_set():
                 break
             summary["discovered"] += 1
+            if blocked_owners.is_blocked(blocked_ids, owner):
+                logger.debug(
+                    "Claims review metrics skipped owner_user_id={}: {}", owner, blocked_owners.OWNER_BLOCKED_REASON
+                )
+                continue
             if config.mode == "local":
                 try:
                     await asyncio.to_thread(_aggregate_owner, owner, start, end)
