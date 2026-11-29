@@ -683,11 +683,9 @@ def read_blocked_user_ids_sync(database_url: str, *, auth_mode: str, timeout_sec
     if _database_url_is_postgres(database_url):
         import psycopg
 
-        with psycopg.connect(
-            database_url,
-            connect_timeout=int(timeout_seconds),
-            options=f"-c statement_timeout={int(timeout_seconds * 1000)}",
-        ) as conn:
+        # The timeout is set in the read's own transaction, not as a startup option, which a pooler may refuse.
+        with psycopg.connect(database_url, connect_timeout=int(timeout_seconds)) as conn:
+            conn.execute(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
             rows = conn.execute(_BLOCKED_USER_IDS_SQL).fetchall()
     else:
         path = startup_integrity._resolve_authnz_sqlite_path(database_url=database_url, auth_mode=auth_mode)

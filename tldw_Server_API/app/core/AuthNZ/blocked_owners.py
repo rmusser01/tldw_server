@@ -3,8 +3,8 @@
 One per-process snapshot of the blocked user ids, read synchronously from the AuthNZ database at most every
 ``BLOCKED_OWNER_CACHE_SECONDS``. The read never runs on an event-loop thread: there the current snapshot is
 returned at once and one daemon thread refreshes it. Off the loop a due read runs inline, or waits for the one
-already running. Everything fails open: settings that do not load or a read that fails pause nothing new, keep the
-last snapshot and log a warning; nothing here raises into a caller.
+already running. Everything fails open, with a warning: while the settings do not load the answer is empty, and a
+read that fails pauses nothing new and keeps the last snapshot; nothing here raises into a caller.
 
 Each refresh carries a token ``(started_at, key, reset_count)``. Its result is stored only while its key and reset
 count still match and no refresh that started later has stored one, so a refresh abandoned past
@@ -134,7 +134,7 @@ def _refresh(token: _Token, invalidations: int, database_url: str, auth_mode: st
                 _state.last_attempt_at = None
                 if invalidations == _state.invalidations:
                     _state.fetched_at = started_at
-            else:
+            elif invalidations == _state.invalidations:  # invalidated since it began: the next read retries at once
                 _state.last_attempt_at = started_at
         cond.notify_all()
     if not current or error is None:
@@ -179,12 +179,20 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     if token is None:
         return ids, keys, pending_for
     if on_loop:
-        threading.Thread(
-            target=_refresh,
-            args=(token, invalidations, database_url, auth_mode),
-            name=REFRESH_THREAD_NAME,
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=_refresh,
+                args=(token, invalidations, database_url, auth_mode),
+                name=REFRESH_THREAD_NAME,
+                daemon=True,
+            ).start()
+        except RuntimeError as exc:  # interpreter shutdown, or no thread to spare: this refresh never runs
+            cond = _state.cond
+            with cond:
+                if _state.refreshing is token:
+                    _state.refreshing = None
+                cond.notify_all()
+            logger.warning("Blocked owners not refreshed ({}); the refresh thread did not start", type(exc).__name__)
         return ids, keys, pending_for
     _refresh(token, invalidations, database_url, auth_mode)
     with _state.cond:
@@ -221,7 +229,11 @@ def blocked_owner_keys() -> tuple[str, ...] | None:
 def is_blocked(ids: frozenset[int], user_id: object) -> bool:
     """Whether ``user_id`` (an int or a decimal string, surrounding spaces allowed) is in ``ids``."""
     text = str(user_id).strip()
-    return text.isascii() and text.isdigit() and 1 <= int(text) <= _MAX_USER_ID and int(text) in ids
+    # 10 digits hold the largest id, 2,147,483,647; the bound comes before int(), which refuses over 4,300 digits.
+    if not (text.isascii() and text.isdigit() and len(text) <= 10):
+        return False
+    value = int(text)
+    return 1 <= value <= _MAX_USER_ID and value in ids
 
 
 def owner_blocked(user_id: object) -> bool:

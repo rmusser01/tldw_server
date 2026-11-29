@@ -694,8 +694,9 @@ async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
 
 # --- the blocked-owner cache (TASK-15701) -------------------------------------------------
 # The first five tests run on PostgreSQL too (test_account_lock_postgres.py imports them). The others stay
-# SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline, the fork, a reset and an
-# invalidation, none of which depends on the backend. No test sleeps or polls: they replace the clock and join threads.
+# SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline, the fork, a reset, an
+# invalidation and a thread that cannot start, none of which depends on the backend. No test sleeps or polls: they
+# replace the clock and join threads.
 
 
 def _down(*_args, **_kwargs):
@@ -716,6 +717,7 @@ def _join_refreshes(skip=None):
     for thread in _refresh_threads():
         if thread is not skip:
             thread.join(5)
+            assert not thread.is_alive()
 
 
 def _fake_clock(monkeypatch):
@@ -725,12 +727,15 @@ def _fake_clock(monkeypatch):
 
 
 async def test_blocked_owner_ids_lists_locked_and_deactivated_users(lock_db) -> None:
-    other = await create_authnz_test_user(lock_db.pool, username="gone", email="gone@example.com", is_active=False)
+    for gone in (9, 10):  # as strings "10" sorts before "9"; the claim's keys are a string sort
+        await create_authnz_test_user(
+            lock_db.pool, username=f"gone{gone}", email=f"gone{gone}@example.com", is_active=False, user_id=gone
+        )
     bystander = await create_authnz_test_user(lock_db.pool, username="here", email="here@example.com")
     assert await set_lock(lock_db.user_id) is not None
     ids = await asyncio.to_thread(blocked_owner_ids)
-    assert lock_db.user_id in ids and other in ids and bystander not in ids
-    assert await asyncio.to_thread(blocked_owner_keys) == tuple(sorted(str(i) for i in ids))
+    assert ids == {lock_db.user_id, 9, 10} and bystander not in ids
+    assert await asyncio.to_thread(blocked_owner_keys) == ("1", "10", "9")  # the owner is the first user, id 1
 
 
 async def test_unlock_is_seen_after_the_next_read(lock_db) -> None:
@@ -745,7 +750,7 @@ async def test_owner_blocked_reads_ids_given_as_int_or_digit_string(lock_db) -> 
     await lock_user(lock_db.user_id)
     for value in (lock_db.user_id, str(lock_db.user_id), f" {lock_db.user_id} "):
         assert await owner_blocked_async(value)
-    for value in (None, "system", "", "99999999999", "²"):
+    for value in (None, "system", "", "99999999999", "²", "1" * 5000):
         assert not await owner_blocked_async(value)
 
 
@@ -841,16 +846,22 @@ async def test_a_hung_first_read_stops_holding_claims_after_its_deadline(lock_db
 
 async def test_a_late_first_read_applies_when_it_finishes(lock_db, monkeypatch) -> None:
     await lock_user(lock_db.user_id)
-    release, now = threading.Event(), _fake_clock(monkeypatch)
-    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, users_repo.read_blocked_user_ids_sync))
+    first_release, second_release, now = threading.Event(), threading.Event(), _fake_clock(monkeypatch)
+    real = users_repo.read_blocked_user_ids_sync
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, real))
+    assert blocked_owner_keys() is None
+    [first] = _refresh_threads()
     try:
-        assert blocked_owner_keys() is None
         now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
-        assert blocked_owner_keys() == ()
+        monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(second_release, real))
+        assert blocked_owner_keys() == ()  # past the deadline: a second refresh starts, and hangs too
+        first_release.set()
+        first.join(5)
+        assert blocked_owner_keys() == (str(lock_db.user_id),)  # the abandoned first read stored its late result
     finally:
-        release.set()
+        first_release.set()
+        second_release.set()
         _join_refreshes()
-    assert blocked_owner_keys() == (str(lock_db.user_id),)
 
 
 async def test_a_refresh_after_a_hung_one_applies(lock_db, monkeypatch) -> None:
@@ -914,7 +925,10 @@ async def test_a_refresh_started_before_a_reset_never_stores(lock_db, monkeypatc
     assert blocked_owner_keys() == (str(lock_db.user_id),)
 
 
-async def test_an_invalidation_during_a_refresh_makes_the_next_call_read_again(lock_db, monkeypatch) -> None:
+@pytest.mark.parametrize("held_read_fails", [False, True], ids=["read-stores", "read-fails"])
+async def test_an_invalidation_during_a_refresh_makes_the_next_call_read_again(
+    lock_db, monkeypatch, held_read_fails
+) -> None:
     has_read, release, reads = threading.Event(), threading.Event(), []
     _fake_clock(monkeypatch)
     real = users_repo.read_blocked_user_ids_sync
@@ -924,6 +938,8 @@ async def test_an_invalidation_during_a_refresh_makes_the_next_call_read_again(l
         reads.append(ids)
         has_read.set()
         release.wait(10)
+        if held_read_fails and len(reads) == 1:
+            raise OSError("down")  # a failed read invalidated meanwhile starts no 30-second back-off
         return ids
 
     monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _held_after_reading)
@@ -939,6 +955,26 @@ async def test_an_invalidation_during_a_refresh_makes_the_next_call_read_again(l
         _join_refreshes()
     assert blocked_owner_keys() == (str(lock_db.user_id),)
     assert len(reads) == 2
+
+
+async def test_a_refresh_thread_that_cannot_start_raises_nothing_and_leaves_no_mark(lock_db, monkeypatch) -> None:
+    await lock_user(lock_db.user_id)
+    _fake_clock(monkeypatch)
+
+    def _cannot_start(_thread):
+        raise RuntimeError("can't start new thread")
+
+    found, sink = _warnings()
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(threading.Thread, "start", _cannot_start)
+            assert blocked_owner_keys() is None  # nothing raised into the caller; the first read is still pending
+    finally:
+        logger.remove(sink)
+    assert blocked_owner_keys() is None  # no running mark was left, so this call starts the refresh
+    _join_refreshes()
+    assert blocked_owner_keys() == (str(lock_db.user_id),)
+    assert any("did not start" in w and "RuntimeError" in w for w in found)
 
 
 # --- the audit write (SQLite only: tests/AuthNZ/conftest.py stubs audit for PostgreSQL tests) ------
