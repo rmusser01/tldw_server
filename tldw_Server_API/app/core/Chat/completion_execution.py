@@ -2,10 +2,50 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+import json
+import os
+import time
+import uuid
 from datetime import date
-from typing import Any
+from functools import partial
+from typing import Any, Callable
 
+from fastapi import HTTPException, status
+from loguru import logger
+from starlette.responses import JSONResponse, Response
+
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry as _persona_exemplar_telemetry
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
+import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
+from tldw_Server_API.app.core.Chat.Chat_Deps import (
+    ChatAuthenticationError,
+    ChatConfigurationError,
+    ProviderCredentialTerminalError,
+)
+from tldw_Server_API.app.core.Chat.chat_service import (
+    estimate_tokens_from_json,
+    queue_is_active,
+    trusted_local_chat_signal_kind,
+)
+from tldw_Server_API.app.core.Chat.completion_admission import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.Chat.persistence_service import native_stream_persistence
+from tldw_Server_API.app.core.Chat.request_queue import RequestPriority
+from tldw_Server_API.app.core.Chat.streaming_utils import sanitized_provider_stream_exception
+from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import extract_latest_user_turn_text as _extract_latest_user_turn_text
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import get_llm_provider_overrides_snapshot
+from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
+from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE, call_credential_source, with_llm_call_context
 
 
 _PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
@@ -144,3 +184,946 @@ def _client_asked_for_stream_usage(request_data: Any) -> bool:
         if isinstance(options, dict) and options.get("include_usage") is True:
             return True
     return False
+
+
+async def execute_chat_completion(state: ChatCompletionCall, deps: Any, *, llm_surface: str) -> Response:
+    """Run the call: choose the provider, build the LLM call and its hooks, then stream or answer in full."""
+    await _select_chat_provider_and_queue(state, deps)
+    _build_chat_llm_call(state, deps, llm_surface)
+    _build_chat_stream_hooks(state, deps)
+    if state.request_data.stream:
+        return await _run_chat_stream_branch(state, deps, llm_surface)
+    return await _run_chat_non_stream_branch(state, deps, llm_surface)
+
+
+async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) -> None:
+    """Pick the provider by health, rebuild the call parameters for a fallback, and pass the request queue's admission."""
+    rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
+
+    state.provider_manager = _provider_manager.get_provider_manager()
+    state.selected_provider = state.provider
+
+    if state.provider_manager:
+        disabled_overrides = {
+            name
+            for name, override in get_llm_provider_overrides_snapshot().items()
+            if override.is_enabled is False
+        }
+        # Check if the requested provider is healthy first
+        # Use the circuit breaker check if the provider is registered
+        if (
+            state.provider in state.provider_manager.circuit_breakers
+            and state.provider_manager.circuit_breakers[state.provider].can_attempt_call()
+        ):
+            state.selected_provider = state.provider
+            logger.info(f"Using requested provider {state.selected_provider} (health check passed)")
+        elif state.allow_provider_fallback_for_request:
+            # Only try alternative providers if fallback is enabled
+            healthy_provider = state.provider_manager.get_available_provider(
+                exclude=[state.provider, *sorted(disabled_overrides)]
+            )
+            if healthy_provider:
+                state.selected_provider = healthy_provider
+                logger.warning(
+                    f"Requested provider {state.provider} is unhealthy or not registered, using {state.selected_provider} instead (fallback enabled)"
+                )
+            else:
+                state.selected_provider = state.provider
+                logger.warning(f"No healthy providers available, using {state.provider} anyway")
+        else:
+            # Fallback disabled - use requested provider even if unhealthy
+            state.selected_provider = state.provider
+            logger.info(
+                f"Using requested provider {state.selected_provider} (fallback disabled, health check not performed)"
+            )
+
+    # Update provider in cleaned_args
+    # Note: chat_api_call expects 'api_endpoint', not 'api_provider'
+    # Update the api_endpoint with the selected provider after health check
+    state.cleaned_args["api_endpoint"] = state.selected_provider
+    if state.selected_provider != state.provider:
+        try:
+            state.refreshed_args, state.refreshed_model = await rebuild_call_params_for_provider(state.selected_provider)
+            state.override_error = _llm_provider_overrides.validate_provider_override(state.selected_provider, state.refreshed_model or state.model, allowlist=call_credential_source(state.refreshed_args) != USER_KEY_SOURCE)
+            if state.override_error:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
+            state.cleaned_args = state.refreshed_args
+            state.model = state.refreshed_model or state.model
+        except HTTPException:
+            raise
+        except (
+            ByokResolutionError,
+            ChatAuthenticationError,
+            ChatConfigurationError,
+        ) as refresh_exc:
+            raise_detached_error(deps._provider_credential_http_exception(refresh_exc))
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as refresh_exc:
+            logger.error(
+                "Failed to rebuild call params for fallback provider={} error_type={}",
+                state.selected_provider,
+                type(refresh_exc).__name__,
+            )
+            raise_detached_error(
+                HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Fallback provider initialization failed. Please retry.",
+                )
+            )
+
+    # Request Queue Integration (Admission control / backpressure)
+    # ------------------------------------------------------------------------
+    is_test_mode_flag = _testing.is_test_mode()
+    try:
+        queue_candidate = _request_queue.get_request_queue()
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        queue_candidate = None
+
+    queue = None
+    if queue_candidate is not None:
+        if is_test_mode_flag:
+            allow_queue_env = _shared_is_truthy(os.getenv("FORCE_CHAT_QUEUE_IN_TESTS", ""))
+            queue_module = getattr(queue_candidate.__class__, "__module__", "")
+            allow_queue_override = getattr(queue_candidate, "allow_in_test_mode", False)
+            allow_queue_stub = (
+                ".tests." in queue_module
+                or queue_module.startswith("tests.")
+                or queue_module.startswith("tldw_Server_API.tests.")
+                or queue_module.startswith("pytest.")
+            )
+            try:
+                from tldw_Server_API.app.core.Chat.request_queue import (
+                    RequestQueue as _RequestQueue,  # type: ignore
+                )
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:  # pragma: no cover
+                _RequestQueue = None
+            is_real_queue = bool(_RequestQueue) and isinstance(queue_candidate, _RequestQueue)
+            if allow_queue_env or allow_queue_override or allow_queue_stub or not is_real_queue:
+                queue = queue_candidate
+        else:
+            queue = queue_candidate
+    if queue is not None and not queue_is_active(queue):
+        queue = None
+    # Admission-only gating: only apply when queued execution is disabled to
+    # avoid double-charging rate limits (execution path will enqueue itself).
+    admission_queue = queue if (queue is not None and not deps.QUEUED_EXECUTION) else None
+    if admission_queue is not None:
+        try:
+            # Estimate tokens for queue gating (sanitize base64 payloads)
+            est_tokens_for_queue = estimate_tokens_from_json(state.request_json)
+            # Use user_id for per-client fairness; HIGH priority for streaming
+            priority = RequestPriority.HIGH if bool(state.request_data.stream) else RequestPriority.NORMAL
+            # Use request_id generated for this call
+            logger.debug(
+                'Queue admission: enqueue request_id={} client_id={} priority={} est_tokens={}',
+                state.request_id,
+                str(state.user_id),
+                getattr(priority, "name", str(priority)),
+                est_tokens_for_queue,
+            )
+            q_future = await admission_queue.enqueue(
+                request_id=state.request_id,
+                request_data={"endpoint": "/api/v1/chat/completions"},
+                client_id=str(state.user_id),
+                priority=priority,
+                estimated_tokens=est_tokens_for_queue,
+            )
+            # Await admission; if queue times out internally, it will raise
+            await q_future
+            logger.debug(
+                'Queue admission: admitted request_id={}', state.request_id
+            )
+        except ValueError as e:
+            # Queue full or rate limit in queue -> 429
+            logger.warning(
+                'Queue admission rejected for request_id={}: {}', state.request_id, e
+            )
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded. Please retry.",
+            ) from e
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
+            # Treat unexpected queue errors as service unavailable
+            logger.error(
+                'Queue admission error for request_id={}: {}', state.request_id, e
+            )
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
+    # The request queue system has been initialized in main.py but is not yet
+    # integrated here. Once the central scheduling/queue module is built, this
+    # endpoint should enqueue requests rather than processing them directly.
+    #
+    # Integration points:
+    # 1. Get the request queue instance: queue = get_request_queue()
+    # 2. Determine priority based on user/request type
+    # 3. Enqueue the request with:
+    #    future = await queue.enqueue(
+    #        request_id=request_id,
+    #        request_data={'cleaned_args': cleaned_args, 'request': request_data},
+    #        client_id=client_id,
+    #        priority=priority,
+    #        estimated_tokens=estimated_tokens
+    #    )
+    # 4. Await the future for the result
+    # 5. The queue's worker would call perform_chat_api_call
+    #
+    # Benefits of queue integration:
+    # - Prevents server overload with backpressure
+    # - Allows priority-based processing (e.g., premium users)
+    # - Better resource utilization with controlled concurrency
+    # - Request timeout management
+    # - Queue depth monitoring for scaling decisions
+    #
+    # Current implementation continues with direct processing:
+    # ------------------------------------------------------------------------
+
+
+def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str) -> None:
+    """Store the LLM call (the test-mode mock or the provider call, with the OpenAI OAuth retry) on the state."""
+    rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
+
+    mock_friendly_keys = {"sk-mock-key-12345", "test-openai-key", "mock-openai-key"}
+    _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
+    use_mock_provider = (
+        (
+            state._test_mode_flag and (
+                (state.provider_api_key and state.provider_api_key in mock_friendly_keys)
+                or _force_mock
+                or (state.target_api_provider in {"openai", "groq", "mistral"})
+            )
+        )
+        and _chat_service.perform_chat_api_call is deps._ORIGINAL_PERFORM_CHAT_API_CALL
+    )
+
+    def _mock_chat_call(**kwargs):
+        messages_payload = kwargs.get("messages_payload") or []
+        streaming_flag = bool(kwargs.get("streaming"))
+        model_name = kwargs.get("model") or state.request_data.model or "mock-model"
+        content = _build_test_mode_chat_response(
+            messages_payload,
+            system_message=kwargs.get("system_message"),
+        )
+
+        if streaming_flag:
+            chunk_text = content
+
+            def _stream_generator():
+                data_chunk = {
+                    "choices": [
+                        {
+                            "delta": {"role": "assistant", "content": chunk_text},
+                            "finish_reason": None,
+                            "index": 0,
+                        }
+                    ]
+                }
+                yield sse_data(data_chunk)
+                yield sse_done()
+
+            return _stream_generator()
+
+        # Token estimation with reasonable caps to prevent overflow
+        # Max tokens capped at 1M to prevent integer overflow issues
+        MAX_TOKEN_CAP = 1_000_000
+        prompt_tokens = min(MAX_TOKEN_CAP, max(1, len(json.dumps(messages_payload)) // 4))
+        completion_tokens = min(MAX_TOKEN_CAP, max(1, len(content) // 4))
+        total_tokens = min(MAX_TOKEN_CAP * 2, prompt_tokens + completion_tokens)
+
+        return {
+            "id": f"mock-{state.target_api_provider}-{uuid.uuid4().hex[:8]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model_name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+            },
+        }
+
+    if use_mock_provider and state.provider in {"openai", "groq", "mistral"}:
+        state.llm_call_func = partial(_mock_chat_call, **state.cleaned_args)
+    else:
+        state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+
+    def _active_provider_uses_openai_oauth() -> bool:
+        active_handle = state.active_credential.get("handle")
+        return bool(
+            state.active_credential.get("provider") == "openai"
+            and active_handle is not None
+            and active_handle.auth_source == "oauth"
+        )
+    state._active_provider_uses_openai_oauth = _active_provider_uses_openai_oauth
+
+    def _is_auth_401_error(exc: BaseException) -> bool:
+        upstream_status = getattr(exc, "upstream_status_code", None)
+        try:
+            status_code = int(
+                upstream_status
+                if upstream_status is not None
+                else (getattr(exc, "status_code", 0) or 0)
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            status_code = 0
+        return status_code == status.HTTP_401_UNAUTHORIZED
+    state._is_auth_401_error = _is_auth_401_error
+
+    def _record_openai_oauth_retry(outcome: str) -> None:
+        try:
+            _metrics_logger.log_counter(
+                "byok_oauth_401_retry_total",
+                labels={
+                    "provider": "openai",
+                    "outcome": outcome,
+                },
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            pass
+    state._record_openai_oauth_retry = _record_openai_oauth_retry
+
+    state.oauth_retry_state = {"attempted": False}
+    if _active_provider_uses_openai_oauth() and not state.request_data.stream:
+        base_llm_call_func = state.llm_call_func
+
+        def _run_refresh_on_endpoint_loop() -> tuple[dict[str, Any], str | None]:
+            future = asyncio.run_coroutine_threadsafe(
+                rebuild_call_params_for_provider(
+                    state.selected_provider,
+                    force_oauth_refresh=True,
+                ),
+                state.current_loop,
+            )
+            return future.result(timeout=20.0)
+
+        def _llm_call_with_openai_oauth_retry():
+            try:
+                return base_llm_call_func()
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as initial_exc:
+                if state.oauth_retry_state["attempted"] or not _is_auth_401_error(initial_exc):
+                    raise
+                state.oauth_retry_state["attempted"] = True
+                logger.info("OpenAI OAuth auth failure detected; forcing refresh and retrying once.")
+                try:
+                    refreshed_args, _ = _run_refresh_on_endpoint_loop()
+                except Exception as refresh_exc:
+                    refresh_code = deps._provider_credential_error_code(refresh_exc)
+                    if refresh_code is not None:
+                        _record_openai_oauth_retry("refresh_failed")
+                        raise_detached_error(
+                            ProviderCredentialTerminalError(refresh_code)
+                        )
+                    logger.warning(
+                        "OpenAI OAuth forced refresh failed error_type={}",
+                        type(refresh_exc).__name__,
+                    )
+                    _record_openai_oauth_retry("refresh_failed")
+                    raise_detached_error(
+                        ProviderCredentialTerminalError(
+                            "provider_authentication_failed"
+                        )
+                    )
+
+                refreshed_key = refreshed_args.get("api_key")
+                if not isinstance(refreshed_key, str) or not refreshed_key.strip():
+                    _record_openai_oauth_retry("refresh_missing_api_key")
+                    raise_detached_error(
+                        ProviderCredentialTerminalError("missing_provider_credentials")
+                    )
+
+                try:
+                    # Checked at the call on its own handle. The usage row keeps the first handle's
+                    # source, which differs only if the user's OAuth key was deleted mid-request (TASK-13955).
+                    refreshed_response = _chat_service.perform_chat_api_call(**refreshed_args, llm_surface=llm_surface)
+                    _record_openai_oauth_retry("success")
+                    return refreshed_response
+                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as retry_exc:
+                    if _is_auth_401_error(retry_exc):
+                        _record_openai_oauth_retry("retry_auth_failed")
+                        raise_detached_error(
+                            ProviderCredentialTerminalError(
+                                "provider_authentication_failed"
+                            )
+                        )
+                    _record_openai_oauth_retry("retry_failed")
+                    raise_detached_error(
+                        sanitized_provider_stream_exception(retry_exc)
+                    )
+
+        state.llm_call_func = _llm_call_with_openai_oauth_retry
+
+
+def _build_chat_stream_hooks(state: ChatCompletionCall, deps: Any) -> None:
+    """Store the output-moderation getter and the stream-reply telemetry hook on the state."""
+    def _get_moderation_with_guardian():
+        base = _moderation_service.get_moderation_service()
+        if not state._supervised_engine or not state._dep_user_id:
+            return base
+        try:
+            from tldw_Server_API.app.core.Moderation.supervised_policy import GuardianModerationProxy
+
+            return GuardianModerationProxy(
+                base,
+                state._supervised_engine,
+                state._dep_user_id,
+                chat_type=state.output_moderation_chat_type,
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            return base
+    state._get_moderation_with_guardian = _get_moderation_with_guardian
+
+    async def _on_stream_full_reply_for_persona_telemetry(full_reply: str) -> None:
+        assistant_text = str(full_reply or "")
+        if state.should_record_persona_telemetry:
+            persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
+                output_text=assistant_text,
+                selected_exemplars=state.persona_selected_exemplars,
+            )
+            debug_id_for_logs = (
+                str(state.persona_debug_meta.get("debug_id"))
+                if isinstance(state.persona_debug_meta, dict) and state.persona_debug_meta.get("debug_id")
+                else None
+            )
+            logger.debug(
+                "Persona streaming telemetry debug_id={} ioo={} ior={} lcs={}",
+                debug_id_for_logs or "n/a",
+                persona_telemetry.get("ioo"),
+                persona_telemetry.get("ior"),
+                persona_telemetry.get("lcs"),
+            )
+            deps._record_persona_telemetry_hooks(
+                telemetry=persona_telemetry,
+                provider=state.provider,
+                model=state.model,
+                user_id=state.user_id,
+                character_id=state.character_db_id_for_context,
+                assistant_kind=state.telemetry_assistant_kind,
+                assistant_id=state.telemetry_assistant_id,
+                debug_id=debug_id_for_logs,
+            )
+
+        await deps._persist_persona_chat_reply_if_enabled(
+            assistant_context=state.assistant_context,
+            user_id=state.user_id,
+            conversation_id=state.final_conversation_id,
+            assistant_text=assistant_text,
+        )
+    state._on_stream_full_reply_for_persona_telemetry = _on_stream_full_reply_for_persona_telemetry
+
+
+def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
+    """Define the stream executor and the pre-flight budget guard, and set the stream bookkeeping on the state."""
+    rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
+    _mark_provider_used = state._mark_provider_used
+    _get_moderation_with_guardian = state._get_moderation_with_guardian
+    _on_stream_full_reply_for_persona_telemetry = state._on_stream_full_reply_for_persona_telemetry
+
+    async def _execute_stream_response(
+        active_call_func: Callable[[], Any],
+        error_state: dict[str, Any],
+        stream_attempt_index: int,
+    ):
+        return await with_llm_call_context(deps.execute_streaming_call(
+            current_loop=state.current_loop,
+            cleaned_args=state.cleaned_args,
+            selected_provider=state.selected_provider,
+            provider=state.provider,
+            model=state.model,
+            request_json=state.request_json,
+            request=state.request,
+            metrics=state.metrics,
+            provider_manager=state.provider_manager,
+            templated_llm_payload=state.templated_llm_payload,
+            should_persist=state.should_persist,
+            final_conversation_id=state.final_conversation_id,
+            character_card_for_context=state.character_card_for_context,
+            chat_db=state.chat_db,
+            save_message_fn=state.completion_save_message,
+            native_persistence=native_stream_persistence(
+                state.request_data, state.history_admission is not None or state.existing_input_selection is not None
+            ),
+            system_message_id=state.system_message_id,
+            user_message_id=state.continuation_runtime.get("user_message_id"),
+            audit_service=state.audit_service,
+            audit_context=state.context,
+            client_id=state.user_id,
+            queue_execution_enabled=deps.QUEUED_EXECUTION,
+            enable_provider_fallback=(state.allow_provider_fallback_for_request and deps.QUEUED_EXECUTION),
+            llm_call_func=deps._sanitize_provider_stream_call(
+                active_call_func,
+                error_state,
+            ),
+            refresh_provider_params=rebuild_call_params_for_provider,
+            moderation_getter=_get_moderation_with_guardian,
+            on_provider_output=_mark_provider_used,
+            on_stream_full_reply=_on_stream_full_reply_for_persona_telemetry,
+            rg_commit_cb=deps._build_streaming_commit_cb(
+                state._rg_handle_id,
+                state.request,
+                state._billing_enforcer,
+                state.billing_org_id,
+            ),
+            rg_refund_cb=(
+                (
+                    lambda **_kwargs: (
+                        state.request.app.state.rg_governor.commit(state._rg_handle_id, actuals={"tokens": 0})
+                        if getattr(state.request.app.state, "rg_governor", None) and state._rg_handle_id
+                        else None
+                    )
+                )
+                if state._rg_handle_id
+                else None
+            ),
+            self_monitoring_service=state._self_mon_service,
+            assistant_parent_message_id=state.assistant_parent_message_id,
+            continuation_metadata=state.continuation_meta,
+            queue_request_id=(
+                f"{state.request_id}:provider-stream:{stream_attempt_index}"
+            ),
+            provider_factory_timeout=max(
+                0.0,
+                deps._provider_stream_prime_remaining(error_state),
+            ),
+            forward_usage_chunk=_client_asked_for_stream_usage(state.request_data),
+        ), records_itself=True)
+    state._execute_stream_response = _execute_stream_response
+
+    state.attempted_providers: list[str] = []
+    state.stream_attempt_index = 0
+    state.trusted_terminal_local_response = False
+    stream_execution_started_at = deps._provider_stream_monotonic()
+    state.stream_error_state: dict[str, Any] = {
+        "prime_started_at": stream_execution_started_at,
+        "prime_deadline": (
+            stream_execution_started_at
+            + deps.PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS
+        ),
+        "prime_buffered_chunks": 0,
+        "prime_buffered_bytes": 0,
+    }
+
+    async def _await_in_stream_preflight_budget(awaitable: Any) -> Any:
+        remaining_budget = deps._provider_stream_prime_remaining(
+            state.stream_error_state
+        )
+        if remaining_budget <= 0:
+            if inspect.iscoroutine(awaitable):
+                awaitable.close()
+            raise asyncio.TimeoutError
+        return await deps._await_provider_stream_operation(
+            awaitable,
+            remaining_budget,
+        )
+    state._await_in_stream_preflight_budget = _await_in_stream_preflight_budget
+
+
+async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any, llm_surface: str) -> None:
+    """Open the provider stream and prime it, retrying the OAuth refresh and failing over to another provider."""
+    _execute_stream_response = state._execute_stream_response
+    _await_in_stream_preflight_budget = state._await_in_stream_preflight_budget
+    _record_openai_oauth_retry = state._record_openai_oauth_retry
+    _active_provider_uses_openai_oauth = state._active_provider_uses_openai_oauth
+    rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
+
+    while True:
+        state.stream_attempt_index += 1
+        if state.selected_provider not in state.attempted_providers:
+            state.attempted_providers.append(state.selected_provider)
+        for transient_key in (
+            "code",
+            "credential_refresh_retry_certified",
+            "output_started",
+            "prime_budget_exceeded",
+            "prime_raw_counting",
+            "raw_frame_observed",
+            "replay_certified",
+        ):
+            state.stream_error_state.pop(transient_key, None)
+        state.stream_error_state["prime_active"] = True
+        try:
+            state.stream_response = await _await_in_stream_preflight_budget(
+                _execute_stream_response(
+                    state.llm_call_func,
+                    state.stream_error_state,
+                    state.stream_attempt_index,
+                ),
+            )
+        except asyncio.TimeoutError as stream_factory_timeout:
+            state.stream_error_state.update(
+                code="provider_unavailable",
+                replay_certified=False,
+                prime_budget_exceeded=True,
+                prime_active=False,
+            )
+            raise deps._provider_credential_http_exception_for_code(
+                "provider_unavailable"
+            ) from stream_factory_timeout
+
+        if (
+            trusted_local_chat_signal_kind(state.stream_response)
+            == "prompt_cost_guardrail"
+        ):
+            state.primed_chunks = ()
+            state.trusted_terminal_local_response = True
+            state.stream_error_state["prime_active"] = False
+            break
+        (
+            state.primed_chunks,
+            stream_error_code,
+            stream_has_output,
+            stream_complete,
+        ) = await deps._prime_provider_stream_response(
+            state.stream_response,
+            state.stream_error_state,
+        )
+        if stream_error_code is None:
+            if stream_complete and not stream_has_output:
+                state.stream_error_state.update(
+                    code="provider_unavailable",
+                    replay_certified=False,
+                )
+                await deps._close_provider_stream_response(state.stream_response)
+                raise deps._provider_credential_http_exception_for_code(
+                    "provider_unavailable"
+                )
+            if state.oauth_retry_state["attempted"]:
+                _record_openai_oauth_retry("success")
+            break
+
+        output_started = bool(
+            state.stream_error_state.get("output_started") or stream_has_output
+        )
+        replay_certified = bool(
+            state.stream_error_state.get("replay_certified") is True
+            and not output_started
+        )
+        credential_refresh_certified = bool(
+            state.stream_error_state.get(
+                "credential_refresh_retry_certified"
+            )
+            is True
+            and not output_started
+        )
+        if output_started:
+            # The HTTP response has to remain a stream once the provider has
+            # produced anything. The sanitized error is replayed with the
+            # primed chunks, without retrying or replaying provider output.
+            break
+
+        await deps._close_provider_stream_response(state.stream_response)
+        if (
+            (replay_certified or credential_refresh_certified)
+            and stream_error_code == "provider_authentication_failed"
+            and _active_provider_uses_openai_oauth()
+            and not state.oauth_retry_state["attempted"]
+        ):
+            state.oauth_retry_state["attempted"] = True
+            logger.info(
+                "OpenAI OAuth auth failure detected before stream output; "
+                "forcing refresh and retrying once."
+            )
+            try:
+                state.refreshed_args, state.refreshed_model = await _await_in_stream_preflight_budget(
+                    rebuild_call_params_for_provider(
+                        state.selected_provider,
+                        force_oauth_refresh=True,
+                    )
+                )
+            except asyncio.TimeoutError:
+                state.stream_error_state.update(
+                    code="provider_unavailable",
+                    replay_certified=False,
+                    prime_budget_exceeded=True,
+                    prime_active=False,
+                )
+                _record_openai_oauth_retry("refresh_failed")
+                raise_detached_error(
+                    deps._provider_credential_http_exception_for_code(
+                        "provider_unavailable"
+                    )
+                )
+            except Exception as refresh_exc:
+                _record_openai_oauth_retry("refresh_failed")
+                refresh_code = deps._provider_credential_error_code(refresh_exc)
+                if refresh_code is not None:
+                    raise_detached_error(
+                        deps._provider_credential_http_exception_for_code(refresh_code)
+                    )
+                raise_detached_error(
+                    deps._provider_credential_http_exception_for_code(stream_error_code)
+                )
+            refreshed_key = state.refreshed_args.get("api_key")
+            if not isinstance(refreshed_key, str) or not refreshed_key.strip():
+                _record_openai_oauth_retry("refresh_missing_api_key")
+                raise deps._provider_credential_http_exception_for_code("missing_provider_credentials")
+            state.cleaned_args = state.refreshed_args
+            state.model = state.refreshed_model or state.model
+            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+            continue
+
+        if replay_certified and stream_error_code == "provider_unavailable":
+            fallback_provider = None
+            if state.allow_provider_fallback_for_request and state.provider_manager is not None:
+                fallback_provider = state.provider_manager.get_available_provider(
+                    exclude=list(state.attempted_providers)
+                )
+                if fallback_provider in state.attempted_providers:
+                    fallback_provider = None
+            if fallback_provider:
+                try:
+                    state.refreshed_args, state.refreshed_model = await _await_in_stream_preflight_budget(
+                        rebuild_call_params_for_provider(
+                            fallback_provider
+                        )
+                    )
+                except asyncio.TimeoutError as fallback_timeout:
+                    state.stream_error_state.update(
+                        code="provider_unavailable",
+                        replay_certified=False,
+                        prime_budget_exceeded=True,
+                        prime_active=False,
+                    )
+                    raise deps._provider_credential_http_exception_for_code(
+                        "provider_unavailable"
+                    ) from fallback_timeout
+                except (
+                    ByokResolutionError,
+                    ChatAuthenticationError,
+                    ChatConfigurationError,
+                ) as fallback_refresh_error:
+                    raise deps._provider_credential_http_exception(
+                        fallback_refresh_error
+                    ) from fallback_refresh_error
+                state.cleaned_args = state.refreshed_args
+                state.model = state.refreshed_model or state.model
+                state.selected_provider = fallback_provider
+                state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+                continue
+
+        if state.oauth_retry_state["attempted"]:
+            _record_openai_oauth_retry("retry_auth_failed")
+        raise deps._provider_credential_http_exception_for_code(
+            stream_error_code, state.stream_error_state.get("model_not_available_message"),
+        )
+
+
+async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_surface: str) -> Response:
+    """Run the non-streaming call, record telemetry, governor and billing usage, and build the JSON response."""
+    _mark_provider_used = state._mark_provider_used
+    rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
+    _get_moderation_with_guardian = state._get_moderation_with_guardian
+    _active_provider_uses_openai_oauth = state._active_provider_uses_openai_oauth
+    _is_auth_401_error = state._is_auth_401_error
+
+    async def _execute_non_stream_response():
+        return await with_llm_call_context(_chat_service.execute_non_stream_call(
+            current_loop=state.current_loop,
+            cleaned_args=state.cleaned_args,
+            selected_provider=state.selected_provider,
+            provider=state.provider,
+            model=state.model,
+            request_json=state.request_json,
+            request=state.request,
+            metrics=state.metrics,
+            provider_manager=state.provider_manager,
+            templated_llm_payload=state.templated_llm_payload,
+            should_persist=state.should_persist,
+            final_conversation_id=state.final_conversation_id,
+            character_card_for_context=state.character_card_for_context,
+            chat_db=state.chat_db,
+            save_message_fn=state.completion_save_message,
+            system_message_id=state.system_message_id,
+            user_message_id=state.continuation_runtime.get("user_message_id"),
+            audit_service=state.audit_service,
+            audit_context=state.context,
+            client_id=state.user_id,
+            queue_execution_enabled=deps.QUEUED_EXECUTION,
+            enable_provider_fallback=state.allow_provider_fallback_for_request,
+            llm_call_func=state.llm_call_func,
+            refresh_provider_params=rebuild_call_params_for_provider,
+            moderation_getter=_get_moderation_with_guardian,
+            on_success=_mark_provider_used,
+            self_monitoring_service=state._self_mon_service,
+            assistant_parent_message_id=state.assistant_parent_message_id,
+            continuation_metadata=state.continuation_meta,
+        ), records_itself=True)
+
+    while True:
+        try:
+            encoded_payload = await _execute_non_stream_response()
+            break
+        except ChatAuthenticationError as fallback_auth_error:
+            if (
+                state.oauth_retry_state["attempted"]
+                or not _active_provider_uses_openai_oauth()
+                or not _is_auth_401_error(fallback_auth_error)
+            ):
+                raise
+            state.oauth_retry_state["attempted"] = True
+            try:
+                state.refreshed_args, state.refreshed_model = await rebuild_call_params_for_provider(
+                    state.selected_provider,
+                    force_oauth_refresh=True,
+                )
+            except Exception as refresh_exc:
+                refresh_code = deps._provider_credential_error_code(refresh_exc)
+                if refresh_code is not None:
+                    raise_detached_error(
+                        ProviderCredentialTerminalError(refresh_code)
+                    )
+                raise_detached_error(
+                    ProviderCredentialTerminalError(
+                        "provider_authentication_failed"
+                    )
+                )
+            refreshed_key = state.refreshed_args.get("api_key")
+            if not isinstance(refreshed_key, str) or not refreshed_key.strip():
+                raise_detached_error(
+                    ProviderCredentialTerminalError("missing_provider_credentials")
+                )
+            state.cleaned_args = state.refreshed_args
+            state.model = state.refreshed_model or state.model
+            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+    persona_telemetry: dict[str, Any] | None = None
+    assistant_reply_text = (
+        _extract_assistant_text_from_completion_payload(encoded_payload)
+        if isinstance(encoded_payload, dict)
+        else ""
+    )
+    if isinstance(encoded_payload, dict) and state.should_record_persona_telemetry:
+        persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
+            output_text=assistant_reply_text,
+            selected_exemplars=state.persona_selected_exemplars,
+        )
+        debug_id_for_logs = (
+            str(state.persona_debug_meta.get("debug_id"))
+            if isinstance(state.persona_debug_meta, dict) and state.persona_debug_meta.get("debug_id")
+            else None
+        )
+        try:
+            logger.debug(
+                "Persona telemetry debug_id={} ioo={} ior={} lcs={}",
+                debug_id_for_logs or "n/a",
+                persona_telemetry.get("ioo"),
+                persona_telemetry.get("ior"),
+                persona_telemetry.get("lcs"),
+            )
+            deps._record_persona_telemetry_hooks(
+                telemetry=persona_telemetry,
+                provider=state.provider,
+                model=state.model,
+                user_id=state.user_id,
+                character_id=state.character_db_id_for_context,
+                assistant_kind=state.telemetry_assistant_kind,
+                assistant_id=state.telemetry_assistant_id,
+                debug_id=debug_id_for_logs,
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            pass
+
+    if (
+        state.persona_debug_requested
+        and state.persona_debug_meta is not None
+        and isinstance(encoded_payload, dict)
+    ):
+        if persona_telemetry is None:
+            persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
+                output_text="",
+                selected_exemplars=state.persona_selected_exemplars,
+            )
+        state.persona_debug_meta["telemetry"] = persona_telemetry
+        meta_payload = encoded_payload.get("meta")
+        if not isinstance(meta_payload, dict):
+            meta_payload = {}
+            encoded_payload["meta"] = meta_payload
+        meta_payload["persona"] = state.persona_debug_meta
+
+    if isinstance(encoded_payload, dict):
+        await deps._persist_persona_chat_reply_if_enabled(
+            assistant_context=state.assistant_context,
+            user_id=state.user_id,
+            conversation_id=state.final_conversation_id,
+            assistant_text=assistant_reply_text,
+        )
+    # Track response size and return
+    if isinstance(encoded_payload, dict):
+        response_size = len(json.dumps(encoded_payload))
+        state.metrics.metrics.response_size_bytes.record(
+            response_size,
+            {
+                "provider": state.provider,
+                "model": state.model,
+                "streaming": "false",
+            },
+        )
+    # Resource Governor: commit actual tokens if reserved
+    try:
+        gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
+        if gov is not None and state._rg_handle_id:
+            actual = None
+            try:
+                usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
+                total = int((usage or {}).get("total_tokens") or 0) if usage else 0
+                if total > 0:
+                    actual = {"tokens": total}
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                actual = None
+            await gov.commit(state._rg_handle_id, actuals=actual)
+            state.rg_finalized = True
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _rg_commit_err:
+        logger.debug(f"RG tokens commit skipped/failed: {_rg_commit_err}")
+    # Billing: record actual token usage for non-streaming
+    if state._billing_enforcer is not None:
+        try:
+            usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
+            total = int((usage or {}).get("total_tokens") or 0) if usage else 0
+            if total > 0:
+                state._billing_enforcer.record_actual(total)
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_err:
+            logger.debug(f"Billing token recording failed: {_billing_err}")
+    alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
+    if state.history_admission is not None:
+        encoded_payload["tldw_history_admission_v1"] = state.history_admission
+    return JSONResponse(content=encoded_payload, headers=alias_headers or None)
+
+
+async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surface: str) -> Response:
+    """Prepare and prime the stream, then attach its headers and credential cleanup and return the response."""
+    _prepare_chat_stream_branch(state, deps)
+    await _prime_chat_stream_with_failover(state, deps, llm_surface)
+
+    if state.persona_debug_requested and state.persona_debug_meta and state.persona_debug_meta.get("debug_id"):
+        try:
+            state.stream_response.headers["X-TLDW-Persona-Debug-ID"] = str(state.persona_debug_meta["debug_id"])
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            pass
+    alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
+    for header_key, header_value in alias_headers.items():
+        state.stream_response.headers[header_key] = header_value
+    deps._attach_credential_runtime_cleanup(
+        state.stream_response,
+        state.credential_runtime,
+        state.primed_chunks,
+        state.stream_error_state,
+        sanitize_provider_errors=(
+            not state.trusted_terminal_local_response
+        ),
+    )
+    state.credential_runtime_owned_by_stream = True
+    if state.history_admission is not None:
+        accepted_stream = state.stream_response.body_iterator
+        async def with_history_admission():
+            try:
+                yield "data: " + json.dumps({"tldw_history_admission_v1": state.history_admission}) + "\n\n"
+                async for chunk in accepted_stream:
+                    yield chunk
+            finally:
+                close = getattr(accepted_stream, "aclose", None)
+                if close is not None:
+                    await close()
+        state.stream_response.body_iterator = with_history_admission()
+    return state.stream_response

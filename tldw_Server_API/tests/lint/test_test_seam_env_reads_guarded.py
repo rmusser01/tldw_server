@@ -82,7 +82,7 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
             "core/testing.py",
         ),
     ),
-    "FORCE_CHAT_QUEUE_IN_TESTS": (_UNDER_TEST_MODE, ("api/v1/endpoints/chat.py",)),
+    "FORCE_CHAT_QUEUE_IN_TESTS": (_UNDER_TEST_MODE, ("core/Chat/completion_execution.py",)),
     "HEALTH_EXPOSE_TEST_API_KEY": (_UNDER_TEST_MODE, ("api/v1/endpoints/health.py",)),
     "JOBS_SSE_TEST_MAX_SECONDS": (
         _UNDER_TEST_MODE,

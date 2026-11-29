@@ -1015,13 +1015,93 @@ def chat_late_slot_reads(app_root: Path, modules: Iterable[str]) -> list[str]:
     return sorted(out)
 
 
-# Reads that already exist in the handler's execution spans; PR J moves them and clears this list (listed, not changed, in PR I).
-KNOWN_LATE_SLOT_READS = ["chat.py: completion_save_message", "chat.py: completion_save_message", "chat.py: llm_call_func"]
+# TASK-13950.26 PR J: the reads below moved with the execution spans. Each sits in a def that runs only while the handler
+# is alive, so the slot is still set: `_execute_non_stream_response` is awaited in the handler's own task, and
+# `_execute_stream_response` reads `state.completion_save_message` while it builds the arguments of its one call, which is
+# the first step of the task `_await_provider_stream_operation` creates and then awaits; the handler cannot exit before that
+# step has run or been cancelled, and `release()` runs after. `test_a_late_slot_reader_is_only_ever_called` pins that the
+# two defs are called and never stored, passed or returned.
+KNOWN_LATE_SLOT_READS = [
+    "core/Chat/completion_execution.py: _prepare_chat_stream_branch reads state.completion_save_message",
+    "core/Chat/completion_execution.py: _run_chat_non_stream_branch reads state.completion_save_message",
+    "core/Chat/completion_execution.py: _run_chat_non_stream_branch reads state.llm_call_func",
+]
+LATE_SLOT_READER_DEFS = ("_execute_stream_response", "_execute_non_stream_response")
+
+
+def escaping_references(tree: ast.AST, names: Iterable[str]) -> list[tuple[str, int]]:
+    """``(name, line)`` for each use of a def in ``names`` other than calling it, binding it, or storing it on ``state``.
+
+    Allowed: the def itself, ``name(...)``, ``state.name = name`` (a closure slot), and ``name = state.name``
+    (re-reading that slot in a later phase). Anything else (a callback argument, a return, a task or a list) could
+    run the def after the handler has returned.
+    """
+    wanted = frozenset(names)
+    allowed: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            allowed.add(id(node.func))
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+            if isinstance(target, ast.Attribute) and isinstance(value, ast.Name) and value.id == target.attr:
+                allowed.add(id(value))
+            elif isinstance(target, ast.Name) and isinstance(value, ast.Attribute) and value.attr == target.id:
+                allowed.add(id(value))
+    out: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in wanted and id(node) not in allowed:
+            out.append((node.id, node.lineno))
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in wanted and id(node) not in allowed:
+            out.append((node.attr, node.lineno))
+    return sorted(out)
 
 
 def test_no_nested_def_reads_a_released_slot_through_state() -> None:
     found = chat_late_slot_reads(APP_ROOT, HANDLER_USE_CASE_MODULES["api/v1/endpoints/chat.py"])
     assert sorted(re.sub(r":\d+:", ":", hit) for hit in found) == KNOWN_LATE_SLOT_READS
+
+
+def unbudgeted_calls(tree: ast.AST, name: str, wrapper: str) -> list[int]:
+    """Lines of each call of ``name`` that is not a direct argument of a call of ``wrapper``."""
+    wrapped: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == wrapper:
+            wrapped |= {id(arg) for arg in node.args}
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name and id(node) not in wrapped
+    )
+
+
+def test_the_stream_executor_is_only_called_inside_the_preflight_budget() -> None:
+    """The one call must stay awaited through the budget guard, which keeps its first step inside the handler's wait."""
+    tree = ast.parse((APP_ROOT / "core/Chat/completion_execution.py").read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_execute_stream_response"]
+    assert len(calls) == 1  # the scan is not vacuous
+    assert unbudgeted_calls(tree, "_execute_stream_response", "_await_in_stream_preflight_budget") == []
+
+
+def test_a_stream_executor_call_outside_the_budget_guard_is_reported() -> None:
+    tree = ast.parse(
+        "async def h():\n    a = await guard(run(1))\n    b = create_task(run(2))\n    c = await guard(other(run(3)))\n"
+    )
+    assert unbudgeted_calls(tree, "run", "guard") == [3, 4]
+
+
+def test_a_late_slot_reader_is_only_ever_called() -> None:
+    tree = ast.parse((APP_ROOT / "core/Chat/completion_execution.py").read_text(encoding="utf-8"))
+    defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert set(LATE_SLOT_READER_DEFS) <= defined  # the scan is not vacuous
+    assert escaping_references(tree, LATE_SLOT_READER_DEFS) == []
+
+
+def test_a_def_that_escapes_is_reported_and_a_call_or_slot_store_is_not() -> None:
+    tree = ast.parse(
+        "async def h(state):\n    async def run():\n        return state.cb\n    state.run = run\n    run = state.run\n"
+        "    await run()\n    keep(run)\n    task = create_task(run)\n    return run\n"
+    )
+    assert escaping_references(tree, ["run"]) == [("run", 7), ("run", 8), ("run", 9)]
 
 
 def test_a_nested_state_slot_read_is_reported_and_a_store_or_outer_read_is_not(tmp_path: Path) -> None:
