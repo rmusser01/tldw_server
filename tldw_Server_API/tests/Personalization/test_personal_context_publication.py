@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
     RecordMutation,
 )
 from tldw_Server_API.tests.Personalization.personal_context_test_support import (
+    NOW,
     encoded_master_key,
 )
 
@@ -53,8 +54,6 @@ if TYPE_CHECKING:
     from loguru import Message
 
 pytestmark = pytest.mark.unit
-
-NOW = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("sink_fails", [False, True])

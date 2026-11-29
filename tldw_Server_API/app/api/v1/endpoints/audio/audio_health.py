@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import importlib.util
+import ntpath
 import os
 import platform
 import re
@@ -492,9 +493,8 @@ def _sanitize_health_path_value(value: Any) -> Any:
     if not text:
         return None
     expanded = os.path.expanduser(text)
-    if os.path.isabs(expanded):
-        name = os.path.basename(expanded)
-        return name or "<redacted>"
+    if expanded.startswith(("/", "\\")) or ntpath.isabs(expanded):
+        return ntpath.basename(expanded) or "<redacted>"
     return text
 
 

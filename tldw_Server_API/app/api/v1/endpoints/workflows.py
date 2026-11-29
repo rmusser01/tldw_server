@@ -4574,27 +4574,30 @@ async def _close_workflows_websocket(
 
 
 class _WorkflowHistoryBudget:
-    """Bound combined history-send work to 1ms before polling the loop's timers."""
+    """Poll the loop's timers after 1ms or 64 history frames across connections."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
         self._deadline = 0.0
+        self._frames_left = 0
         self._pending: asyncio.Event | None = None
 
     async def checkpoint(self) -> None:
-        while self._loop.time() >= self._deadline:
+        while self._frames_left == 0 or self._loop.time() >= self._deadline:
             if self._pending is None:
                 pending = asyncio.Event()
                 self._pending = pending
 
                 def resume(pending: asyncio.Event = pending) -> None:
                     self._deadline = self._loop.time() + 0.001
+                    self._frames_left = 64
                     self._pending = None
                     pending.set()
 
                 # Bare yields requeue senders ahead of timers; one shared timer resets the budget.
                 self._loop.call_later(0, resume)
             await self._pending.wait()
+        self._frames_left -= 1
 
 
 _WORKFLOW_HISTORY_BUDGETS: WeakValueDictionary[asyncio.AbstractEventLoop, _WorkflowHistoryBudget] = (

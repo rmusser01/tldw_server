@@ -208,19 +208,19 @@ async def test_request_json_rejects_non_httpx_client():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("origin", "redirect", "denied", "ready", "expected_calls"),
+    ("origin", "redirect", "denied", "ready", "expected_urls"),
     [
-        ("http://127.0.0.1:18908", None, "", True, ["http://127.0.0.1:18908/health"]),
-        ("http://192.168.1.4:18908", None, "", True, ["http://192.168.1.4:18908/health"]),
-        ("http://127.0.0.1:18908", "http://127.0.0.1:18909/health", "", False, ["http://127.0.0.1:18908/health"]),
-        ("http://169.254.169.254:18908", None, "", False, []),
-        ("http://127.0.0.1:18908", None, "127.0.0.1", False, []),
+        ("http://127.0.0.1:18908", None, "", True, {"http://127.0.0.1:18908/health"}),
+        ("http://192.168.1.4:18908", None, "", True, {"http://192.168.1.4:18908/health"}),
+        ("http://127.0.0.1:18908", "http://127.0.0.1:18909/health", "", False, {"http://127.0.0.1:18908/health"}),
+        ("http://169.254.169.254:18908", None, "", False, set()),
+        ("http://127.0.0.1:18908", None, "127.0.0.1", False, set()),
     ],
 )
 async def test_managed_readiness_keeps_exact_configured_origin(
-    monkeypatch, origin, redirect, denied, ready, expected_calls
+    monkeypatch, origin, redirect, denied, ready, expected_urls
 ):
-    """Exercise real production egress; substitute only the HTTP transport."""
+    """Exercise production egress with a mocked HTTP transport."""
     from tldw_Server_API.app.core import http_client
     from tldw_Server_API.app.core.exceptions import EgressPolicyError
     from tldw_Server_API.app.core.Local_LLM import http_utils
@@ -242,10 +242,11 @@ async def test_managed_readiness_keeps_exact_configured_origin(
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle), trust_env=False)
     monkeypatch.setattr(http_utils, "create_async_client", lambda **_kwargs: client)
-    # The origin must stay blocked for unrelated callers, including after readiness.
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle), trust_env=False) as ordinary:
         with pytest.raises(EgressPolicyError):
             await http_client.afetch(method="GET", url=origin + "/health", client=ordinary)
+    assert not seen  # nosec B101 -- the unrelated caller is denied before I/O.
+
     result = await http_utils.wait_for_http_ready(origin, paths=("/health",), timeout_total=0.05, interval=0.05)
     assert result is ready  # nosec B101 -- configured readiness cannot bypass denial.
-    assert seen == expected_calls  # nosec B101 -- no redirected or forbidden request reaches I/O.
+    assert set(seen) == expected_urls  # nosec B101 -- every retry stays at an authorized URL.

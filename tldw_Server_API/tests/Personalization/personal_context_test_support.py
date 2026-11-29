@@ -22,7 +22,8 @@ from tldw_profile_core import (
 )
 from tldw_profile_core.models import ActorType
 
-NOW = datetime(2026, 8, 30, 12, 0, tzinfo=UTC)
+# Proposal writes compare expiry to the repository's wall clock.
+NOW = datetime.now(UTC).replace(microsecond=0)
 
 
 def encoded_master_key(byte: bytes = b"m") -> str:

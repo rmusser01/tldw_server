@@ -10,19 +10,35 @@ These tests exercise the /media/add endpoint for audio inputs, then verify that:
 from __future__ import annotations
 
 import json
-from typing import Any, Dict
+from types import SimpleNamespace
 
 import pytest
 from fastapi import status
 
 
+@pytest.fixture
+def whisper_transcript(monkeypatch):
+    """Supply model output while running real transcription and persistence code."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib
+
+    text = "The audio contract keeps the transcript and the chunks together."
+
+    class WhisperModel:
+        def transcribe(self, _audio, **_kwargs):
+            segments = [SimpleNamespace(start=0.0, end=1.5, text=text)]
+            return segments, SimpleNamespace(language="en", language_probability=0.99)
+
+    monkeypatch.setattr(Audio_Transcription_Lib, "get_whisper_model", lambda *_args, **_kwargs: WhisperModel())
+    return text
+
+
 @pytest.mark.integration
-@pytest.mark.requires_whisper
 def test_audio_ingestion_persists_normalized_transcript_and_chunks(
     test_client,
     auth_headers,
     media_database,
     test_audio_file,
+    whisper_transcript,
 ):
     """
     Ingest a small audio file via /media/add and verify:
@@ -45,7 +61,7 @@ def test_audio_ingestion_persists_normalized_transcript_and_chunks(
                 "chunk_size": "200",
                 "chunk_overlap": "50",
                 "transcription_language": "en",
-                # Let server use its default transcription model/provider
+                "transcription_model": "whisper-tiny",
             }
             response = test_client.post(
                 "/api/v1/media/add",
@@ -59,33 +75,14 @@ def test_audio_ingestion_persists_normalized_transcript_and_chunks(
         results = body.get("results") or []
         assert results, body
 
-        # Some environments may skip STT or persistence paths; fall back to locating by title.
         entry = next((r for r in results if r.get("db_id")), None)
-        if entry is not None:
-            media_id = int(entry["db_id"])
-        else:
-            media_row = media_database.get_media_by_title("Audio STT Contract Test")
-            if media_row is None:
-                pytest.skip("Media row not persisted; skipping transcript contract assertions")
-            media_id = int(media_row["id"])
-
-        # The ingestion pipeline attaches normalized STT to process_result
-        normalized = entry.get("normalized_stt") or entry.get("normalized_stt_artifact")
-        # Some flows may not expose this yet; we still validate DB persistence.
-        if normalized is not None:
-            assert isinstance(normalized, dict)
-            assert "text" in normalized
-            assert "segments" in normalized
-            assert "metadata" in normalized
+        assert entry is not None, body
+        media_id = int(entry["db_id"])
 
         # Verify Media row
         media_row = media_database.get_media_by_id(media_id)
         assert media_row is not None
-        # Media.transcription_model should be set when STT ran
-        transcription_model = media_row.get("transcription_model")
-        # In some cases transcription might be deferred; only assert shape when present.
-        if transcription_model:
-            assert isinstance(transcription_model, str)
+        assert media_row["transcription_model"] == "whisper-tiny"
 
         # Transcripts: expect at most one primary transcript per media/model
         rows = list(
@@ -117,14 +114,9 @@ def test_audio_ingestion_persists_normalized_transcript_and_chunks(
         for key in ("text", "segments", "language", "diarization", "usage", "metadata"):
             assert key in artifact
 
-        assert isinstance(artifact["segments"], list)
-        assert isinstance(artifact["metadata"], dict)
-
-        # If Media.transcription_model is present, it should align with artifact metadata.model when set.
-        if transcription_model:
-            model_in_meta = artifact.get("metadata", {}).get("model")
-            if model_in_meta:
-                assert isinstance(model_in_meta, str)
+        assert artifact["text"].endswith(whisper_transcript)
+        assert artifact["segments"][0]["Text"].endswith(whisper_transcript)
+        assert artifact["metadata"]["model"] == t_row["whisper_model"] == "tiny"
 
         latest_run_row = media_database.execute_query(
             "SELECT latest_transcription_run_id FROM Media WHERE id = ?",
@@ -133,34 +125,30 @@ def test_audio_ingestion_persists_normalized_transcript_and_chunks(
         assert latest_run_row is not None
         assert latest_run_row["latest_transcription_run_id"] == t_row["transcription_run_id"]
 
-        # Chunks: ensure that at least one chunk row exists for this media
-        chunk_rows = list(
-            media_database.execute_query(
-                "SELECT COUNT(*) AS c FROM MediaChunks WHERE media_id = ?",
-                (media_id,),
-            ) or []
-        )
-        if chunk_rows:
-            assert chunk_rows[0]["c"] >= 0
+        # Ingestion stores plaintext chunks before any embedding job processes them.
+        assert any(whisper_transcript in chunk["text"] for chunk in entry["chunks"])
+        chunk_count = media_database.get_unvectorized_chunk_count(media_id)
+        assert chunk_count
+        chunks = media_database.get_unvectorized_chunks_in_range(media_id, 0, chunk_count - 1)
+        assert any(whisper_transcript in chunk["chunk_text"] for chunk in chunks)
 
     finally:
         app.dependency_overrides.clear()
 
 
 @pytest.mark.integration
-@pytest.mark.requires_whisper
 def test_transcript_round_trip_matches_normalized_artifact_structure(
     test_client,
     auth_headers,
     media_database,
     test_audio_file,
+    whisper_transcript,
 ):
     """
     Round-trip contract test:
       - Ingest audio.
-      - Load Transcripts.transcription and treat it as the source of truth.
-      - Compare its structure against a freshly built artifact-like dict.
-        (allowing minor differences in timestamps/usage fields).
+      - Load the persisted normalized artifact.
+      - Verify that the returned transcript and segments match the stored artifact.
     """
     from tldw_Server_API.app.main import app
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -177,6 +165,7 @@ def test_transcript_round_trip_matches_normalized_artifact_structure(
                 "chunk_size": "200",
                 "chunk_overlap": "50",
                 "transcription_language": "en",
+                "transcription_model": "whisper-tiny",
             }
             response = test_client.post(
                 "/api/v1/media/add",
@@ -189,13 +178,8 @@ def test_transcript_round_trip_matches_normalized_artifact_structure(
         body = response.json()
         results = body.get("results") or []
         entry = next((r for r in results if r.get("db_id")), None)
-        if entry is not None:
-            media_id = int(entry["db_id"])
-        else:
-            media_row = media_database.get_media_by_title("Audio STT RoundTrip")
-            if media_row is None:
-                pytest.skip("Media row not persisted; skipping transcript round-trip assertions")
-            media_id = int(media_row["id"])
+        assert entry is not None, body
+        media_id = int(entry["db_id"])
 
         # Load the persisted transcript artifact
         row = media_database.execute_query(
@@ -206,23 +190,9 @@ def test_transcript_round_trip_matches_normalized_artifact_structure(
         stored = row["transcription"]
         db_artifact = json.loads(stored) if isinstance(stored, str) else stored
         assert isinstance(db_artifact, dict)
-
-        # Build a minimal contract-focused view from DB artifact
-        contract_view = {
-            "has_text": bool(db_artifact.get("text")),
-            "segments_count": len(db_artifact.get("segments") or []),
-            "has_language": db_artifact.get("language") is not None,
-            "has_metadata_model": bool((db_artifact.get("metadata") or {}).get("model")),
-        }
-
-        # If ingestion result exposed normalized_stt, compare core properties
-        normalized = None
-        if isinstance(entry, dict):
-            normalized = entry.get("normalized_stt") or entry.get("normalized_stt_artifact")
-        if isinstance(normalized, dict):
-            assert bool(normalized.get("text")) == contract_view["has_text"]
-            assert isinstance(normalized.get("segments"), list)
-            assert len(normalized.get("segments") or []) == contract_view["segments_count"]
+        assert db_artifact["text"].endswith(whisper_transcript)
+        assert entry["content"] == db_artifact["text"]
+        assert entry["segments"] == db_artifact["segments"]
 
     finally:
         app.dependency_overrides.clear()

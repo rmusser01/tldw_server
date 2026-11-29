@@ -227,12 +227,23 @@ async def test_openai_health_marks_known_auth_failure_as_unhealthy(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
+@pytest.mark.parametrize(
+    ("directory", "separator"),
+    [
+        ("/Users/private", "/"),
+        ("C:/private", "/"),
+        (r"\private", "\\"),
+        (r"\\server\share\private", "\\"),
+    ],
+)
+async def test_kokoro_health_redacts_absolute_path_details(monkeypatch, directory, separator):
+    model_dir = f"{directory}{separator}models{separator}kokoro{separator}"
+    library_path = f"{directory}{separator}lib{separator}libespeak-ng.so.1"
     kokoro_adapter = SimpleNamespace(
         use_onnx=True,
         device="cpu",
-        model_path="/Users/private/models/kokoro/model.onnx",
-        voices_json="/Users/private/models/kokoro/voices.json",
+        model_path=f"{model_dir}model.onnx",
+        voices_json=f"{model_dir}voices.json",
     )
 
     async def _fake_get_tts_factory():
@@ -249,12 +260,12 @@ async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
     monkeypatch.setattr(
         audio_health,
         "_discover_kokoro_espeak_library",
-        lambda _adapter: "/Users/private/lib/libespeak-ng.so.1",
+        lambda _adapter: library_path,
     )
     monkeypatch.setattr(audio_health.os.path, "exists", _fake_exists)
     monkeypatch.setenv(
         "PHONEMIZER_ESPEAK_LIBRARY",
-        "/Users/private/lib/libespeak-ng.so.1",
+        library_path,
     )
 
     health = await audio_health.get_tts_health(
@@ -268,4 +279,4 @@ async def test_kokoro_health_redacts_absolute_path_details(monkeypatch):
     assert kokoro_info["voices_json"] == "voices.json"
     assert kokoro_info["espeak_lib_env"] == "libespeak-ng.so.1"
     assert kokoro_info["espeak_lib_path"] == "libespeak-ng.so.1"
-    assert "/Users/private" not in str(kokoro_info)
+    assert directory not in str(kokoro_info)

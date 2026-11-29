@@ -894,7 +894,7 @@ def _normalize_ws(text: str) -> str:
     return " ".join(text.split())
 
 
-def test_full_suite_summaries_follow_backend_path_filter() -> None:
+def test_full_suite_summaries_follow_the_selected_tier() -> None:
     workflow = _load(".github/workflows/ci.yml")
     expected_if = """always() && !cancelled() && (
   (
@@ -910,9 +910,8 @@ def test_full_suite_summaries_follow_backend_path_filter() -> None:
     )
   )
 ) && (
-  (github.event_name != 'pull_request' &&
-   github.event_name != 'workflow_run') ||
-  needs.changes.outputs.backend_changed == 'true'
+  needs.changes.outputs.tier == 'nightly' ||
+  needs.changes.outputs.tier == 'release'
 )"""
     summary_to_shards = {
         "full-suite-linux-312-summary": "full-suite-linux-312-shards",
@@ -921,14 +920,12 @@ def test_full_suite_summaries_follow_backend_path_filter() -> None:
         "full-suite-windows-312-summary": "full-suite-windows-312-shards",
     }
 
-    # 3.13, macOS and Windows are ~550 extra jobs, so they skip PRs entirely.
-    non_pr_if = expected_if.split(") && (\n  (github.event_name")[0] + """) &&
-(github.event_name != 'pull_request' && github.event_name != 'workflow_run')"""
+    release_if = expected_if.rsplit(") && (", 1)[0] + ") && (needs.changes.outputs.tier == 'release')"
 
     for summary_job, shard_job in summary_to_shards.items():
         job = workflow["jobs"][summary_job]
         assert job["needs"] == [shard_job, "changes", "admission", "await_license"]
-        wanted = expected_if if summary_job == "full-suite-linux-312-summary" else non_pr_if
+        wanted = expected_if if summary_job == "full-suite-linux-312-summary" else release_if
         assert _normalize_ws(job["if"]) == _normalize_ws(wanted), summary_job
 
 
@@ -1147,7 +1144,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
-            "product-notes-persona",
+            "product-notes-legacy",
+            "product-notes-new",
+            "product-persona",
+            "product-personalization",
             "product-prompt-studio",
             "product-prompts-legacy",
             "product-prompts-new",
@@ -1155,14 +1155,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-watchlists-core",
             "product-watchlists-pipeline",
         } | workflow_shards
-        if job_name in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-            product_shards.remove("product-notes-persona")
-            product_shards.update({
-                "product-notes-legacy",
-                "product-notes-new",
-                "product-persona",
-                "product-personalization",
-            })
         assert product_shards.issubset(shard_names)
         assert "product-workflows" not in shard_names
         assert "product-workflows-adapters" not in shard_names
@@ -2709,16 +2701,21 @@ def test_release_python313_platforms_keep_the_same_complete_suite() -> None:
     release = [job for name, job in jobs.items() if name.endswith("313-release-shards")]
     assert len(release) == 2
     reference = release[0]
+    runner_budgets = {
+        "macos-latest": jobs["full-suite-macos-312-shards"]["timeout-minutes"],
+        "windows-latest": jobs["full-suite-windows-312-shards"]["timeout-minutes"],
+    }
     platforms = []
     for job in release:
         matrix = job["strategy"]["matrix"]
         assert len(matrix["os"]) == 1
-        platforms.extend(matrix["os"])
+        platform, = matrix["os"]
+        platforms.append(platform)
+        assert job["timeout-minutes"] == runner_budgets[platform]  # nosec B101 - CI contract.
         assert matrix["shard"] == reference["strategy"]["matrix"]["shard"]
         for key in (
             "name",
             "runs-on",
-            "timeout-minutes",
             "needs",
             "if",
             "env",
@@ -2770,8 +2767,8 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Three independent budgets.
 
-def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
-    """Give the timed-out product families independent unchanged Linux budgets."""
+def test_notes_persona_partitions_preserve_every_module_once() -> None:
+    """Give the timed-out product families independent runner budgets on every platform."""
     from Helper_Scripts.ci.check_shard_coverage import is_covered
 
     workflow = _load(".github/workflows/ci.yml")
@@ -2791,7 +2788,14 @@ def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
         for path in Path(directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
-    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
+    for job in (
+        "full-suite-linux-312-shards",
+        "full-suite-linux-313-shards",
+        "full-suite-macos-312-shards",
+        "full-suite-windows-312-shards",
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ):
         shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
         assert len(shards) <= 256  # nosec B101 -- Preserve matrix admission.
         assert all(shard["name"] != "product-notes-persona" for shard in shards)  # nosec B101 -- Retire the combined budget.

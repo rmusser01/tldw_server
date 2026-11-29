@@ -279,6 +279,17 @@ class TestFileSystemStorageExistsAndDelete:
         asyncio.run(_test())
 
     @pytest.mark.unit
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path,error",
+        [("missing/../..", "Path escapes base directory"), ("invalid\0file", "Invalid path")],
+    )
+    async def test_delete_refuses_invalid_paths(self, storage_backend, path, error):
+        """Invalid storage paths retain their validation error even if probes fail."""
+        with pytest.raises(StorageError, match=error):
+            await storage_backend.delete(path)
+
+    @pytest.mark.unit
     def test_delete_tolerates_another_cleaner_removing_the_file(self, storage_backend: FileSystemStorage, monkeypatch: pytest.MonkeyPatch) -> None:
         """A file disappearing during deletion is reported as already absent."""
         from tldw_Server_API.app.core.Storage import filesystem_storage

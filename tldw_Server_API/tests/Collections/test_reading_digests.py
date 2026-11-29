@@ -1,16 +1,13 @@
 import asyncio
 import importlib
 import json
-import os
-import shutil
-from typing import Optional
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi.testclient import TestClient
 from apscheduler.triggers.cron import CronTrigger
-from zoneinfo import ZoneInfo
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Collections.reading_digest_jobs import (
@@ -23,19 +20,17 @@ from tldw_Server_API.app.core.Collections.reading_digest_jobs import (
     handle_reading_digest_job,
     reading_digest_queue,
 )
-from tldw_Server_API.app.services.reading_digest_scheduler import _ReadingDigestScheduler
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Collections_DB import ContentItemRow
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.services.reading_digest_scheduler import _ReadingDigestScheduler
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, tmp_path):
     async def override_user():
         return User(id=222, username="reader", email=None, is_active=True)
 
@@ -43,15 +38,13 @@ def client_with_user(monkeypatch):
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     monkeypatch.setenv("ROUTES_ENABLE", "reading")
 
-    base_dir = Path.cwd() / "Databases" / "test_reading_digest"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+    base_dir = tmp_path / "reading-digest"
+    base_dir.mkdir()
     prev_base_dir = settings.get("USER_DB_BASE_DIR")
     settings.USER_DB_BASE_DIR = str(base_dir)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
     jobs_db_path = base_dir / "jobs.db"
     monkeypatch.setenv("JOBS_DB_PATH", str(jobs_db_path))
-    os.environ["JOBS_DB_PATH"] = str(jobs_db_path)
 
     from tldw_Server_API.app import main as app_main
 
@@ -71,7 +64,6 @@ def client_with_user(monkeypatch):
                 del settings.USER_DB_BASE_DIR
             except AttributeError:
                 pass
-        os.environ.pop("JOBS_DB_PATH", None)
 
 
 def _run_digest_job(job_id: int) -> None:

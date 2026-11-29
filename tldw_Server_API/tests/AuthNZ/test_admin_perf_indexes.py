@@ -207,19 +207,21 @@ async def test_pg_bootstrap_emits_admin_perf_indexes(
 @pytest.mark.integration
 async def test_pg_indexes_exist_after_bootstrap(isolated_test_environment) -> None:
     """The PG fixture database must expose both indexes in pg_indexes after bootstrap."""
-    _client, _db_name = isolated_test_environment
+    client, _db_name = isolated_test_environment
 
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
         ensure_authnz_core_tables_pg,
     )
 
-    pool = await get_db_pool()
-    assert await ensure_authnz_core_tables_pg(pool) is True
+    async def read_indexes() -> set[str]:
+        pool = await get_db_pool()
+        assert await ensure_authnz_core_tables_pg(pool) is True
+        rows = await pool.fetchall(
+            "SELECT indexname FROM pg_indexes "
+            "WHERE indexname IN ('idx_sessions_created_at', 'idx_org_members_org_user')"
+        )
+        return {str(row["indexname"]) for row in rows}
 
-    rows = await pool.fetchall(
-        "SELECT indexname FROM pg_indexes "
-        "WHERE indexname IN ('idx_sessions_created_at', 'idx_org_members_org_user')"
-    )
-    index_names = {str(row["indexname"]) for row in rows}
-    assert index_names == {"idx_sessions_created_at", "idx_org_members_org_user"}
+    # Use the server's loop so acquiring the shared pool does not close it.
+    assert client.portal.call(read_indexes) == {"idx_sessions_created_at", "idx_org_members_org_user"}

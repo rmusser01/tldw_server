@@ -845,7 +845,7 @@ async def test_review_metrics_handler_rejects_row_owner_before_db_routing(monkey
 
 @pytest.mark.parametrize("postgres", [False, True])
 @pytest.mark.parametrize("written,expected", [(3, {"outcome": "ok", "groups_written": 3}), (0, {"outcome": "skipped", "reason": "no_activity", "groups_written": 0})])
-async def test_review_metrics_handler_uses_captured_window_and_scoped_thread_session(monkeypatch, postgres, written, expected) -> None:
+async def test_review_metrics_handler_uses_captured_window_and_scoped_thread_session(monkeypatch, tmp_path, postgres, written, expected) -> None:
     events = []
     parent_thread = threading.get_ident()
     db = SimpleNamespace(backend_type=BackendType.POSTGRESQL if postgres else BackendType.SQLITE)
@@ -865,6 +865,7 @@ async def test_review_metrics_handler_uses_captured_window_and_scoped_thread_ses
     monkeypatch.setattr(media_db_runtime_defaults, "postgres_content_mode", postgres)
     monkeypatch.setattr(claims_job_handlers, "managed_media_database", _session)
     monkeypatch.setattr(claims_job_handlers, "aggregate_claims_review_metrics_window", _aggregate, raising=False)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(claims_job_handlers, "get_user_media_db_path", lambda _owner: pytest.fail("creating path resolver must not run"))
     job = _review_metrics_job()
     job["payload"] = json.dumps(job["payload"])
@@ -889,7 +890,7 @@ async def test_review_metrics_handler_uses_captured_window_and_scoped_thread_ses
     if postgres:
         assert "db_path" not in open_kwargs
     else:
-        assert open_kwargs["db_path"].endswith("/42/Media_DB_v2.db")
+        assert open_kwargs["db_path"] == str(tmp_path / "42" / "Media_DB_v2.db")
     assert events[1][3] == {"db": db, "owner_user_id": "42", "start_date": date(2026, 9, 6), "end_date": date(2026, 9, 7)}
 
 

@@ -1769,9 +1769,13 @@ async def test_analyzer_time_does_not_consume_shared_cleanup_budget(
 ) -> None:
     adapter = _adapter_module()
     assert adapter is not None
-    grace_s = 0.03
-    analyzer_delay_s = 0.05
+    grace_s = 0.5
+    close_delay_s = 0.05
+    analyzer_delay_s = 1.0
     monkeypatch.setattr(adapter, "_BROWSER_CLEANUP_GRACE_S", grace_s)
+    loop = asyncio.get_running_loop()
+    clock = FakeClock(loop.time())
+    monkeypatch.setattr(loop, "time", clock)
 
     class SlowClosePage(FakeBrowserPage):
         async def close(self) -> None:
@@ -1779,13 +1783,14 @@ async def test_analyzer_time_does_not_consume_shared_cleanup_budget(
             self.events.append("close:page")
             self.close_started.set()
             try:
-                await asyncio.sleep(0.005)
+                clock.advance(close_delay_s)
+                await asyncio.sleep(0)
             except asyncio.CancelledError:
                 self.close_cancellations += 1
                 raise
             self.results["close_complete"] = True
 
-    controls = _controls()
+    controls = _controls(clock=clock)
     launcher = FakePlaywrightLauncher(
         context_factory=lambda events: FakeBrowserContext(
             events,
@@ -1798,15 +1803,11 @@ async def test_analyzer_time_does_not_consume_shared_cleanup_budget(
         launcher=launcher,
     )
 
-    started_at = asyncio.get_running_loop().time()
     async with probe.open_page(BrowserProbeOptions()):
         pass
-    analyzer_started_at = asyncio.get_running_loop().time()
-    await asyncio.sleep(analyzer_delay_s)
-    analyzer_elapsed_s = asyncio.get_running_loop().time() - analyzer_started_at
+    clock.advance(analyzer_delay_s)
     async with probe.open_page(BrowserProbeOptions()):
         pass
-    elapsed_s = asyncio.get_running_loop().time() - started_at
     await controls.close(grace_s=grace_s)
 
     pages = [page for context in launcher.browser.contexts for page in context.pages]
@@ -1814,7 +1815,7 @@ async def test_analyzer_time_does_not_consume_shared_cleanup_budget(
     assert [page.close_cancellations for page in pages] == [0, 0]
     assert [page.results.get("close_complete") for page in pages] == [True, True]
     assert [page.force_close_calls for page in pages] == [0, 0]
-    assert elapsed_s - analyzer_elapsed_s < grace_s
+    assert controls._cleanup_grace_remaining_s == pytest.approx(grace_s - 2 * close_delay_s)
 
 
 @pytest.mark.asyncio

@@ -3,8 +3,6 @@
 import asyncio
 import contextlib
 import functools
-import os
-import signal
 import sys
 from unittest.mock import MagicMock, call, patch
 
@@ -269,11 +267,13 @@ async def _ingest_with_fake_yt_dlp(script: str, timeout_seconds: int, context=No
 
 
 def _stop(download: SubprocessTask) -> bool:
-    """Kill the download if it is still running (dev leaves it), and say whether it was there to kill."""
-    try:
-        os.kill(download.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    """Kill and reap the download if the adapter left it running."""
+    process = download.proc
+    assert process is not None
+    if process.poll() is not None:
         return False
+    process.kill()
+    process.wait(timeout=5)
     return True
 
 

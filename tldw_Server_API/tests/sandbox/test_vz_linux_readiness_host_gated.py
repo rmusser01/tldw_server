@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import signal
 import stat
 import sys
 import time
@@ -22,7 +23,6 @@ from tldw_Server_API.app.core.Sandbox.streams import get_hub
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.tests.sandbox.test_vz_linux_guest_mismatch_host_gated import _cleanup_owned_resources
 from tldw_Server_API.tests.sandbox.test_vz_linux_real_host_e2e import _expect, _require_vz_linux_real_host_e2e
-
 
 _STARTUP_TIMEOUT = 15
 _WITHHOLD_READY = True  # Test-only negative control may allow this guest to become ready.
@@ -146,7 +146,7 @@ def test_readiness_proof_requires_bounded_json(tmp_path: Path, raw: str | None) 
 
 @pytest.mark.unit
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX proof files")
-@pytest.mark.timeout(2, method="signal")
+@pytest.mark.timeout(2, method="signal" if hasattr(signal, "SIGALRM") else "thread")
 def test_readiness_proof_rejects_fifo_without_blocking(tmp_path: Path) -> None:
     """Reject a FIFO proof without waiting for a writer to connect."""
     path = tmp_path / "proof.json"

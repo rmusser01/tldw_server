@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import MagicMock
@@ -140,7 +141,7 @@ def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monk
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "-c", "pass"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -218,7 +219,7 @@ def test_seatbelt_start_run_applies_artifact_and_log_caps(
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "-c", "pass"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -259,7 +260,7 @@ def test_seatbelt_cancelled_run_drops_artifact_counters(
     workspace_root = run_root / "workspace"
 
     monkeypatch.setattr(seatbelt_module.tempfile, "mkdtemp", lambda prefix: str(run_root))
-    monkeypatch.setattr(SeatbeltRunner, "_consume_cancelled", classmethod(lambda cls, run_id: True))
+    run_id = "run-seatbelt-cancel-counters"
 
     class _CancelPopen:
         pid = 5252
@@ -275,17 +276,18 @@ def test_seatbelt_cancelled_run_drops_artifact_counters(
 
         def wait(self, timeout: int | None = None) -> int:
             del timeout
+            SeatbeltRunner._mark_cancelled(run_id)
             return 0
 
     monkeypatch.setattr(seatbelt_module.subprocess, "Popen", _CancelPopen)
 
     status = SeatbeltRunner().start_run(
-        run_id="run-seatbelt-cancel-counters",
+        run_id=run_id,
         spec=RunSpec(
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "-c", "pass"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=7,
@@ -356,7 +358,7 @@ def test_seatbelt_start_run_times_out_and_cleans_up(monkeypatch, tmp_path: Path)
             session_id=None,
             runtime=RuntimeType.seatbelt,
             base_image="host-local",
-            command=["/bin/echo", "ok"],
+            command=[sys.executable, "-c", "pass"],
             network_policy="deny_all",
             trust_level=TrustLevel.trusted,
             timeout_sec=3,
