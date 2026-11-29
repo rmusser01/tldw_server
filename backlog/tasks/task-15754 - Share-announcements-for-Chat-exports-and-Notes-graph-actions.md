@@ -9,6 +9,7 @@ references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
 - https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html
+- https://github.com/rmusser01/tldw_server/pull/3769
 ---
 
 ## Description
