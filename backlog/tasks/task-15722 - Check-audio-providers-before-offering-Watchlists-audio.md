@@ -1,7 +1,7 @@
 ---
 id: TASK-15722
 title: Check audio providers before offering Watchlists audio
-status: In Progress
+status: Done
 labels:
 - watchlists
 - ux
@@ -15,26 +15,28 @@ Watchlists offers audio briefings when no speech provider can produce them, so t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Audio options say when no speech provider is ready and link to the fix
-- [ ] #2 An unknown provider state does not block audio
+- [x] #1 Audio options say when no speech provider is ready and link to the fix
+- [x] #2 An unknown provider state does not block audio
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Reuses useTldwAudioStatus in the setup wizard and monitor form. It informs and does not block, because a sample test already guards activation. Verified live with a forced unhealthy state.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Audio options say when no speech provider is ready and link to speech settings.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

@@ -1,7 +1,7 @@
 ---
 id: TASK-15721
 title: Show Watchlists feed health and auto-pause
-status: In Progress
+status: Done
 labels:
 - watchlists
 - ux
@@ -15,28 +15,30 @@ Feeds are switched off after 10 failed checks with only a log line. Checks that 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A feed records its last successful check, and a check with nothing new resets its error count
-- [ ] #2 An auto-paused feed says it was paused and why, and Resume starts it with no old errors or wait
-- [ ] #3 A run whose feeds are all paused does not report success
-- [ ] #4 Paused feeds appear in Needs attention
+- [x] #1 A feed records its last successful check, and a check with nothing new resets its error count
+- [x] #2 An auto-paused feed says it was paused and why, and Resume starts it with no old errors or wait
+- [x] #3 A run whose feeds are all paused does not report success
+- [x] #4 Paused feeds appear in Needs attention
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR-116. The limit already existed but only set active to 0 and logged. Verified live: a feed at nine failures was paused as paused:404 by its tenth, shown in Feeds, Feed health and Needs attention. Also fixed: Check now called the pausing check a success; reports counted paused feeds as checked. Known: an article that cannot be read is recorded again on every run, which inflates unread counts; that predates this task and is unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Feeds pause visibly after repeated failed checks, say why, resume clean and show their last successful check; a run with only paused feeds fails.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

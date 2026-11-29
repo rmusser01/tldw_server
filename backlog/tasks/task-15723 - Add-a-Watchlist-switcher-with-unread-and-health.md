@@ -1,7 +1,7 @@
 ---
 id: TASK-15723
 title: Add a Watchlist switcher with unread and health
-status: In Progress
+status: Done
 labels:
 - watchlists
 - ux
@@ -15,27 +15,29 @@ The Watchlist selector shows names only, so a user with several lists cannot see
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each Watchlist in the switcher shows its unread count and whether it has problems
-- [ ] #2 All watchlists shows every list with unread, problems and next run, and opens one
-- [ ] #3 Counts come from one request
+- [x] #1 Each Watchlist in the switcher shows its unread count and whether it has problems
+- [x] #2 All watchlists shows every list with unread, problems and next run, and opens one
+- [x] #3 Counts come from one request
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+GET /watchlists?include_summary=true, three grouped queries, tested on SQLite and Postgres. All watchlists is tab=all, so reload and Back keep it.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The switcher shows unread and problems per Watchlist; All watchlists shows every list with its next run.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
