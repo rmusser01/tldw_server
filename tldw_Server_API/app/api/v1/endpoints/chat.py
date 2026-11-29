@@ -5893,8 +5893,11 @@ async def create_chat_completion(
                 credential_runtime_owned_by_stream = False
                 raise
     finally:
-        if not credential_runtime_owned_by_stream:
-            await state.credential_runtime.close()
+        try:
+            if not credential_runtime_owned_by_stream:
+                await state.credential_runtime.close()
+        finally:
+            state.release()
 
 
 # End of chat.py

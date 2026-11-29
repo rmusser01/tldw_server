@@ -10,6 +10,7 @@ Stdlib only. An unset slot raises ``UnboundLocalError``, as the local it replace
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -320,6 +321,24 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "validation_request_data",
 )
 
+# The slots that hold a closure, a partial or the response: the handler's nested functions capture the call state
+# and these slots store them, a reference cycle (state -> closure -> state). ``release`` drops exactly these.
+# Plain data stays set: a stream body and the callbacks it runs read it after the handler has returned.
+CHAT_COMPLETION_CLOSURE_SLOTS: tuple[str, ...] = (
+    "_active_provider_uses_openai_oauth",
+    "_await_in_stream_preflight_budget",
+    "_execute_stream_response",
+    "_get_moderation_with_guardian",
+    "_is_auth_401_error",
+    "_mark_provider_used",
+    "_on_stream_full_reply_for_persona_telemetry",
+    "_record_openai_oauth_retry",
+    "completion_save_message",
+    "llm_call_func",
+    "rebuild_call_params_for_provider",
+    "stream_response",
+)
+
 
 class ChatCompletionCall:
     """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
@@ -344,3 +363,15 @@ class ChatCompletionCall:
         if name in type(self).__slots__:
             raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def release(self) -> None:
+        """Drop the slots that hold closures, partials and the response, breaking the state <-> closure cycle.
+
+        Without it a finished request's DB handle, request body and credentials stay alive until a cyclic GC.
+        Only those slots go: a streaming body runs after the handler returns and reads plain data slots such as
+        ``history_admission``, whereas no late reader reads a closure slot (the closures are passed to their
+        callers directly). Safe to call twice, and on a state with unset slots.
+        """
+        for name in CHAT_COMPLETION_CLOSURE_SLOTS:
+            with contextlib.suppress(AttributeError):
+                delattr(self, name)
