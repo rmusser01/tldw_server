@@ -154,7 +154,7 @@ describe("/auth/magic-link", () => {
     routerMock.query = { token }
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
     await clickSignIn()
-    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledWith(token))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledWith(token, undefined))
   })
 
   it("explains an expired link and sends a new one", async () => {
@@ -164,7 +164,7 @@ describe("/auth/magic-link", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("This link has expired. Send yourself a new one.")
     fireEvent.change(screen.getByLabelText("Your email address"), { target: { value: "alice@example.com" } })
     fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
-    await waitFor(() => expect(authMock.requestMagicLink).toHaveBeenCalledWith("alice@example.com"))
+    await waitFor(() => expect(authMock.requestMagicLink).toHaveBeenCalledWith("alice@example.com", undefined))
   })
 
   it("keeps the Sign in button after a network error or a 503", async () => {

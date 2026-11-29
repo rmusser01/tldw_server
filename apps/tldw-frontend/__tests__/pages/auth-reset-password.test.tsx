@@ -18,6 +18,8 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
 
 const authMock = vi.hoisted(() => ({ resetPassword: vi.fn(), requestPasswordReset: vi.fn() }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
+// A connected browser: the never-connected case is auth-links-never-connected.test.tsx.
+vi.mock("@web/routes/link-connection", () => ({ linkConnection: async () => undefined }))
 
 import ResetPasswordPage from "../../pages/auth/reset-password"
 
@@ -49,7 +51,7 @@ describe("/auth/reset-password", () => {
   it("sets the password and opens the sign-in page with the success line", async () => {
     await fill()
     submit()
-    await waitFor(() => expect(authMock.resetPassword).toHaveBeenCalledWith("tok", PASSWORD))
+    await waitFor(() => expect(authMock.resetPassword).toHaveBeenCalledWith("tok", PASSWORD, undefined))
     await waitFor(() =>
       expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done")
     )
@@ -147,6 +149,6 @@ describe("/auth/reset-password", () => {
     expect(screen.queryByLabelText("New password")).toBeNull()
     fireEvent.change(screen.getByLabelText("Your email address"), { target: { value: "a@example.com" } })
     fireEvent.click(screen.getByRole("button", { name: "Email me a reset link" }))
-    await waitFor(() => expect(authMock.requestPasswordReset).toHaveBeenCalledWith("a@example.com"))
+    await waitFor(() => expect(authMock.requestPasswordReset).toHaveBeenCalledWith("a@example.com", undefined))
   })
 })

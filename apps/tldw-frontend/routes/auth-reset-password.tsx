@@ -5,6 +5,7 @@ import { useRouter } from "next/router"
 
 import { EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
+import { linkConnection } from "@web/routes/link-connection"
 import { useLinkToken } from "@web/routes/use-link-token"
 import { isServerUnreachableError, serverDetail } from "@/services/auth-errors"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
@@ -47,7 +48,7 @@ const refusalFor = (error: unknown): Refusal => {
 
 const sendNewLink = async (email: string): Promise<string> => {
   const { tldwAuth } = await import("@/services/tldw/TldwAuth")
-  return tldwAuth.requestPasswordReset(email)
+  return tldwAuth.requestPasswordReset(email, await linkConnection())
 }
 
 const NewLinkForm = () => (
@@ -84,7 +85,7 @@ const ResetPasswordLanding = () => {
     setError(null)
     try {
       const { tldwAuth } = await import("@/services/tldw/TldwAuth")
-      await tldwAuth.resetPassword(token, password)
+      await tldwAuth.resetPassword(token, password, await linkConnection())
     } catch (err) {
       setRefusal(refusalFor(err))
       busy.current = false

@@ -224,6 +224,7 @@ export class TldwAuthService {
         timeoutMs: EMAIL_LINK_TIMEOUT_MS
       })
       assertCurrent?.(config)
+      assertCurrent?.(await this.readLoginConfig(expected))
       return typeof res?.message === "string" ? res.message : ""
     })
   }
@@ -243,6 +244,7 @@ export class TldwAuthService {
         noAuth: true
       })
       assertCurrent?.(config)
+      assertCurrent?.(await this.readLoginConfig(expected))
       return typeof res?.message === "string" ? res.message : ""
     })
   }
