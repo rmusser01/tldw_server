@@ -478,6 +478,7 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/LLM_Calls/routing/auto_select.py",
     ),
     "api/v1/endpoints/persona.py": (
+        "core/Persona/live_stream_dispatch.py",
         "core/Persona/live_stream_events.py",
         "core/Persona/live_stream_helpers.py",
         "core/Persona/live_stream_state.py",
@@ -1473,3 +1474,375 @@ def test_a_handler_that_stops_delegating_is_reported(old: str, new: str, expecte
     src = _GOOD_SHELL.replace(old, new)
     assert src != _GOOD_SHELL
     assert any(expected in v for v in delegating_shell_violations(ast.parse(src).body[0]))
+
+
+# TASK-13950.26 PR R: `persona_stream` only dispatches. It owns the gate, auth, the socket, the loop prefix, the
+# `except` ladder and the shielded teardown; each frame type is one awaited `st._on_*` call inside the one `try`.
+PERSONA_LOOP_BRANCHES = (
+    "_on_user_message",
+    "_on_voice_prepare_or_stop",
+    "_on_voice_config",
+    "_on_wake_activation",
+    "_on_wake_deactivation",
+    "_on_voice_commit",
+    "_on_audio_chunk",
+    "_on_confirm_plan",
+    "_on_retry_tool_call",
+    "_on_cancel",
+    "_on_other_frame",
+)
+PERSONA_EXCEPT_LADDER = ("WebSocketDisconnect", "Exception")
+PERSONA_TEARDOWN_CALLS = (
+    "st.persona_scope_db.close_all_connections",
+    "st.persona_scope_db.close_connection",
+    "st.stream.stop",
+    "task.cancel",
+    "asyncio.gather",
+    "persona_live_stream_registry.mark_disconnected",
+    "persona_live_voice_registry.clear",
+    "_upsert_persona_live_session_summary_safe",
+    "st.auth_watchdog_stop.set",
+    "st.auth_watchdog_task.cancel",
+    "_cleanup_persona_live_stt_state",
+    "st.stream.ws.close",
+    "st.persona_live_wake_state_by_session.clear",
+)
+PERSONA_TEARDOWN_AWAITS = ("st.auth_watchdog_task",)
+
+
+def _is_shielded_scope(item: ast.withitem) -> bool:
+    call = item.context_expr
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "CancelScope"
+        and any(kw.arg == "shield" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in call.keywords)
+    )
+
+
+def persona_shell_violations(fn: ast.AST) -> list[str]:
+    """What keeps ``fn`` from being the persona dispatch shell: size, nested defs, ``st.deps`` right after the prologue, the
+    except ladder, an ``_on_*`` that is not awaited through ``st`` inside the ``try``, a missing limits call, or a teardown
+    call that is missing or outside the shielded scope of the ``finally``."""
+    out: list[str] = []
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    if lines > SHELL_MAX_LINES:
+        out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    out.extend(
+        f"nested def {n.name} (line {n.lineno})"
+        for n in body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    )
+    out.extend(f"lambda (line {n.lineno})" for n in body if isinstance(n, ast.Lambda))
+    stmts = fn.body  # type: ignore[attr-defined]
+    prologue = next(
+        (
+            i
+            for i, s in enumerate(stmts)
+            if isinstance(s, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "st" for t in s.targets)
+            and isinstance(s.value, ast.Call)
+            and isinstance(s.value.func, ast.Attribute)
+            and s.value.func.attr == "from_call_locals"
+        ),
+        None,
+    )
+    nxt = stmts[prologue + 1] if prologue is not None and prologue + 1 < len(stmts) else None
+    deps_ok = (
+        isinstance(nxt, ast.Assign)
+        and len(nxt.targets) == 1
+        and ast.unparse(nxt.targets[0]) == "st.deps"
+        and isinstance(nxt.value, ast.Name)
+        and nxt.value.id == "_PERSONA_STREAM_DEPS"
+    )
+    if not deps_ok:
+        out.append("st.deps = _PERSONA_STREAM_DEPS is not the statement right after the from_call_locals prologue")
+    tries = [s for s in stmts if isinstance(s, ast.Try)]
+    if len(tries) != 1:
+        out.append(f"{len(tries)} top-level try statements, expected 1")
+        return out
+    tr = tries[0]
+    ladder = tuple(ast.unparse(h.type) if h.type is not None else "" for h in tr.handlers)
+    if ladder != PERSONA_EXCEPT_LADDER:
+        out.append(f"except ladder is {ladder}, expected {PERSONA_EXCEPT_LADDER}")
+    inside = [n for s in tr.body for n in ast.walk(s)]
+    awaited = {
+        id(n.value.func): n.value.func.attr
+        for n in inside
+        if isinstance(n, ast.Await)
+        and isinstance(n.value, ast.Call)
+        and isinstance(n.value.func, ast.Attribute)
+        and isinstance(n.value.func.value, ast.Name)
+        and n.value.func.value.id == "st"
+        and n.value.func.attr.startswith("_on_")
+    }
+    for name in PERSONA_LOOP_BRANCHES:
+        count = sum(1 for v in awaited.values() if v == name)
+        if count != 1:
+            out.append(f"{name} is awaited through st {count} times inside the try, expected 1")
+    breaking = {
+        id(n.test.value.func)
+        for n in inside
+        if isinstance(n, ast.If)
+        and not n.orelse
+        and len(n.body) == 1
+        and isinstance(n.body[0], ast.Break)
+        and isinstance(n.test, ast.Await)
+        and isinstance(n.test.value, ast.Call)
+    }
+    out.extend(
+        f"{ast.unparse(n)} (line {n.lineno}) is not the test of an `if` whose body is a single `break` and has no else"
+        for n in inside
+        if isinstance(n, ast.Attribute) and id(n) in awaited and id(n) not in breaking
+    )
+    out.extend(
+        f"{ast.unparse(n)} (line {n.lineno}) is not an awaited call through st inside the try"
+        for n in body
+        if isinstance(n, ast.Attribute) and n.attr.startswith("_on_") and id(n) not in awaited
+    )
+    out.extend(
+        f"{n.id} (line {n.lineno}) is read as a bare name"
+        for n in body
+        if isinstance(n, ast.Name) and n.id.startswith("_on_")
+    )
+    limits = [
+        n
+        for n in inside
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "read_persona_stream_limits"
+        and [ast.unparse(a) for a in n.args] == ["st"]
+    ]
+    if len(limits) != 1:
+        out.append(f"read_persona_stream_limits(st) is called {len(limits)} times inside the try, expected 1")
+    shielded = [
+        n
+        for s in tr.finalbody
+        for w in ast.walk(s)
+        if isinstance(w, ast.With) and any(_is_shielded_scope(i) for i in w.items)
+        for n in ast.walk(w)
+    ]
+    teardown = {ast.unparse(n.func) for n in shielded if isinstance(n, ast.Call)}
+    out.extend(
+        f"teardown call {call} is not inside the finally's shielded CancelScope"
+        for call in PERSONA_TEARDOWN_CALLS
+        if call not in teardown
+    )
+    awaited_in_teardown = {ast.unparse(n.value) for n in shielded if isinstance(n, ast.Await)}
+    out.extend(
+        f"teardown await {name} is not inside the finally's shielded CancelScope"
+        for name in PERSONA_TEARDOWN_AWAITS
+        if name not in awaited_in_teardown
+    )
+    out.extend(
+        "teardown call _upsert_persona_live_session_summary_safe lacks finalize=True"
+        for n in shielded
+        if isinstance(n, ast.Call)
+        and ast.unparse(n.func) == "_upsert_persona_live_session_summary_safe"
+        and not any(kw.arg == "finalize" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in n.keywords)
+    )
+    return out
+
+
+def test_persona_stream_is_a_delegating_shell() -> None:
+    fn = _handler(APP_ROOT / "api/v1/endpoints/persona.py", "persona_stream")
+    assert persona_shell_violations(fn) == []
+
+
+_GOOD_PERSONA_SHELL = (
+    "async def persona_stream(ws):\n"
+    "    st = S.from_call_locals(locals())\n"
+    "    st.deps = _PERSONA_STREAM_DEPS\n"
+    "    try:\n"
+    "        _live_state.read_persona_stream_limits(st)\n"
+    "        while True:\n"
+    "            if st.mtype == 'a':\n"
+    "                if await st._on_user_message():\n"
+    "                    break\n"
+    "            elif st.mtype == 'b':\n"
+    "                if await st._on_voice_prepare_or_stop():\n"
+    "                    break\n"
+    "            elif st.mtype == 'c':\n"
+    "                if await st._on_voice_config():\n"
+    "                    break\n"
+    "            elif st.mtype == 'd':\n"
+    "                if await st._on_wake_activation():\n"
+    "                    break\n"
+    "            elif st.mtype == 'e':\n"
+    "                if await st._on_wake_deactivation():\n"
+    "                    break\n"
+    "            elif st.mtype == 'f':\n"
+    "                if await st._on_voice_commit():\n"
+    "                    break\n"
+    "            elif st.mtype == 'g':\n"
+    "                if await st._on_audio_chunk():\n"
+    "                    break\n"
+    "            elif st.mtype == 'h':\n"
+    "                if await st._on_confirm_plan():\n"
+    "                    break\n"
+    "            elif st.mtype == 'i':\n"
+    "                if await st._on_retry_tool_call():\n"
+    "                    break\n"
+    "            elif st.mtype == 'j':\n"
+    "                if await st._on_cancel():\n"
+    "                    break\n"
+    "            else:\n"
+    "                if await st._on_other_frame():\n"
+    "                    break\n"
+    "    except WebSocketDisconnect:\n"
+    "        pass\n"
+    "    except Exception as e:\n"
+    "        pass\n"
+    "    finally:\n"
+    "        with CancelScope(shield=True):\n"
+    "            persona_live_voice_registry.clear(user_id=u)\n"
+    "            persona_live_stream_registry.mark_disconnected(user_id=u)\n"
+    "            for task in tasks:\n"
+    "                task.cancel()\n"
+    "            await asyncio.gather(*tasks, return_exceptions=True)\n"
+    "            await _upsert_persona_live_session_summary_safe(session_id=s, voice_runtime=None, finalize=True)\n"
+    "            if st.auth_watchdog_stop is not None:\n"
+    "                st.auth_watchdog_stop.set()\n"
+    "            if st.auth_watchdog_task is not None:\n"
+    "                st.auth_watchdog_task.cancel()\n"
+    "                with contextlib.suppress(Exception):\n"
+    "                    await st.auth_watchdog_task\n"
+    "            _cleanup_persona_live_stt_state(s)\n"
+    "            st.persona_live_wake_state_by_session.clear()\n"
+    "            with contextlib.suppress(Exception):\n"
+    "                await st.stream.stop()\n"
+    "            with contextlib.suppress(Exception):\n"
+    "                await st.stream.ws.close()\n"
+    "            if st.persona_scope_db is not None:\n"
+    "                st.persona_scope_db.close_all_connections()\n"
+    "                st.persona_scope_db.close_connection()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "old,new,expected",
+    [
+        ("    st = S", "    def inner():\n        pass\n    st = S", "nested def inner"),
+        ("    st.deps = _PERSONA_STREAM_DEPS\n", "", "st.deps = _PERSONA_STREAM_DEPS is not the statement right after"),
+        ("    st.deps = _PERSONA_STREAM_DEPS\n", "    x = 1\n    st.deps = _PERSONA_STREAM_DEPS\n", "st.deps = _PERSONA_STREAM_DEPS is not the statement right after"),
+        ("st.deps = _PERSONA_STREAM_DEPS", "st.deps = deps", "st.deps = _PERSONA_STREAM_DEPS is not the statement right after"),
+        ("    except WebSocketDisconnect:\n        pass\n", "", "except ladder is"),
+        ("    except Exception as e:\n        pass\n", "", "except ladder is"),
+        ("if await st._on_cancel():", "if st._on_cancel():", "_on_cancel is awaited through st 0 times"),
+        ("if await st._on_cancel():", "if await _on_cancel():", "_on_cancel is awaited through st 0 times"),
+        ("if await st._on_cancel():", "if await other._on_cancel():", "_on_cancel is awaited through st 0 times"),
+        ("                if await st._on_other_frame():\n                    break\n", "                pass\n", "_on_other_frame is awaited through st 0 times"),
+        ("if await st._on_cancel():", "if await st._on_cancel() or await st._on_cancel():", "_on_cancel is awaited through st 2 times"),
+        ("        _live_state.read_persona_stream_limits(st)\n", "", "read_persona_stream_limits(st) is called 0 times"),
+        ("read_persona_stream_limits(st)", "read_persona_stream_limits(other)", "read_persona_stream_limits(st) is called 0 times"),
+        (
+            "    finally:\n",
+            "        x = await st._on_cancel()\n    finally:\n",
+            "is not an awaited call through st inside the try",
+        ),
+        (
+            "    finally:\n        with CancelScope(shield=True):\n",
+            "    finally:\n        with CancelScope():\n",
+            "teardown call asyncio.gather is not inside the finally's shielded CancelScope",
+        ),
+        (
+            "    finally:\n",
+            "    finally:\n        pass\n    try:\n        pass\n    finally:\n",
+            "2 top-level try statements",
+        ),
+        ("            persona_live_voice_registry.clear(user_id=u)\n", "", "teardown call persona_live_voice_registry.clear"),
+        ("            await _upsert_persona_live_session_summary_safe(session_id=s, voice_runtime=None, finalize=True)\n", "", "teardown call _upsert_persona_live_session_summary_safe is not"),
+        ("voice_runtime=None, finalize=True)", "voice_runtime=None)", "lacks finalize=True"),
+        ("                st.auth_watchdog_stop.set()\n", "                pass\n", "teardown call st.auth_watchdog_stop.set"),
+        ("                st.auth_watchdog_task.cancel()\n", "                pass\n", "teardown call st.auth_watchdog_task.cancel"),
+        ("                    await st.auth_watchdog_task\n", "                    pass\n", "teardown await st.auth_watchdog_task"),
+        ("            _cleanup_persona_live_stt_state(s)\n", "", "teardown call _cleanup_persona_live_stt_state"),
+        ("                await st.stream.ws.close()\n", "                pass\n", "teardown call st.stream.ws.close"),
+        ("            st.persona_live_wake_state_by_session.clear()\n", "", "teardown call st.persona_live_wake_state_by_session.clear"),
+        ("    st = S", "    f = lambda: 1\n    st = S", "lambda (line"),
+        (
+            "                if await st._on_confirm_plan():\n                    break\n",
+            "                await st._on_confirm_plan()\n",
+            "is not the test of an `if` whose body is a single `break`",
+        ),
+        (
+            "                if await st._on_confirm_plan():\n                    break\n",
+            "                if await st._on_confirm_plan():\n                    continue\n",
+            "is not the test of an `if` whose body is a single `break`",
+        ),
+        (
+            "                if await st._on_confirm_plan():\n                    break\n",
+            "                if await st._on_confirm_plan():\n                    pass\n",
+            "is not the test of an `if` whose body is a single `break`",
+        ),
+        (
+            "                if await st._on_confirm_plan():\n                    break\n",
+            "                if await st._on_confirm_plan():\n                    x = 1\n                    break\n",
+            "is not the test of an `if` whose body is a single `break`",
+        ),
+        (
+            "                if await st._on_confirm_plan():\n                    break\n",
+            "                if await st._on_confirm_plan():\n                    break\n                else:\n                    pass\n",
+            "is not the test of an `if` whose body is a single `break`",
+        ),
+        ("                st.persona_scope_db.close_all_connections()\n", "", "teardown call st.persona_scope_db.close_all_connections"),
+        ("                st.persona_scope_db.close_connection()\n", "", "teardown call st.persona_scope_db.close_connection"),
+        ("                await st.stream.stop()\n", "                pass\n", "teardown call st.stream.stop"),
+        ("                task.cancel()\n", "                pass\n", "teardown call task.cancel"),
+        ("            await asyncio.gather(*tasks, return_exceptions=True)\n", "", "teardown call asyncio.gather"),
+        ("            persona_live_stream_registry.mark_disconnected(user_id=u)\n", "", "teardown call persona_live_stream_registry.mark_disconnected"),
+        ("    try:\n        _live_state", "    try:\n" + "        pass\n" * 300 + "        _live_state", "lines, over 300"),
+    ],
+)
+def test_a_persona_handler_that_stops_dispatching_is_reported(old: str, new: str, expected: str) -> None:
+    assert persona_shell_violations(ast.parse(_GOOD_PERSONA_SHELL).body[0]) == []
+    src = _GOOD_PERSONA_SHELL.replace(old, new)
+    assert src != _GOOD_PERSONA_SHELL
+    assert any(expected in v for v in persona_shell_violations(ast.parse(src).body[0]))
+
+
+def test_a_persona_branch_called_outside_the_try_is_reported() -> None:
+    src = _GOOD_PERSONA_SHELL.replace("    st.deps = _PERSONA_STREAM_DEPS\n", "    st.deps = _PERSONA_STREAM_DEPS\n    await st._on_cancel()\n")
+    assert any("is not an awaited call through st inside the try" in v for v in persona_shell_violations(ast.parse(src).body[0]))
+
+
+def test_a_teardown_call_outside_the_finally_is_reported() -> None:
+    src = _GOOD_PERSONA_SHELL.replace(
+        "    finally:\n        with CancelScope(shield=True):\n",
+        "    finally:\n        await st.stream.stop()\n        with CancelScope(shield=True):\n",
+    ).replace("                await st.stream.stop()\n", "                pass\n")
+    assert any("teardown call st.stream.stop" in v for v in persona_shell_violations(ast.parse(src).body[0]))
+
+
+def unbound_proxy_names(app_root: Path, proxies: Mapping[str, str]) -> list[str]:
+    """``endpoint: name`` for each ``NAMES`` entry of a deps proxy that its endpoint module does not bind at top level."""
+    out: list[str] = []
+    for endpoint in proxies:
+        names = proxy_names(app_root, endpoint, proxies)
+        bound = _top_level_names(ast.parse((app_root / endpoint).read_text(encoding="utf-8")))
+        out.extend(f"{endpoint}: {name}" for name in sorted((names or set()) - bound))
+    return out
+
+
+def test_every_deps_proxy_name_is_bound_on_its_endpoint() -> None:
+    assert all(proxy_names(APP_ROOT, e, DEPS_PROXIES) for e in DEPS_PROXIES)
+    assert unbound_proxy_names(APP_ROOT, DEPS_PROXIES) == []
+
+
+def test_a_dropped_import_behind_a_deps_name_is_reported_by_name(tmp_path: Path) -> None:
+    (tmp_path / "api/v1/endpoints").mkdir(parents=True)
+    ep = tmp_path / "api/v1/endpoints/persona.py"
+    good = (
+        "from x import helper_a, helper_b\n"
+        "def _local(): ...\n"
+        "class _P:\n"
+        "    NAMES = frozenset({'helper_a', 'helper_b', '_local'})\n"
+    )
+    proxies = {"api/v1/endpoints/persona.py": "_P"}
+    ep.write_text(good)
+    assert unbound_proxy_names(tmp_path, proxies) == []
+    ep.write_text(good.replace("helper_a, helper_b", "helper_a"))
+    assert unbound_proxy_names(tmp_path, proxies) == ["api/v1/endpoints/persona.py: helper_b"]
+    ep.write_text(good.replace("def _local(): ...\n", ""))
+    assert unbound_proxy_names(tmp_path, proxies) == ["api/v1/endpoints/persona.py: _local"]
