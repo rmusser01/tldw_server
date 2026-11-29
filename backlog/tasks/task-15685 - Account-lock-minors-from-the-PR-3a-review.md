@@ -29,7 +29,7 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 - [ ] #10 The MFA sign-in test for a locked account fails when the route's own lock check is removed (assert the challenge is not consumed or the code is never verified)
 - [ ] #11 A token without a session row (a virtual key or an impersonation token) minted after a take-back completed, by a request that passed its lock check before the take-back wrote its fresh lock, is refused when used, proven by a test
 - [ ] #12 An SSO callback that resolved the account before a take-back swept its SSO links cannot write an identity link after that sweep (guard the write with the lock rule, or write the link only after the session insert), proven by a test
-- [ ] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
+- [x] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
 - [ ] #14 On PostgreSQL a password-reset token is redeemed at most once: two concurrent redemptions cannot both apply (today used_at is read before the identity-write guard and the update is unconditional)
 - [ ] #15 The serving catalog refuses a password_reset_tokens table whose timestamp columns are not timestamptz
 <!-- AC:END -->
@@ -44,6 +44,7 @@ The sign-in refusal for a straddling password sign-in raises before the login er
 2026-11-28: criterion 8 was done by the account-lock follow-up PR (TASK-15681): clear_lock waits for credentials_valid_after after its guarded block, so a cancellation during that wait leaves the completed take-back unlocked (test_a_take_back_cancelled_during_its_wait_stays_unlocked).
 A sign-in that verified the old password just before an ordinary change-password or reset-password still gets a session: those routes do not move credentials_valid_after. Outside the take-back; noted by the whole-branch review of the follow-up PR.
 get_authnz_migrations is at its function-size ceiling (443 of 443) after migration 110; the next AuthNZ migration needs the ratchet baseline raised with a reason, or the registrations moved out of the function.
+2026-11-28: criterion 13 is met by the account-lock follow-up PR (TASK-15681): test_federation_callback_whose_account_read_was_followed_by_a_take_back_gets_no_session in tests/AuthNZ_Federation/test_oidc_login_flow.py fails when federation_callback takes credential_checked_at after resolve_user_for_login.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
