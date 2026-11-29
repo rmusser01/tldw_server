@@ -8,7 +8,7 @@
 The last section holds the TASK-13950.26 use-case pins: code moved out of an endpoint reads endpoint-patched names only
 through injection, and its ``deps.`` / ``state.`` / ``st.`` attribute reads name declared fields.
 
-Nothing here imports chat code except the subprocess pin.
+Nothing here imports chat code except the subprocess pin and the ladder test (inside the test).
 """
 
 from __future__ import annotations
@@ -1363,8 +1363,9 @@ def deps_proxy_violations(app_root: Path, proxies: Mapping[str, str]) -> list[st
 
 def test_endpoint_deps_read_the_module_at_call_time() -> None:
     assert deps_proxy_violations(APP_ROOT, DEPS_PROXIES) == []
-    # not vacuous: the chat proxy exists
-    assert (APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8").count("class _ChatCompletionDeps") == 1
+    # not vacuous: every proxy exists (``proxy_names`` raises LookupError for a missing or renamed one)
+    for endpoint in DEPS_PROXIES:
+        assert proxy_names(APP_ROOT, endpoint, DEPS_PROXIES), endpoint
 
 
 _GOOD_PROXY = (
