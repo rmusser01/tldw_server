@@ -3,7 +3,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const routerMock = vi.hoisted(() => ({ push: vi.fn(), query: {} }))
+const routerMock = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, unknown> }))
 vi.mock("next/router", () => ({ useRouter: () => routerMock }))
 vi.mock("next/dynamic", () => ({
   default: () => () => <div data-testid="hosted-settings" />
@@ -17,7 +17,7 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
 const clientMock = vi.hoisted(() => ({ getConfig: vi.fn(), getFirstRunMetadata: vi.fn(), updateConfig: vi.fn() }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
 
-const authMock = vi.hoisted(() => ({ login: vi.fn(), requestMagicLink: vi.fn() }))
+const authMock = vi.hoisted(() => ({ login: vi.fn(), requestMagicLink: vi.fn(), requestPasswordReset: vi.fn() }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
 
 vi.mock("@/services/auth-errors", async (orig) => ({
@@ -36,6 +36,7 @@ import LoginPage from "../../pages/login"
 describe("LoginPage (#2919)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    routerMock.query = {}
     localStorage.clear()
     deploymentMock.hosted = false
     clientMock.getFirstRunMetadata.mockReset().mockRejectedValue(new Error("Discovery unavailable"))
@@ -220,5 +221,21 @@ describe("LoginPage (#2919)", () => {
     await lockedSignIn("alice@example.com")
     fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
     expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument()
+  })
+
+  it("Forgot password? mails a reset link and shows the server's answer", async () => {
+    authMock.requestPasswordReset.mockResolvedValue("If the email exists, a reset link has been sent")
+    render(<LoginPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Forgot password?" }))
+    fireEvent.change(screen.getByLabelText("Your email address"), { target: { value: "alice@example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: "Email me a reset link" }))
+    expect(await screen.findByText("If the email exists, a reset link has been sent")).toBeInTheDocument()
+    expect(authMock.requestPasswordReset).toHaveBeenCalledWith("alice@example.com")
+  })
+
+  it("shows the success line after a password reset", async () => {
+    routerMock.query = { password_reset: "done" }
+    render(<LoginPage />)
+    expect(await screen.findByRole("status")).toHaveTextContent("Your password was changed.")
   })
 })

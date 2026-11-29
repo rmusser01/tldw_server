@@ -24,6 +24,7 @@ const HOSTED_PLACEHOLDER_ROUTES = [
   {
     path: "/auth/reset-password",
     title: /Password Reset Is Not Active Here/i,
+    realPageInSelfHost: true,
   },
   {
     path: "/auth/magic-link",

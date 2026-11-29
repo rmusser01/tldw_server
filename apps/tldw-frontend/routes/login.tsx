@@ -46,6 +46,7 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
   const [password, setPassword] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
+  const [forgot, setForgot] = React.useState(false)
   // A read, not a consume: StrictMode double-invokes initializers. The next
   // successful login clears it.
   const [replaced] = React.useState(hasSessionReplacedNotice)
@@ -119,6 +120,11 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             {SESSION_REPLACED_MESSAGE}
           </p>
         ) : null}
+        {router.query.password_reset === "done" ? (
+          <p role="status" className="mt-4 text-sm text-text">
+            Your password was changed. Sign in with the new password.
+          </p>
+        ) : null}
         <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
           <label className="block">
             <span className="text-sm font-medium text-text">Username</span>
@@ -155,6 +161,27 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        {forgot ? (
+          <div className="mt-4">
+            <EmailLinkForm
+              emailLabel="Your email address"
+              submitLabel="Email me a reset link"
+              send={async (email) => {
+                const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+                return tldwAuth.requestPasswordReset(email)
+              }}
+              initialEmail={EMAIL_SHAPE.test(username.trim()) ? username.trim() : ""}
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setForgot(true)}
+            className="mt-4 text-sm underline hover:text-text"
+          >
+            Forgot password?
+          </button>
+        )}
         <p className="mt-4 text-xs text-text-muted">
           Trouble signing in? Server URL and auth mode are configured in{" "}
           <Link className="underline hover:text-text" href="/settings/tldw">

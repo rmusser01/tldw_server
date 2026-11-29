@@ -53,3 +53,34 @@ it("requestMagicLink returns an empty string when the server sends no message", 
     new TldwAuthService().requestMagicLink("alice@example.com")
   ).resolves.toBe("")
 })
+
+it("requestPasswordReset posts the address anonymously, waits up to 60 s and returns the answer", async () => {
+  mocks.bgRequest.mockResolvedValue({ message: "If the email exists, a reset link has been sent" })
+  await expect(
+    new TldwAuthService().requestPasswordReset("alice@example.com")
+  ).resolves.toBe("If the email exists, a reset link has been sent")
+  expect(mocks.bgRequest).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: "/api/v1/auth/forgot-password",
+      method: "POST",
+      body: { email: "alice@example.com" },
+      noAuth: true,
+      timeoutMs: 60_000,
+    })
+  )
+})
+
+it("resetPassword posts the token and the new password anonymously", async () => {
+  mocks.bgRequest.mockResolvedValue({ message: "Password has been reset successfully" })
+  await expect(
+    new TldwAuthService().resetPassword("tok", "N3w-Str0ng-Pass!2026")
+  ).resolves.toBe("Password has been reset successfully")
+  expect(mocks.bgRequest).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: "/api/v1/auth/reset-password",
+      method: "POST",
+      body: { token: "tok", new_password: "N3w-Str0ng-Pass!2026" },
+      noAuth: true,
+    })
+  )
+})

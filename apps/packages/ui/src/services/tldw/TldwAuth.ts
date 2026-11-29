@@ -208,6 +208,45 @@ export class TldwAuthService {
     })
   }
 
+  /** Ask the server to mail a password reset link (or the unlock link for a locked account). */
+  async requestPasswordReset(email: string, expected?: AuthConnectionAttempt): Promise<string> {
+    return this.withConnectionAttempt(expected, async assertCurrent => {
+      const hostedMode = this.isHostedMode()
+      const config = await this.readLoginConfig(expected)
+      assertCurrent?.(config)
+      if (!config && !hostedMode) throw new Error("tldw server not configured")
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
+        path: this.authPath("/api/v1/auth/forgot-password", hostedMode, expected),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { email },
+        noAuth: true,
+        timeoutMs: EMAIL_LINK_TIMEOUT_MS
+      })
+      assertCurrent?.(config)
+      return typeof res?.message === "string" ? res.message : ""
+    })
+  }
+
+  /** Set a new password with the token from the reset email. */
+  async resetPassword(token: string, newPassword: string, expected?: AuthConnectionAttempt): Promise<string> {
+    return this.withConnectionAttempt(expected, async assertCurrent => {
+      const hostedMode = this.isHostedMode()
+      const config = await this.readLoginConfig(expected)
+      assertCurrent?.(config)
+      if (!config && !hostedMode) throw new Error("tldw server not configured")
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
+        path: this.authPath("/api/v1/auth/reset-password", hostedMode, expected),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { token, new_password: newPassword },
+        noAuth: true
+      })
+      assertCurrent?.(config)
+      return typeof res?.message === "string" ? res.message : ""
+    })
+  }
+
   /** Verify a magic link token and sign in. */
   async verifyMagicLink(token: string, expected?: AuthConnectionAttempt): Promise<TokenResponse> {
     return this.withConnectionAttempt(expected, async (assertCurrent, assertCommitted) => {

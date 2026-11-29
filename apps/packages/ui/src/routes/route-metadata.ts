@@ -1598,8 +1598,7 @@ export const ROUTE_METADATA = [
     label: "Reset Password",
     group: "account",
     surface: "default_self_hosted",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    requiresH1: true,
     rationale: "Password reset flow route."
   }),
   defineRoute({

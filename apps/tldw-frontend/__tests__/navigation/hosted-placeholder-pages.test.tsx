@@ -64,6 +64,7 @@ const hostedOnlyRoutes = [
     path: '/auth/reset-password',
     title: 'Password Reset Is Not Active Here',
     Component: ResetPasswordPage,
+    realPageInSelfHost: true,
   },
   {
     path: '/auth/verify-email',
