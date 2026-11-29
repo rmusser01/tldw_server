@@ -1,4 +1,6 @@
 import asyncio
+import json
+import sqlite3
 
 import pytest
 
@@ -160,8 +162,27 @@ def _block_from_step(db, run_id, n):
     return lambda: frozenset({7}) if len(db.list_step_runs(run_id=run_id)) >= n else frozenset()
 
 
-async def _must_not_run(_config, _context):
-    raise AssertionError("a step of a cancelled run ran")
+def _traced_step(step_id):
+    return {"id": step_id, "type": "traced", "config": {}}
+
+
+async def _traced(_config, context):
+    """Leaves an ``adapter_ran`` event in the store whenever it runs."""
+    context["append_event"]("adapter_ran", {})
+    return {"ran": True}
+
+
+def _traced_adapters(step_type):
+    return _traced if step_type == "traced" else _REAL_GET_ADAPTER(step_type)
+
+
+def _ran(db, run_id):
+    """How many times a traced adapter ran in the run."""
+    return len(db.get_events(run_id, types=["adapter_ran"]))
+
+
+def _outputs(row):
+    return json.loads(row["outputs_json"] or "{}")
 
 
 async def test_queued_run_of_a_blocked_owner_never_starts_a_step(tmp_path, monkeypatch):
@@ -179,7 +200,8 @@ async def test_queued_run_of_a_blocked_owner_never_starts_a_step(tmp_path, monke
 async def test_run_blocked_at_its_last_step_ends_cancelled_owner_blocked(tmp_path, monkeypatch):
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
     run_id = "run-blocked-last-step"
-    _create_owned_run(db, run_id, [_log("a"), _log("b")])
+    _create_owned_run(db, run_id, [_log("a"), _traced_step("b")])
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _block_from_step(db, run_id, 2))
 
     await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
@@ -187,7 +209,9 @@ async def test_run_blocked_at_its_last_step_ends_cancelled_owner_blocked(tmp_pat
     run = db.get_run(run_id)
     assert (run.status, run.status_reason) == ("cancelled", "owner_blocked")  # not failed/invariant_violation
     rows = db.list_step_runs(run_id=run_id)
-    assert len(rows) == 2 and "running" not in [r["status"] for r in rows]  # step 2's adapter ran once
+    assert [(r["step_id"], r["status"]) for r in rows] == [("a", "succeeded"), ("b", "cancelled")]
+    # the attempt that detects the block does not call step 2's adapter: no trace, no adapter outputs on its row
+    assert (_ran(db, run_id), _outputs(rows[1])) == (0, {"__status__": "cancelled"})
     acks = db.get_events(run_id, types=["cancel_acknowledged"])
     assert acks[0]["payload_json"]["reason"] == "owner_blocked"  # a later ack may carry the default reason (Known limits)
 
@@ -195,20 +219,36 @@ async def test_run_blocked_at_its_last_step_ends_cancelled_owner_blocked(tmp_pat
 async def test_run_blocked_at_a_middle_step_never_starts_the_next(tmp_path, monkeypatch):
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
     run_id = "run-blocked-middle-step"
-    _create_owned_run(db, run_id, [_log("a"), _log("b"), {"id": "c", "type": "summarize", "config": {}}])
-    monkeypatch.setattr(
-        engine_mod, "get_adapter", lambda step_type: _must_not_run if step_type == "summarize" else _REAL_GET_ADAPTER(step_type)
-    )
-    # Blocked from step 2: step 2's adapter runs once, and step 3's row is created running before the top-of-step
-    # check stops the run.
+    _create_owned_run(db, run_id, [_log("a"), _traced_step("b"), _traced_step("c")])
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _block_from_step(db, run_id, 2))
 
     await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
 
     rows = db.list_step_runs(run_id=run_id)
-    assert len(rows) == 3 and "running" not in [r["status"] for r in rows]
-    # step 3's adapter never ran: an adapter call would have failed its row (the engine swallows the AssertionError)
-    assert [r["status"] for r in rows if r["step_id"] == "c"] == ["cancelled"]
+    assert [(r["step_id"], r["status"]) for r in rows] == [("a", "succeeded"), ("b", "cancelled")]  # no row for c
+    assert (_ran(db, run_id), _outputs(rows[1])) == (0, {"__status__": "cancelled"})
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason) == ("cancelled", "owner_blocked")
+
+
+async def test_a_retrying_step_of_a_blocked_owner_is_not_called_again(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-blocked-retrying-step"
+    _create_owned_run(db, run_id, [{"id": "s", "type": "flaky", "retry": 2, "config": {}}])
+
+    async def _fails_retriably(_config, context):
+        context["append_event"]("adapter_ran", {})
+        raise RuntimeError("provider_unavailable")
+
+    monkeypatch.setattr(engine_mod, "get_adapter", lambda _step_type: _fails_retriably)
+    # Blocked once the adapter has run once: the second attempt detects it.
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}) if _ran(db, run_id) else frozenset())
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    assert _ran(db, run_id) == 1  # no call after the cancel
+    assert [r["status"] for r in db.list_step_runs(run_id=run_id)] == ["cancelled"]
     run = db.get_run(run_id)
     assert (run.status, run.status_reason) == ("cancelled", "owner_blocked")
 
@@ -267,3 +307,80 @@ async def test_user_cancel_during_the_last_step_ends_cancelled(tmp_path, monkeyp
 
     run = db.get_run(run_id)
     assert (run.status, run.status_reason) == ("cancelled", "cancelled_by_user")  # was failed/invariant_violation
+    assert "running" not in [r["status"] for r in db.list_step_runs(run_id=run_id)]
+
+
+async def test_user_cancel_during_a_middle_step_leaves_no_step_row_running(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-user-cancel-middle-step"
+    _create_owned_run(db, run_id, [{"id": "a", "type": "cancels", "config": {}}, _traced_step("b")])
+    engine = WorkflowEngine(db)
+
+    async def _cancels_then_returns(_config, _context):
+        engine.cancel(run_id)
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        engine_mod, "get_adapter", lambda step_type: _cancels_then_returns if step_type == "cancels" else _traced_adapters(step_type)
+    )
+
+    await engine.start_run(run_id, RunMode.SYNC)
+
+    # b's row is created running and the top-of-step check stops the run: the guard's sweep completes it
+    rows = db.list_step_runs(run_id=run_id)
+    assert [(r["step_id"], r["status"]) for r in rows] == [("a", "succeeded"), ("b", "cancelled")] and _ran(db, run_id) == 0
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason) == ("cancelled", "cancelled_by_user")
+
+
+async def test_user_cancel_while_paused_starts_no_further_step(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-user-cancel-while-paused"
+    _create_owned_run(db, run_id, [{"id": "a", "type": "pauses", "config": {}}, _traced_step("b")])
+    engine = WorkflowEngine(db)
+
+    async def _pauses(_config, _context):
+        engine.pause(run_id)
+        return {}
+
+    monkeypatch.setattr(
+        engine_mod, "get_adapter", lambda step_type: _pauses if step_type == "pauses" else _traced_adapters(step_type)
+    )
+    task = asyncio.create_task(engine.start_run(run_id, RunMode.SYNC))
+
+    async def _until_step_b_waits():
+        # Nothing between b's row and its attempt's _wait_if_paused awaits: once the row exists the run waits there.
+        while len(db.list_step_runs(run_id=run_id)) < 2:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(_until_step_b_waits(), timeout=10)
+    cancelled = engine.cancel(run_id)
+    await asyncio.wait_for(task, timeout=10)
+
+    rows = db.list_step_runs(run_id=run_id)
+    assert [(r["step_id"], r["status"]) for r in rows] == [("a", "succeeded"), ("b", "cancelled")] and _ran(db, run_id) == 0
+    run = db.get_run(run_id)
+    assert (cancelled, run.status, run.status_reason) == ("applied", "cancelled", "cancelled_by_user")
+
+
+def test_a_failed_sweep_does_not_undo_a_cancel(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-sweep-fails"
+    _create_owned_run(db, run_id, [_log("a")])
+
+    def _locked(**_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db, "cancel_running_step_runs", _locked)
+    messages = []
+    sink_id = engine_mod.logger.add(lambda message: messages.append(str(message)), level="WARNING")
+    try:
+        result = WorkflowEngine(db).cancel(run_id)
+    finally:
+        engine_mod.logger.remove(sink_id)
+
+    run = db.get_run(run_id)
+    assert (result, run.status, db.is_cancel_requested(run_id)) == ("applied", "cancelled", True)
+    acks = db.get_events(run_id, types=["cancel_acknowledged"])
+    assert [a["payload_json"]["reason"] for a in acks] == ["cancelled_by_user"]
+    assert any(run_id in m and "OperationalError" in m for m in messages)

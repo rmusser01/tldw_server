@@ -487,11 +487,11 @@ class WorkflowEngine:
         return True
 
     def _cancel_running_step_runs(self, run_id: str) -> None:
-        """Complete the run's step runs still ``running`` as cancelled; a database error never raises."""
-        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-            for step_run in self.db.list_step_runs(run_id=run_id):
-                if step_run.get("status") == "running":
-                    self.db.complete_step_run(step_run_id=str(step_run["step_run_id"]), status="cancelled")
+        """Complete the run's step runs still ``running`` as cancelled; a failure is logged, never raised."""
+        try:
+            self.db.cancel_running_step_runs(run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 - a failed sweep must not undo a cancel that took effect
+            logger.warning("WorkflowEngine: running steps of cancelled run {} not swept ({})", run_id, type(exc).__name__)
 
     def _control_transition(
         self,
@@ -1939,6 +1939,8 @@ class WorkflowEngine:
         step_run_id: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch to the proper adapter with cancel/heartbeat hooks in context."""
+        if self.db.is_cancel_requested(run_id):  # a step that has not started when the run is cancelled never starts
+            return {"__status__": "cancelled"}
         # Inject helper hooks
         ctx = {**context, "prev": last_outputs}
         ctx["run_id"] = run_id

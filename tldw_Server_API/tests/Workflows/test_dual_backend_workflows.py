@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -198,3 +199,25 @@ def test_step_attempt_contract_exists_on_both_backends(workflows_dual_backend_db
     assert callable(getattr(db, "complete_step_attempt", None))
     assert callable(getattr(db, "list_step_attempts", None))
     assert callable(getattr(db, "list_step_runs", None))
+
+
+def test_cancel_running_step_runs_cancels_only_the_runs_running_rows(workflows_dual_backend_db):
+    """One conditional statement: a step that finished meanwhile keeps its status and outputs (TASK-15701)."""
+    backend_label, db = workflows_dual_backend_db
+    run_id, other_run_id = f"run-sweep-{backend_label}", f"run-other-{backend_label}"
+    for rid in (run_id, other_run_id):
+        db.create_run(run_id=rid, tenant_id="tenant-1", user_id="7", inputs={}, workflow_id=None,
+                      definition_version=1, definition_snapshot={"name": rid, "version": 1, "steps": []})
+    for rid, step_id in ((run_id, "done"), (run_id, "live"), (other_run_id, "live")):
+        db.create_step_run(step_run_id=f"{rid}:{step_id}", tenant_id="tenant-1", run_id=rid, step_id=step_id,
+                           name=step_id, step_type="log", status="running")
+    db.complete_step_run(step_run_id=f"{run_id}:done", status="succeeded", outputs={"logged": True})
+
+    db.cancel_running_step_runs(run_id=run_id)
+
+    rows = {row["step_id"]: row for row in db.list_step_runs(run_id=run_id)}
+    done_outputs = rows["done"]["outputs_json"]
+    done_outputs = json.loads(done_outputs) if isinstance(done_outputs, str) else done_outputs
+    assert (rows["done"]["status"], done_outputs) == ("succeeded", {"logged": True})
+    assert rows["live"]["status"] == "cancelled" and rows["live"]["ended_at"]
+    assert [row["status"] for row in db.list_step_runs(run_id=other_run_id)] == ["running"]

@@ -2678,6 +2678,33 @@ class WorkflowsDatabase:
             else:
                 raise
 
+    def cancel_running_step_runs(self, *, run_id: str) -> None:
+        """Complete the run's step runs still ``running`` as cancelled, in one conditional statement.
+
+        A step that finished meanwhile, on another thread, keeps its own status, outputs and error.
+        """
+        params = ("cancelled", _utcnow_iso(), str(run_id), "running")
+        query = """
+            UPDATE workflow_step_runs
+            SET status = ?, ended_at = ?
+            WHERE run_id = ? AND status = ?
+        """
+
+        if self._using_backend():
+            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+                self._execute_backend(query, params, connection=conn)
+            return
+
+        try:
+            self._conn.execute(query, params)
+            self._conn.commit()
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e).lower():
+                self._sqlite_retry_execute(query, params)
+                self._sqlite_retry_commit()
+            else:
+                raise
+
     def get_latest_step_run(self, *, run_id: str, step_id: str) -> dict[str, Any] | None:
         """Return the most recent step run for a run/step_id pair."""
         query = """
