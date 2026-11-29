@@ -392,7 +392,7 @@ boundary is a durable module-boundary rule, even though it is local to Chunker
 and follows the existing pipeline/service pattern. Repository policy does not
 require a decision to be repository-wide before an ADR is needed.
 
-[ADR-105: Chunker Execution Live-Context Boundary](../../ADR/105-chunker-execution-live-context-boundary.md)
+[ADR-107: Chunker Execution Live-Context Boundary](../../ADR/107-chunker-execution-live-context-boundary.md)
 records this decision with status **Accepted** following requester approval
 on 2026-11-02. Its scope is the
 new execution subsystem; it does not retroactively change the accepted behavior

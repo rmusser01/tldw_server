@@ -1977,7 +1977,7 @@ def test_backend_required_enforces_layering_ratchets(ratchet: str) -> None:
 
 @pytest.mark.unit
 def test_backend_required_runs_all_workspaces_api_tests() -> None:
-    """TASK-13950.85: optional full-suite shards cannot enforce this API module."""
+    """TASK-13950.85: keep coverage where the required job installs dependencies."""
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text())
     job = workflow["jobs"]["backend-required"]
     gates = [step for step in job["steps"] if step.get("name") == "Workspaces API tests"]
@@ -1985,7 +1985,8 @@ def test_backend_required_runs_all_workspaces_api_tests() -> None:
     gate = gates[0]
     assert not job.get("continue-on-error", False)
     assert not gate.get("continue-on-error", False)
-    assert gate["if"] == "needs.changes.outputs.backend_changed == 'true'"
+    setup = next(step for step in job["steps"] if step.get("name") == "Setup Python and dependencies")
+    assert gate["if"] == setup["if"] == "github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'"
     assert gate["env"] == {
         "PYTHONPATH": ".",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",

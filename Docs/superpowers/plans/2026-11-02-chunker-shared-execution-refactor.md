@@ -677,6 +677,22 @@ The ownership contract compares the exact two sets against the old
 `test_[s-z]*.py` match. A future bare `test_s.py` would require an explicit
 assignment; the coverage check rejects it rather than silently skipping it.
 
+### Draft Rebase Verification (2026-11-29)
+
+The requester authorized rebasing draft PR #3405 onto current dev
+`0cb8fe10f7`. Retain `de0dea3c83` as local recovery and replay all
+23 non-merge commits. Carry forward the previous merge's resolutions.
+Keep ADR-107 and upstream ADR-109 in both indexes; repin the approved
+source links to byte-identical blobs on the rebased branch. No new ADR
+or change to the existing decision.
+
+The combined reference tree and the rebased tree agree except for the
+two indexes, the two refreshed ADR source links and this tracking update.
+The Windows launcher fix, shard ownership, setup and budgets are unchanged.
+Run the protected checks through the normal PR event. Run documented
+non-publishing CI to verify Windows AuthNZ on the same published SHA.
+Leave the PR draft and unarmed, without promoting or merging it.
+
 ## Final Verification Commands
 
 After runtime activation, run these from the isolated root; log complete output
