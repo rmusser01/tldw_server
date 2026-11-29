@@ -10,7 +10,6 @@ import asyncio
 import contextlib
 import gc
 import json
-import threading
 import weakref
 from contextlib import contextmanager
 from contextlib import asynccontextmanager
