@@ -14,7 +14,7 @@
   "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:persist_streamed_assistant_message": {"lines": 366, "params": 5, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:prompt_assembly_preview": {"lines": 315, "params": 4, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.character_messages:get_chat_messages": {"lines": 373, "params": 15, "reason": null},
-  "tldw_Server_API.app.api.v1.endpoints.chat:create_chat_completion": {"lines": 2619, "params": 14, "reason": "call-state prologue, published closures and the state release for the use-case split (TASK-13950.26 PR F1); the entry goes in PR J"},
+  "tldw_Server_API.app.api.v1.endpoints.chat:create_chat_completion": {"lines": 1752, "params": 14, "reason": "call-state prologue, published closures and the state release for the use-case split (TASK-13950.26 PR F1); the entry goes in PR J"},
   "tldw_Server_API.app.api.v1.endpoints.chat_documents:generate_document": {"lines": 466, "params": 5, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {"lines": 303, "params": 16, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {"lines": 544, "params": 4, "reason": null},
