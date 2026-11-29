@@ -32,6 +32,7 @@ Separate follow-up to audit PR #3732. Plan is to reproduce the failures through 
 ADR required: no. The existing local JSON format gains an optional per-conversation field. The repair uses the current Dexie tables, import transaction, normal merge behavior, and backup access scope.
 Five regressions failed on the base: recovered files were missing, two kinds of read failure downloaded ordinary backups, mismatched attachment owners were silently accepted, and Settings had no visible retry feedback. The fixed exporter reads the chat list, messages and attachment rows in one Dexie read transaction. Restore validates each attachment record against its enclosing history and calls the existing merge helper inside the public import transaction.
 39/39 package tests passed across backup, prompt ownership, Settings and Dexie migration. A separate run of the real Dexie schema over fake-indexeddb passed all seven restore and retry cases. Checks included true and false retrieval preferences, repeated imports without duplicates, orphan exclusion, 120 messages, no download on a read failure, successful retry and rollback on late errors. Scoped TypeScript and ESLint passed. Both English locale catalogs agree. No Python source changed.
+Implementation and verification are available in PR https://github.com/rmusser01/tldw_server/pull/3746 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
