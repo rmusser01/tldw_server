@@ -261,6 +261,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "credential_handle",
     "credential_handles",
     "credential_runtime",
+    "credential_runtime_owned_by_stream",
     "current_loop",
     "enforce_image_size",
     "existing_input_selection",

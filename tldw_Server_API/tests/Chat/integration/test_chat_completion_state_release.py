@@ -10,10 +10,13 @@ import contextlib
 import gc
 import weakref
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.Chat import call_state, chat_service
+from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
 from tldw_Server_API.tests.Chat.integration.test_chat_completion_error_ladder import (  # noqa: F401 (fixtures)
     _BODY,
     _stream_text,
@@ -138,3 +141,62 @@ def test_stream_callbacks_still_work_before_release(
     assert len(recorded_usage) == 1
     roles = [m["sender"] for m in mock_chacha_db.get_messages_for_conversation(cid)]
     assert roles.count("assistant") == 1
+
+
+@pytest.fixture
+def credential_events(monkeypatch):
+    """An ordered log of the provider stream's chunks and of every ``ProviderCredentialRuntime.close`` call.
+
+    The provider stub has the ladder file's shape, with a ``chunk`` event per frame it yields; ``close`` is
+    wrapped on the core class (not on an endpoint).
+    """
+    events = []
+    original_close = ProviderCredentialRuntime.close
+
+    async def close(self):
+        events.append("close")
+        await original_close(self)
+
+    def stream(request, *, timeout=None):
+        def frames():
+            for frame in (
+                'data: {"choices":[{"index":0,"delta":{"content":"provider reply"}}]}\n\n',
+                "data: [DONE]\n\n",
+            ):
+                events.append("chunk")
+                yield frame
+
+        return frames()
+
+    def chat(request, *, timeout=None):
+        events.append("chat")
+        return {
+            "id": "x", "object": "chat.completion", "model": "m",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "provider reply"}, "finish_reason": "stop"}],
+        }
+
+    adapter = SimpleNamespace(chat=chat, stream=stream, capabilities=lambda: {})
+    registry = SimpleNamespace(get_adapter=lambda name: adapter, get_audited_call_policy_transport=lambda name: None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
+    monkeypatch.setattr(ProviderCredentialRuntime, "close", close)
+    return events
+
+
+def test_the_stream_keeps_the_credential_runtime_open_until_its_body_ends(
+    authenticated_client, mock_chacha_db, setup_dependencies, credential_events
+):
+    response = authenticated_client.post("/api/v1/chat/completions", json={**_BODY, "stream": True})
+    assert response.status_code == 200, response.text
+    assert _stream_text(response) == "provider reply"
+    # the frames are produced after the handler returned; the runtime is closed once, after the last one
+    assert credential_events == ["chunk", "chunk", "close"]
+
+
+def test_a_non_stream_call_closes_the_credential_runtime_once_before_the_response_returns(
+    authenticated_client, mock_chacha_db, setup_dependencies, credential_events
+):
+    response = authenticated_client.post("/api/v1/chat/completions", json=_BODY)
+    assert response.status_code == 200, response.text
+    assert credential_events == ["chat", "close"]

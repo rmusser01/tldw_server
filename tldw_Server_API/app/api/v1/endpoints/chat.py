@@ -2976,7 +2976,7 @@ async def create_chat_completion(
         trusted_base_url_override=trusted_base_url_override,
         override_snapshot_resolver=capture_provider_override_call_snapshot,
     )
-    credential_runtime_owned_by_stream = False
+    state.credential_runtime_owned_by_stream = False
 
     try:
         if auto_model_requested:
@@ -3806,7 +3806,7 @@ async def create_chat_completion(
                             not state.trusted_terminal_local_response
                         ),
                     )
-                    credential_runtime_owned_by_stream = True
+                    state.credential_runtime_owned_by_stream = True
                     if state.history_admission is not None:
                         accepted_stream = state.stream_response.body_iterator
                         async def with_history_admission():
@@ -4026,11 +4026,11 @@ async def create_chat_completion(
                         logger.debug(f"Billing enforcer exit failed: {_billing_exit_err}")
                 await state._track_request_cm.__aexit__(exc_type, exc_value, exc_tb)
             except BaseException:
-                credential_runtime_owned_by_stream = False
+                state.credential_runtime_owned_by_stream = False
                 raise
     finally:
         try:
-            if not credential_runtime_owned_by_stream:
+            if not state.credential_runtime_owned_by_stream:
                 await state.credential_runtime.close()
         finally:
             state.release()
