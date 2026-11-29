@@ -24,6 +24,7 @@ Verify historical WebUI findings that have already been repaired on dev: Prompt 
 <!-- AC:BEGIN -->
 - [x] #1 Run current-dev workflow checks for each finding and distinguish the original symptom from independent gaps.
 - [x] #2 Link the original audit and upstream repairs and record reproducible verification before closing the reconciliation.
+- [x] #3 Build the startup-template footer test (.413) with the same persisted bundle constructor as the shipping workflow and exercise modal actions and legacy data in both canonical Vitest targets.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,6 +47,7 @@ Watchlists query ownership (.316, .508, .509, .511) was repaired by 5c18215a52 u
 Nuance for Watchlists .511. A delayed rule-list response can no longer replace the active workspace. A separately reproduced case kept an already-open rule editor and its selected filter across a workspace switch. The catalog follow-up TASK-15767 tracks that remaining mutation target and filter retirement. The earlier query-order result is limited to the original reproduction.
 Test coverage in .233 and .234 is restored on dev. c447d1706e gave the revision queue jsdom a real HTTP origin. 8ac5f346d8 supplied a MemoryRouter with /data-tables around the actual connection gate. On a fresh frozen 99bb66c1 installation, both the WebUI and shared package runners passed 31/31 tests each across WritingRevisionQueue (9), neighboring writing utilities (17), and the actual Data Tables golden path (5). The latter still exercises the default tab and create route. The old snapshot-state failure (.238) is reconciled separately in TASK-15768, with unchanged snapshot file hashes.
 The shipping Next router bridge already reconciles awaited framework navigation (.11). The change originated in 4baee0a53b and was retained by 542a8f18e8. On dev 99bb66c1 all 19 router assertions passed with zero unhandled errors. On the separate integration-command correction (TASK-15769), those same 19 assertions passed through the documented WebUI Bun command, and the independent admin entry point ran its own 37 assertions.
+Startup template footer (.413): dev fixed the missing systemPrompt but retained a cast and a character with no ID. Running that object through the persisted-data normalizer lost the Guide identity and failed the mounted modal assertion. The fixture now uses createStartupTemplateBundle and a real character ID. The modal shows Character: Guide and the original delete, cancel and apply assertions pass. On the fresh dev lock the WebUI and shared package commands each passed 20/20 tests across the six modal cases and three neighboring legacy, prompt-mapping and saved-role-play suites.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
