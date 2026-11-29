@@ -273,14 +273,43 @@ def _safe_error(private, state):
     raise AssertionError("the ladder returned")
 
 
-def test_an_unmatched_exception_propagates_unchanged():
+def _unmatched():
     class Unmatched(Exception):
         """No ladder clause and no member of the non-critical tuple names this."""
 
     err = Unmatched("no clause")
-    with pytest.raises(Unmatched) as excinfo:
+    err.__cause__ = ValueError("explicit cause")  # also sets __suppress_context__
+    return err
+
+
+def _chain(err):
+    return (err.__context__, err.__cause__, err.__suppress_context__)
+
+
+def test_an_unmatched_exception_propagates_unchanged():
+    err = _unmatched()
+    before = _chain(err)
+    with pytest.raises(type(err)) as excinfo:
         asyncio.run(chat_completion_error_response(err, ChatCompletionCall()))
     assert excinfo.value is err
+    assert _chain(err) == before
+    assert before[1] is not None
+
+
+def test_an_unmatched_exception_propagates_unchanged_when_awaited_inside_an_except_clause():
+    err = _unmatched()
+    before = _chain(err)
+
+    async def as_the_handler_does():
+        try:
+            raise err
+        except Exception as exc:  # noqa: BLE001 - the handler's own clause
+            return await chat_completion_error_response(exc, ChatCompletionCall())
+
+    with pytest.raises(type(err)) as excinfo:
+        asyncio.run(as_the_handler_does())
+    assert excinfo.value is err
+    assert _chain(err) == before
 
 
 def test_every_ladder_clause_catches_only_exception_subclasses():
@@ -341,3 +370,35 @@ def test_a_returned_error_response_frees_the_exception(case):
         assert probe() is None
     finally:
         gc.enable()
+
+
+def test_the_handlers_safe_error_holds_no_private_exception_in_its_frames(
+    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, monkeypatch
+):
+    """The HTTPException the app sees: the handler's own frame is in its traceback too."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    private = ProviderCredentialTerminalError("provider_configuration_invalid")
+    seen = []
+    app = authenticated_client.app
+    original = app.exception_handlers.get(StarletteHTTPException)
+
+    async def capture(request, exc):
+        seen.append(exc)
+        if original is not None:
+            return await original(request, exc)
+        from fastapi.exception_handlers import http_exception_handler
+
+        return await http_exception_handler(request, exc)
+
+    async def raiser(**kwargs):
+        raise private
+
+    monkeypatch.setitem(app.exception_handlers, StarletteHTTPException, capture)
+    monkeypatch.setattr(app, "middleware_stack", None)  # rebuilt on the next request, so it sees the handler
+    monkeypatch.setattr(chat_service, "execute_non_stream_call", raiser)
+    response = authenticated_client.post("/api/v1/chat/completions", json=_BODY)
+
+    assert response.status_code == 503
+    (safe,) = seen
+    assert _held_private(safe, private) == ([], None, None)
