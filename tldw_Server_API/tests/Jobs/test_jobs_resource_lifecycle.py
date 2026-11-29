@@ -521,7 +521,7 @@ def test_admission_serializes_with_lifecycle_barrier(resource_scenario, monkeypa
     contender = (
         JobManager(backend="postgres", db_url=s.manager.db_url)
         if s.manager.backend == "postgres"
-        else JobManager(s.manager.db_path)
+        else JobManager(s.manager.db_path, backend="sqlite")
     )
     record_sql(contender, monkeypatch, attempted)
     monkeypatch.setattr(ResourceMutation, "finish", finish)
