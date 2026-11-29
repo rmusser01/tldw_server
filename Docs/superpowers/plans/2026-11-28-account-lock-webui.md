@@ -20,13 +20,13 @@ Save as: `Docs/superpowers/plans/2026-11-28-account-lock-webui.md` (the branch's
 ## Behaviour changes
 
 - The "Your account was locked" mail says to copy the token into the "Magic link token" field in Settings (WebUI or extension) instead of "where the page asks for it".
-- `/auth/magic-link?token=...` is a real page in self-hosted mode. Before the button it says which address the link signs in to and, for an unlock or take-back link, what pressing it will do; it says when this browser is signed in to another account. It removes the token from the address bar on load, signs in only when the button is pressed, and lands on `/settings/sessions` (with a one-time notice after an unlock link) or on `/`. A refused link offers "Send me a new link".
+- `/auth/magic-link?token=...` is a real page in self-hosted mode. Before the button it says which address the link signs in to and, for an unlock or take-back link, what pressing it will do; it says when this browser is signed in to another account. It removes the token from the address bar on load, signs in only when the button is pressed, and lands on `/settings/sessions` (with a one-time notice after an unlock link) or on `/`. A refused link offers "Send me a new link" where a new link can help.
 - `/auth/reset-password?token=...` is a real page in self-hosted mode: the password rules, the new password twice, then the sign-in page with a success line. The sign-in page has "Forgot password?".
 - Both pages, and every other `/auth/*` path, are served with `Referrer-Policy: no-referrer`.
 - In webpack builds started with `NEXT_PUBLIC_SENTRY_DSN` set (`dev:webpack`, `compile`, `compile:prod`, `compile:dev`), the only builds that load Sentry, browser Sentry events replace `token=` values with `token=[redacted]`.
 - In hosted mode (`NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=hosted`) both pages still render today's placeholders.
 - A 423 `account_locked` at sign-in shows "This account is locked" with "Send me a new link". The Settings and onboarding connection forms show a locked sentence instead of "Login failed. See Health & diagnostics ...".
-- A 423 `account_locked` on any signed-in request in the WebUI ends this browser's session once (no refresh, no retry) and the sign-in page shows the locked notice.
+- A 423 `account_locked` on any signed-in request through the shared client ends this browser's session once (no refresh, no retry) and the sign-in page shows the locked notice.
 - The Active sessions page (multi-user mode, browser session only) offers "Lock account" or says in one line why it cannot; lists API keys the lock suspended with "Restore"; and once, right after an unlock link, says what happened with "Email me a link to set a new password". It makes up to two more requests when it loads: lock availability and the API-key list.
 - The Server Admin users table shows a "Locked" badge and an "Unlock" action on locked accounts.
 - Lock, "Send me a new link" and forgot-password requests wait up to 60 seconds for the server (it sends the mail before it answers).
@@ -89,15 +89,15 @@ No question is open.
 - Frontend, one vitest process at a time:
   - `ui_test <files...>` means `(cd "$WT/apps/packages/ui" && bunx vitest run <files...> --maxWorkers=2)`.
   - `web_test <files...>` means `(cd "$WT/apps/tldw-frontend" && bunx vitest run <files...> --maxWorkers=2)`.
-  - Type-check: `(cd "$WT/apps/packages/ui" && bun run typecheck)` and `(cd "$WT/apps/tldw-frontend" && bun run typecheck --incremental false)`; compare the `error TS` count with the baselines Setup records. `(cd "$WT/apps/tldw-frontend" && bunx tsc --project tsconfig.strict.json)` passes.
+  - Type-check: `(cd "$WT/apps/packages/ui" && bun run typecheck)` and `(cd "$WT/apps/tldw-frontend" && bun run typecheck --incremental false)`; the `error TS` count stays 0 for each: Setup Step 5 recorded 0 for the shared UI (`$TMPDIR/alw-tsc-ui-base.txt`) and 0 for the web app (`$TMPDIR/alw-tsc-web-base.txt`). `(cd "$WT/apps/tldw-frontend" && bunx tsc --project tsconfig.strict.json)` passes.
   - Lint: `(cd "$WT/apps/tldw-frontend" && bun run lint)` (WebUI, `eslint .`) and `(cd "$WT/apps/tldw-frontend" && bun run lint:ui)` (shared UI, with the frozen suppressions file `eslint-suppressions.packages-ui.json`; never add suppressions); `(cd "$WT/apps/tldw-frontend" && node scripts/check-shared-hooks.mjs)`; `(cd "$WT/apps/tldw-frontend" && bun scripts/check-ui-import-cycles.mjs)`.
   - Design system: `(cd "$WT/apps/packages/ui" && bun run verify:design-system-state)`. New shared UI uses `Alert` and `Badge` from `@/components/ui/primitives` and `EmptyState`/`LoadingState` from `@/components/ui/feedback`, never antd `Alert`, `Badge`, `Empty`, `Result`, `Spin` or `Tag`.
-  - i18n: `(cd "$WT/apps/extension" && bun run check:i18n:dupes)` and `ui_test src/i18n/__tests__`. English only: new shared-UI strings go into `apps/packages/ui/src/assets/locale/en/settings.json` and every `t()` call carries the English fallback, as #3635 did. Web-only pages use plain English strings, as `routes/login.tsx` does.
+  - i18n: `(cd "$WT/apps/extension" && bun run check:i18n:dupes)` and `ui_test src/i18n/__tests__`. English only: new shared-UI strings go into `apps/packages/ui/src/assets/locale/en/settings.json` and every `t()` call carries the English fallback, as #3635 did, except the two locked-notice constants Task 1 adds to `session-identity.ts`, which follow the precedent of `SESSION_REPLACED_MESSAGE` beside them (`session-identity.ts:6-7`, plain English rendered only by the web sign-in page, `routes/login.tsx:86`). Web-only pages use plain English strings, as `routes/login.tsx` does.
   - Client paths against the spec: `(cd "$WT/apps/packages/ui" && bun run verify:openapi)`. Every path this plan calls is already in `apps/packages/api-types/paths.d.ts` (`:246`, `:342-343`, `:347`, `:350-351`, `:360`, `:1783`, `:1787`).
-- Web route files (`apps/tldw-frontend/routes/*`) are rendered on the server too (`pages/login.tsx` re-exports without `ssr: false`): import `TldwAuth` and `TldwApiClient` dynamically inside handlers and effects, as `routes/login.tsx:53`, `:150` do. Static imports only of modules with no browser access at load (`deployment-mode`, `session-identity`, `auth-errors`, `utils/media-navigation-scope`, the web `EmailLinkForm`).
+- Web route files (`apps/tldw-frontend/routes/*`) are rendered on the server too (`pages/login.tsx` re-exports without `ssr: false`): import `TldwAuth` and `TldwApiClient` dynamically inside handlers and effects, as `routes/login.tsx:53`, `:150` do. Static imports only of modules with no browser access at load (`deployment-mode`, `session-identity`, `auth-errors`, `utils/media-navigation-scope`, the web `EmailLinkForm`, the web `useLinkToken` hook in `routes/use-link-token.ts`).
 - PostgreSQL: this PR changes no SQL and no route, so it adds no PostgreSQL test; the full verification still runs the lock file on PostgreSQL against the local Docker container the AuthNZ fixture provides (`tldw_Server_API/tests/AuthNZ/conftest.py`), and a skipped PostgreSQL test is reported, never counted as passed.
 - Gates to run before the PR: `Helper_Scripts/ci/test_quality_triage.py --enforce`; the OpenAPI check `/Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python Helper_Scripts/export_openapi_schema.py --check apps/packages/api-types/openapi.fingerprint.json --check-paths apps/packages/api-types/paths.d.ts` (it must pass unchanged: no API change); `Helper_Scripts/ci/check_shard_coverage.py` (this plan adds no Python test file, so it must pass unchanged); `git diff --check`; the function-size and endpoint-monkeypatch ratchets under `tldw_Server_API/tests/lint`.
-- Backlog tasks are created and edited only with `PYTHONPATH=tools/backlog-py/src /Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python -m backlog_py --cwd . task ...`; a new task's id is taken by the coordinator at execution time, so this plan writes `TASK-15698` for the task this PR closes and `TASK-15699` for the `admin-ui/` follow-up. Stage with `git add -A backlog/tasks`.
+- Backlog tasks are created and edited only with `PYTHONPATH=tools/backlog-py/src /Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python -m backlog_py --cwd . task ...`. `TASK-15698`, the task this PR closes, was created in Setup Step 6; Task 8 Step 8 creates the `admin-ui/` follow-up with the explicit id `TASK-15699`. Stage with `git add -A backlog/tasks`.
 - Seven files this plan changes are also patched by the private hosted overlay, whose next intake of this repository must rebase those patches: `apps/packages/ui/src/services/tldw/request-core.ts`, `apps/packages/ui/src/services/tldw/TldwAuth.ts`, `apps/packages/ui/src/services/tldw/TldwApiClient.ts`, `apps/packages/ui/src/services/background-proxy.ts`, `apps/packages/ui/src/services/tldw/domains/admin.ts`, `apps/packages/ui/src/routes/route-metadata.ts` and `apps/tldw-frontend/pages/_app.tsx`. Keep the edits there small and local: add, do not move, reformat or rename surrounding code.
 - No `git stash`, no `--no-verify`, no new dependency, no trailing whitespace in any committed file (a pre-commit hook rejects it, and that includes this plan).
 - The "Change summary" section of the PR body is waived by the owner for this PR (2026-11-27).
@@ -105,8 +105,8 @@ No question is open.
 - No request is added to the load of `/notes` or `/chat`: `apps/tldw-frontend/e2e/ux-regression/baselines/request-budget.json` fails in both directions. The new calls are on the sessions page and on the auth pages only; the 423 hook makes no request.
 - Shared components, hooks and routes never import `@/services/background-proxy` (ESLint rule): they call functions in `services/` modules (`auth-sessions.ts`, `TldwAuth.ts`, `domains/admin.ts`).
 - Decoded token claims are for display and for choosing the landing only; nothing is allowed or refused on them.
-- Re-verify every cited line at branch time. Anchors were read at `644109ac2d`; cite by name when a line moved. `EP` means `tldw_Server_API/app/api/v1/endpoints/auth.py`.
-- Each task ends with a commit whose message cites `TASK-15698` and ends with the `Co-Authored-By` trailer from the executing session's attribution reminder (second `-m`).
+- Re-verify every cited line at branch time. Anchors were read at `644109ac2d`; cite by name when a line moved. Line numbers are at `644109ac2d`, before any task; in a file an earlier task changed, find the anchor by the name given next to it. `EP` means `tldw_Server_API/app/api/v1/endpoints/auth.py`.
+- Each of Tasks 1 to 8 ends with a commit whose message cites `TASK-15698` and ends with the `Co-Authored-By` trailer from the executing session's attribution reminder (second `-m`). Setup's plan commit predates the task id (Setup's Backlog commit names it), and Task 9 commits only the Backlog close (Step 15), with the same citation and trailer.
 
 ## Review Focus
 
@@ -120,10 +120,10 @@ No question is open.
 
 Create:
 - `apps/tldw-frontend/components/auth/EmailLinkForm.tsx`
-- `apps/tldw-frontend/routes/auth-magic-link.tsx`, `apps/tldw-frontend/routes/auth-reset-password.tsx`
+- `apps/tldw-frontend/routes/auth-magic-link.tsx`, `apps/tldw-frontend/routes/auth-reset-password.tsx`, `apps/tldw-frontend/routes/use-link-token.ts`
 - `apps/tldw-frontend/lib/sentry-scrub.ts`
 - `apps/packages/ui/src/components/Option/Settings/AccountLockControl.tsx`, `SuspendedApiKeys.tsx`
-- Tests: `apps/packages/ui/src/services/tldw/__tests__/request-core.account-locked.test.ts`, `TldwAuth.email-links.test.ts`; `apps/tldw-frontend/__tests__/pages/auth-magic-link.test.tsx`, `auth-reset-password.test.tsx`, `apps/tldw-frontend/__tests__/next-config-auth-referrer.test.ts`, `apps/tldw-frontend/__tests__/sentry-scrub.test.ts`; `apps/packages/ui/src/components/Option/Settings/__tests__/AccountLockControl.test.tsx`, `SuspendedApiKeys.test.tsx`; `apps/packages/ui/src/components/Option/Admin/__tests__/ServerAdminPage.security-unlock.test.tsx`
+- Tests: `apps/packages/ui/src/services/tldw/__tests__/request-core.account-locked.test.ts`, `TldwAuth.email-links.test.ts`; `apps/tldw-frontend/__tests__/pages/auth-magic-link.test.tsx`, `auth-reset-password.test.tsx`, `apps/tldw-frontend/__tests__/next-config-auth-referrer.test.ts`, `apps/tldw-frontend/__tests__/sentry-scrub.test.ts`, `apps/tldw-frontend/__tests__/hooks/use-link-token.test.tsx`; `apps/packages/ui/src/components/Option/Settings/__tests__/AccountLockControl.test.tsx`, `SuspendedApiKeys.test.tsx`; `apps/packages/ui/src/components/Option/Admin/__tests__/ServerAdminPage.security-unlock.test.tsx`
 
 Modify (server): `tldw_Server_API/app/core/AuthNZ/email_service.py` (two template lines); test `tldw_Server_API/tests/AuthNZ/unit/test_email_service.py`.
 
@@ -137,9 +137,9 @@ Modify (records, Task 8): `Docs/ADR/104-account-security-lock.md`, `Docs/Design/
 
 - [ ] **Step 1: Precondition.** `git -C /Users/macbook-dev/Documents/GitHub/tldw_server fetch origin dev && git -C /Users/macbook-dev/Documents/GitHub/tldw_server log origin/dev --oneline -200 | grep -c "TASK-15681"` prints at least 1. If not, stop.
 - [ ] **Step 2: Worktree.** `git -C /Users/macbook-dev/Documents/GitHub/tldw_server worktree add .claude/worktrees/account-lock-webui -b feat/account-lock-webui origin/dev`. Work only there.
-- [ ] **Step 3: Plan commit.** `cp /Users/macbook-dev/.cache/t13950-ledgers/2026-11-26-account-lock/plans/2026-11-28-account-lock-webui.md "$WT/Docs/superpowers/plans/"`; `git diff --check` clean; commit `docs(plan): account lock WebUI and admin UI (PR 3b)`.
+- [ ] **Step 3: Plan commit.** `cp /Users/macbook-dev/.cache/t13950-ledgers/2026-11-26-account-lock/plans/2026-11-28-account-lock-webui.md "$WT/Docs/superpowers/plans/"`; `git add` the plan, then `git diff --cached --check` clean; commit `docs(plan): account lock WebUI and admin UI (PR 3b)`.
 - [ ] **Step 4: Frontend dependencies.** `(cd "$WT/apps" && bun install --frozen-lockfile)`. The worktree has no `node_modules`; remove the worktree (and with it the install) when the PR has merged.
-- [ ] **Step 5: Type-check baselines.** `(cd "$WT/apps/packages/ui" && bun run typecheck) > "$TMPDIR/alw-tsc-ui-base.txt" 2>&1; (cd "$WT/apps/tldw-frontend" && bun run typecheck --incremental false) > "$TMPDIR/alw-tsc-web-base.txt" 2>&1`; record `grep -c "error TS"` of each.
+- [ ] **Step 5: Type-check baselines.** `(cd "$WT/apps/packages/ui" && bun run typecheck) > "$TMPDIR/alw-tsc-ui-base.txt" 2>&1; (cd "$WT/apps/tldw-frontend" && bun run typecheck --incremental false) > "$TMPDIR/alw-tsc-web-base.txt" 2>&1`; `grep -c "error TS"` of each. Recorded: 0 for the shared UI (`$TMPDIR/alw-tsc-ui-base.txt`) and 0 for the web app (`$TMPDIR/alw-tsc-web-base.txt`); Global Constraints and Task 8 Step 7 compare against these, so the count stays 0.
 - [ ] **Step 6: Backlog.** `task create "WebUI and admin UI for the account lock (PR 3b)" --id TASK-15698 -l authnz,webui,security -d "The WebUI half of ADR-104: redeem unlock links by a click, react to account_locked, lock from Active sessions, restore suspended keys, set a password from the reset link, admin unlock." --ac "/auth/magic-link names the address the link signs in to (and what an unlock or take-back link does) before the button, says when this browser is signed in to another account, removes the token from the address bar on load, redeems only on a click, and lands on Active sessions with a one-time notice after an unlock link or on / otherwise; a refused link offers Send me a new link" --ac "/auth/* pages are served with Referrer-Policy no-referrer, and the browser Sentry config (loaded by webpack builds with NEXT_PUBLIC_SENTRY_DSN) replaces token= values" --ac "A 423 account_locked at sign-in shows the locked panel with Send me a new link; the Settings and onboarding forms show a locked sentence" --ac "A 423 account_locked on a signed-in WebUI request ends the session once, with no refresh and no retry, and the sign-in page shows the locked notice" --ac "Active sessions offers Lock account where available, with a confirmation that states what happens and where the link goes, says why not otherwise, and confirms a lock whose answer was lost" --ac "Active sessions lists suspended API keys with Restore and shows the after-unlock notice once" --ac "/auth/reset-password sets a new password from the mailed link and the sign-in page has Forgot password" --ac "The Server Admin users table shows Locked and an Unlock action on the step-up dialog" --ac "ADR 104, the design, the API guide, the WebUI user guide and CHANGELOG describe the WebUI; the Docs/Published mirror is refreshed" --ac "A live walk-through on a local multi-user server with SMTP passes every step; screenshots are in the PR"`. Commit `chore(backlog): TASK-15698 account lock WebUI`.
 
 ### Task 1: A locked account ends this browser's session and says why (client state)
@@ -159,14 +159,14 @@ Modify (records, Task 8): `Docs/ADR/104-account-security-lock.md`, `Docs/Design/
   - `errorCode(error: unknown): string | undefined`, moved unchanged from `auth-sessions.ts:43-53`; `auth-sessions.ts` keeps `export { errorCode } from "@/services/tldw/session-identity"`, so `sign-in-alert.ts:1` needs no change.
   - `ACCOUNT_LOCKED_CODE = "account_locked"`; `type AccountLockedNotice = "locked" | "mail-failed"`
   - `isAccountLockedError(error: unknown): boolean`: `status === 423 && errorCode(error) === ACCOUNT_LOCKED_CODE`.
-  - `noteAccountLocked(notice: AccountLockedNotice = "locked"): void`: writes `localStorage["tldw:account-locked"]`; `"mail-failed"` always writes, `"locked"` writes only when the key is empty; storage errors are swallowed.
+  - `noteAccountLocked(notice: AccountLockedNotice = "locked"): void`: writes `localStorage["tldw:account-locked"]`; the value is the notice string itself (`"locked"` or `"mail-failed"`, no JSON); `"mail-failed"` always writes, `"locked"` writes only when the key is empty; storage errors are swallowed.
   - `accountLockedNotice(): AccountLockedNotice | null`; `clearAccountLockedNotice(): void`.
   - `ACCOUNT_LOCKED_MESSAGE = 'This account is locked, and every session was signed out. To unlock it, open the link in the "Your account was locked" email. If the link has expired or did not arrive, send a new one.'`
   - `ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE = "This account is locked, but the unlock email could not be sent. Send a new link to the account's email address."`
 - Produces: `TldwRequestRuntime.onAccountLocked?: () => Promise<void>`.
 
 **Decisions:**
-- The request-core branch: inside `if (!resp.ok) {` after `data` is read, before the error message is built: when `resp.status === 423 && !shouldSkipAuth && !hostedMode && cfg?.authMode === "multi-user" && data?.detail?.code === ACCOUNT_LOCKED_CODE && runtime.onAccountLocked`, `await runtime.onAccountLocked().catch(() => undefined)`, then fall through to today's `{ ok: false, status: 423, ... }` result. It must not: refresh (the refresh branch at `:1025-1032` stays 401-only and runs earlier), retry, or navigate (navigation stays with the shell, which pushes `/login` once per generation on `tldw:config-updated`). Sign-in requests send `noAuth` and are skipped. A comment at the branch says that it assumes a 423 `account_locked` names the caller: `POST /api/v1/admin/impersonate/{user_id}/token` answers it about another user (`admin_impersonation.py:100`), and no shared-UI code calls that route today; a future caller must send `noAuth` or handle it.
+- The request-core branch: inside `if (!resp.ok) {` after `data` is read, before the error message is built: when `resp.status === 423 && !shouldSkipAuth && !hostedMode && cfg?.authMode === "multi-user" && data?.detail?.code === ACCOUNT_LOCKED_CODE && runtime.onAccountLocked`, `await runtime.onAccountLocked().catch(() => undefined)` (a failure of the hook is dropped because the request still returns its 423 result, and the shell's next check gets a 423 of its own, which calls the hook again and signs the browser out), then fall through to today's `{ ok: false, status: 423, ... }` result. It must not: refresh (the refresh branch at `:1025-1032` stays 401-only and runs earlier), retry, or navigate (navigation stays with the shell, which pushes `/login` once per generation on `tldw:config-updated`). Sign-in requests send `noAuth` and are skipped. A comment at the branch says that it assumes a 423 `account_locked` names the caller: `POST /api/v1/admin/impersonate/{user_id}/token` answers it about another user (`admin_impersonation.py:100`), and no shared-UI code calls that route today; a future caller must send `noAuth` or handle it.
 - The direct runtime's hook: `if (!originalConfig || await hasInvalidatedRefreshSession(storage, originalConfig)) return; if (await invalidateRefreshSessionIfCurrent(storage, originalConfig, assertCurrent)) noteAccountLocked()`. `invalidateRefreshSessionIfCurrent` is what a dead refresh token already uses (`:701`): it writes an immutable marker and dispatches `tldw:config-updated` with `refreshSessionInvalidated: true` and no `authorityChanged` (`single-user-credential.ts:253-259`), so `watchChatAccountChanges` does not abort the request and config resolution then drops the tokens (`:591-594`). Two 423s that land together can each write the same marker and dispatch the event; the write is idempotent and the shell's refresh is generation-guarded, so the result is one sign-out and one navigation. No single-flight map. A request started after the sign-out has no token and request-core answers it with 401 "Not authenticated" before any fetch (`request-core.ts:637-645`).
 - `refreshAuthDirect` catch: a sibling of the `status === 401` branch for `isAccountLockedError(error)` with the same invalidation and `noteAccountLocked()` (a 401 followed by a refresh that answers 423). `TldwAuth.performTokenRefresh` needs no change: its bgRequest is not `noAuth`, so the request-core branch covers it.
 - The refresh-failure result (`request-core.ts:1045-1053`) gains `data: (refreshError as { details?: unknown } | null)?.details`. Today it carries no body, so a request whose access token had expired and whose refresh answered 423 rejects without `details`, `isAccountLockedError` is false for it, and the lock control (Task 5) would say "Try again" while the refresh catch has already signed the browser out. `createTokenRefreshError` already puts the sanitized body in `details` (`auth-refresh-error.ts:17`).
@@ -209,6 +209,7 @@ it("maps a 423 account_locked to the locked sentence on both surfaces", () => {
   expect(mapMultiUserLoginErrorMessage(t, locked, "onboarding")).toBe(
     'This account is locked. Open the link in the "Your account was locked" email, or send yourself a new magic link.')
 })
+// guard: passes before Task 1; kept because it pins the code, not the status, as what selects the locked sentence
 it("keeps a 423 without the code generic", () => {
   expect(mapMultiUserLoginErrorMessage(t, { status: 423, message: "Locked" }, "settings"))
     .toBe("Login failed. See Health & diagnostics for server details. (Locked)")
@@ -227,6 +228,8 @@ it("tells the runtime once and does not refresh or retry a 423 account_locked", 
   expect(refreshAuth).not.toHaveBeenCalled()
   expect(fetchFn).toHaveBeenCalledTimes(1)
 })
+// guards: pass before Task 1 (nothing calls onAccountLocked yet); kept because they pin the trigger to the code
+// (not the status), and keep noAuth sign-in requests and single-user connections out of it
 it.each([
   ["another 423 code", 423, { detail: { code: "lock_unavailable" } }, signedIn, {}],
   ["a 401", 401, lockedBody, { ...signedIn, refreshToken: undefined }, {}],
@@ -275,7 +278,7 @@ it("a successful magic-link sign-in clears the account-locked notice", async () 
 })
 ```
 
-- [ ] **Step 2: Run, expect FAIL.** `ui_test src/services/tldw/__tests__/session-identity.test.ts src/services/__tests__/auth-errors.test.ts src/services/tldw/__tests__/request-core.account-locked.test.ts src/services/__tests__/background-proxy.web-refresh.test.ts src/services/tldw/__tests__/TldwAuth.session-identity.test.ts`. Expected: import errors for the new names; the web-refresh tests keep the tokens and see no notice.
+- [ ] **Step 2: Run, expect FAIL.** `ui_test src/services/tldw/__tests__/session-identity.test.ts src/services/__tests__/auth-errors.test.ts src/services/tldw/__tests__/request-core.account-locked.test.ts src/services/__tests__/background-proxy.web-refresh.test.ts src/services/tldw/__tests__/TldwAuth.session-identity.test.ts`. Expected: `session-identity.test.ts` and `TldwAuth.session-identity.test.ts` fail on the missing new names (an import or "is not a function" error); `auth-errors.test.ts` and `request-core.account-locked.test.ts` import no new name and fail on assertions (the locked sentence; `onAccountLocked` not called); the web-refresh tests fail because the tokens stay; the guards (`keeps a 423 without the code generic` and the four `does not tell the runtime` cases) pass.
 - [ ] **Step 3: Implement** the signatures, branch, comment, hook, catch branch, refresh-failure `data`, clear call and locale keys above.
 - [ ] **Step 4: Run, expect PASS**, plus the neighbours: `ui_test src/services/tldw/__tests__ src/services/__tests__/background-proxy.web-refresh.test.ts src/services/__tests__/background-proxy.test.ts src/services/__tests__/auth-errors.test.ts src/services/__tests__/auth-sessions.test.ts src/services/__tests__/sign-in-alert.test.ts src/entries/__tests__/background.auth-target.test.ts`.
 - [ ] **Step 5: Commit** `feat(ui): a locked account ends this browser's session and says why (TASK-15698)`.
@@ -296,7 +299,7 @@ it("a successful magic-link sign-in clears the account-locked notice", async () 
 - Produces: `export function EmailLinkForm(props: { emailLabel: string; submitLabel: string; send: (email: string) => Promise<string>; initialEmail?: string }): JSX.Element`. Tasks 3 and 4 use it.
 
 **Decisions:**
-- `EmailLinkForm`: one `type="email"` input and one button; a ref guard allows one request at a time. Fixed copy only, never the raw server text:
+- `EmailLinkForm`: one `type="email"` input and one button; a ref guard allows one request at a time. Refusals use fixed copy only, never the raw server text:
   - empty input: "Enter the email address of the account." (`aria-invalid` on the input, `aria-describedby` to the line), no call;
   - success: a `role="status"` line with the returned text, or "If the account exists, a link has been sent." when it is empty;
   - 422 (pydantic `EmailStr`, `auth_schemas.py:185-187`, `EP:1263-1266`, refuses what the browser accepts, such as `a@b`): "Enter a valid email address.";
@@ -370,7 +373,7 @@ it("requestMagicLink returns the server's message and waits up to 60 s for the m
 ### Task 3: `/auth/magic-link` names the account and redeems on a click; the token stays out of Referer and Sentry
 
 **Files:**
-- Create: `apps/tldw-frontend/routes/auth-magic-link.tsx`, `apps/tldw-frontend/lib/sentry-scrub.ts`
+- Create: `apps/tldw-frontend/routes/auth-magic-link.tsx`, `apps/tldw-frontend/routes/use-link-token.ts`, `apps/tldw-frontend/lib/sentry-scrub.ts`
 - Modify: `apps/tldw-frontend/pages/auth/magic-link.tsx` (becomes `export { default } from "@web/routes/auth-magic-link"`, as `pages/login.tsx` does)
 - Modify: `apps/tldw-frontend/pages/_app.tsx:276` (`isPublicAuthRoute`)
 - Modify: `apps/tldw-frontend/next.config.mjs:103-138` (`headers()`: a second rule after the global one)
@@ -379,28 +382,30 @@ it("requestMagicLink returns the server's message and waits up to 60 s for the m
 - Modify: `apps/packages/ui/src/services/tldw/session-identity.ts` (the unlock landing)
 - Modify: `apps/packages/ui/src/routes/route-metadata.ts:1588-1596` (`/auth/magic-link`: `requiresH1: true`, drop `h1ExceptionReason`)
 - Modify: `tldw_Server_API/app/core/AuthNZ/email_service.py:257` (html) and `:280` (text) of `EMAIL_TEMPLATES["account_locked"]`
-- Test: create `apps/tldw-frontend/__tests__/pages/auth-magic-link.test.tsx`, `__tests__/next-config-auth-referrer.test.ts` (loader as `__tests__/next-config-quickstart-health.test.ts:6-13`), `__tests__/sentry-scrub.test.ts`; extend `__tests__/app/app-layout.test.tsx` (model: `skips OptionLayout for /login but keeps ServerReadinessGate mounted`, `:853`), `apps/packages/ui/src/services/tldw/__tests__/session-identity.test.ts`, `tldw_Server_API/tests/AuthNZ/unit/test_email_service.py` (`TestEmailTemplates`, `:40`); modify `__tests__/navigation/hosted-placeholder-pages.test.tsx`, `e2e/workflows/hosted-placeholder-routes.spec.ts`; run `__tests__/smoke/route-heading-governance.metadata.test.ts`
+- Test: create `apps/tldw-frontend/__tests__/pages/auth-magic-link.test.tsx`, `__tests__/hooks/use-link-token.test.tsx`, `__tests__/next-config-auth-referrer.test.ts` (loader as `__tests__/next-config-quickstart-health.test.ts:6-13`), `__tests__/sentry-scrub.test.ts`; extend `__tests__/app/app-layout.test.tsx` (model: `skips OptionLayout for /login but keeps ServerReadinessGate mounted`, `:853`), `apps/packages/ui/src/services/tldw/__tests__/session-identity.test.ts`, `tldw_Server_API/tests/AuthNZ/unit/test_email_service.py` (`TestEmailTemplates`, `:40`); modify `__tests__/navigation/hosted-placeholder-pages.test.tsx`, `e2e/workflows/hosted-placeholder-routes.spec.ts`; run `__tests__/smoke/route-heading-governance.metadata.test.ts`
 
 **Interfaces:**
 - Consumes: `tldwAuth.verifyMagicLink(token)`; Task 2's `EmailLinkForm`, `requestMagicLink`, `serverDetail`, `isServerUnreachableError`; Task 1's `isAccountLockedError`.
 - Produces (in `session-identity.ts`): `UNLOCK_LANDING_KEY = "tldw:unlock-landing"`; `UNLOCK_LANDING_MAX_AGE_MS = 5 * 60_000`; `type UnlockLanding = "unlocked" | "taken_back"`; `noteUnlockLanding(kind: UnlockLanding, now = Date.now()): void` (writes `sessionStorage[UNLOCK_LANDING_KEY] = JSON.stringify({ kind, at: now })`, that is `{"kind":"unlocked","at":<epoch ms>}` or `{"kind":"taken_back","at":<epoch ms>}`); `readUnlockLanding(now = Date.now()): UnlockLanding | null` (parses; accepts only those two kinds with a numeric `at` no older than `UNLOCK_LANDING_MAX_AGE_MS`; never throws; does not remove); `clearUnlockLanding(): void`. Every storage access is in `try/catch`. Task 6 reads it.
+- Produces: `export function useLinkToken(path: string): { ready: boolean; token: string | null }` in `apps/tldw-frontend/routes/use-link-token.ts`, beside the two route files that use it. Until `router.isReady` it returns `{ ready: false, token: null }`. Once the router is ready it reads `router.query.token` once (a ref keeps it from being read again), keeps it in state when it is a non-empty string, and sets `ready: true` in the same update, so a page never sees `ready` without its token. When it read a token it calls `router.replace(path, undefined, { shallow: true })` once; without one, `token` is `null` and nothing is replaced. Task 4 uses it.
 - Produces: `export const decodeJwtPayload` in `utils/media-navigation-scope.ts` (same contract; the payload bytes are decoded as UTF-8 with `new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)))`, so a non-ASCII address shows as written; ASCII payloads, which its other callers read, decode as before).
 - Produces: `scrubTokens<T>(value: T): T` in `apps/tldw-frontend/lib/sentry-scrub.ts`: returns a copy in which every string, at any depth of plain objects and arrays, has each `token=` value replaced by `token=[redacted]` (pattern `/(\btoken=)[^&#"\\\s]*/g`, so a bare leading `token=` such as a `query_string` is caught too); other values are kept; a `WeakMap` from original to copy keeps circular data (console breadcrumbs can hold it) from looping or throwing; the input is never mutated.
 
 **Decisions:**
-- `_app.tsx`: `const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])`; `const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.has(routePath)`. That gives these pages what `/login` has: no redirect, no layout, no first-run gate, no Buddy host, readiness gate bypassed.
+- `_app.tsx`: `const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])`; `const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.has(routePath)`. That gives these pages what `/login` has: no redirect, no layout, no first-run gate, no Buddy host, readiness gate kept mounted, as for `/login`.
 - `next.config.mjs`, after the `'/:path*'` rule: `{ source: '/auth/:path*', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] }`. Next lets the last matching rule win for the same key.
 - Sentry: `sentry.client.config.ts` passes `beforeSend: scrubTokens, beforeSendTransaction: scrubTokens, beforeBreadcrumb: scrubTokens` to `Sentry.init` (`@sentry/nextjs` `^9.27.0`, `package.json:85`). It is the only Sentry config any build loads, and only webpack builds with `NEXT_PUBLIC_SENTRY_DSN` set load it ("Decisions the owner should see").
 - The route file's default export renders `<HostedOnlyRoutePlaceholder>` with today's title, description and `plannedPath` when `isHostedTldwDeployment()` is true, otherwise `<MagicLinkLanding />` (an inner component in the same file, so hooks are never conditional). `<Head><title>Sign in with a link | tldw</title></Head>` only in the self-hosted branch.
-- `MagicLinkLanding`, on load: read `router.query.token` once `router.isReady` is true (a ref keeps it from being read again), keep it in state, `router.replace("/auth/magic-link", undefined, { shallow: true })`, and decode it with `decodeJwtPayload`. Read the local config (dynamic import of `TldwApiClient`) only for the browser-session line.
-- Above the button, exactly one of (`email` is the decoded `email` claim when it is a non-empty string):
+- `MagicLinkLanding`, on load: `const { ready, token } = useLinkToken("/auth/magic-link")` (which removes the token from the address bar), and decode the token with `decodeJwtPayload`. Read the local config (dynamic import of `TldwApiClient`) only for the browser-session line.
+- Above the button, exactly one line (`email` is the decoded `email` claim when it is a non-empty string). When `email` is missing, the neutral line, whatever the other claims say; otherwise, by `purpose`:
   - take-back (`purpose === "account_unlock"` and `restore_email === true`): "This link makes {email} the account's email address again, replaces the password with one nobody knows, unlocks the account and signs you in. If this is not your address, close this page."
   - unlock (`purpose === "account_unlock"`): "This link unlocks the account with the address {email} and signs you in. If this is not your address, close this page."
   - no `purpose` claim: "This link signs in to {email}. If this is not your address, close this page."
-  - no readable `email`, or any other `purpose` (an administrator's step-up link carries `purpose: "admin_reauth"`, `jwt_service.py:395`, and the server refuses it with 400, `EP:3205-3209`): "This link does not say which account it is for. Continue only if you asked for it."
+  - any other `purpose` (an administrator's step-up link carries `purpose: "admin_reauth"`, `jwt_service.py:395`, and the server refuses it with 400, `EP:3205-3209`): the neutral line.
+  - The neutral line: "This link does not say which account it is for. Continue only if you asked for it."
 - The browser-session line, when the local config holds a multi-user access token: compare its decoded `sub` with the link's `user_id` claim (as a string). Equal: "This browser is already signed in to this account." Otherwise: "This browser is signed in to {the access token's `username`, else "another account"}. Continuing signs it in to the account of this link instead."
 - h1 "Sign in with your emailed link"; button "Sign in" ("Signing in..." while pending), one request at a time. On success: for an unlock link (`purpose === "account_unlock"`), `noteUnlockLanding(restore_email === true ? "taken_back" : "unlocked")` and `router.replace("/settings/sessions")`; otherwise `router.replace("/")`.
-- No token: "This page needs the link from your email. Open the link in the email again; if it has expired, send yourself a new one." and the form, no button.
+- No token (`ready` and `token` is `null`): "This page needs the link from your email. Open the link in the email again; if it has expired, send yourself a new one." and the form, no button.
 - Refusals by status and `serverDetail(error)`, each `role="alert"`, followed by the form (label "Your email address", button "Send me a new link") unless it says otherwise:
   - 400 whose detail contains "expired": "This link has expired. Send yourself a new one."
   - 400 "Magic link sign-in is only available in multi-user mode": "This server does not use emailed sign-in links. Sign in with your API key in Settings." with a link to `/settings/tldw`, no form.
@@ -442,6 +447,12 @@ it("shows no address when the link has none it can read", async () => {
   expect(await screen.findByText(
     "This link does not say which account it is for. Continue only if you asked for it.")).toBeInTheDocument()
   expect(screen.queryByText(/@/)).toBeNull()
+})
+it("shows the neutral line for an unlock link without an address, whatever its other claims say", async () => {
+  routerMock.query = { token: link({ purpose: "account_unlock", restore_email: true, user_id: 7 }) }
+  expect(await screen.findByText(
+    "This link does not say which account it is for. Continue only if you asked for it.")).toBeInTheDocument()
+  expect(screen.queryByText(/This link makes/)).toBeNull()
 })
 it("shows the neutral line for an administrator's step-up link", async () => {
   routerMock.query = { token: link({ email: "admin@example.com", purpose: "admin_reauth" }) }
@@ -497,6 +508,29 @@ it("asks for the link again when the page has no token", async () => {
   routerMock.query = {}
   expect(await screen.findByText(/Open the link in the email again/)).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+})
+
+// use-link-token.test.tsx: renderHook; next/router mocked as in auth-magic-link.test.tsx
+it("returns the token once the router is ready and removes it from the address bar once", async () => {
+  routerMock.isReady = false
+  routerMock.query = { token: "t1" }
+  const { result, rerender } = renderHook(() => useLinkToken("/auth/magic-link"))
+  expect(result.current).toEqual({ ready: false, token: null })
+  routerMock.isReady = true
+  rerender()
+  await waitFor(() => expect(result.current).toEqual({ ready: true, token: "t1" }))
+  routerMock.query = {}  // what the replace leaves behind
+  rerender()
+  expect(result.current).toEqual({ ready: true, token: "t1" })
+  expect(routerMock.replace).toHaveBeenCalledTimes(1)
+  expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
+})
+it("returns no token and leaves the address bar alone when the link has none", async () => {
+  routerMock.isReady = true
+  routerMock.query = {}
+  const { result } = renderHook(() => useLinkToken("/auth/reset-password"))
+  await waitFor(() => expect(result.current).toEqual({ ready: true, token: null }))
+  expect(routerMock.replace).not.toHaveBeenCalled()
 })
 
 // session-identity.test.ts
@@ -571,11 +605,11 @@ def test_account_locked_template_names_the_settings_token_field(self):
     assert "where the page asks for it" not in text + html
 ```
 
-  `hosted-placeholder-pages.test.tsx`: the self-host `it.each` runs over the list without `/auth/magic-link` (and, in Task 4, without `/auth/reset-password`); the hosted `it.each` keeps both. `hosted-placeholder-routes.spec.ts`: the two entries are kept only when `hostedMode` is true (this spec is not run locally; say so in the PR).
-- [ ] **Step 2: Run, expect FAIL.** `web_test __tests__/pages/auth-magic-link.test.tsx __tests__/app/app-layout.test.tsx __tests__/navigation/hosted-placeholder-pages.test.tsx __tests__/next-config-auth-referrer.test.ts __tests__/sentry-scrub.test.ts`; `ui_test src/services/tldw/__tests__/session-identity.test.ts`; `run_py t3 tldw_Server_API/tests/AuthNZ/unit/test_email_service.py` (the template test fails on its first assert).
-- [ ] **Step 3: Implement** the route file, the page re-export, the public-route set, the header rule, the scrub and its use in `sentry.client.config.ts`, the decoder export and its UTF-8 decoding, the landing helpers, the route metadata and the two template lines.
+  `hosted-placeholder-pages.test.tsx`: the self-host `it.each` runs over the list without `/auth/magic-link` (and, in Task 4, without `/auth/reset-password`); the hosted `it.each` keeps both. `hosted-placeholder-routes.spec.ts`: the `/auth/magic-link` entry is kept only when `hostedMode` is true; Task 4 does the same for `/auth/reset-password`. Task 9 Step 12 runs this spec against the walk-through's self-hosted app; its hosted branch is not run (Not verified).
+- [ ] **Step 2: Run, expect FAIL.** `web_test __tests__/pages/auth-magic-link.test.tsx __tests__/hooks/use-link-token.test.tsx __tests__/app/app-layout.test.tsx __tests__/navigation/hosted-placeholder-pages.test.tsx __tests__/next-config-auth-referrer.test.ts __tests__/sentry-scrub.test.ts`; `ui_test src/services/tldw/__tests__/session-identity.test.ts`; `run_py t3 tldw_Server_API/tests/AuthNZ/unit/test_email_service.py` (the template test fails on its first assert).
+- [ ] **Step 3: Implement** the `useLinkToken` hook, the route file, the page re-export, the public-route set, the header rule, the scrub and its use in `sentry.client.config.ts`, the decoder export and its UTF-8 decoding, the landing helpers, the route metadata and the two template lines.
 - [ ] **Step 4: Run, expect PASS:** the Step 2 commands plus `web_test __tests__/pages/login-page.test.tsx __tests__/app __tests__/smoke/route-heading-governance.metadata.test.ts __tests__/next-config-quickstart-health.test.ts` and `run_py t3 tldw_Server_API/tests/AuthNZ/unit/test_email_service.py tldw_Server_API/tests/AuthNZ_SQLite/test_account_unlock_sqlite.py tldw_Server_API/tests/AuthNZ_SQLite/test_account_lock_endpoint_sqlite.py`.
-- [ ] **Step 5: Commit** `feat(web): /auth/magic-link names the account and redeems on a click; no token in Referer or Sentry (TASK-15698)`.
+- [ ] **Step 5: Commit** `feat(web): /auth/magic-link names the account and redeems on a click; no token in Referer or Sentry; the lock mail names the Settings token field (TASK-15698)`.
 
 ### Task 4: Set a new password from the mailed link, and "Forgot password?" on the sign-in page
 
@@ -583,23 +617,24 @@ def test_account_locked_template_names_the_settings_token_field(self):
 - Create: `apps/tldw-frontend/routes/auth-reset-password.tsx`
 - Modify: `apps/tldw-frontend/pages/auth/reset-password.tsx` (re-export), `apps/tldw-frontend/routes/login.tsx` (Forgot password control, success line)
 - Modify: `apps/packages/ui/src/services/tldw/TldwAuth.ts` (two methods), `apps/packages/ui/src/routes/route-metadata.ts:1597-1605` (`/auth/reset-password`: `requiresH1: true`, drop `h1ExceptionReason`)
-- Test: create `apps/tldw-frontend/__tests__/pages/auth-reset-password.test.tsx`; extend `login-page.test.tsx`, `TldwAuth.email-links.test.ts`; modify `hosted-placeholder-pages.test.tsx`, `hosted-placeholder-routes.spec.ts`
+- Test: create `apps/tldw-frontend/__tests__/pages/auth-reset-password.test.tsx`; extend `login-page.test.tsx`, `TldwAuth.email-links.test.ts`; modify `hosted-placeholder-pages.test.tsx`, `hosted-placeholder-routes.spec.ts` (its `/auth/reset-password` entry)
 
 **Interfaces:**
-- Consumes: Task 2's `EmailLinkForm`, `serverDetail`, `isServerUnreachableError`; Task 3's public route and `/auth/*` header rule (they already cover this path).
+- Consumes: Task 2's `EmailLinkForm`, `serverDetail`, `isServerUnreachableError`, `EMAIL_LINK_TIMEOUT_MS`; Task 1's `isAccountLockedError` (the 423 line); Task 3's `useLinkToken`, public route and `/auth/*` header rule (the last two already cover this path).
 - Produces: `requestPasswordReset(email: string): Promise<string>` (`POST /api/v1/auth/forgot-password`, `{ email }`, `noAuth: true`, `timeoutMs: EMAIL_LINK_TIMEOUT_MS`, returns `message`); `resetPassword(token: string, newPassword: string): Promise<string>` (`POST /api/v1/auth/reset-password`, `{ token, new_password }`, `noAuth: true`, returns `message`). Both build the path with `this.authPath(...)` like their neighbours. Task 6 uses `requestPasswordReset`.
 
 **Decisions:**
 - The server, as read: `ResetPasswordRequest` (`EP:1268-1271`) requires `new_password` of at least 8 characters (shorter is a 422); the strength rules (`PasswordService.validate_password_strength`: `PASSWORD_MIN_LENGTH`, 10 by default, `settings.py:281-285`, upper, lower, digit, special character, not common, no username, no sequences) answer 400 with the rules joined by `"; "`. Token refusals are 400 `Invalid or expired reset token` (bad, expired, stale against `credentials_valid_after`, or for an address the account no longer has) and 400 `This reset token has already been used`; a locked account is 423 `account_locked`; the rate limit is 429; other failures 500 `Failed to reset password`. Success is `{"message": "Password has been reset successfully"}` and signs every session of the account out. Forgot-password always answers `{"message": "If the email exists, a reset link has been sent"}`, and for a locked account mails the unlock link instead. A reset link lives an hour (`EP:2705-2709`).
-- Page (hosted branch and token handling as Task 3, path `/auth/reset-password`, title "Set a new password | tldw"; no claims are decoded here): h1 "Set a new password"; intro "Choose a new password. Setting it signs out every session of the account, including this one."; above the fields the rules, the English of `settings:admin.users.passwordGuidance` (`settings.json:779`) followed by one more sentence: "Use a long, unique password with uppercase and lowercase letters, a number, and a symbol. Avoid your username and sequences or repeats of three characters. Your server may ask for more than 10 characters."; fields "New password" and "Confirm new password" (`type="password"`, `autoComplete="new-password"`); button "Set password". Client checks only: both equal ("The two passwords do not match."), at least 8 characters ("Use at least 8 characters."). One request at a time.
-- Answers, each refusal `role="alert"`: success, `router.replace("/login?password_reset=done")`. Token 400s (by `serverDetail`): "This reset link cannot be used. Reset links work once and for an hour; ask for a new one." with the form. Other 400: "Choose a different password. " followed by the server's rule text (the one place a server text is shown: it lists rules, nothing about the account). 423: "This account is locked, so its password cannot be changed yet. Open the link in the \"Your account was locked\" email first, then ask for a new reset link." with a link "Go to sign-in" to `/login`. 429: "Too many attempts. Wait a minute and try again." Network-like: "Could not reach the server. Check your connection and try again." Other: "Could not set the password. Try again." No token: "This page needs the link from your password reset email. Open the link in the email again, or ask for a new one." with the form. The form here: label "Your email address", button "Email me a reset link", `send` calling `requestPasswordReset` (dynamic import).
+- Page (hosted branch as Task 3; the token from `const { ready, token } = useLinkToken("/auth/reset-password")`, which removes it from the address bar; title "Set a new password | tldw"; no claims are decoded here): h1 "Set a new password"; intro "Choose a new password. Setting it signs out every session of the account, including this one."; above the fields the rules, the English of `settings:admin.users.passwordGuidance` (`settings.json:779`) followed by one more sentence: "Use a long, unique password with uppercase and lowercase letters, a number, and a symbol. Avoid your username and sequences or repeats of three characters. Your server may ask for more than 10 characters."; fields "New password" and "Confirm new password" (`type="password"`, `autoComplete="new-password"`); button "Set password". Client checks only: both equal ("The two passwords do not match. Type the same password in both fields."), at least 8 characters ("Use at least 8 characters."). One request at a time.
+- Answers, each refusal `role="alert"`: success, `router.replace("/login?password_reset=done")`. Token 400s (by `serverDetail`): "This reset link cannot be used. Reset links work once and for an hour; ask for a new one." with the form. Other 400: "Choose a different password. " followed by the server's rule text (the one refusal on these pages that shows server text: it lists rules, nothing about the account). 423: "This account is locked, so its password cannot be changed yet. Open the link in the \"Your account was locked\" email first, then ask for a new reset link." with a link "Go to sign-in" to `/login`. 429: "Too many attempts. Wait a minute and try again." Network-like: "Could not reach the server. Check your connection and try again." Other: "Could not set the password. Try again." No token (`ready` and `token` is `null`): "This page needs the link from your password reset email. Open the link in the email again, or ask for a new one." with the form. The form here: label "Your email address", button "Email me a reset link", `send` calling `requestPasswordReset` (dynamic import).
 - The page does not sign this browser out after a reset: the server ended every session, and the shell already signs a dead session out at its next check (`getCurrentUser` 401, refresh 401, `logout`).
 - Sign-in page: a text button "Forgot password?" below the form reveals the same form (initial email from the username field when it is an address). `router.query.password_reset === "done"` shows a `role="status"` line "Your password was changed. Sign in with the new password."
 
 - [ ] **Step 1: Write the failing tests.**
 
 ```ts
-// auth-reset-password.test.tsx (mocks as auth-magic-link.test.tsx, plus resetPassword and requestPasswordReset)
+// auth-reset-password.test.tsx (mocks as auth-magic-link.test.tsx, plus resetPassword and requestPasswordReset;
+// routerMock.query = { token: "tok" } unless a test says otherwise)
 it("sets the password and opens the sign-in page with the success line", async () => {
   authMock.resetPassword.mockResolvedValue("Password has been reset successfully")
   // fill both fields with "N3w-Str0ng-Pass!2026", click "Set password"
@@ -607,7 +642,7 @@ it("sets the password and opens the sign-in page with the success line", async (
   await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done"))
 })
 it("shows the password rules before anything is typed", async () => { /* findByText(/Use a long, unique password/) */ })
-it("does not send mismatched or short passwords", async () => { /* "The two passwords do not match." / "Use at least 8 characters." */
+it("does not send mismatched or short passwords", async () => { /* "The two passwords do not match. Type the same password in both fields." / "Use at least 8 characters." */
   expect(authMock.resetPassword).not.toHaveBeenCalled() })
 it("removes the token from the address bar on load", async () => {
   expect(routerMock.replace).toHaveBeenCalledWith("/auth/reset-password", undefined, { shallow: true }) })
@@ -647,6 +682,8 @@ it("resetPassword posts the token and the new password anonymously", async () =>
 })
 ```
 
+  `hosted-placeholder-pages.test.tsx`: the self-host `it.each` also drops `/auth/reset-password`; the hosted `it.each` keeps it. `hosted-placeholder-routes.spec.ts`: the `/auth/reset-password` entry is kept only when `hostedMode` is true, as Task 3 did for `/auth/magic-link`. Task 9 Step 12 runs this spec against the walk-through's self-hosted app; its hosted branch is not run (Not verified).
+
 - [ ] **Step 2: Run, expect FAIL.** `web_test __tests__/pages/auth-reset-password.test.tsx __tests__/pages/login-page.test.tsx __tests__/navigation/hosted-placeholder-pages.test.tsx`, then `ui_test src/services/tldw/__tests__/TldwAuth.email-links.test.ts`.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run, expect PASS:** the Step 2 files plus `web_test __tests__/app __tests__/smoke/route-heading-governance.metadata.test.ts`.
@@ -666,7 +703,7 @@ it("resetPassword posts the token and the new password anonymously", async () =>
   - `type LockAvailability = { available: boolean; reason: string | null; sent_to: string[] }`; `getLockAvailability(): Promise<LockAvailability>` (GET `/api/v1/auth/account/lock-availability`)
   - `type LockResult = { locked: boolean; email_sent: boolean; sent_to: string[] }`; `lockAccount(): Promise<LockResult>` (POST `/api/v1/auth/account/lock`, no body, `timeoutMs: 60_000`)
   - `LOCK_UNAVAILABLE_CODE = "lock_unavailable"`; `lockUnavailableReason(error: unknown): string | undefined` (`error.details.detail.reason` when the code is `lock_unavailable`)
-  - `AccountLockControl(): JSX.Element | null`
+- Produces (in `AccountLockControl.tsx`): `AccountLockControl(): JSX.Element | null`
 
 **Decisions:**
 - The server, as read: availability `{available, reason, sent_to}` with `sent_to` masked as first letter plus `***@domain` (`email_service._mask_email`, `:512-515`), the current address first and the previous one second (`security_mail_recipients`, `account_lock.py:156-167`); reasons `single_user_mode`, `mail_not_configured`, `public_url_not_configured`, `email_not_verified`. Lock answers `{locked: true, email_sent, sent_to}`, where both count only mails that were delivered (`account_lock.py:574`, `:616`); 403 `interactive_session_required`; 409 `{"code": "lock_unavailable", "reason"}`; 423 when the session's account is already locked. The lock is set before any mail goes out (`:590-602`).
@@ -676,8 +713,8 @@ it("resetPassword posts the token and the new password anonymously", async () =>
   - `mail_not_configured`: "Account lock is not available because this server cannot send email. Ask your administrator to set up SMTP."
   - `public_url_not_configured`: "Account lock is not available because this server has no public web address for the unlock link. Ask your administrator to set PUBLIC_WEB_BASE_URL."
   - `email_not_verified`: "Account lock needs a verified email address. Sign in once with an emailed sign-in link (Settings, Magic link) to verify it."
-  - any other or none: "Account lock is not available on this server."
-  - availability failed with `interactive_session_required`: "Sign in from a browser to lock the account."; other failure: "Could not check whether the account can be locked."
+  - any other or none: "Account lock is not available on this server. Ask your administrator."
+  - availability failed with `interactive_session_required`: "Sign in from a browser to lock the account."; other failure: "Could not check whether the account can be locked. Reload the page to try again."
 - Available: a danger button "Lock account". `Modal.confirm`: title "Lock your account?"; content a list, exactly:
   1. "Every session of this account ends, including this one."
   2. "Its API keys stop working, including team and organisation keys it owns."
@@ -688,7 +725,7 @@ it("resetPassword posts the token and the new password anonymously", async () =>
   7. Only when the decoded `role` of `useCanonicalConnectionConfig().config.accessToken` is `"admin"` (display only): "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (`reset_admin_password`), can unlock it."
 
   ok "Lock account" (`okButtonProps: { danger: true }`); cancel `common:cancel`. `onOk` never rejects (the OK button shows loading while it runs, as `signOutOthers` relies on, `ActiveSessionsSettings.tsx:109-117`); a ref guard covers a second press.
-- The locked path (`lockAccount()` resolved, or a 423 `account_locked`): `try { await tldwAuth.logout() } finally { noteAccountLocked(result?.email_sent === false ? "mail-failed" : "locked"); navigate(isExtensionRuntime() ? "/settings/tldw" : "/login", { replace: true }) }`, so a throwing `logout()` cannot leave the user on the page with dead tokens.
+- The locked path (`lockAccount()` resolved, or a 423 `account_locked`): `try { await tldwAuth.logout() } catch { /* dropped */ }`, then `noteAccountLocked(result?.email_sent === false ? "mail-failed" : "locked")` and `navigate(isExtensionRuntime() ? "/settings/tldw" : "/login", { replace: true })`. A failed `logout()` is caught and dropped because the account is already locked on the server, which ended every session; the local sign-out is clean-up, so its failure must neither keep the user on the page with dead tokens nor make `onOk` reject.
 - Failures: 409, the reason line from `lockUnavailableReason`, and stop offering the button. 403 interactive: "Sign in from a browser to lock the account." No HTTP answer (`status` missing or 0, which is what a network error or the 60-second timeout gives) or a 5xx: call `listAuthSessions()` once; when it rejects with `isAccountLockedError`, take the locked path with "locked"; otherwise "Could not lock the account. Try again." Any other failure: "Could not lock the account. Try again."
 
 - [ ] **Step 1: Write the failing tests.**
@@ -709,7 +746,8 @@ it("reads the reason of a lock_unavailable refusal", () => {
 // AccountLockControl.test.tsx: vi.mock("@/services/auth-sessions", async (orig) => ({ ...(await orig()),
 // getLockAvailability: vi.fn(), lockAccount: vi.fn(), listAuthSessions: vi.fn() })); mock background-proxy,
 // TldwAuth { logout }, @/utils/browser-runtime, useCanonicalConnectionConfig; MemoryRouter with routes
-// /settings/sessions (the control) and /login (<p>sign-in page</p>)
+// /settings/sessions (the control) and /login (<p>sign-in page</p>); beforeEach(() => localStorage.clear()),
+// so a notice one test writes cannot satisfy the next test's check
 it("lists the masked addresses and what happens in the confirmation", async () => {
   availability.mockResolvedValue({ available: true, reason: null, sent_to: ["a***@example.com"] })
   fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
@@ -728,7 +766,7 @@ it("locks, signs this browser out, records the notice and opens the sign-in page
   expect(authMock.logout).toHaveBeenCalledTimes(1)
   expect(localStorage.getItem("tldw:account-locked")).toBe("locked")
 })
-it("still records the notice and leaves when logout throws", async () => { /* logout rejects -> sign-in page, notice set */ })
+it("still records the notice and leaves when logout throws", async () => { /* logout rejects -> sign-in page, notice set, no unhandled rejection */ })
 it("records mail-failed when the unlock mail was not sent", async () => { /* email_sent: false -> "mail-failed" */ })
 it("treats a 423 from the lock request as already locked", async () => { /* lock rejects 423 account_locked -> sign-in page */ })
 it("confirms a lock whose answer was lost", async () => {
@@ -756,7 +794,13 @@ it.each([
 })
 it("shows the server's reason when the lock answers 409 lock_unavailable", async () => { /* -> mail_not_configured line, no button */ })
 it("asks for a browser sign-in on interactive_session_required", async () => { /* -> "Sign in from a browser to lock the account." */ })
-it("Cancel locks nothing", async () => { expect(lock).not.toHaveBeenCalled() })
+it("Cancel locks nothing", async () => {
+  availability.mockResolvedValue({ available: true, reason: null, sent_to: ["a***@example.com"] })
+  fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(lock).not.toHaveBeenCalled()
+})
 
 // ActiveSessionsSettings.test.tsx (the auth-sessions mock gains getLockAvailability and lockAccount)
 it("loads lock availability only for a browser session in multi-user mode", async () => {
@@ -784,7 +828,7 @@ it("loads lock availability only for a browser session in multi-user mode", asyn
 
 **Decisions:**
 - The server, as read: the list returns the caller's `api_keys` rows with `status = 'active'` (`api_keys_repo.py:526-575`), exactly the set a lock or unlock suspends (`:1495-1516`); suspended keys keep `status: "active"` and carry `suspended_at`. It answers 403 "Email verification required" for an unverified account (`users.py:825-826`, `:260-264`). Unsuspend answers the key's metadata, 404 `api_key_not_suspended`, 403 `interactive_session_required`, 503 when the mandatory audit cannot be written.
-- `SuspendedApiKeys` renders under the same condition as the lock control, after the table. It loads the list once on mount and shows only rows with `suspended_at`; none, or any load failure (403 included), renders nothing. Section h2 "Suspended API keys"; intro "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are." Columns "Name" (`name`, else `key_prefix`, else "Unnamed key"), "Key" (`key_prefix`), "Created", "Last used" ("Never" when null), "Last used from" (`last_used_ip`, else "-"), and a "Restore" button (`aria-label` "Restore {name}"). One restore at a time. Success: the row goes and the status line says "Restored {name}. It works again." `interactive_session_required`: "Sign in from a browser to restore API keys." `api_key_not_suspended`: "That key was already restored or no longer exists." and the list reloads. Other: "Could not restore the key. Try again."
+- `SuspendedApiKeys` renders under the same condition as the lock control, after the table. It loads the list once on mount and shows only rows with `suspended_at`; none, or any load failure (403 included), renders nothing, silently: every unverified account gets 403 (and cannot have been locked), and a suspended key does not work, so leaving it unlisted until the next visit loses nothing. Section h2 "Suspended API keys"; intro "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are." Columns "Name" (`name`, else `key_prefix`, else "Unnamed key"), "Key" (`key_prefix`), "Created", "Last used" ("Never" when null), "Last used from" (`last_used_ip`, else "-"), and a "Restore" button (`aria-label` "Restore {name}"). One restore at a time. Success: the row goes and the status line says "Restored {name}. It works again." `interactive_session_required`: "Sign in from a browser to restore API keys." `api_key_not_suspended`: "That key was already restored or no longer exists. The list below is reloaded; restore any key still in it that you created." and the list reloads. Other: "Could not restore the key. Try again."
 - After-unlock notice: `const [landing] = useState(readUnlockLanding)` and `useEffect(() => clearUnlockLanding(), [])`: a read in the initializer (StrictMode runs initializers twice) and the removal in an effect; a later mount, a reload or any URL shows nothing. An `Alert` variant `success`:
   - `"unlocked"`: title "Your account is unlocked"; body "Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. API keys created in the 7 days before the lock stay suspended until you restore them below. If you did not lock the account yourself, set a new password."
   - `"taken_back"`: title "Your account is unlocked and its address restored"; body "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. API keys created in the 7 days before the lock or the email change stay suspended until you restore them below. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it."
@@ -797,12 +841,14 @@ it("loads lock availability only for a browser session in multi-user mode", asyn
 
 // SuspendedApiKeys.test.tsx
 it("lists only suspended keys with name, prefix, created, last used and IP", async () => { /* two rows, one suspended */ })
-it("renders nothing when no key is suspended", async () => { /* container empty */ })
+it("renders nothing when no key is suspended", async () => { /* one active key; container empty after the call settles */ })
 it("renders nothing when the list answers 403", async () => {
   list.mockRejectedValue({ status: 403, details: { detail: "Email verification required" } })
   // container empty after the call settles
 })
-it("renders nothing when the list cannot be loaded", async () => { /* status 0 -> container empty */ })
+it("renders nothing when the list cannot be loaded", async () => { /* status 0 -> container empty after the call settles */ })
+// "after the call settles": await waitFor(() => expect(list).toHaveBeenCalledTimes(1)), then await act(async () => {}),
+// so an empty container is checked after the answer, not while the section is still loading
 it("restores a key, removes its row and announces it", async () => {
   // click "Restore deploy-key" -> unsuspendApiKey(7); row gone; status "Restored deploy-key. It works again."
 })
@@ -811,7 +857,8 @@ it("reloads and explains when the key was already restored", async () => { /* 40
 it("allows one restore at a time", async () => { /* pending restore -> every Restore button disabled */ })
 
 // ActiveSessionsSettings.test.tsx (the auth-sessions mock gains listApiKeys and unsuspendApiKey; TldwAuth mocked
-// with getCurrentUser and requestPasswordReset); renderPage(entry = "/settings/sessions"); the existing beforeEach
+// with getCurrentUser and requestPasswordReset); renderPage(entry = "/settings/sessions") renders inside
+// MemoryRouter initialEntries={[entry]} and returns the render result; the existing beforeEach
 // (:75-80) gains sessionStorage.clear(), and afterEach(() => vi.restoreAllMocks()) is added, so a storage spy
 // cannot leak into later tests
 const landing = (kind: string) => JSON.stringify({ kind, at: Date.now() })
@@ -828,10 +875,12 @@ it("shows the take-back notice with the authenticator sentence", async () => {
   expect(await screen.findByText(/the password set before the take-back no longer works/)).toBeInTheDocument()
   expect(screen.getByText(/an authenticator code you never set up/)).toBeInTheDocument()
 })
+// guard: passes before Task 6 (the page shows no notice yet); kept because a query string anyone can craft must never show it
 it("shows no notice from a crafted query string", async () => {
   await renderPage("/settings/sessions?unlocked=1&reset=1")
   expect(screen.queryByText(/Your account is unlocked/)).toBeNull()
 })
+// guard: passes before Task 6; kept because the landing read must not break the page when storage throws
 it("shows no notice and still renders when storage refuses", async () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked") })
   expect(await screen.findByRole("heading", { name: "Active sessions" })).toBeInTheDocument()
@@ -858,6 +907,7 @@ it("loads the key list only for a browser session in multi-user mode", async () 
 - Modify: `apps/packages/ui/src/services/tldw/TldwApiClient.ts:1530-1542` (`AdminUserSummary` gains `security_locked_at?: string | null`)
 - Modify: `apps/packages/ui/src/services/tldw/domains/admin.ts` (after `updateAdminUser`, `:61-73`)
 - Modify: `apps/packages/ui/src/components/Option/Admin/ServerAdminPage.tsx`: `userChange` type `:142-145`, a `useCallback` handler beside `handleToggleUserActive` `:334-338`, `confirmUserChange` `:347-375`, the username and actions columns `:468-551` and the `useMemo` deps `:553`, the modal `:1143-1181`, the primitives import `:40`
+- Modify: `apps/packages/ui/src/assets/locale/en/settings.json` (the `admin.users` block at `:777-780`, beside `passwordGuidance`)
 - Test: create `apps/packages/ui/src/components/Option/Admin/__tests__/ServerAdminPage.security-unlock.test.tsx` (setup copied from `ServerAdminPage.privileged-update.test.tsx:1-63`, with `securityUnlockAdminUser` wired through `adminMethods` as `updateAdminUser` is)
 
 **Interfaces:**
@@ -868,7 +918,7 @@ it("loads the key list only for a browser session in multi-user mode", async () 
 - `userChange.patch` gains a third kind, `{ security_unlock: true }`, so the existing dialog, its form rules, its submit guard and its abort handling serve Unlock unchanged. `confirmUserChange` calls `securityUnlockAdminUser(id, { reason, admin_password? }, { configSnapshot, abortSignal })` for that kind and `updateAdminUser` otherwise. Success: reload the users page, then `message.success("Account unlocked")` when `unlocked`, `message.info("This account was not locked.")` otherwise. Errors: `sanitizeAdminErrorMessage(err, t("settings:admin.users.unlockFailed", "Unable to unlock the account"))` in the dialog, as the other actions do.
 - The handler is a `useCallback` with the same deps as `handleToggleUserActive` and joins the columns' `useMemo` deps; a plain function would rebuild the columns on every render and fail `ServerAdminPage.columns-stability.test.tsx:207`.
 - The dialog line reads "Unlock: {username}" and a paragraph: "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them."
-- Table: the username cell adds `<Badge variant="danger">Locked</Badge>` (from `@/components/ui/primitives`, not antd `Tag`) followed by `<span className="sr-only">since {lock time}</span>`; the actions cell adds an "Unlock" button with `aria-label` "Unlock {username}" before "Reset password" on locked rows only, disabled while another change runs. Admin strings stay code fallbacks only, like the existing `settings:admin.users.*` strings, which are not in `settings.json`.
+- Table: the username cell adds `<Badge variant="danger">Locked</Badge>` (from `@/components/ui/primitives`, not antd `Tag`) followed by `<span className="sr-only">since {lock time}</span>`; the actions cell adds an "Unlock" button with `aria-label` "Unlock {username}" before "Reset password" on locked rows only, disabled while another change runs. Every new string goes under `admin.users` in `settings.json` (`settings:admin.users.<key>`, beside the existing `passwordGuidance`, `settings.json:777-780`), with the same English in each `t()` fallback.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -897,11 +947,15 @@ it("keeps a refused unlock in the dialog", async () => {
   mocks.request.mockRejectedValueOnce(Object.assign(new Error("Admin reauthentication failed"), { status: 403 }))
   // -> the text inside the dialog, the reason kept, no reload
 })
-it("does not send an unlock with a reason under 8 characters", async () => { expect(mocks.request).not.toHaveBeenCalled() })
+it("does not send an unlock with a reason under 8 characters", async () => {
+  mocks.listAdminUsers.mockResolvedValue(userPage(locked))
+  // press "Unlock bob", type the seven-character reason "too few" and the admin password, press "Confirm change"
+  expect(mocks.request).not.toHaveBeenCalled()
+})
 ```
 
 - [ ] **Step 2: Run, expect FAIL.** `ui_test src/components/Option/Admin/__tests__/ServerAdminPage.security-unlock.test.tsx`.
-- [ ] **Step 3: Implement.**
+- [ ] **Step 3: Implement.** Locale keys under `admin.users` for every string above, with the same English in the `t()` fallbacks.
 - [ ] **Step 4: Run, expect PASS:** `ui_test src/components/Option/Admin/__tests__ src/design-system/__tests__`; then `(cd "$WT/apps/packages/ui" && bun run verify:design-system-state)`.
 - [ ] **Step 5: Commit** `feat(admin): show locked accounts and unlock them from Server Admin (TASK-15698)`.
 
@@ -929,14 +983,14 @@ it("does not send an unlock with a reason under 8 characters", async () => { exp
   - `/Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python Helper_Scripts/ci/test_quality_triage.py --enforce`; the OpenAPI check (passes unchanged); `/Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python Helper_Scripts/ci/check_shard_coverage.py`; `git diff --check origin/dev...HEAD`.
   - `ui_test src/services src/utils src/components/Option/Settings src/components/Option/Admin src/components/Layouts src/routes src/design-system src/i18n src/entries`
   - `web_test __tests__ lib/__tests__`; `(cd "$WT/apps/tldw-frontend" && bunx vitest run -c vitest.extension.config.ts __tests__/extension --maxWorkers=2)`
-  - The type-check, lint, hooks, import-cycle, strict-tsconfig, design-system, i18n and `verify:openapi` commands of Global Constraints; the `error TS` counts equal the Setup baselines.
-- [ ] **Step 8: Backlog.** File the `admin-ui/` follow-up (owner decision, 2026-11-28): `task create "Show and undo the account lock in admin-ui" --id TASK-15699 -l authnz,admin-ui -d "ServerAdminPage shows Locked and Unlock (TASK-15698); the standalone admin-ui users list and detail pages show nothing about a lock." --ac "admin-ui's users list shows locked accounts" --ac "admin-ui unlocks an account through POST /api/v1/admin/users/{user_id}/security-unlock with its privileged-action dialog"`. Close TASK-15698: `task edit TASK-15698 -s Done --check-ac 1 ... --check-ac <n> --append-notes "<local runs, PostgreSQL pass or skip, what was not run>" --final-summary "<what changed>"`. Commit `docs(authnz): the account lock's WebUI in ADR 104, the design, the guides and the changelog (TASK-15698)`.
+  - The type-check, lint, hooks, import-cycle, strict-tsconfig, design-system, i18n and `verify:openapi` commands of Global Constraints; the `error TS` count stays 0 for each (the Setup baselines: 0 in `$TMPDIR/alw-tsc-ui-base.txt` for the shared UI and 0 in `$TMPDIR/alw-tsc-web-base.txt` for the web app).
+- [ ] **Step 8: Backlog.** File the `admin-ui/` follow-up (owner decision, 2026-11-28): `task create "Show and undo the account lock in admin-ui" --id TASK-15699 -l authnz,admin-ui -d "ServerAdminPage shows Locked and Unlock (TASK-15698); the standalone admin-ui users list and detail pages show nothing about a lock." --ac "admin-ui's users list shows locked accounts" --ac "admin-ui unlocks an account through POST /api/v1/admin/users/{user_id}/security-unlock with its privileged-action dialog"`. Reword AC 1 and check ACs 1 to 9 of TASK-15698 in one command, leaving its status alone: `task edit TASK-15698 --remove-ac 1 --remove-ac 10 --ac "/auth/magic-link names the address the link signs in to (and what an unlock or take-back link does) before the button, says when this browser is signed in to another account, removes the token from the address bar on load, redeems only on a click, and lands on Active sessions with a one-time notice after an unlock link or on / otherwise; a refused link offers Send me a new link where a new link can help" --ac "A live walk-through on a local multi-user server with SMTP passes every step; screenshots are in the PR" --check-ac 1 --check-ac 2 --check-ac 3 --check-ac 4 --check-ac 5 --check-ac 6 --check-ac 7 --check-ac 8 --check-ac 9 --append-notes "<local runs, PostgreSQL pass or skip, what was not run>"`. backlog-py cannot reword a criterion in place (`--remove-ac` drops it, `--ac` appends, the list is renumbered, `tools/backlog-py/src/backlog_py/core/repository.py:534-571`, and `--check-ac` applies after both, `cli/main.py:45`), so AC 10 is removed and re-added after the reworded AC 1: afterwards ACs 1 to 8 are the filed ACs 2 to 9, AC 9 is the reworded AC 1, and AC 10 is still the walk-through, unchecked, which Task 9 Step 15 checks. Commit `docs(authnz): the account lock's WebUI in ADR 104, the design, the guides and the changelog (TASK-15698)`.
 
 ### Task 9: Live walk-through, then the PR
 
-Nothing here is committed. Screenshots go into the PR (attachments, not repository files). Everything lives in `$TMPDIR/alw-live` and is removed at the end.
+Nothing here is committed except the Backlog close (Step 15). Screenshots go into the PR (attachments, not repository files). Everything lives in `$TMPDIR/alw-live` and is removed at the end.
 
-**Tools.** Python 3.12 (the venv) has no `smtpd` module and no SMTP sink is installed, so the sink is a stdlib `socketserver` script kept in `$TMPDIR/alw-live`, outside the repository. If the owner prefers a web inbox, Mailpit in Docker (`docker run --rm -p 8025:1025 axllent/mailpit`) works the same with SMTP on port 8025, at the cost of one image pull.
+**Tools.** Python 3.12 (the venv) has no `smtpd` module and no SMTP sink is installed, so the sink is a stdlib `socketserver` script kept in `$TMPDIR/alw-live`, outside the repository. If the sink fails (Not verified), use Mailpit in Docker (`docker run --rm -p 8025:1025 axllent/mailpit`), which works the same with SMTP on port 8025, at the cost of one image pull.
 
 ```python
 # $TMPDIR/alw-live/smtp_sink.py: accepts every message and writes it to <dir>/<n>.eml (stdlib only)
@@ -989,13 +1043,15 @@ Links in the mail: `grep -ho 'http://127.0.0.1:8080/auth/[a-z-]*?token=[A-Za-z0-
 - [ ] **Step 5: The other browser is refused.** B: click any link outside Settings, or focus the window. Seen: B goes to `/login` with the locked notice, with no refresh loop (the server log shows no repeated `/auth/refresh`). Sign in in B as `alice@example.com` with the password: the locked panel with `alice@example.com` filled in. Press "Send me a new link": "If the account exists, a sign-in link has been sent"; a second lock mail arrives. `curl ... -H "X-API-KEY: $KEY" .../users/me/profile` prints 401.
 - [ ] **Step 6: Unlock by click.** A: open the first lock mail's link. Seen: the button page with "This link unlocks the account with the address alice@example.com and signs you in. ..." and no token in the address bar. Press Sign in. Seen: `/settings/sessions` (no query string) with "Your account is unlocked", one session, and "Suspended API keys" listing walk-key with its prefix, created time, a "Last used" time (Step 3 used it) and "Last used from" `127.0.0.1`. Reload: the notice is gone. Open `http://127.0.0.1:8080/settings/sessions?unlocked=1&reset=1`: no notice. Screenshot the first view.
 - [ ] **Step 7: Restore.** Press Restore on walk-key. Seen: "Restored walk-key. It works again."; the curl with `$KEY` prints 200.
-- [ ] **Step 8: New password.** This needs the notice, which Step 6's reload removed: lock again from A, open the newest lock mail's link, Sign in, then press "Email me a link to set a new password": "If the email exists, a reset link has been sent"; open the reset link. Seen: `/auth/reset-password` without the token, the password rules above the fields; two different passwords give "The two passwords do not match."; `Owner-New-Pass!2026` twice lands on `/login` with "Your password was changed."; signing in with it works. Screenshot.
+- [ ] **Step 8: New password.** This needs the notice, which Step 6's reload removed: lock again from A, open the newest lock mail's link, Sign in, then press "Email me a link to set a new password": "If the email exists, a reset link has been sent"; open the reset link. Seen: `/auth/reset-password` without the token, the password rules above the fields; two different passwords give "The two passwords do not match. Type the same password in both fields."; `Owner-New-Pass!2026` twice lands on `/login` with "Your password was changed."; signing in with it works. Screenshot.
 - [ ] **Step 9: Take-back.** `curl -s -X PUT http://127.0.0.1:8000/api/v1/users/me -H "Authorization: Bearer <A's token from a fresh curl login>" -H 'Content-Type: application/json' -d '{"email":"alice-new@example.com","current_password":"Owner-New-Pass!2026"}'`. A: sign in again and lock. Seen: the confirmation lists two addresses (both shown as `a***@example.com`) and the sentence about the second; two lock mails arrive, besides the email-change notice to alice@example.com. Open the lock mail to alice@example.com. Seen: "This link makes alice@example.com the account's email address again, replaces the password ..." Press Sign in. Seen: `/settings/sessions` with "Your account is unlocked and its address restored" and the authenticator sentence. Password sign-in now fails ("Login failed. Check your username/password ..."). "Forgot password?" with alice@example.com mails a reset link; setting `Owner-Back-Pass!2026` through it works. Screenshot the button page and the notice.
 - [ ] **Step 10: Someone else's link.** B has not been signed in since the lock in Step 4 (and the locks in Steps 8 and 9 end every session anyway): first sign in to B as alice with `Owner-Back-Pass!2026`. Then request a sign-in link for walkadmin@example.com with curl and open it in B. Seen: "This link signs in to walkadmin@example.com. ..." and "This browser is signed in to alice. Continuing signs it in to the account of this link instead." Close the tab without pressing.
-- [ ] **Step 11: Administrator unlock.** Lock alice again from A. B: sign in as walkadmin, open `/admin/server`. Seen: alice's row shows "Locked" and "Unlock". Press Unlock, enter a reason of at least 8 characters and the admin password, confirm. Seen: "Account unlocked" and the badge gone; alice signs in in A with `Owner-Back-Pass!2026`. Then open B's Active sessions page as walkadmin, press "Lock account" and cancel: the confirmation shows the administrator line. Screenshot the row, the dialog and the administrator line.
-- [ ] **Step 12: A never-connected browser in quickstart (same-origin) mode.** Stop the web dev server and start it in quickstart mode: `cd "$WT/apps/tldw-frontend" && NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=quickstart TLDW_INTERNAL_API_ORIGIN=http://127.0.0.1:8000 NEXT_PUBLIC_API_URL= bun run dev -- -p 8080` (the environment `next-config-quickstart-health.test.ts:6-13` uses; API calls then go to `http://127.0.0.1:8080/api/...` through the proxy). `curl -sI http://127.0.0.1:8080/auth/magic-link | grep -i '^referrer-policy'` prints `referrer-policy: no-referrer`. Browser C (a third profile that never opened the app): request a sign-in link for alice with curl and open it in C. Seen: "This link signs in to alice@example.com. ..." above the "Sign in" button and no token in the address bar; press Sign in: C lands on `/`, signed in as alice. If C shows "This browser is not connected to a tldw server yet", or Sign in does not sign it in, stop and report. It is a defect of this PR, not a known limit. Screenshot the signed-in page.
-- [ ] **Step 13: Clean up.** Stop the three processes; `rm -rf "$TMPDIR/alw-live"`; `git status --short` in `$WT` shows nothing new.
-- [ ] **Step 14: PR.** `git push -u origin feat/account-lock-webui`; `gh pr create --base dev --title "feat(authnz): account lock WebUI and admin UI (PR 3b, TASK-15698)" --body-file <body.md>`. Body: Behaviour changes; the owner decisions of 2026-11-28 and the settled hosted-distribution facts; Decisions the owner should see; "CI on PRs to dev runs syntax and static checks only (ADR-106); the test evidence is these local runs:" with every command of Task 8 Step 7 and its result, the PostgreSQL pass or skip lines, and what was not run (the Playwright specs: `hosted-placeholder-routes`, the `page-inventory` smoke, `stage4-axe-high-risk-routes` on `/login`, `route-heading-governance`, the request budget); the walk-through steps with their screenshots; Known limits after this PR; "Change summary: waived by the owner for this PR (2026-11-27)"; the Claude Code line from the attribution reminder. Then the clean-subagent `/superpowers:requesting-code-review`, its outcome posted on the PR; never arm or mention auto-merge.
+- [ ] **Step 11: Administrator unlock.** Sign A in as alice with `Owner-Back-Pass!2026` (the Step 9 reset signed it out), then lock alice again from A. B: sign in as walkadmin, open `/admin/server`. Seen: alice's row shows "Locked" and "Unlock". Press Unlock, enter a reason of at least 8 characters and the admin password, confirm. Seen: "Account unlocked" and the badge gone; alice signs in in A with `Owner-Back-Pass!2026`. Then open B's Active sessions page as walkadmin, press "Lock account" and cancel: the confirmation shows the administrator line. Screenshot the row, the dialog and the administrator line.
+- [ ] **Step 12: The hosted-placeholder spec.** With the default-mode web app of Step 1 still on port 8080, in a shell where `NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE` is not set (the spec reads it for `hostedMode`): `(cd "$WT/apps/tldw-frontend" && TLDW_WEB_AUTOSTART=false TLDW_WEB_URL=http://127.0.0.1:8080 bunx playwright test e2e/workflows/hosted-placeholder-routes.spec.ts --project=chromium --reporter=line)`. `TLDW_WEB_URL` gives the base address and `TLDW_WEB_AUTOSTART=false` stops Playwright starting its own server (`playwright.config.ts:3-6`, `:59`); the spec's `authedPage` seeds a local single-user config and needs nothing else from the server. Pass: `6 passed`, one test per remaining entry (`/account`, `/billing`, `/billing/success`, `/billing/cancel`, `/signup`, `/auth/verify-email`), and no test for `/auth/magic-link` or `/auth/reset-password`. Any other result goes into the PR with its output; if no Playwright browser is installed, the spec goes into the PR as not run.
+- [ ] **Step 13: A never-connected browser in quickstart (same-origin) mode.** Stop the web dev server and start it in quickstart mode: `cd "$WT/apps/tldw-frontend" && NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=quickstart TLDW_INTERNAL_API_ORIGIN=http://127.0.0.1:8000 NEXT_PUBLIC_API_URL= bun run dev -- -p 8080` (the environment `next-config-quickstart-health.test.ts:6-13` uses; API calls then go to `http://127.0.0.1:8080/api/...` through the proxy). `curl -sI http://127.0.0.1:8080/auth/magic-link | grep -i '^referrer-policy'` prints `referrer-policy: no-referrer`. Browser C (a third profile that never opened the app): request a sign-in link for alice with curl and open it in C. Seen: "This link signs in to alice@example.com. ..." above the "Sign in" button and no token in the address bar; press Sign in: C lands on `/`, signed in as alice. If C shows "This browser is not connected to a tldw server yet", or Sign in does not sign it in, stop and report. It is a defect of this PR, not a known limit. Screenshot the signed-in page.
+- [ ] **Step 14: Clean up.** Stop the three processes; `rm -rf "$TMPDIR/alw-live"`; `git status --short` in `$WT` shows nothing new.
+- [ ] **Step 15: Close the Backlog task.** Only when every walk-through step (1 to 11 and 13) passed; a "stop and report" ends the task before this step. `task edit TASK-15698 -s Done --check-ac 10 --final-summary "<what changed, in the words of Behaviour changes>"`; stage with `git add -A backlog/tasks`; commit `chore(backlog): close TASK-15698 (TASK-15698)` with the trailer of Global Constraints. The screenshots AC 10 names go into the PR in Step 16.
+- [ ] **Step 16: PR.** `git push -u origin feat/account-lock-webui`; `gh pr create --base dev --title "feat(authnz): account lock WebUI and admin UI (PR 3b, TASK-15698)" --body-file <body.md>`. Body: Behaviour changes; the owner decisions of 2026-11-28 and the settled hosted-distribution facts; Decisions the owner should see; "CI on PRs to dev runs syntax and static checks only (ADR-106); the test evidence is these local runs:" with every command of Task 8 Step 7 and its result, the PostgreSQL pass or skip lines, the Step 12 Playwright result, and what was not run (the hosted branch of `hosted-placeholder-routes`; the Playwright specs: the `page-inventory` smoke, `stage4-axe-high-risk-routes` on `/login`, `route-heading-governance`, the request budget); the walk-through steps with their screenshots; Known limits after this PR; "Change summary: waived by the owner for this PR (2026-11-27)"; the Claude Code line from the attribution reminder. Then the clean-subagent `/superpowers:requesting-code-review`, its outcome posted on the PR; never arm or mention auto-merge.
 
 ## Known limits after this PR
 
@@ -1025,11 +1081,11 @@ Links in the mail: `grep -ho 'http://127.0.0.1:8080/auth/[a-z-]*?token=[A-Za-z0-
 
 ## Not verified
 
-- Whether the mailed link works in a browser that has never connected to the server (the mail opened on another device), in the default mode and in quickstart (same-origin) mode, where `seedTldwConfigFromEnv` returns early (`runtime-bootstrap.ts:534`). If `getConfig()` returns null there, `verifyMagicLink` throws "tldw server not configured" before any request and the page shows its "not connected" line instead of signing in. Task 9 Steps 2 and 12 check both modes; a failure there is a defect of this PR.
+- Whether the mailed link works in a browser that has never connected to the server (the mail opened on another device), in the default mode and in quickstart (same-origin) mode, where `seedTldwConfigFromEnv` returns early (`runtime-bootstrap.ts:534`). If `getConfig()` returns null there, `verifyMagicLink` throws "tldw server not configured" before any request and the page shows its "not connected" line instead of signing in. Task 9 Steps 2 and 13 check both modes; a failure there is a defect of this PR.
 - Whether every administrator's access token carries `role: "admin"` (rights can also come from RBAC role assignments); the confirmation's administrator line is advisory only. Who may unlock an administrator depends on `enforce_admin_user_scope` (platform administrators always; others by org hierarchy, `admin_scope_service.py:48-80`), hence the line's wording.
 - That the Python 3.12 `smtplib` client accepts the sink's single-line `250 ok` answer to `EHLO` (the walk-through's first mail shows it); Mailpit is the fallback.
 - The disk cost of `bun install` in the new worktree, and whether the main checkout's install could be shared instead.
-- The Playwright specs are not run locally: `hosted-placeholder-routes`, the `page-inventory` smoke, `stage4-axe-high-risk-routes` on `/login`, `route-heading-governance` and the request budget. That no request is added to `/notes` or `/chat` rests on reading the change.
+- `hosted-placeholder-routes` runs once, in Task 9 Step 12, against the walk-through's self-hosted app; its hosted branch (`NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=hosted`, both auth entries kept) is not run. These Playwright specs are not run locally: the `page-inventory` smoke, `stage4-axe-high-risk-routes` on `/login`, `route-heading-governance` and the request budget. That no request is added to `/notes` or `/chat` rests on reading the change.
 
 ## Review history
 
@@ -1070,3 +1126,34 @@ Links in the mail: `grep -ho 'http://127.0.0.1:8080/auth/[a-z-]*?token=[A-Za-z0-
   - Question 2 (`admin-ui/`): yes, as recommended. Only `ServerAdminPage.tsx` in this PR; Task 8 files `TASK-15699`.
   - Question 3 (hosted distribution): settled by the coordinator's read of the private overlay. It keeps its own auth pages, so this PR changes nothing for hosted users; its patch stack touches seven files this plan changes (new Global Constraints line: keep those edits small and local); its magic-link page and missing 423 handling are its own to fix. Recorded under "Decisions the owner should see" and Known limits; the "Not verified" item is removed.
   - No question is open.
+- 2026-11-28, pre-flight scan before execution (`.superpowers/sdd/2026-11-28-account-lock-webui/preflight.md`, kept out of the repo), 30 findings, every one confirmed against the plan and applied under the coordinator's rulings. What changed, by finding:
+  - 1: Task 8 Step 8 checks ACs 1 to 9 and leaves the status alone; the new Task 9 Step 15, after the walk-through and before the PR, checks AC 10, sets TASK-15698 to Done with its final summary and commits; Task 9's intro says it commits only that.
+  - 2: the `<n>` placeholder is gone; Task 8 Step 8 spells out `--check-ac 1` to `--check-ac 9`.
+  - 3: the commit rule covers Tasks 1 to 8 and names the two exceptions (Setup's plan commit predates the id; Task 9 commits only the Backlog close).
+  - 4: Task 5's locked path catches and drops a failed `logout()` (the account is locked on the server; the local sign-out is clean-up), so `onOk` never rejects; the failing-`logout()` test stays.
+  - 5: Task 7's strings go under `admin.users` in `settings.json` (`:777-780`) with English `t()` fallbacks; `settings.json` joins Task 7's Files and Step 3.
+  - 6: Task 3's spec edit names only `/auth/magic-link`; Task 4 does the same for `/auth/reset-password`, stated in its own text.
+  - 7: one sentence of precedence (no readable `email` gives the neutral line whatever the other claims say), and a new Task 3 test for an unlock link without an address.
+  - 8: Task 1 says the stored notice value is the notice string itself.
+  - 9: Setup Step 5, Global Constraints and Task 8 Step 7 name the two baseline files and their recorded counts (0 and 0); the count stays 0.
+  - 10: `AccountLockControl` is listed as produced in `AccountLockControl.tsx`.
+  - 11: the Cancel, under-8-characters and two "renders nothing" tests gain the actions and the "after the call settles" wait that let them fail.
+  - 12: the tests that pass before their change (`keeps a 423 without the code generic`, the four `does not tell the runtime` cases, and Task 6's crafted-query and refused-storage tests) are marked as guards with the reason each is kept; Task 1 Step 2's expected failures are corrected.
+  - 13: Task 1's dropped hook failure and Task 6's silent list failure state their reasons in their own text.
+  - 14: one hook, `useLinkToken(path)` in `apps/tldw-frontend/routes/use-link-token.ts`, produced and tested by Task 3 (`__tests__/hooks/use-link-token.test.tsx`) and consumed by Task 4; added to the Files map, both tasks' Files and Interfaces, and the static-import list.
+  - 15: the server-text rules now read "Refusals use fixed copy only" (Task 2) and "the one refusal on these pages that shows server text" (Task 4).
+  - 16: the four refusals gain a next step: "Ask your administrator.", "Reload the page to try again.", "Type the same password in both fields." and "The list below is reloaded; restore any key still in it that you created."; Task 9 Step 8 quotes the new password line.
+  - 17: `SESSION_REPLACED_MESSAGE` is a plain English constant in `session-identity.ts:6-7`, rendered by `routes/login.tsx:86`; the two locked-notice constants stay beside it, and the i18n Global Constraint names that exception.
+  - 18: Global Constraints say line numbers are at `644109ac2d` and an anchor in a file an earlier task changed is found by its name.
+  - 19: Task 3 says the readiness gate stays mounted, as for `/login`.
+  - 20: the spec can run against a running app (`playwright.config.ts:3-6`, `:59`, `:63`); the new Task 9 Step 12 runs it against the walk-through's self-hosted app; Tasks 3 and 4, Not verified and the PR step say its hosted branch is not run. Later Task 9 steps are renumbered (13 to 16).
+  - 21: `AccountLockControl.test.tsx` clears `localStorage` before each test.
+  - 22: Task 4 consumes `EMAIL_LINK_TIMEOUT_MS` and `isAccountLockedError` (and Task 3's `useLinkToken`).
+  - 23: Task 6 says `renderPage(entry)` renders in `MemoryRouter initialEntries={[entry]}` and returns the render result.
+  - 24: the Backlog constraint says TASK-15698 was created in Setup and Task 8 creates TASK-15699 with that explicit id.
+  - 25: Setup Step 3 reads "`git add` the plan, then `git diff --cached --check`" (Setup was already done; the text is corrected for accuracy).
+  - 26: Task 3's commit subject names the lock mail's token-field line.
+  - 27: Task 9 Step 11 signs A back in with `Owner-Back-Pass!2026` before it locks.
+  - 28: Mailpit is the fallback when the sink fails, not an owner preference.
+  - 29: Behaviour changes say "where a new link can help"; Task 8 Step 8 rewords AC 1 the same way with backlog-py (remove and re-add, with AC 10 kept last).
+  - 30: Behaviour changes say "through the shared client".
