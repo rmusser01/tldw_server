@@ -952,8 +952,7 @@ def test_rest_pages_stop_at_total_count_without_a_false_cap_error():
 
 
 def test_the_queue_can_never_merge_arm_or_push():
-    """Spec section 3: the queue may only DISABLE auto-merge. The eviction comment's
-    re-arm hint (`gh pr merge <n> --auto --merge`) is text for a human, not a call."""
+    """The queue updates PR branches and disables auto-merge through pinned or scoped API calls."""
     source = SCRIPT.read_text(encoding="utf-8")
     for forbidden in ("enablePullRequestAutoMerge", "mergePullRequest", '/merge"', "/merge'", "git push", '"push"',
                       "'push'", "createCommitOnBranch", "updateRef", "/git/refs"):
@@ -1332,6 +1331,102 @@ def test_rebase_approves_only_after_the_new_head_appears():
     _run(gh)
     first_approve = next(i for i, e in enumerate(gh.events) if e[0] == "approve")
     assert ("read_pr", NEW) in gh.events[:first_approve]
+
+
+class RebaseConflictGh(FakeGh):
+    """GitHub rejects replaying the commits but may accept merging dev into the PR."""
+
+    def __init__(self, nodes, *, merge_error=None, **kwargs):
+        super().__init__(nodes, **kwargs)
+        self.merge_error = merge_error
+        self.merge_query = ""
+
+    def graphql(self, query, **v):
+        if "updatePullRequestBranch" not in query:
+            return super().graphql(query, **v)
+        if "updateMethod: REBASE" in query:
+            self._record(("rebase", v["id"], v["oid"]))
+            raise mq.GhError("gh api graphql -f failed: gh: PullRequest::RebaseConflictError")
+        self.merge_query = query
+        self._record(("merge-update", v["id"], v["oid"]))
+        if self.merge_error:
+            raise mq.GhError(self.merge_error)
+        self.rereads_since_rebase = 0
+        return {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": v["oid"]}}}}
+
+
+def test_rebase_conflict_merges_dev_and_starts_gates_on_the_new_head():
+    held = _held_gates()
+    gh = RebaseConflictGh([_node(1)], runs={NEW: held})
+    _run(gh)
+
+    assert gh.calls[:2] == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
+    assert "updateMethod: MERGE" in gh.merge_query
+    assert "expectedHeadOid: $oid" in gh.merge_query
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": NEW})]
+    assert [c[1] for c in gh.calls if c[0] == "approve"] == [str(run["id"]) for run in held]
+    assert ("disarm", "PR_1") not in gh.calls
+    assert "Merged `dev` into this branch" in gh.calls[-1][2]
+
+
+@pytest.mark.parametrize("fresh", [
+    _node(1, head=NEW),
+    _node(1, armed=None),
+    _node(1, armed="2026-10-04T11:50:00Z"),
+], ids=["head-moved", "disarmed", "rearmed"])
+def test_rebase_conflict_does_not_merge_dev_into_a_stale_queue_entry(fresh):
+    gh = RebaseConflictGh([_node(1)], reread={1: fresh})
+    _run(gh)
+
+    assert gh.calls == [("rebase", "PR_1", OLD)]
+
+
+def test_rebase_conflict_on_a_dirty_pr_explains_generated_openapi_recovery():
+    gh = RebaseConflictGh([_node(1)], reread={1: _node(1, state="DIRTY")})
+    _run(gh)
+
+    assert [c[0] for c in gh.calls] == ["rebase", "comment", "disarm"]
+    assert "regenerate the OpenAPI fingerprint and paths" in gh.calls[1][2]
+
+
+def test_rebase_conflict_waits_for_an_unknown_merge_state_before_falling_back():
+    unknown = _node(1, state="UNKNOWN")
+    gh = RebaseConflictGh([_node(1)], reread={1: [unknown, unknown, _node(1)]}, runs={NEW: _held_gates()})
+    _run(gh)
+
+    assert gh.calls[:2] == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
+
+
+def test_an_unresolved_merge_state_does_not_evict_after_a_rebase_conflict():
+    previous = (f"<!-- merge-queue:rebase-failed:{OLD} -->\nx", "2026-10-04T11:40:00Z")
+    gh = RebaseConflictGh([_node(1)], reread={1: _node(1, state="UNKNOWN")}, comments={1: [previous]})
+    _run(gh)
+
+    assert gh.calls == [("rebase", "PR_1", OLD)]
+
+
+def test_transient_merge_update_error_fails_without_evicting():
+    gh = RebaseConflictGh([_node(1)], merge_error=DISPATCH_ERRORS[502])
+    with pytest.raises(mq.GhError, match=r"\(HTTP 502\)"):
+        _run(gh)
+
+    assert gh.calls == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
+
+
+@pytest.mark.parametrize(("fresh", "rebase_lag"), [
+    (_node(1, armed=None), 0),
+    (_node(1, armed="2026-10-04T11:50:00Z"), None),
+], ids=["disarmed-ref-moved", "rearmed-ref-unmoved"])
+def test_accepted_merge_update_stands_down_when_enrollment_changes(fresh, rebase_lag):
+    gh = RebaseConflictGh(
+        [_node(1)],
+        reread={1: [_node(1), _node(1), fresh]},
+        runs={NEW: _held_gates()},
+        rebase_lag=rebase_lag,
+    )
+    _run(gh)
+
+    assert gh.calls == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
 
 
 def test_a_rebase_whose_head_never_moves_strikes_and_wakes():
