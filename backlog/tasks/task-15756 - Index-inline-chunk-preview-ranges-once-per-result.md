@@ -9,6 +9,7 @@ labels:
 references:
 - TASK-15723.321
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3765
 ---
 
 ## Description
@@ -29,6 +30,7 @@ Address TASK-15723.321. The Chunking Playground currently resolves all source of
 At dev 0cb8fe10f7, ChunkInlineView is reached by the Inline selector on /chunking-playground. Checked all 117 open PRs and current Backlog tasks. No open PR changes the inline renderer or holds TASK-15756. TASK-15723.321 is the audit record, not a separate implementation. Preserve the existing cards/inline keyboard selector and inline click ownership.
 ADR assessment: reviewed Docs/ADR/README.md. This replaces a local rendering calculation and preserves the chunk API and existing interactions. No new architectural decision or user documentation is required.
 Verified at dev 99bb66c1ae. A final inventory of all 116 open PRs found no change to the renderer or competing implementation record. PR #3269 still mounts the same preview.
+Opened the implementation against dev in https://github.com/rmusser01/tldw_server/pull/3765.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
