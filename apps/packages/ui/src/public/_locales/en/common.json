@@ -1487,6 +1487,63 @@
   "help_tutorialsHint": {
     "message": "Complete tutorials to learn the interface"
   },
+  "help_glossary": {
+    "message": "Glossary"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "A series of messages between you and a model."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Temporary chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "A chat that stays out of your chat history."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Saved"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "The app stored your latest changes on this device or on the server."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Tag"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "A label you add to make related notes or chats easier to find."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Character"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "A role with instructions that shape how the model replies."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Avatar"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "The artwork shown for a character."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Knowledge"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Sources you can search and use to support answers."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Search & Context"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "The panel where you find sources and choose what the model can read in a chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Compare models"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "On the full chat page, send the same message to several models and compare their replies."
+  },
   "shortcuts_title": {
     "message": "Keyboard Shortcuts"
   },
