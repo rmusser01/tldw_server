@@ -478,6 +478,55 @@ async def test_an_owner_blocked_cancel_during_a_step_from_continue_run_sends_no_
     assert (run.status, run.status_reason, sent, _ran(db, run_id)) == ("cancelled", "owner_blocked", [], 0)  # was sent
 
 
+def _blocked_once_the_adapter_ran(db, run_id):
+    """Blocked from the moment a traced adapter has run: no step boundary follows the run's only step."""
+    return lambda: frozenset({7}) if _ran(db, run_id) else frozenset()
+
+
+async def test_a_run_that_succeeds_while_its_owner_is_blocked_sends_no_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-succeeds-while-blocked"
+    _create_owned_run(db, run_id, [_traced_step("only")], **_HOOK)
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _blocked_once_the_adapter_ran(db, run_id))
+    sent = _completion_webhooks(monkeypatch)
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    assert (db.get_run(run_id).status, sent, _ran(db, run_id)) == ("succeeded", [], 1)  # was ["succeeded"]
+
+
+async def test_a_run_whose_step_fails_while_its_owner_is_blocked_sends_no_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-fails-while-blocked"
+    _create_owned_run(db, run_id, [{"id": "only", "type": "breaks", "retry": 0, "config": {}}], **_HOOK)
+
+    async def _fails(_config, context):
+        context["append_event"]("adapter_ran", {})
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine_mod, "get_adapter", lambda _step_type: _fails)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _blocked_once_the_adapter_ran(db, run_id))
+    sent = _completion_webhooks(monkeypatch)
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    assert (db.get_run(run_id).status, sent, _ran(db, run_id)) == ("failed", [], 1)  # was ["failed"]
+
+
+async def test_a_run_of_an_unblocked_owner_still_sends_its_succeeded_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-succeeds-unblocked"
+    _create_owned_run(db, run_id, [_traced_step("only")], **_HOOK)
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({8}))  # another user is blocked
+    sent = _completion_webhooks(monkeypatch)
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    assert (db.get_run(run_id).status, sent) == ("succeeded", ["succeeded"])
+
+
 async def test_a_cancelled_run_whose_cancel_flag_is_unset_starts_no_further_step(tmp_path, monkeypatch):
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
     run_id = "run-cancelled-flag-unset"
@@ -543,3 +592,20 @@ def test_cancel_terminates_the_subprocess_of_a_running_step(tmp_path, monkeypatc
     kills = [e["payload_json"] for e in db.get_events(run_id, types=["step_cancelled"])]
     assert kills == [{"step_run_id": step_run_id, "forced_kill": True}]
     assert [r["status"] for r in db.list_step_runs(run_id=run_id)] == ["cancelled"]
+
+
+def test_a_failed_subprocess_lookup_does_not_stop_a_cancel(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-cancel-lookup-fails"
+    _create_owned_run(db, run_id, [_log("a")])
+    db.update_run_status(run_id, status="running")
+
+    def _locked(_run_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db, "find_running_subprocesses_for_run", _locked)
+
+    result = WorkflowEngine(db).cancel(run_id)
+
+    run = db.get_run(run_id)
+    assert (result, run.status, db.is_cancel_requested(run_id)) == ("applied", "cancelled", True)

@@ -1712,7 +1712,7 @@ class WorkflowEngine:
         rows: list[dict[str, Any]] = []
         try:
             rows = self.db.find_running_subprocesses_for_run(run_id)
-        except _WF_NONCRITICAL_EXCEPTIONS as e:
+        except Exception as e:  # noqa: BLE001 - best effort: a failed lookup must not stop the cancel
             with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                 logger.debug(f"WorkflowEngine: cancel subprocess lookup failed for run_id={run_id}: {e}")
         result, _ = self._control_transition(
@@ -2264,7 +2264,8 @@ class WorkflowEngine:
             run = self.db.get_run(run_id)
             if not run:
                 return
-            if run.status == "cancelled" and run.status_reason == blocked_owners.OWNER_BLOCKED_REASON:
+            owner_blocked_cancel = run.status == "cancelled" and run.status_reason == blocked_owners.OWNER_BLOCKED_REASON
+            if owner_blocked_cancel or await blocked_owners.owner_blocked_async(run.user_id):
                 return  # nothing goes out in a blocked owner's name: the URL may be an intruder's (TASK-15771)
             import json as _json
             outputs = None
