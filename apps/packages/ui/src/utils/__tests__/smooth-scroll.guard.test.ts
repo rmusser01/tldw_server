@@ -4,16 +4,7 @@ import { describe, expect, it } from "vitest"
 
 // AX-19 (#3124): a behaviour passed from script ("smooth") wins over the CSS
 // reduced-motion block, so scripted scrolls must ask smoothScrollBehavior().
-// Every scanned file is converted except the four below, which open PRs #3435
-// (KnowledgeQAProvider, ResearchWorkspace ChatPane) and #3071 (all four)
-// rewrite; convert them once both have landed, to avoid conflicts. Remove a
-// file from this list when you convert it; never add one.
-const REMAINING = new Set([
-  "components/Option/KnowledgeQA/KnowledgeQAProvider.tsx",
-  "components/Option/KnowledgeQA/SourceList.tsx",
-  "components/Option/ResearchWorkspace/ChatPane/index.tsx",
-  "components/Option/ResearchWorkspace/SourcesPane/index.tsx"
-])
+// Every scanned file is converted; there are no exceptions.
 
 const LITERAL_SMOOTH = /behavior:\s*["']smooth["']/
 
@@ -44,17 +35,8 @@ describe("scripted smooth scrolling", () => {
     for (const root of extraRoots) collect(root, files)
     expect(files.some((file) => file.startsWith(extraRoots[0]))).toBe(true)
     const offenders = files
-      .filter((file) => !REMAINING.has(relativeName(file)))
       .filter((file) => LITERAL_SMOOTH.test(fs.readFileSync(file, "utf8")))
       .map(relativeName)
     expect(offenders).toEqual([])
-  })
-
-  it("keeps the remaining list current", () => {
-    const stale = [...REMAINING].filter((relative) => {
-      const file = path.join(srcRoot, relative)
-      return !fs.existsSync(file) || !LITERAL_SMOOTH.test(fs.readFileSync(file, "utf8"))
-    })
-    expect(stale).toEqual([])
   })
 })
