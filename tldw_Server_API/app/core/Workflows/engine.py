@@ -993,29 +993,10 @@ class WorkflowEngine:
                         finalized = True
                         return
                     if status_flag == "cancelled":
-                        self._complete_step_attempt_record(
-                            attempt_id=attempt_id,
-                            step_type=step_type,
-                            status="cancelled",
+                        await self._finish_cancelled_during_step(
+                            definition, run_id, step_id=step_id, step_run_id=step_run_id, attempt_id=attempt_id,
+                            step_type=step_type, outputs=last_outputs, source="start_run",
                         )
-                        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                            self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=last_outputs)
-                        # Emit a step_cancelled event for observability
-                        self._append_event(run_id, "step_cancelled", {"step_id": step_id})
-                        self._append_cancel_acknowledged(
-                            run_id,
-                            step_id=step_id,
-                            phase="during_step",
-                            source="start_run",
-                        )
-                        if not self._update_run_status_guarded(
-                            run_id,
-                            status="cancelled",
-                            status_reason="cancelled_by_user",
-                            ended_at=self._now_iso(),
-                        ):
-                            return
-                        self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": step_id})
                         return
 
                     self._complete_step_attempt_record(
@@ -1108,6 +1089,36 @@ class WorkflowEngine:
             if not finalized:
                 _finalize(keep_secrets)
                 finalized = True
+
+    async def _finish_cancelled_during_step(
+        self,
+        definition: dict[str, Any],
+        run_id: str,
+        *,
+        step_id: str,
+        step_run_id: str,
+        attempt_id: str | None,
+        step_type: str,
+        outputs: dict[str, Any],
+        source: str,
+    ) -> None:
+        """End a run whose step came back cancelled, for ``start_run`` and ``continue_run`` alike.
+
+        The attempt record, the step row, the events, the status, then the completion webhook; nothing after a
+        refused status update. The caller finalizes the run.
+        """
+        self._complete_step_attempt_record(attempt_id=attempt_id, step_type=step_type, status="cancelled")
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=outputs)
+        self._append_event(run_id, "step_cancelled", {"step_id": step_id})
+        self._append_cancel_acknowledged(run_id, step_id=step_id, phase="during_step", source=source)
+        if not self._update_run_status_guarded(
+            run_id, status="cancelled", status_reason="cancelled_by_user", ended_at=self._now_iso()
+        ):
+            return
+        self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": step_id})
+        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+            await self._maybe_send_completion_webhook(definition, run_id, status="cancelled")
 
     def _handle_adapter_wait_state(
         self,
@@ -1540,32 +1551,10 @@ class WorkflowEngine:
                 finalized = True
                 return
             if last.get("__status__") == "cancelled":
-                self._complete_step_attempt_record(
-                    attempt_id=attempt_id,
-                    step_type=stype,
-                    status="cancelled",
+                await self._finish_cancelled_during_step(
+                    definition, run_id, step_id=sid, step_run_id=step_run_id, attempt_id=attempt_id,
+                    step_type=stype, outputs=last, source="continue_run",
                 )
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    self.db.complete_step_run(step_run_id=step_run_id, status="cancelled", outputs=last)
-                self._append_event(run_id, "step_cancelled", {"step_id": sid})
-                self._append_cancel_acknowledged(
-                    run_id,
-                    step_id=sid,
-                    phase="during_step",
-                    source="continue_run",
-                )
-                if not self._update_run_status_guarded(
-                    run_id,
-                    status="cancelled",
-                    status_reason="cancelled_by_user",
-                    ended_at=self._now_iso(),
-                ):
-                    _finalize(False)
-                    finalized = True
-                    return
-                self._append_event(run_id, "run_cancelled", {"by": "user", "during_step": sid})
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    await self._maybe_send_completion_webhook(definition, run_id, status="cancelled")
                 _finalize(False)
                 finalized = True
                 return
@@ -2269,6 +2258,8 @@ class WorkflowEngine:
             run = self.db.get_run(run_id)
             if not run:
                 return
+            if run.status == "cancelled" and run.status_reason == blocked_owners.OWNER_BLOCKED_REASON:
+                return  # nothing goes out in a blocked owner's name: the URL may be an intruder's (TASK-15701)
             import json as _json
             outputs = None
             try:

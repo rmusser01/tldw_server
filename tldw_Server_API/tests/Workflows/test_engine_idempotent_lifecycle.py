@@ -2,12 +2,15 @@ import asyncio
 import json
 import sqlite3
 
+import httpx
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import workflows as workflows_ep
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.Security import egress
 from tldw_Server_API.app.core.Workflows import engine as engine_mod
 from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
 
@@ -148,9 +151,9 @@ async def test_control_run_cancel_duplicate_returns_already_applied(tmp_path):
 _REAL_GET_ADAPTER = engine_mod.get_adapter
 
 
-def _create_owned_run(db, run_id, steps, user_id="7"):
-    db.create_run(run_id=run_id, tenant_id="default", user_id=user_id, inputs={}, workflow_id=None,
-                  definition_version=1, definition_snapshot={"name": run_id, "version": 1, "steps": steps})
+def _create_owned_run(db, run_id, steps, user_id="7", **definition):
+    db.create_run(run_id=run_id, tenant_id="default", user_id=user_id, inputs={}, workflow_id=None, definition_version=1,
+                  definition_snapshot={"name": run_id, "version": 1, "steps": steps, **definition})
 
 
 def _log(step_id):
@@ -333,20 +336,21 @@ async def test_user_cancel_during_a_middle_step_leaves_no_step_row_running(tmp_p
     assert (run.status, run.status_reason) == ("cancelled", "cancelled_by_user")
 
 
-async def test_user_cancel_while_paused_starts_no_further_step(tmp_path, monkeypatch):
-    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
-    run_id = "run-user-cancel-while-paused"
-    _create_owned_run(db, run_id, [{"id": "a", "type": "pauses", "config": {}}, _traced_step("b")])
-    engine = WorkflowEngine(db)
+_PAUSES_THEN_TRACED = [{"id": "a", "type": "pauses", "config": {}}, _traced_step("b")]
 
+
+def _pausing_adapters(engine, run_id):
+    """Step type ``pauses`` pauses the run; ``traced`` and the real types as ``_traced_adapters``."""
     async def _pauses(_config, _context):
         engine.pause(run_id)
         return {}
 
-    monkeypatch.setattr(
-        engine_mod, "get_adapter", lambda step_type: _pauses if step_type == "pauses" else _traced_adapters(step_type)
-    )
-    task = asyncio.create_task(engine.start_run(run_id, RunMode.SYNC))
+    return lambda step_type: _pauses if step_type == "pauses" else _traced_adapters(step_type)
+
+
+async def _cancel_once_b_waits(engine, db, run_id, running):
+    """Run the coroutine ``running`` until step b waits paused, cancel as the user, await the end; the cancel's result."""
+    task = asyncio.create_task(running)
 
     async def _until_step_b_waits():
         # Nothing between b's row and its attempt's _wait_if_paused awaits: once the row exists the run waits there.
@@ -356,11 +360,122 @@ async def test_user_cancel_while_paused_starts_no_further_step(tmp_path, monkeyp
     await asyncio.wait_for(_until_step_b_waits(), timeout=10)
     cancelled = engine.cancel(run_id)
     await asyncio.wait_for(task, timeout=10)
+    return cancelled
+
+
+async def test_user_cancel_while_paused_starts_no_further_step(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-user-cancel-while-paused"
+    _create_owned_run(db, run_id, _PAUSES_THEN_TRACED)
+    engine = WorkflowEngine(db)
+    monkeypatch.setattr(engine_mod, "get_adapter", _pausing_adapters(engine, run_id))
+
+    cancelled = await _cancel_once_b_waits(engine, db, run_id, engine.start_run(run_id, RunMode.SYNC))
 
     rows = db.list_step_runs(run_id=run_id)
     assert [(r["step_id"], r["status"]) for r in rows] == [("a", "succeeded"), ("b", "cancelled")] and _ran(db, run_id) == 0
     run = db.get_run(run_id)
     assert (cancelled, run.status, run.status_reason) == ("applied", "cancelled", "cancelled_by_user")
+
+
+# A cancelled run's completion webhook: the same from both entry points, and none for an owner_blocked cancel.
+
+_HOOK = {"on_completion_webhook": {"url": "https://example.test/hook", "include_outputs": False}}
+
+
+def _completion_webhooks(monkeypatch):
+    """The ``run.status`` of every completion webhook posted; the egress policy lets the test host through."""
+    sent = []
+
+    def _receive(request):
+        sent.append(json.loads(request.content)["run"]["status"])
+        return httpx.Response(200)
+
+    monkeypatch.setattr(
+        http_client, "create_client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(_receive), **kwargs)
+    )
+    monkeypatch.setattr(egress, "is_url_allowed", lambda _url: True)
+    return sent
+
+
+async def test_user_cancel_of_a_paused_run_from_start_run_sends_one_cancelled_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-user-cancel-webhook-start"
+    _create_owned_run(db, run_id, _PAUSES_THEN_TRACED, **_HOOK)
+    engine = WorkflowEngine(db)
+    monkeypatch.setattr(engine_mod, "get_adapter", _pausing_adapters(engine, run_id))
+    sent = _completion_webhooks(monkeypatch)
+
+    assert await _cancel_once_b_waits(engine, db, run_id, engine.start_run(run_id, RunMode.SYNC)) == "applied"
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason, sent) == ("cancelled", "cancelled_by_user", ["cancelled"])  # was none
+
+
+async def test_user_cancel_of_a_paused_run_from_continue_run_sends_one_cancelled_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-user-cancel-webhook-continue"
+    _create_owned_run(db, run_id, _PAUSES_THEN_TRACED, **_HOOK)
+    db.update_run_status(run_id, status="waiting_human")
+    engine = WorkflowEngine(db)
+    monkeypatch.setattr(engine_mod, "get_adapter", _pausing_adapters(engine, run_id))
+    sent = _completion_webhooks(monkeypatch)
+
+    resumed = engine.continue_run(run_id, after_step_id="", next_step_id="a")
+    assert await _cancel_once_b_waits(engine, db, run_id, resumed) == "applied"
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason, sent) == ("cancelled", "cancelled_by_user", ["cancelled"])
+
+
+async def test_an_owner_blocked_cancel_at_the_top_of_a_step_sends_no_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-blocked-webhook-top-of-step"
+    _create_owned_run(db, run_id, [{"id": "a", "type": "blocks", "config": {}}, _traced_step("b")], **_HOOK)
+    engine = WorkflowEngine(db)
+
+    async def _owner_blocked_meanwhile(_config, _context):
+        engine.cancel(run_id, reason=blocked_owners.OWNER_BLOCKED_REASON)  # b's top-of-step check stops the run
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        engine_mod, "get_adapter", lambda t: _owner_blocked_meanwhile if t == "blocks" else _traced_adapters(t)
+    )
+    sent = _completion_webhooks(monkeypatch)
+
+    await engine.start_run(run_id, RunMode.SYNC)
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason, sent, _ran(db, run_id)) == ("cancelled", "owner_blocked", [], 0)  # was sent
+
+
+async def test_an_owner_blocked_cancel_during_a_step_from_start_run_sends_no_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-blocked-webhook-start"
+    _create_owned_run(db, run_id, [_log("a"), _traced_step("b")], **_HOOK)
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _block_from_step(db, run_id, 2))
+    sent = _completion_webhooks(monkeypatch)
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason, sent, _ran(db, run_id)) == ("cancelled", "owner_blocked", [], 0)
+
+
+async def test_an_owner_blocked_cancel_during_a_step_from_continue_run_sends_no_webhook(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-blocked-webhook-continue"
+    _create_owned_run(db, run_id, [_log("a"), _traced_step("b")], **_HOOK)
+    db.update_run_status(run_id, status="waiting_human")
+    monkeypatch.setattr(engine_mod, "get_adapter", _traced_adapters)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", _block_from_step(db, run_id, 2))
+    sent = _completion_webhooks(monkeypatch)
+
+    await WorkflowEngine(db).continue_run(run_id, after_step_id="", next_step_id="a")
+
+    run = db.get_run(run_id)
+    assert (run.status, run.status_reason, sent, _ran(db, run_id)) == ("cancelled", "owner_blocked", [], 0)  # was sent
 
 
 def test_a_failed_sweep_does_not_undo_a_cancel(tmp_path, monkeypatch):
