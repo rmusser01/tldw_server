@@ -37,6 +37,8 @@ import {
   type ResearchVerificationSummary,
 } from '@web/lib/api/researchRuns';
 
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : React.useLayoutEffect;
+
 const TRUST_ARTIFACT_NAMES = [
   'verification_summary.json',
   'unsupported_claims.json',
@@ -1014,6 +1016,13 @@ export default function ResearchRunsPage() {
   const [isLoadingTrust, setIsLoadingTrust] = useState(false);
   const [trustError, setTrustError] = useState<string | null>(null);
   const autoLaunchKeyRef = React.useRef<string | null>(null);
+  const pendingLaunch = React.useRef<symbol | null>(null);
+  const [isCreatingRun, setIsCreatingRun] = useState(false);
+  const selectionVersion = React.useRef(0);
+
+  useEffect(() => () => {
+    pendingLaunch.current = null;
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1040,73 +1049,71 @@ export default function ResearchRunsPage() {
 
   const effectiveSelectedRunId = selectedRunId ?? runsQuery.data?.[0]?.id ?? null;
   const selectedListItem =
-    runsQuery.data?.find((run) => run.id === effectiveSelectedRunId) ?? runsQuery.data?.[0] ?? null;
+    runsQuery.data?.find((run) => run.id === effectiveSelectedRunId) ?? null;
 
   useEffect(() => {
     if (!selectedRunId && runsQuery.data && runsQuery.data.length > 0) {
-      setSelectedRunId(runsQuery.data[0].id);
+      const firstId = runsQuery.data[0].id;
+      setSelectedRunId((current) => current ?? firstId);
     }
   }, [runsQuery.data, selectedRunId]);
 
-  useEffect(() => {
-    if (!launchParams?.autorun || !launchParams.query) {
-      return;
-    }
-    const autoLaunchKey = JSON.stringify(launchParams);
-    if (autoLaunchKeyRef.current === autoLaunchKey) {
-      return;
-    }
-    autoLaunchKeyRef.current = autoLaunchKey;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const createdRun = await createResearchRun(
-          buildResearchRunCreatePayload(launchParams.query!, launchParams)
-        );
-        if (cancelled) {
-          return;
-        }
-        queryClient.setQueryData<ResearchRunListItem[]>(['research-runs'], (current) =>
-          upsertListItem(current, createdRun, launchParams.query!)
-        );
-        setSelectedRunId(createdRun.id);
-        dispatch({ type: 'replace-run', run: createdRun });
-        setQuestion('');
-        replaceResearchLaunchUrl(createdRun.id, launchParams);
-        setLaunchParams((current) =>
-          current
-            ? {
-                ...current,
-                autorun: false,
-                query: null,
-                runId: createdRun.id,
-                chatId: null,
-                launchMessageId: null,
-                followUp: null,
-              }
-            : current
-        );
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        show({
-          title: 'Run creation failed',
-          description: error instanceof Error ? error.message : 'Unable to start research run',
-          variant: 'danger',
-        });
-        autoLaunchKeyRef.current = null;
+  const startRun = React.useCallback(async (query: string, params: ResearchLaunchParams | null) => {
+    if (!query || pendingLaunch.current) return;
+    const launch = Symbol();
+    pendingLaunch.current = launch;
+    setIsCreatingRun(true);
+    try {
+      const createdRun = await createResearchRun(buildResearchRunCreatePayload(query, params));
+      if (pendingLaunch.current !== launch) return;
+      queryClient.setQueryData<ResearchRunListItem[]>(['research-runs'], (current) =>
+        upsertListItem(current, createdRun, query)
+      );
+      setSelectedRunId(createdRun.id);
+      dispatch({ type: 'replace-run', run: createdRun });
+      setQuestion('');
+      replaceResearchLaunchUrl(createdRun.id, params);
+      setLaunchParams((current) => current && {
+        ...current,
+        autorun: false,
+        query: null,
+        runId: createdRun.id,
+        chatId: null,
+        launchMessageId: null,
+        followUp: null,
+      });
+    } catch (error) {
+      if (pendingLaunch.current !== launch) return;
+      show({
+        title: 'Run creation failed',
+        description: error instanceof Error ? error.message : 'Unable to start research run',
+        variant: 'danger',
+      });
+      autoLaunchKeyRef.current = null;
+    } finally {
+      if (pendingLaunch.current === launch) {
+        pendingLaunch.current = null;
+        setIsCreatingRun(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [launchParams, queryClient, show]);
+    }
+  }, [queryClient, show]);
 
   useEffect(() => {
+    if (!launchParams?.autorun || !launchParams.query) return;
+    const key = JSON.stringify(launchParams);
+    if (autoLaunchKeyRef.current === key) return;
+    autoLaunchKeyRef.current = key;
+    void startRun(launchParams.query, launchParams);
+  }, [launchParams, startRun]);
+
+  useIsomorphicLayoutEffect(() => {
     dispatch({ type: 'clear' });
     setIsLoadingTrust(false);
     setTrustError(null);
+    // A new visit to the same run must also invalidate reads from its previous visit.
+    return () => {
+      selectionVersion.current += 1;
+    };
   }, [effectiveSelectedRunId]);
 
   const selectedRunQuery = useQuery({
@@ -1147,8 +1154,26 @@ export default function ResearchRunsPage() {
     });
   }, [effectiveSelectedRunId, queryClient, show]);
 
-  const selectedSnapshot = state.snapshot;
+  const selectedSnapshot = state.snapshot?.run.id === effectiveSelectedRunId ? state.snapshot : null;
   const selectedRun = selectedSnapshot?.run ?? selectedRunQuery.data ?? selectedListItem;
+  const knownTitle =
+    selectedListItem?.query ||
+    (selectedSnapshot?.run as (ResearchRun & { query?: string }) | undefined)?.query;
+  // The detail and stream contracts omit the question. Look up off-page titles by their exact id.
+  const linkedRunTitle = useQuery({
+    queryKey: ['research-run-title', effectiveSelectedRunId],
+    queryFn: async () => {
+      const rows = await listResearchRuns(1, effectiveSelectedRunId!);
+      return rows.find((row) => row.id === effectiveSelectedRunId)?.query ?? null;
+    },
+    enabled: Boolean(
+      effectiveSelectedRunId &&
+      selectedRunQuery.isSuccess &&
+      selectedRunQuery.data.id === effectiveSelectedRunId &&
+      !runsQuery.isPending &&
+      !knownTitle
+    ),
+  });
   const backToChatHref = selectedRun?.chat_id
     ? buildChatThreadPath({
         serverChatId: selectedRun.chat_id,
@@ -1194,17 +1219,12 @@ export default function ResearchRunsPage() {
     !state.bundle &&
     !allTrustArtifactsLoaded &&
     trustArtifacts.length > 0 &&
-    TRUST_READY_PHASES.has(selectedRun.phase) &&
-    !isLoadingTrust;
+    TRUST_READY_PHASES.has(selectedRun.phase);
   const checkpointEvaluation = useMemo(
     () => evaluateCheckpointEditor(checkpointEditor),
     [checkpointEditor]
   );
-  const selectedRunTitle =
-    selectedListItem?.query ||
-    (selectedSnapshot?.run as ResearchRun & { query?: string } | undefined)?.query ||
-    selectedRun?.id ||
-    'No run selected';
+  const selectedRunTitle = knownTitle || linkedRunTitle.data || effectiveSelectedRunId || 'No run selected';
 
   useEffect(() => {
     setCheckpointEditor(buildCheckpointEditor(selectedSnapshot?.checkpoint));
@@ -1222,52 +1242,21 @@ export default function ResearchRunsPage() {
     }
   }, [loadedTrustArtifactNames.length, selectedRun, state.bundle]);
 
-  async function handleCreateRun(event: React.FormEvent<HTMLFormElement>) {
+  function handleCreateRun(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmed = question.trim();
-    if (!trimmed) {
-      return;
-    }
-    try {
-      const createdRun = await createResearchRun(
-        buildResearchRunCreatePayload(trimmed, launchParams)
-      );
-      queryClient.setQueryData<ResearchRunListItem[]>(['research-runs'], (current) =>
-        upsertListItem(current, createdRun, trimmed)
-      );
-      setSelectedRunId(createdRun.id);
-      dispatch({ type: 'replace-run', run: createdRun });
-      setQuestion('');
-      replaceResearchLaunchUrl(createdRun.id, launchParams);
-      setLaunchParams((current) =>
-        current
-          ? {
-              ...current,
-              autorun: false,
-              query: null,
-              runId: createdRun.id,
-              chatId: null,
-              launchMessageId: null,
-              followUp: null,
-            }
-          : current
-      );
-    } catch (error) {
-      show({
-        title: 'Run creation failed',
-        description: error instanceof Error ? error.message : 'Unable to start research run',
-        variant: 'danger',
-      });
-    }
+    void startRun(question.trim(), launchParams);
   }
 
   async function handleRefreshSelectedRun() {
     if (!effectiveSelectedRunId) {
       return;
     }
+    const version = selectionVersion.current;
     const refreshed = await selectedRunQuery.refetch();
-    if (refreshed.data) {
-      dispatch({ type: 'replace-run', run: refreshed.data });
+    if (selectionVersion.current !== version || !refreshed.isSuccess) return;
+    dispatch({ type: 'replace-run', run: refreshed.data });
+    if (linkedRunTitle.isError) {
+      void linkedRunTitle.refetch();
     }
   }
 
@@ -1320,27 +1309,35 @@ export default function ResearchRunsPage() {
     }
   }
 
-  async function handleLoadArtifact(artifactName: string) {
-    if (!effectiveSelectedRunId) {
-      return;
+  async function loadSelectedContent(read: (runId: string) => Promise<ConsoleAction>) {
+    if (!effectiveSelectedRunId) return;
+    const version = selectionVersion.current;
+    try {
+      const action = await read(effectiveSelectedRunId);
+      if (selectionVersion.current === version) dispatch(action);
+    } catch (error) {
+      if (selectionVersion.current === version) {
+        show({
+          title: 'Research data unavailable',
+          description: error instanceof Error ? error.message : 'Unable to load research data',
+          variant: 'danger',
+        });
+      }
     }
-    const artifact = await getResearchArtifact(effectiveSelectedRunId, artifactName);
-    dispatch({
-      type: 'store-artifact',
-      artifactName,
-      content: artifact.content,
+  }
+
+  function handleLoadArtifact(artifactName: string) {
+    return loadSelectedContent(async (id) => {
+      const { content } = await getResearchArtifact(id, artifactName);
+      return { type: 'store-artifact', artifactName, content };
     });
   }
 
-  async function handleLoadBundle() {
-    if (!effectiveSelectedRunId) {
-      return;
-    }
-    const bundle = await getResearchBundle(effectiveSelectedRunId);
-    dispatch({
+  function handleLoadBundle() {
+    return loadSelectedContent(async (id) => ({
       type: 'store-bundle',
-      bundle,
-    });
+      bundle: await getResearchBundle(id),
+    }));
   }
 
   async function handleLoadTrustDetails() {
@@ -1353,6 +1350,7 @@ export default function ResearchRunsPage() {
     if (missingArtifacts.length === 0) {
       return;
     }
+    const version = selectionVersion.current;
     setIsLoadingTrust(true);
     setTrustError(null);
     try {
@@ -1362,6 +1360,7 @@ export default function ResearchRunsPage() {
           return { artifactName, content: artifact.content };
         })
       );
+      if (selectionVersion.current !== version) return;
       loadedArtifacts.forEach(({ artifactName, content }) => {
         dispatch({
           type: 'store-artifact',
@@ -1370,9 +1369,11 @@ export default function ResearchRunsPage() {
         });
       });
     } catch (error) {
-      setTrustError(error instanceof Error ? error.message : 'Unable to load trust details');
+      if (selectionVersion.current === version) {
+        setTrustError(error instanceof Error ? error.message : 'Unable to load trust details');
+      }
     } finally {
-      setIsLoadingTrust(false);
+      if (selectionVersion.current === version) setIsLoadingTrust(false);
     }
   }
 
@@ -1533,9 +1534,10 @@ export default function ResearchRunsPage() {
             />
             <button
               type="submit"
-              className="inline-flex rounded-full bg-primary px-4 py-2 text-sm font-medium text-white transition hover:opacity-90"
+              disabled={isCreatingRun}
+              className="inline-flex rounded-full bg-primary px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
-              Start run
+              {isCreatingRun ? 'Starting run…' : 'Start run'}
             </button>
           </form>
 
@@ -1665,7 +1667,15 @@ export default function ResearchRunsPage() {
           </div>
 
           {!selectedRun && (
-            <div className="py-10 text-sm text-muted-foreground">Select a research run to inspect it.</div>
+            <div className="py-10 text-sm text-muted-foreground">
+              {selectedRunQuery.isError ? (
+                <span role="alert">Unable to load this research run.</span>
+              ) : effectiveSelectedRunId ? (
+                'Loading research run…'
+              ) : (
+                'Select a research run to inspect it.'
+              )}
+            </div>
           )}
 
           {selectedRun && (

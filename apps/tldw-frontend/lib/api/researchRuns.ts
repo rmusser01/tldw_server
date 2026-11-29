@@ -256,8 +256,8 @@ async function readResearchRunStream(
   return { cursor, terminalSeen };
 }
 
-export function listResearchRuns(limit?: number): Promise<ResearchRunListItem[]> {
-  const query = typeof limit === 'number' ? toQuery({ limit }) : '';
+export function listResearchRuns(limit?: number, sessionId?: string): Promise<ResearchRunListItem[]> {
+  const query = toQuery({ limit, session_id: sessionId });
   return apiClient.get<ResearchRunListItem[]>(`/research/runs${query}`);
 }
 
