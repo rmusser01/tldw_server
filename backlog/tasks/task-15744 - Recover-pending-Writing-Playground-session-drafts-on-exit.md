@@ -32,6 +32,7 @@ Reproduced at dev 0cb8fe10f7. At 799 ms, leaving unmounted the only map and canc
 Store unacknowledged payloads in the application QueryClient while that account and tab are active. Serialize by originating session and expected version, and wait for acknowledgement before normal route changes. Explicit retry of a version conflict applies local edits to the current remote revision while preserving other fields. A first failed leave stays in the editor. The user can retry or choose to leave the draft in this tab on a subsequent navigation. The hard-navigation beforeunload prompt and the separate confirmation for an uncommitted manuscript or generation are preserved. Account, credential and server changes retire pending work. No document-close or tab-crash persistence is claimed.
 
 ADR assessment. Reviewed Docs/ADR/README.md. This repair reuses the established authenticated session API, optimistic version header, app QueryClient, account boundary and shared route guard. It adds no durable storage contract or API change requiring a new ADR.
+Follow-up PR https://github.com/rmusser01/tldw_server/pull/3761 targets dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
