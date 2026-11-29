@@ -534,6 +534,7 @@ import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_
 import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Chat import call_state as _call_state
 
 _config = load_comprehensive_config()
 # ConfigParser uses sections, check if Chat-Module section exists
@@ -3000,136 +3001,138 @@ async def create_chat_completion(
     Returns:
         Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.
     """
-    current_loop = asyncio.get_running_loop()
+    state = _call_state.ChatCompletionCall.from_call_locals(locals())
+
+    state.current_loop = asyncio.get_running_loop()
 
     # Generate unique request ID for tracking and set it in context
-    request_id = set_request_id()
+    state.request_id = set_request_id()
 
     # Database is provided via dependency; async wrapper not needed here
 
     # Initialize metrics collector
-    metrics = _chat_metrics.get_chat_metrics()
+    state.metrics = _chat_metrics.get_chat_metrics()
 
     # Budget enforcement is handled by the dependency and/or middleware.
     # Avoid duplicating authorization logic in the handler to prevent drift.
 
     # Optional ingress enforcement for base64 image payload sizes (off by default).
-    enforce_image_size = _resolve_base64_image_limit_enforcement()
-    max_image_bytes = get_max_base64_bytes() if enforce_image_size else None
+    state.enforce_image_size = _resolve_base64_image_limit_enforcement()
+    state.max_image_bytes = get_max_base64_bytes() if state.enforce_image_size else None
 
     # Capture raw model/provider input before any normalization for later decisions
-    raw_model_input = request_data.model
-    raw_api_provider_input = getattr(request_data, "api_provider", None)
-    explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
-    auto_model_requested = str(raw_model_input or "").strip().lower() == "auto"
-    explicit_model_requested = bool(str(raw_model_input or "").strip()) and not auto_model_requested
-    strict_model_selection = _should_enforce_strict_model_selection()
-    allow_provider_fallback_for_request = (
+    state.raw_model_input = state.request_data.model
+    raw_api_provider_input = getattr(state.request_data, "api_provider", None)
+    state.explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
+    auto_model_requested = str(state.raw_model_input or "").strip().lower() == "auto"
+    state.explicit_model_requested = bool(str(state.raw_model_input or "").strip()) and not auto_model_requested
+    state.strict_model_selection = _should_enforce_strict_model_selection()
+    state.allow_provider_fallback_for_request = (
         ENABLE_PROVIDER_FALLBACK
-        and not (strict_model_selection and explicit_model_requested)
+        and not (state.strict_model_selection and state.explicit_model_requested)
     )
-    routing_decision = None
+    state.routing_decision = None
     routing_debug: dict[str, Any] | None = None
 
-    client_id = getattr(chat_db, 'client_id', 'unknown_client')
+    state.client_id = getattr(state.chat_db, 'client_id', 'unknown_client')
 
     # Get user ID for rate limiting and audit (use authenticated user)
-    user_id = str(current_user.id) if current_user and getattr(current_user, 'id', None) is not None else client_id
-    user_base_dir = None
-    if current_user and getattr(current_user, "id", None) is not None:
+    state.user_id = str(state.current_user.id) if state.current_user and getattr(state.current_user, 'id', None) is not None else state.client_id
+    state.user_base_dir = None
+    if state.current_user and getattr(state.current_user, "id", None) is not None:
         try:
-            user_base_dir = DatabasePaths.get_user_base_directory(current_user.id)
+            state.user_base_dir = DatabasePaths.get_user_base_directory(state.current_user.id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            user_base_dir = None
+            state.user_base_dir = None
 
-    native_history_selection = request_data.tldw_history_selection_v1 or request_data.tldw_history_server_existing_input_v1
-    validation_request_data = request_data
-    if request_data.tldw_history_server_existing_input_v1 is not None:
-        validation_request_data = await _existing_input_validation_request(
-            request_data, request, current_user, chat_db, scope_type, workspace_id,
+    state.native_history_selection = state.request_data.tldw_history_selection_v1 or state.request_data.tldw_history_server_existing_input_v1
+    state.validation_request_data = state.request_data
+    if state.request_data.tldw_history_server_existing_input_v1 is not None:
+        state.validation_request_data = await _existing_input_validation_request(
+            state.request_data, state.request, state.current_user, state.chat_db, state.scope_type, state.workspace_id,
         )
 
     # Validate request payload using helper function before routing so auto model
     # selection sees the finalized request shape, including validated/injected tools.
     validation_start = time.time()
     is_valid, error_message = await validate_request_payload(
-        validation_request_data,
+        state.validation_request_data,
         max_messages=MAX_MESSAGES_PER_REQUEST,
         max_images=MAX_IMAGES_PER_REQUEST,
         max_text_length=MAX_TEXT_LENGTH,
-        enforce_image_max_bytes=enforce_image_size,
-        max_image_bytes=max_image_bytes,
+        enforce_image_max_bytes=state.enforce_image_size,
+        max_image_bytes=state.max_image_bytes,
     )
-    metrics.metrics.validation_duration.record(time.time() - validation_start)
+    state.metrics.metrics.validation_duration.record(time.time() - validation_start)
 
     if not is_valid:
-        metrics.track_validation_failure("payload", error_message)
+        state.metrics.track_validation_failure("payload", error_message)
         logger.warning(f"Request validation failed: {error_message}")
         if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
 
     try:
-        if request_data.conversation_id:
-            request_data.conversation_id = validate_conversation_id(request_data.conversation_id)
+        if state.request_data.conversation_id:
+            state.request_data.conversation_id = validate_conversation_id(state.request_data.conversation_id)
             supplied_scope = (
-                _resolve_conversation_scope(scope_type, workspace_id)
-                if scope_type is not None or workspace_id is not None else None
+                _resolve_conversation_scope(state.scope_type, state.workspace_id)
+                if state.scope_type is not None or state.workspace_id is not None else None
             )
             conversation = await asyncio.to_thread(
                 _verify_conversation_ownership,
-                chat_db, request_data.conversation_id, current_user, supplied_scope,
+                state.chat_db, state.request_data.conversation_id, state.current_user, supplied_scope,
                 use_stored_scope=supplied_scope is None,
                 conceal_foreign=True,
             )
-            conversation_scope = _resolve_conversation_scope(**_scoped_conversation_fields(conversation))
-            if conversation_scope.scope_type == "workspace":
+            state.conversation_scope = _resolve_conversation_scope(**_scoped_conversation_fields(conversation))
+            if state.conversation_scope.scope_type == "workspace":
                 workspace = await asyncio.to_thread(
-                    require_workspace_for_chat_creation, chat_db, conversation_scope.workspace_id,
+                    require_workspace_for_chat_creation, state.chat_db, state.conversation_scope.workspace_id,
                 )
-                if str(workspace.get("client_id") or "") != user_id:
+                if str(workspace.get("client_id") or "") != state.user_id:
                     raise HTTPException(status_code=404, detail="Workspace not found")
             await asyncio.to_thread(
-                _conversation_admission.require_current_persona, chat_db, owner_id=user_id, conversation=conversation,
+                _conversation_admission.require_current_persona, state.chat_db, owner_id=state.user_id, conversation=conversation,
             )
-        if request_data.character_id:
-            request_data.character_id = validate_character_id(request_data.character_id)
-        if request_data.tools:
+        if state.request_data.character_id:
+            state.request_data.character_id = validate_character_id(state.request_data.character_id)
+        if state.request_data.tools:
             tools_as_dicts = [
                 tool.model_dump(exclude_none=True) if hasattr(tool, 'model_dump') else tool
-                for tool in request_data.tools
+                for tool in state.request_data.tools
             ]
-            provider_hint = request_data.api_provider or _get_default_provider()
-            request_data.tools = validate_tool_definitions(tools_as_dicts, provider=provider_hint)
+            provider_hint = state.request_data.api_provider or _get_default_provider()
+            state.request_data.tools = validate_tool_definitions(tools_as_dicts, provider=provider_hint)
         if (
-            native_history_selection is None
-            and user_base_dir is not None
-            and current_user
-            and getattr(current_user, "id", None) is not None
+            state.native_history_selection is None
+            and state.user_base_dir is not None
+            and state.current_user
+            and getattr(state.current_user, "id", None) is not None
         ):
-            request_data.tools = await _context_integration.add_skill_tool_to_tools_list_async(
-                request_data.tools,
-                user_id=current_user.id,
-                base_path=user_base_dir,
-                db=chat_db,
+            state.request_data.tools = await _context_integration.add_skill_tool_to_tools_list_async(
+                state.request_data.tools,
+                user_id=state.current_user.id,
+                base_path=state.user_base_dir,
+                db=state.chat_db,
             )
-        if request_data.temperature is not None:
-            request_data.temperature = validate_temperature(request_data.temperature)
-        if request_data.max_tokens is not None:
-            request_data.max_tokens = validate_max_tokens(request_data.max_tokens)
-        if request_data.max_completion_tokens is not None:
-            request_data.max_completion_tokens = validate_max_tokens(request_data.max_completion_tokens)
+        if state.request_data.temperature is not None:
+            state.request_data.temperature = validate_temperature(state.request_data.temperature)
+        if state.request_data.max_tokens is not None:
+            state.request_data.max_tokens = validate_max_tokens(state.request_data.max_tokens)
+        if state.request_data.max_completion_tokens is not None:
+            state.request_data.max_completion_tokens = validate_max_tokens(state.request_data.max_completion_tokens)
     except ValueError as e:
         logger.warning(f"Input validation error: {e}")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from e
 
     try:
         runtime_user_id, runtime_team_ids, runtime_org_ids, trusted_base_url_override = (
-            _trusted_credential_runtime_scope(request, current_user)
+            _trusted_credential_runtime_scope(state.request, state.current_user)
         )
     except ByokResolutionError as exc:
         raise_detached_error(_provider_credential_http_exception(exc))
-    credential_runtime = ProviderCredentialRuntime(
+    state.credential_runtime = ProviderCredentialRuntime(
         user_id=runtime_user_id,
         team_ids=runtime_team_ids,
         org_ids=runtime_org_ids,
@@ -3141,13 +3144,13 @@ async def create_chat_completion(
     try:
         if auto_model_requested:
             try:
-                routing_decision, routing_debug = await _resolve_auto_chat_routing_decision(
-                    request_data,
-                    request=request,
+                state.routing_decision, routing_debug = await _resolve_auto_chat_routing_decision(
+                    state.request_data,
+                    request=state.request,
                     sticky_store=routing_decision_store,
-                    current_user=current_user,
-                    request_id=request_id,
-                    credential_runtime=credential_runtime,
+                    current_user=state.current_user,
+                    request_id=state.request_id,
+                    credential_runtime=state.credential_runtime,
                 )
             except BaseException as exc:
                 if isinstance(
@@ -3156,10 +3159,10 @@ async def create_chat_completion(
                 ):
                     raise_detached_error(_provider_credential_http_exception(exc))
                 raise
-            if routing_decision is None:
+            if state.routing_decision is None:
                 candidate_count = int((routing_debug or {}).get("candidate_count") or 0)
                 if candidate_count > 0:
-                    await enforce_llm_quota_if_the_router_was_refused(getattr(current_user, "id", None), routing_debug)
+                    await enforce_llm_quota_if_the_router_was_refused(getattr(state.current_user, "id", None), routing_debug)
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail={
@@ -3180,93 +3183,93 @@ async def create_chat_completion(
                     },
                 )
             if str((routing_debug or {}).get("policy", {}).get("boundary_mode") or "").strip().lower() == "pinned_provider":
-                allow_provider_fallback_for_request = False
+                state.allow_provider_fallback_for_request = False
 
-        request_model_was_explicit = bool(str(getattr(request_data, "model", None) or "").strip())
+        state.request_model_was_explicit = bool(str(getattr(state.request_data, "model", None) or "").strip())
 
         (
             metrics_provider,
             metrics_model,
-            selected_provider,
-            selected_model,
+            state.selected_provider,
+            state.selected_model,
             provider_debug,
         ) = _chat_service.resolve_provider_and_model(
-            request_data=request_data,
+            request_data=state.request_data,
             metrics_default_provider=get_default_provider(),
             normalize_default_provider=_get_default_provider(),
-            routing_decision=routing_decision,
+            routing_decision=state.routing_decision,
         )
 
-        provider = metrics_provider
-        model = metrics_model
-        initial_provider = selected_provider
+        state.provider = metrics_provider
+        state.model = metrics_model
+        state.initial_provider = state.selected_provider
 
         try:
             logger.debug("Provider/model resolution: {}", provider_debug)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as log_err:  # pragma: no cover - defensive
             logger.debug("Provider/model resolution logging skipped: {}", log_err)
 
-        context = None
-        if audit_service:
+        state.context = None
+        if state.audit_service:
             try:
-                context = AuditContext(
-                    user_id=user_id,
-                    request_id=request_id,
-                    ip_address=request.client.host if request and hasattr(request, "client") else None,
+                state.context = AuditContext(
+                    user_id=state.user_id,
+                    request_id=state.request_id,
+                    ip_address=state.request.client.host if state.request and hasattr(state.request, "client") else None,
                     endpoint="/chat/completions",
                     method="POST",
                 )
-                await audit_service.log_event(
+                await state.audit_service.log_event(
                     event_type=AuditEventType.API_REQUEST,
-                    context=context,
+                    context=state.context,
                     action="chat_completion_request",
                     metadata={
-                        "model": model,
-                        "provider": provider,
-                        "message_count": len(request_data.messages),
-                        "streaming": request_data.stream,
-                        "has_tools": bool(request_data.tools),
-                        "conversation_id": request_data.conversation_id,
+                        "model": state.model,
+                        "provider": state.provider,
+                        "message_count": len(state.request_data.messages),
+                        "streaming": state.request_data.stream,
+                        "has_tools": bool(state.request_data.tools),
+                        "conversation_id": state.request_data.conversation_id,
                     },
                 )
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as log_error:
                 logger.warning(f"Failed to log audit event: {log_error}")
 
         try:
-            usage_log.log_event(
+            state.usage_log.log_event(
                 "chat.completions",
-                tags=[provider, model],
-                metadata={"message_count": len(request_data.messages), "stream": bool(request_data.stream)},
+                tags=[state.provider, state.model],
+                metadata={"message_count": len(state.request_data.messages), "stream": bool(state.request_data.stream)},
             )
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _usage_log_err:
             logger.debug(f"Usage event logging failed: {_usage_log_err}")
 
-        _rg_handle_id = None
+        state._rg_handle_id = None
         _rg_policy_id = None
-        rg_finalized = False
+        state.rg_finalized = False
 
         # Billing: initialized after request_json is available (see below)
-        _billing_enforcer: _billing_deps.LimitEnforcer | None = None
-        _billing_enforcer_entered = False
-        chat_macro_intent: dict[str, Any] | None = None
-        native_stream_failure: HTTPException | None = None
+        state._billing_enforcer: _billing_deps.LimitEnforcer | None = None
+        state._billing_enforcer_entered = False
+        state.chat_macro_intent: dict[str, Any] | None = None
+        state.native_stream_failure: HTTPException | None = None
 
-        _track_request_cm = metrics.track_request(
-            provider=provider, model=model, streaming=request_data.stream, client_id=client_id
+        state._track_request_cm = state.metrics.track_request(
+            provider=state.provider, model=state.model, streaming=state.request_data.stream, client_id=state.client_id
         )
-        span = await _track_request_cm.__aenter__()
+        span = await state._track_request_cm.__aenter__()
         try:
             # Authentication is enforced via get_request_user dependency (JWT or X-API-KEY).
             # If it fails, FastAPI raises 401 before reaching here. No further checks needed.
 
             # Slash command handling: compute, moderate, then optionally inject
             try:
-                if command_router.commands_enabled() and request_data and request_data.messages:
+                if command_router.commands_enabled() and state.request_data and state.request_data.messages:
                     # Locate the most recent user message text
                     last_user_idx = None
                     last_text = None
-                    for idx in range(len(request_data.messages) - 1, -1, -1):
-                        m = request_data.messages[idx]
+                    for idx in range(len(state.request_data.messages) - 1, -1, -1):
+                        m = state.request_data.messages[idx]
                         if getattr(m, 'role', None) == 'user':
                             if isinstance(m.content, str):
                                 last_text = m.content
@@ -3285,28 +3288,28 @@ async def create_chat_completion(
                         if parsed:
                             cmd_name, cmd_args = parsed
                             ctx = command_router.CommandContext(
-                                user_id=str(getattr(current_user, 'id', 'anonymous')),
-                                auth_user_id=int(getattr(current_user, 'id', 0)) if getattr(current_user, 'id', None) is not None else None,
+                                user_id=str(getattr(state.current_user, 'id', 'anonymous')),
+                                auth_user_id=int(getattr(state.current_user, 'id', 0)) if getattr(state.current_user, 'id', None) is not None else None,
                                 request_meta={
                                     'endpoint': '/chat/completions',
-                                    'auth_user_id': int(getattr(current_user, 'id', 0)) if getattr(current_user, 'id', None) is not None else None,
-                                    'permissions': list(getattr(current_user, 'permissions', []) or []),
-                                    'roles': list(getattr(current_user, 'roles', []) or []),
-                                    'is_admin': bool(getattr(current_user, 'is_admin', False)),
+                                    'auth_user_id': int(getattr(state.current_user, 'id', 0)) if getattr(state.current_user, 'id', None) is not None else None,
+                                    'permissions': list(getattr(state.current_user, 'permissions', []) or []),
+                                    'roles': list(getattr(state.current_user, 'roles', []) or []),
+                                    'is_admin': bool(getattr(state.current_user, 'is_admin', False)),
                                     'auth_mode': load_auth_config().mode,
-                                    'is_single_user_owner': bool(getattr(current_user, 'is_single_user_owner', False)),
-                                    'conversation_id': request_data.conversation_id,
-                                    'character_id': request_data.character_id,
-                                    'chat_db': chat_db,
-                                    'user_base_dir': user_base_dir,
-                                    'selected_provider': selected_provider,
-                                    'selected_model': selected_model,
-                                    'tools': request_data.tools,
+                                    'is_single_user_owner': bool(getattr(state.current_user, 'is_single_user_owner', False)),
+                                    'conversation_id': state.request_data.conversation_id,
+                                    'character_id': state.request_data.character_id,
+                                    'chat_db': state.chat_db,
+                                    'user_base_dir': state.user_base_dir,
+                                    'selected_provider': state.selected_provider,
+                                    'selected_model': state.selected_model,
+                                    'tools': state.request_data.tools,
                                 },
                             )
                             result = await command_router.async_dispatch_command(ctx, cmd_name, cmd_args)
                             inj_mode = command_router.get_injection_mode()
-                            override = getattr(request_data, 'slash_command_injection_mode', None)
+                            override = getattr(state.request_data, 'slash_command_injection_mode', None)
                             if isinstance(override, str) and override.lower() in {"system", "preface", "replace"}:
                                 inj_mode = override.lower()
                             inj_meta = {
@@ -3316,7 +3319,7 @@ async def create_chat_completion(
                                 'result_ok': bool(result.ok),
                                 'error': (result.metadata or {}).get('error') if hasattr(result, 'metadata') else None,
                                 'rbac': (result.metadata or {}).get('rbac') if hasattr(result, 'metadata') else None,
-                                'conversation_id': request_data.conversation_id,
+                                'conversation_id': state.request_data.conversation_id,
                             }
                             # Prepare content for injection and run input moderation on it
                             content_text = command_router.build_injection_text(cmd_name, result.content)
@@ -3333,11 +3336,11 @@ async def create_chat_completion(
                                 # Determine effective policy for this user/client
                                 req_user_id = None
                                 try:
-                                    if request is not None and hasattr(request, "state"):
-                                        req_user_id = getattr(request.state, "user_id", None)
+                                    if state.request is not None and hasattr(state.request, "state"):
+                                        req_user_id = getattr(state.request.state, "user_id", None)
                                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                                     req_user_id = None
-                                policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id, surface="chat.completions")
+                                policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else state.client_id, surface="chat.completions")
                                 action, redacted, matched, category = moderation.evaluate_action(content_text, policy, 'input')
                                 if action and action != 'pass':
                                     inj_mod['action'] = action
@@ -3350,11 +3353,11 @@ async def create_chat_completion(
                                         inj_mod['blocked'] = True
                                 # Track moderation for metrics
                                 with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                                    metrics.track_moderation_input(str(req_user_id or client_id), inj_mod['action'], category=(inj_mod.get('category') or "default"))
+                                    state.metrics.track_moderation_input(str(req_user_id or state.client_id), inj_mod['action'], category=(inj_mod.get('category') or "default"))
                                     # Audit moderation decision
                                     await write_mandatory_moderation_audit(
-                                        audit_service=audit_service,
-                                        audit_context=context,
+                                        audit_service=state.audit_service,
+                                        audit_context=state.context,
                                         audit_event_type=AuditEventType.SECURITY_VIOLATION,
                                         action="moderation.input",
                                         result=("failure" if inj_mod['blocked'] else "success"),
@@ -3372,8 +3375,8 @@ async def create_chat_completion(
                                                     matched_pattern=inj_mod.get("pattern"),
                                                     effective_policy=policy.to_dict() if hasattr(policy, "to_dict") else {},
                                                     source_type="chat",
-                                                    source_id=str(request_data.conversation_id) if request_data.conversation_id else None,
-                                                    user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
+                                                    source_id=str(state.request_data.conversation_id) if state.request_data.conversation_id else None,
+                                                    user_id=str(req_user_id or state.client_id) if (req_user_id or state.client_id) else None,
                                                     session_id=None,
                                                 )
                                             )
@@ -3401,10 +3404,10 @@ async def create_chat_completion(
 
                             # Audit the command execution (with moderation outcome attached)
                             try:
-                                if audit_service and context:
-                                    await audit_service.log_event(
+                                if state.audit_service and state.context:
+                                    await state.audit_service.log_event(
                                         event_type=AuditEventType.API_REQUEST,
-                                        context=context,
+                                        context=state.context,
                                         action="chat.command.executed",
                                         result=("success" if (result.ok and not inj_mod.get('blocked')) else "failure"),
                                         metadata=inj_meta,
@@ -3416,12 +3419,12 @@ async def create_chat_completion(
                             if not inj_mod.get('blocked'):
                                 if inj_mode == 'preface':
                                     # Prefix the user's message
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
+                                    if isinstance(state.request_data.messages[last_user_idx].content, str):
                                         rest = (cmd_args or '').strip()
                                         new_user_text = (f"{moderated_content_text}\n\n{rest}" if rest else f"{moderated_content_text}")
-                                        request_data.messages[last_user_idx].content = new_user_text
+                                        state.request_data.messages[last_user_idx].content = new_user_text
                                     else:
-                                        parts = request_data.messages[last_user_idx].content
+                                        parts = state.request_data.messages[last_user_idx].content
                                         for part in parts:
                                             if getattr(part, 'type', None) == 'text':
                                                 rest = (cmd_args or '').strip()
@@ -3429,20 +3432,20 @@ async def create_chat_completion(
                                                 break
                                 elif inj_mode == 'replace':
                                     # Replace the user's message entirely with the command result
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
-                                        request_data.messages[last_user_idx].content = moderated_content_text
+                                    if isinstance(state.request_data.messages[last_user_idx].content, str):
+                                        state.request_data.messages[last_user_idx].content = moderated_content_text
                                     else:
-                                        parts = request_data.messages[last_user_idx].content
+                                        parts = state.request_data.messages[last_user_idx].content
                                         for part in parts:
                                             if getattr(part, 'type', None) == 'text':
                                                 part.text = moderated_content_text
                                                 break
                                 else:
                                     # System injection and strip the command from user text
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
-                                        request_data.messages[last_user_idx].content = (cmd_args or '').strip()
+                                    if isinstance(state.request_data.messages[last_user_idx].content, str):
+                                        state.request_data.messages[last_user_idx].content = (cmd_args or '').strip()
                                     else:
-                                        parts = request_data.messages[last_user_idx].content
+                                        parts = state.request_data.messages[last_user_idx].content
                                         for part in parts:
                                             if getattr(part, 'type', None) == 'text':
                                                 part.text = (cmd_args or '').strip()
@@ -3458,7 +3461,7 @@ async def create_chat_completion(
                                         # Attach metadata if possible
                                         with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
                                             sys_msg.metadata = {"tldw_injection": inj_meta, "moderation": inj_mod}
-                                        request_data.messages.append(sys_msg)
+                                        state.request_data.messages.append(sys_msg)
                                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as inj_err:
                                         logger.debug(f"Failed to append system injection message: {inj_err}")
                         else:
@@ -3468,9 +3471,9 @@ async def create_chat_completion(
                                 try:
                                     macro_service = await asyncio.to_thread(
                                         _build_chat_macro_service,
-                                        current_user=current_user,
-                                        chat_db=chat_db,
-                                        user_base_dir=user_base_dir,
+                                        current_user=state.current_user,
+                                        chat_db=state.chat_db,
+                                        user_base_dir=state.user_base_dir,
                                     )
                                     macro_item = (
                                         await asyncio.to_thread(
@@ -3489,7 +3492,7 @@ async def create_chat_completion(
                                     )
                                 else:
                                     if macro_service is not None and macro_item is not None:
-                                        chat_macro_intent = {
+                                        state.chat_macro_intent = {
                                             "command": macro_command,
                                             "raw_args": macro_args,
                                             "service": macro_service,
@@ -3510,29 +3513,29 @@ async def create_chat_completion(
             # Recompute request payload after slash command injection and revalidate/rate-limit
             validation_start = time.time()
             is_valid, error_message = await validate_request_payload(
-                validation_request_data,
+                state.validation_request_data,
                 max_messages=MAX_MESSAGES_PER_REQUEST,
                 max_images=MAX_IMAGES_PER_REQUEST,
                 max_text_length=MAX_TEXT_LENGTH,
-                enforce_image_max_bytes=enforce_image_size,
-                max_image_bytes=max_image_bytes,
+                enforce_image_max_bytes=state.enforce_image_size,
+                max_image_bytes=state.max_image_bytes,
             )
-            metrics.metrics.validation_duration.record(time.time() - validation_start)
+            state.metrics.metrics.validation_duration.record(time.time() - validation_start)
 
             if not is_valid:
-                metrics.track_validation_failure("payload_post_injection", error_message)
+                state.metrics.track_validation_failure("payload_post_injection", error_message)
                 logger.warning(f"Request validation failed after slash command injection: {error_message}")
                 if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
                     raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
 
-            request_json = json.dumps(validation_request_data.model_dump())
-            request_json_bytes = request_json.encode()
-            metrics.metrics.request_size_bytes.record(len(request_json_bytes))
+            state.request_json = json.dumps(state.validation_request_data.model_dump())
+            request_json_bytes = state.request_json.encode()
+            state.metrics.metrics.request_size_bytes.record(len(request_json_bytes))
 
             try:
                 # Validate overall request size (post-injection JSON)
-                validate_request_size(request_json)
+                validate_request_size(state.request_json)
             except ValueError as e:
                 logger.warning(f"Input validation error: {e}")
                 error_text = str(e)
@@ -3575,10 +3578,10 @@ async def create_chat_completion(
             # correct per-request units (and durable tokens/day caps via the ledger).
             rg_gov = None
             rg_loader = None
-            if request is not None:
+            if state.request is not None:
                 try:
-                    rg_gov = getattr(request.app.state, "rg_governor", None)
-                    rg_loader = getattr(request.app.state, "rg_policy_loader", None)
+                    rg_gov = getattr(state.request.app.state, "rg_governor", None)
+                    rg_loader = getattr(state.request.app.state, "rg_policy_loader", None)
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug(
                         "Chat RG: governor/policy_loader lookup failed; disabling RG path: {}",
@@ -3594,7 +3597,7 @@ async def create_chat_completion(
                 rate_limiter = _rate_limiter.get_rate_limiter()
                 if (
                     not _is_test_mode
-                    and (isinstance(chat_db, Mock) or isinstance(_chat_service.perform_chat_api_call, Mock))
+                    and (isinstance(state.chat_db, Mock) or isinstance(_chat_service.perform_chat_api_call, Mock))
                 ):
                     rate_limiter = None
                 # Ensure a limiter exists in TEST_MODE even if startup didn't init it
@@ -3608,15 +3611,15 @@ async def create_chat_completion(
 
             if rg_ready:
                 # Estimate tokens for rate limiting (heuristic).
-                estimated_tokens = estimate_tokens_from_json(request_json)
+                estimated_tokens = estimate_tokens_from_json(state.request_json)
                 try:
                     # Derive policy_id from middleware route_map when present.
                     policy_id = str(
-                        getattr(request.state, "rg_policy_id", None) or "chat.default"
+                        getattr(state.request.state, "rg_policy_id", None) or "chat.default"
                     )
                     _rg_policy_id = policy_id
 
-                    entity = derive_entity_key(request)
+                    entity = derive_entity_key(state.request)
                     try:
                         entity_scope, entity_value = entity.split(":", 1)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
@@ -3624,11 +3627,11 @@ async def create_chat_completion(
                             "Chat RG: entity split failed, using user fallback: {}",
                             exc,
                         )
-                        user_id = resolve_user_id_for_request(
-                            current_user,
+                        state.user_id = resolve_user_id_for_request(
+                            state.current_user,
                             error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         )
-                        entity_scope, entity_value = "user", str(user_id)
+                        entity_scope, entity_value = "user", str(state.user_id)
 
                     # Best-effort backfill: if a tokens.daily_cap is configured,
                     # mirror today's legacy llm_usage_log totals into the ledger
@@ -3663,7 +3666,7 @@ async def create_chat_completion(
 
                     completion_budget = 0
                     try:
-                        completion_budget = int(request_data.max_completion_tokens or request_data.max_tokens or 0)
+                        completion_budget = int(state.request_data.max_completion_tokens or state.request_data.max_tokens or 0)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         completion_budget = 0
 
@@ -3672,9 +3675,9 @@ async def create_chat_completion(
                         RGRequest(
                             entity=entity,
                             categories={"tokens": {"units": reserve_units}},
-                            tags={"policy_id": policy_id, "endpoint": request.url.path},
+                            tags={"policy_id": policy_id, "endpoint": state.request.url.path},
                         ),
-                        op_id=request_id,
+                        op_id=state.request_id,
                     )
                     if not bool(getattr(dec, "allowed", False)):
                         retry_after = int(getattr(dec, "retry_after", None) or 1)
@@ -3713,25 +3716,25 @@ async def create_chat_completion(
                             detail=detail,
                             headers=headers,
                         )
-                    _rg_handle_id = hid
+                    state._rg_handle_id = hid
                 except HTTPException:
                     raise
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as rg_exc:
                     logger.debug(f"RG tokens reserve skipped: {rg_exc}")
 
             elif rate_limiter:
-                active_count = await _increment_active_request(user_id)
+                active_count = await _increment_active_request(state.user_id)
                 try:
                     # Estimate tokens for rate limiting (heuristic).
-                    estimated_tokens = estimate_tokens_from_json(request_json)
+                    estimated_tokens = estimate_tokens_from_json(state.request_json)
 
                     # In TEST_MODE, avoid cross-test flakiness by scoping limiter to this request
                     # when no explicit conversation_id is provided. This prevents cumulative
                     # state from prior tests from causing 429s here, while leaving production
                     # behavior unchanged.
-                    limiter_conversation_id = request_data.conversation_id
+                    limiter_conversation_id = state.request_data.conversation_id
                     if _is_test_mode and not limiter_conversation_id:
-                        limiter_conversation_id = request_id
+                        limiter_conversation_id = state.request_id
 
                     # Heuristic: detect concurrent bursts for this user (TEST_MODE only)
                     per_user_limit = getattr(getattr(rate_limiter, "config", None), "per_user_rpm", None)
@@ -3744,7 +3747,7 @@ async def create_chat_completion(
                     if enable_burst_suppression and not concurrent_burst:
                         try:
                             now_ts = time.time()
-                            dq = _recent_calls_by_user[str(user_id)]
+                            dq = _recent_calls_by_user[str(state.user_id)]
                             # prune window
                             while dq and (now_ts - dq[0]) > _RECENT_CALLS_WINDOW_SEC:
                                 dq.popleft()
@@ -3753,12 +3756,12 @@ async def create_chat_completion(
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                             concurrent_burst = False
 
-                    limiter_user_id = user_id
+                    limiter_user_id = state.user_id
                     if enable_burst_suppression and concurrent_burst:
                         try:
-                            limiter_user_id = f"{user_id}:{request_id}"
+                            limiter_user_id = f"{state.user_id}:{state.request_id}"
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            limiter_user_id = user_id
+                            limiter_user_id = state.user_id
 
                     allowed, rate_error = await rate_limiter.check_rate_limit(
                         user_id=limiter_user_id,
@@ -3767,10 +3770,10 @@ async def create_chat_completion(
                     )
 
                     # Shadow-mode comparison between legacy limiter and ResourceGovernor (observability-only).
-                    if request is not None:
+                    if state.request is not None:
                         try:
                             await _maybe_rg_shadow_chat_decision(
-                                request=request,
+                                request=state.request,
                                 limiter_user_id=str(limiter_user_id),
                                 limiter_conversation_id=limiter_conversation_id,
                                 estimated_tokens=int(estimated_tokens or 0),
@@ -3784,11 +3787,11 @@ async def create_chat_completion(
                             )
 
                     if not allowed:
-                        metrics.track_rate_limit(user_id)
-                        if audit_service and context:
-                            await audit_service.log_event(
+                        state.metrics.track_rate_limit(state.user_id)
+                        if state.audit_service and state.context:
+                            await state.audit_service.log_event(
                                 event_type=AuditEventType.API_RATE_LIMITED,
-                                context=context,
+                                context=state.context,
                                 action="rate_limit_exceeded",
                                 metadata={"reason": rate_error},
                             )
@@ -3828,13 +3831,13 @@ async def create_chat_completion(
                                 detail=rate_error or "Rate limit exceeded",
                             )
                 finally:
-                    await _decrement_active_request(user_id)
+                    await _decrement_active_request(state.user_id)
 
             # Token estimate shared by the billing pre-check and the usage-quota
             # check below: both need the same estimate for this request body.
             try:
                 _estimated_request_tokens = (
-                    estimate_tokens_from_json(request_json) if request_json else 1000
+                    estimate_tokens_from_json(state.request_json) if state.request_json else 1000
                 )
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                 _estimated_request_tokens = 1000
@@ -3842,79 +3845,79 @@ async def create_chat_completion(
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
             # and fails over to another key only while its org is within the plan (TASK-15481).
-            own_key = await _own_key_before_the_hosted_plan(current_user, selected_provider, billing_org_id)
-            if own_key is False and not _billing_enforcer_entered:
-                _billing_enforcer = await _enter_the_hosted_plans_enforcer(billing_org_id, _estimated_request_tokens)
-                _billing_enforcer_entered = _billing_enforcer is not None
-            elif own_key and allow_provider_fallback_for_request:
-                allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
-                    billing_org_id, _estimated_request_tokens
+            own_key = await _own_key_before_the_hosted_plan(state.current_user, state.selected_provider, state.billing_org_id)
+            if own_key is False and not state._billing_enforcer_entered:
+                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(state.billing_org_id, _estimated_request_tokens)
+                state._billing_enforcer_entered = state._billing_enforcer is not None
+            elif own_key and state.allow_provider_fallback_for_request:
+                state.allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
+                    state.billing_org_id, _estimated_request_tokens
                 )
 
             # Usage quotas (LLM usage accounting spec §4a): monthly LLM tokens, and daily and monthly LLM spend.
             await enforce_llm_quota(
-                getattr(current_user, "id", None), max(1, _estimated_request_tokens), provider=selected_provider,
+                getattr(state.current_user, "id", None), max(1, _estimated_request_tokens), provider=state.selected_provider,
                 own_key=own_key,
             )
 
             # Resolve one effective model before either durable macro creation or direct dispatch.
-            provider = selected_provider
-            model = selected_model
+            state.provider = state.selected_provider
+            state.model = state.selected_model
 
             try:
-                if not request_model_was_explicit:
-                    default_model_for_provider = _get_default_model_for_provider_name(provider)
+                if not state.request_model_was_explicit:
+                    default_model_for_provider = _get_default_model_for_provider_name(state.provider)
                     if default_model_for_provider:
-                        model = default_model_for_provider
-                        request_data.model = default_model_for_provider
-                override_error = await _override_error_before_the_key(
-                    provider, model, runtime_user_id, macro=chat_macro_intent is not None
+                        state.model = default_model_for_provider
+                        state.request_data.model = default_model_for_provider
+                state.override_error = await _override_error_before_the_key(
+                    state.provider, state.model, runtime_user_id, macro=state.chat_macro_intent is not None
                 )
             except ByokResolutionError as credential_error:
                 raise_detached_error(
                     _provider_credential_http_exception(credential_error)
                 )
-            if not model:
+            if not state.model:
                 # Fail fast with a clear client error instead of cascading into a 500
                 # when downstream provider adapters require an explicit model.
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"Model is required for provider '{provider}'. Please select a model in the WebUI "
-                        f"or configure a default via environment variable 'DEFAULT_MODEL_{provider.replace('.', '_').replace('-', '_').upper()}'"
+                        f"Model is required for provider '{state.provider}'. Please select a model in the WebUI "
+                        f"or configure a default via environment variable 'DEFAULT_MODEL_{state.provider.replace('.', '_').replace('-', '_').upper()}'"
                     ),
                 )
 
-            if override_error:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=override_error)
+            if state.override_error:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
 
-            selected_model = model
+            state.selected_model = state.model
 
-            if chat_macro_intent is not None:
-                macro_command = str(chat_macro_intent["command"])
+            if state.chat_macro_intent is not None:
+                macro_command = str(state.chat_macro_intent["command"])
                 try:
                     macro_payload = await asyncio.to_thread(
                         _create_chat_macro_run_payload,
-                        request_data=request_data,
-                        service=chat_macro_intent["service"],
-                        item=chat_macro_intent["item"],
-                        raw_args=chat_macro_intent.get("raw_args"),
-                        selected_provider=selected_provider,
-                        selected_model=selected_model,
-                        job_manager=job_manager,
+                        request_data=state.request_data,
+                        service=state.chat_macro_intent["service"],
+                        item=state.chat_macro_intent["item"],
+                        raw_args=state.chat_macro_intent.get("raw_args"),
+                        selected_provider=state.selected_provider,
+                        selected_model=state.selected_model,
+                        job_manager=state.job_manager,
                     )
                 except MacroValidationError as macro_error:
                     macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
+                        request_data=state.request_data,
+                        model=state.selected_model,
                         command=macro_command,
                         error_code="validation_error",
                         public_error=str(macro_error)[:500],
                     )
                 except _ChatMacroJobsUnavailableError:
                     macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
+                        request_data=state.request_data,
+                        model=state.selected_model,
                         command=macro_command,
                         error_code="jobs_unavailable",
                         public_error="Jobs manager unavailable.",
@@ -3926,62 +3929,62 @@ async def create_chat_completion(
                         type(macro_error).__name__,
                     )
                     macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
+                        request_data=state.request_data,
+                        model=state.selected_model,
                         command=macro_command,
                         error_code="storage_error",
                         public_error="Macro storage is unavailable.",
                     )
 
-                if _rg_handle_id and not rg_finalized:
+                if state._rg_handle_id and not state.rg_finalized:
                     try:
-                        governor = getattr(request.app.state, "rg_governor", None)
+                        governor = getattr(state.request.app.state, "rg_governor", None)
                         if governor is not None:
-                            await governor.commit(_rg_handle_id, actuals={"tokens": 0})
-                            rg_finalized = True
+                            await governor.commit(state._rg_handle_id, actuals={"tokens": 0})
+                            state.rg_finalized = True
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as rg_error:
                         logger.debug("RG macro zero-usage commit skipped/failed: {}", rg_error)
-                return _chat_macro_completion_response(request_data, macro_payload)
+                return _chat_macro_completion_response(state.request_data, macro_payload)
 
             try:
-                input_moderation_chat_type = await resolve_input_moderation_chat_type(
-                    chat_db=chat_db,
-                    request_data=request_data,
-                    loop=current_loop,
+                state.input_moderation_chat_type = await resolve_input_moderation_chat_type(
+                    chat_db=state.chat_db,
+                    request_data=state.request_data,
+                    loop=state.current_loop,
                 )
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("resolve_input_moderation_chat_type failed; defaulting to None: {}", exc)
-                input_moderation_chat_type = None
+                state.input_moderation_chat_type = None
 
             # Guardian & self-monitoring integration
-            _supervised_engine = None
-            _self_mon_service = None
-            _dep_user_id = None
+            state._supervised_engine = None
+            state._self_mon_service = None
+            state._dep_user_id = None
             try:
                 from tldw_Server_API.app.core.feature_flags import is_guardian_enabled, is_self_monitoring_enabled
 
                 guardian_enabled = is_guardian_enabled()
                 self_monitoring_enabled = is_self_monitoring_enabled()
                 if (
-                    current_user
-                    and getattr(current_user, "id", None) is not None
+                    state.current_user
+                    and getattr(state.current_user, "id", None) is not None
                     and (guardian_enabled or self_monitoring_enabled)
                 ):
                     _guardian_runtime = _supervised_policy.bootstrap_guardian_moderation_runtime(
-                        user_id=current_user.id,
-                        dependent_user_id=str(current_user.id),
-                        chat_type=input_moderation_chat_type,
+                        user_id=state.current_user.id,
+                        dependent_user_id=str(state.current_user.id),
+                        chat_type=state.input_moderation_chat_type,
                     )
-                    _dep_user_id = _guardian_runtime.dependent_user_id
+                    state._dep_user_id = _guardian_runtime.dependent_user_id
 
                     if guardian_enabled and _guardian_runtime.supervised_engine:
-                        _supervised_engine = _guardian_runtime.supervised_engine
+                        state._supervised_engine = _guardian_runtime.supervised_engine
 
                     if self_monitoring_enabled and _guardian_runtime.guardian_db:
                         from tldw_Server_API.app.core.Monitoring.self_monitoring_service import (
                             get_self_monitoring_service,
                         )
-                        _self_mon_service = get_self_monitoring_service(_guardian_runtime.guardian_db)
+                        state._self_mon_service = get_self_monitoring_service(_guardian_runtime.guardian_db)
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning("Guardian moderation bootstrap failed; continuing with base moderation only: {}", exc)
 
@@ -3992,27 +3995,27 @@ async def create_chat_completion(
                     mon = get_topic_monitoring_service()
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                     mon = None
-                original_saved_content = (validation_request_data.messages[0].content
-                    if request_data.tldw_history_server_existing_input_v1 is not None else None)
+                original_saved_content = (state.validation_request_data.messages[0].content
+                    if state.request_data.tldw_history_server_existing_input_v1 is not None else None)
                 await _chat_service.moderate_input_messages(
-                    request_data=validation_request_data,
-                    request=request,
+                    request_data=state.validation_request_data,
+                    request=state.request,
                     moderation_service=moderation,
                     topic_monitoring_service=mon,
-                    metrics=metrics,
-                    audit_service=audit_service,
-                    audit_context=context,
-                    client_id=client_id,
+                    metrics=state.metrics,
+                    audit_service=state.audit_service,
+                    audit_context=state.context,
+                    client_id=state.client_id,
                     audit_event_type=AuditEventType.SECURITY_VIOLATION,
-                    supervised_policy_engine=_supervised_engine,
-                    self_monitoring_service=_self_mon_service,
-                    dependent_user_id=_dep_user_id,
-                    chat_type=input_moderation_chat_type,
+                    supervised_policy_engine=state._supervised_engine,
+                    self_monitoring_service=state._self_mon_service,
+                    dependent_user_id=state._dep_user_id,
+                    chat_type=state.input_moderation_chat_type,
                 )
-                if request_data.tldw_history_server_existing_input_v1 is not None and (
-                    len(validation_request_data.messages) != 1
-                    or validation_request_data.messages[0].role != "user"
-                    or validation_request_data.messages[0].content != original_saved_content
+                if state.request_data.tldw_history_server_existing_input_v1 is not None and (
+                    len(state.validation_request_data.messages) != 1
+                    or state.validation_request_data.messages[0].role != "user"
+                    or state.validation_request_data.messages[0].content != original_saved_content
                 ):
                     raise HTTPException(403, detail="The saved question cannot be replayed under the current input policy.")
             except MandatoryAuditWriteError as exc:
@@ -4025,81 +4028,82 @@ async def create_chat_completion(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Moderation input processing error: {e}")
 
-            persona_alias_used = _resolve_character_id_from_persona_alias(request_data)
+            state.persona_alias_used = _resolve_character_id_from_persona_alias(state.request_data)
 
-            user_identifier_for_log = getattr(chat_db, 'client_id', 'unknown_client') # Example from original
+            user_identifier_for_log = getattr(state.chat_db, 'client_id', 'unknown_client') # Example from original
             logger.info(
-                f"Chat completion request. Provider={provider}, Model={request_data.model}, User={user_identifier_for_log}, "
-                f"Stream={request_data.stream}, ConvID={request_data.conversation_id}, CharID={request_data.character_id}"
+                f"Chat completion request. Provider={state.provider}, Model={state.request_data.model}, User={user_identifier_for_log}, "
+                f"Stream={state.request_data.stream}, ConvID={state.request_data.conversation_id}, CharID={state.request_data.character_id}"
             )
 
-            character_card_for_context: dict[str, Any] | None = None
-            final_conversation_id: str | None = request_data.conversation_id
-            persona_debug_requested = bool(getattr(request_data, "persona_debug", False))
-            persona_debug_meta: dict[str, Any] | None = None
-            persona_selected_exemplars: list[dict[str, Any]] = []
-            persona_budget_tokens_used = int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET)
-            persona_budget_auto_adjusted = False
-            persona_budget_adjustment_reason: str | None = None
-            history_admission: dict[str, Any] | None = None
+            state.character_card_for_context: dict[str, Any] | None = None
+            state.final_conversation_id: str | None = state.request_data.conversation_id
+            state.persona_debug_requested = bool(getattr(state.request_data, "persona_debug", False))
+            state.persona_debug_meta: dict[str, Any] | None = None
+            state.persona_selected_exemplars: list[dict[str, Any]] = []
+            state.persona_budget_tokens_used = int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET)
+            state.persona_budget_auto_adjusted = False
+            state.persona_budget_adjustment_reason: str | None = None
+            state.history_admission: dict[str, Any] | None = None
 
             try:
                 # In TEST_MODE or when explicitly enabled via config/env, allow
                 # auto-switching from 'local-llm' to 'openai' if an OpenAI key
                 # is present. This is primarily to satisfy integration tests that
                 # expect config-driven defaults.
-                _test_mode_flag = _testing.is_test_mode()
-                _autoswitch_enabled = ALLOW_AUTOSWITCH_TO_OPENAI or _test_mode_flag
+                state._test_mode_flag = _testing.is_test_mode()
+                _autoswitch_enabled = ALLOW_AUTOSWITCH_TO_OPENAI or state._test_mode_flag
                 if (
                     _autoswitch_enabled
-                    and provider == "local-llm"
-                    and getattr(request_data, "api_provider", None) in (None, "")
+                    and state.provider == "local-llm"
+                    and getattr(state.request_data, "api_provider", None) in (None, "")
                 ):
                     openai_key, _openai_debug = resolve_provider_api_key(
                         "openai",
                         prefer_module_keys_in_tests=True,
                     )
                     if openai_key:
-                        provider = "openai"
+                        state.provider = "openai"
 
-                target_api_provider = provider  # Already determined (possibly adjusted above)
-                credential_handle = await credential_runtime.resolve(
-                    target_api_provider,
-                    model=model,
+                state.target_api_provider = state.provider  # Already determined (possibly adjusted above)
+                state.credential_handle = await state.credential_runtime.resolve(
+                    state.target_api_provider,
+                    model=state.model,
                 )
-                credential_handles = {
-                    target_api_provider.strip().lower(): credential_handle,
+                state.credential_handles = {
+                    state.target_api_provider.strip().lower(): state.credential_handle,
                 }
-                active_credential = {
-                    "provider": target_api_provider.strip().lower(),
-                    "handle": credential_handle,
+                state.active_credential = {
+                    "provider": state.target_api_provider.strip().lower(),
+                    "handle": state.credential_handle,
                 }
-                provider_api_key = credential_handle.api_key
-                app_config_override = credential_handle.app_config
+                state.provider_api_key = state.credential_handle.api_key
+                state.app_config_override = state.credential_handle.app_config
 
                 async def _mark_provider_used(name: str) -> bool:
                     normalized_name = name.strip().lower()
-                    handle = credential_handles.get(normalized_name)
+                    handle = state.credential_handles.get(normalized_name)
                     if handle is None:
-                        handle = await credential_runtime.resolve(name, model=model)
-                        credential_handles[normalized_name] = handle
-                    active_credential.update(provider=normalized_name, handle=handle)
+                        handle = await state.credential_runtime.resolve(name, model=state.model)
+                        state.credential_handles[normalized_name] = handle
+                    state.active_credential.update(provider=normalized_name, handle=handle)
                     return await mark_provider_credential_used(
-                        credential_runtime,
+                        state.credential_runtime,
                         handle,
                     )
+                state._mark_provider_used = _mark_provider_used
 
                 # Centralized provider capabilities
                 try:
                     from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved as _imported_provider_auth_is_resolved
                     from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key as _imported_provider_requires_api_key
-                    provider_auth_is_resolved = _imported_provider_auth_is_resolved
-                    provider_requires_api_key = _imported_provider_requires_api_key
+                    state.provider_auth_is_resolved = _imported_provider_auth_is_resolved
+                    state.provider_requires_api_key = _imported_provider_requires_api_key
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
 
                     def _fallback_provider_requires_api_key(_provider: str) -> bool:
                         return True
-                    provider_requires_api_key = _fallback_provider_requires_api_key
+                    state.provider_requires_api_key = _fallback_provider_requires_api_key
 
                     def _fallback_provider_auth_is_resolved(
                         _provider: str,
@@ -4110,27 +4114,27 @@ async def create_chat_completion(
                     ) -> bool:
                         del _provider, app_config, credentials_resolved
                         return isinstance(api_key, str) and bool(api_key.strip())
-                    provider_auth_is_resolved = _fallback_provider_auth_is_resolved
+                    state.provider_auth_is_resolved = _fallback_provider_auth_is_resolved
 
                 # Allow explicit mock forcing in tests even if provider key is absent
                 _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
                 if (
-                    provider_requires_api_key(target_api_provider)
-                    and not provider_auth_is_resolved(
-                        target_api_provider,
-                        api_key=provider_api_key,
-                        app_config=app_config_override,
+                    state.provider_requires_api_key(state.target_api_provider)
+                    and not state.provider_auth_is_resolved(
+                        state.target_api_provider,
+                        api_key=state.provider_api_key,
+                        app_config=state.app_config_override,
                         credentials_resolved=True,
                     )
                     and not _force_mock
                 ):
-                    record_byok_missing_credentials(target_api_provider, operation="chat")
+                    record_byok_missing_credentials(state.target_api_provider, operation="chat")
 
                     # Distinguish "no LLM providers configured at all" (fresh install) from
                     # "this specific provider's key is missing" (user picked a provider that
                     # lacks credentials).  The former gets a dedicated error code so the
                     # frontend can show onboarding-style guidance.
-                    if not explicit_provider_requested and not _any_cloud_provider_has_key():
+                    if not state.explicit_provider_requested and not _any_cloud_provider_has_key():
                         logger.error(
                             "No LLM provider API keys are configured on this server. "
                             "At least one provider key (e.g. OPENAI_API_KEY) must be set."
@@ -4148,21 +4152,21 @@ async def create_chat_completion(
                             },
                         )
 
-                    logger.error(f"API key for provider '{target_api_provider}' is missing or not configured.")
+                    logger.error(f"API key for provider '{state.target_api_provider}' is missing or not configured.")
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail={
                             "error_code": "missing_provider_credentials",
-                            "message": f"Provider '{target_api_provider}' requires an API key. Please configure credentials.",
+                            "message": f"Provider '{state.target_api_provider}' requires an API key. Please configure credentials.",
                         },
                     )
-                if strict_model_selection and explicit_model_requested:
+                if state.strict_model_selection and state.explicit_model_requested:
                     availability_error = await asyncio.to_thread(
-                        _validate_explicit_model_availability, target_api_provider, model,
-                        api_key=provider_api_key, app_config=app_config_override,
+                        _validate_explicit_model_availability, state.target_api_provider, state.model,
+                        api_key=state.provider_api_key, app_config=state.app_config_override,
                         credentials_resolved=True,
                         endpoint_provenance=_derive_endpoint_provenance(
-                            credential_handle, request_override=_request_has_endpoint_override(request_data),
+                            state.credential_handle, request_override=_request_has_endpoint_override(state.request_data),
                         ),
                     )
                     if availability_error:
@@ -4171,85 +4175,85 @@ async def create_chat_completion(
                             detail=availability_error,
                         )
                 # Avoid external calls for deterministic invalid-key sentinels in tests.
-                if _test_mode_flag and provider_api_key and provider_requires_api_key(target_api_provider):
+                if state._test_mode_flag and state.provider_api_key and state.provider_requires_api_key(state.target_api_provider):
                     invalid_patterns = ("invalid-", "test-invalid-", "bad-key-", "dummy-invalid-")
-                    if any(str(provider_api_key).lower().startswith(p) for p in invalid_patterns):
+                    if any(str(state.provider_api_key).lower().startswith(p) for p in invalid_patterns):
                         raise _provider_credential_http_exception_for_code("provider_authentication_failed")
 
-                if native_history_selection is None:
+                if state.native_history_selection is None:
                     await asyncio.to_thread(
                         save_workspace_chat_model_selection,
-                        chat_db=chat_db,
-                        conversation_id=final_conversation_id,
-                        owner_client_id=user_id,
-                        provider=target_api_provider,
-                        model=model,
-                        save_to_db=request_data.save_to_db,
-                        explicit_provider_requested=explicit_provider_requested,
-                        explicit_model_requested=explicit_model_requested,
+                        chat_db=state.chat_db,
+                        conversation_id=state.final_conversation_id,
+                        owner_client_id=state.user_id,
+                        provider=state.target_api_provider,
+                        model=state.model,
+                        save_to_db=state.request_data.save_to_db,
+                        explicit_provider_requested=state.explicit_provider_requested,
+                        explicit_model_requested=state.explicit_model_requested,
                     )
 
                 # --- Character/Conversation Context, History, and Current Turn ---
-                continuation_runtime: dict[str, Any] = {}
-                if native_history_selection is not None:
+                state.continuation_runtime: dict[str, Any] = {}
+                if state.native_history_selection is not None:
                     from tldw_Server_API.app.api.v1.endpoints.character_messages import _active_message_sync_service
                     from tldw_Server_API.app.core.Chat.persistence_service import (
                         native_history_owner_key,
                         prepare_native_history_message,
                     )
-                    history_scope = conversation_scope
-                    _verify_conversation_ownership(chat_db, final_conversation_id, current_user, history_scope)
+                    history_scope = state.conversation_scope
+                    _verify_conversation_ownership(state.chat_db, state.final_conversation_id, state.current_user, history_scope)
                     # A server-settled turn stays refused for a Sync v2 owner. This request saves the
                     # reply itself, so no client retry would publish it if its Sync capture were lost.
                     # Client-managed turns (POST /chats/{id}/messages) are supported.
                     # See Docs/Design/2026-10-04-d7-sync-v2-native-history.md.
-                    if _active_message_sync_service(current_user, history_scope) is not None:
+                    if _active_message_sync_service(state.current_user, history_scope) is not None:
                         raise HTTPException(409, detail={"code": "sync_owner_unsupported", "status": "unsupported_history_capability"})
-                    history_owner = native_history_owner_key(request, current_user.id)
-                    if native_history_selection.owner_key != history_owner:
+                    history_owner = native_history_owner_key(state.request, state.current_user.id)
+                    if state.native_history_selection.owner_key != history_owner:
                         raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
                     from tldw_Server_API.app.core.Chat.history_context import require_history_skill_absence
-                    if user_base_dir is None:
+                    if state.user_base_dir is None:
                         raise HTTPException(409, detail={"status": "unsupported_history_capability",
                             "code": "unsupported_history_context_skills_unresolved"})
                     try:
-                        registry_may_be_visible = await asyncio.to_thread(chat_db.history_skills_may_be_visible)
-                        await asyncio.to_thread(require_history_skill_absence, user_base_dir,
+                        registry_may_be_visible = await asyncio.to_thread(state.chat_db.history_skills_may_be_visible)
+                        await asyncio.to_thread(require_history_skill_absence, state.user_base_dir,
                             registry_may_be_visible=registry_may_be_visible)
                     except HistorySelectionError as exc:
                         raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": exc.code}) from exc
-                    continuation_runtime.update(history_owner_key=history_owner, history_owner_client_id=str(current_user.id),
-                        history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), final_conversation_id,
-                            _process_content_for_db_sync) for message in request_data.messages if message.role != "system"])
+                    state.continuation_runtime.update(history_owner_key=history_owner, history_owner_client_id=str(state.current_user.id),
+                        history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), state.final_conversation_id,
+                            _process_content_for_db_sync) for message in state.request_data.messages if message.role != "system"])
 
                 (
-                    character_card_for_context,
-                    character_db_id_for_context,
-                    final_conversation_id,
+                    state.character_card_for_context,
+                    state.character_db_id_for_context,
+                    state.final_conversation_id,
                     conversation_created_this_turn,
                     llm_payload_messages,
-                    should_persist,
+                    state.should_persist,
                 ) = await _build_context_and_messages_compat(
-                    chat_db=chat_db,
-                    request_data=request_data,
-                    loop=current_loop,
-                    metrics=metrics,
+                    chat_db=state.chat_db,
+                    request_data=state.request_data,
+                    loop=state.current_loop,
+                    metrics=state.metrics,
                     default_save_to_db=DEFAULT_SAVE_TO_DB,
-                    final_conversation_id=final_conversation_id,
+                    final_conversation_id=state.final_conversation_id,
                     save_message_fn=_save_message_turn_to_db,
-                    runtime_state=continuation_runtime,
+                    runtime_state=state.continuation_runtime,
                 )
-                completion_save_message = _save_message_turn_to_db
-                history_admission = continuation_runtime.get("tldw_history_admission_v1")
-                existing_input_selection = continuation_runtime.get("tldw_history_server_existing_input_v1")
-                if request_data.tldw_history_server_existing_input_v1 is not None and existing_input_selection is None:
+                state.completion_save_message = _save_message_turn_to_db
+                state.history_admission = state.continuation_runtime.get("tldw_history_admission_v1")
+                state.existing_input_selection = state.continuation_runtime.get("tldw_history_server_existing_input_v1")
+                if state.request_data.tldw_history_server_existing_input_v1 is not None and state.existing_input_selection is None:
                     raise HTTPException(409, detail={"code": "unsupported_history_existing_input"})
-                if history_admission is not None or existing_input_selection is not None:
+                if state.history_admission is not None or state.existing_input_selection is not None:
                     from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_history_message
-                    reference = ({key: history_admission[key] for key in ("version", "owner_key", "conversation_id",
+                    reference = ({key: state.history_admission[key] for key in ("version", "owner_key", "conversation_id",
                         "input_message_id", "input_message_revision", "selection_digest")}
-                        if history_admission is not None else None)
-                    continue_prefix = continuation_runtime.get("history_continue_prefix")
+                        if state.history_admission is not None else None)
+                    continue_prefix = state.continuation_runtime.get("history_continue_prefix")
                     async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
                         if payload.get("role") == "system":
                             return None
@@ -4261,58 +4265,58 @@ async def create_chat_completion(
                         prepared["extra_metadata"].update(assistant_generation_extra(payload))
                         prepared["id"] = str(uuid.uuid4())
                         prepared["parent_message_id"] = (reference["input_message_id"] if reference is not None
-                            else existing_input_selection["messages"][-1]["id"])
+                            else state.existing_input_selection["messages"][-1]["id"])
                         settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
-                        proof = reference if reference is not None else existing_input_selection
+                        proof = reference if reference is not None else state.existing_input_selection
                         try:
                             options = {"require_unanswered": True} if reference is None else {}
                             return await asyncio.to_thread(settle, cid, proof, prepared,
-                                owner_client_id=str(current_user.id), owner_key=history_owner, **options)
+                                owner_client_id=str(state.current_user.id), owner_key=history_owner, **options)
                         except HistorySelectionError as exc:
                             raise HTTPException(409, detail={"code": exc.code}) from exc
-                    completion_save_message = _completion_save_message_with_continuation
-                    if history_admission is not None:
-                        await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=chat_db,
-                            conversation_id=final_conversation_id, owner_client_id=user_id, provider=target_api_provider,
-                            model=model, save_to_db=request_data.save_to_db, explicit_provider_requested=explicit_provider_requested,
-                            explicit_model_requested=explicit_model_requested)
-                continuation_meta = (
-                    continuation_runtime.get("tldw_continuation")
-                    if isinstance(continuation_runtime.get("tldw_continuation"), dict)
+                    state.completion_save_message = _completion_save_message_with_continuation
+                    if state.history_admission is not None:
+                        await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=state.chat_db,
+                            conversation_id=state.final_conversation_id, owner_client_id=state.user_id, provider=state.target_api_provider,
+                            model=state.model, save_to_db=state.request_data.save_to_db, explicit_provider_requested=state.explicit_provider_requested,
+                            explicit_model_requested=state.explicit_model_requested)
+                state.continuation_meta = (
+                    state.continuation_runtime.get("tldw_continuation")
+                    if isinstance(state.continuation_runtime.get("tldw_continuation"), dict)
                     else None
                 )
-                assistant_parent_message_id = (
-                    str(continuation_runtime.get("assistant_parent_message_id"))
-                    if continuation_runtime.get("assistant_parent_message_id")
+                state.assistant_parent_message_id = (
+                    str(state.continuation_runtime.get("assistant_parent_message_id"))
+                    if state.continuation_runtime.get("assistant_parent_message_id")
                     else None
                 )
-                assistant_context = (
-                    continuation_runtime.get("assistant_context")
-                    if isinstance(continuation_runtime.get("assistant_context"), dict)
+                state.assistant_context = (
+                    state.continuation_runtime.get("assistant_context")
+                    if isinstance(state.continuation_runtime.get("assistant_context"), dict)
                     else None
                 )
                 try:
-                    output_moderation_chat_type = resolve_moderation_chat_type(
-                        request_data=request_data,
-                        assistant_context=assistant_context,
+                    state.output_moderation_chat_type = resolve_moderation_chat_type(
+                        request_data=state.request_data,
+                        assistant_context=state.assistant_context,
                     )
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug("resolve_moderation_chat_type failed; defaulting to None: {}", exc)
-                    output_moderation_chat_type = None
+                    state.output_moderation_chat_type = None
 
                 # --- Prompt Templating (system + content transforms) ---
-                final_system_message, templated_llm_payload = _chat_service.apply_prompt_templating(
-                    request_data=request_data,
-                    character_card=character_card_for_context or {},
+                state.final_system_message, state.templated_llm_payload = _chat_service.apply_prompt_templating(
+                    request_data=state.request_data,
+                    character_card=state.character_card_for_context or {},
                     llm_payload_messages=llm_payload_messages,
                 )
 
                 # Persona exemplar augmentation (character chat path)
                 persona_strategy = _resolve_persona_strategy(
-                    getattr(request_data, "persona_exemplar_strategy", None)
+                    getattr(state.request_data, "persona_exemplar_strategy", None)
                 )
-                if persona_debug_requested:
-                    persona_debug_meta = {
+                if state.persona_debug_requested:
+                    state.persona_debug_meta = {
                         "debug_id": uuid.uuid4().hex,
                         "enabled": True,
                         "strategy": persona_strategy,
@@ -4332,41 +4336,41 @@ async def create_chat_completion(
                     }
 
                 persona_assistant_id = (
-                    str(assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(assistant_context, dict)
+                    str(state.assistant_context.get("assistant_id") or "").strip()
+                    if isinstance(state.assistant_context, dict)
                     else ""
                 )
                 is_persona_backed_chat = (
-                    isinstance(assistant_context, dict)
-                    and assistant_context.get("assistant_kind") == "persona"
+                    isinstance(state.assistant_context, dict)
+                    and state.assistant_context.get("assistant_kind") == "persona"
                     and bool(persona_assistant_id)
                 )
-                telemetry_assistant_kind = (
-                    str(assistant_context.get("assistant_kind") or "").strip()
-                    if isinstance(assistant_context, dict)
+                state.telemetry_assistant_kind = (
+                    str(state.assistant_context.get("assistant_kind") or "").strip()
+                    if isinstance(state.assistant_context, dict)
                     else ""
                 )
                 telemetry_assistant_id_from_context = (
-                    str(assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(assistant_context, dict)
+                    str(state.assistant_context.get("assistant_id") or "").strip()
+                    if isinstance(state.assistant_context, dict)
                     else ""
                 )
                 if is_persona_backed_chat:
-                    telemetry_assistant_id = persona_assistant_id
+                    state.telemetry_assistant_id = persona_assistant_id
                 elif telemetry_assistant_id_from_context:
-                    telemetry_assistant_id = telemetry_assistant_id_from_context
-                elif telemetry_assistant_kind != "persona" and character_db_id_for_context is not None:
-                    telemetry_assistant_id = str(character_db_id_for_context)
+                    state.telemetry_assistant_id = telemetry_assistant_id_from_context
+                elif state.telemetry_assistant_kind != "persona" and state.character_db_id_for_context is not None:
+                    state.telemetry_assistant_id = str(state.character_db_id_for_context)
                 else:
-                    telemetry_assistant_id = ""
-                should_record_persona_telemetry = (
-                    is_persona_backed_chat or character_db_id_for_context is not None
+                    state.telemetry_assistant_id = ""
+                state.should_record_persona_telemetry = (
+                    is_persona_backed_chat or state.character_db_id_for_context is not None
                 )
 
                 if persona_strategy != "off" and is_persona_backed_chat:
                     persona_exemplars = await asyncio.to_thread(
-                        chat_db.list_persona_exemplars,
-                        user_id=str(user_id),
+                        state.chat_db.list_persona_exemplars,
+                        user_id=str(state.user_id),
                         persona_id=persona_assistant_id,
                         include_disabled=False,
                         include_deleted=False,
@@ -4374,23 +4378,23 @@ async def create_chat_completion(
                         offset=0,
                     )
                     runtime_guidance = _assemble_persona_runtime_guidance(
-                        system_message=final_system_message,
-                        assistant_context=assistant_context,
+                        system_message=state.final_system_message,
+                        assistant_context=state.assistant_context,
                         exemplars=persona_exemplars,
-                        current_turn_text=_extract_latest_user_turn_text(templated_llm_payload),
+                        current_turn_text=_extract_latest_user_turn_text(state.templated_llm_payload),
                     )
-                    final_system_message = runtime_guidance["system_message"]
-                    persona_selected_exemplars = list(runtime_guidance["selected_exemplars"])
+                    state.final_system_message = runtime_guidance["system_message"]
+                    state.persona_selected_exemplars = list(runtime_guidance["selected_exemplars"])
 
-                    if persona_debug_meta is not None:
-                        persona_debug_meta["source"] = "persona_profile"
-                        persona_debug_meta["applied"] = bool(runtime_guidance["applied"])
-                        persona_debug_meta["reason"] = (
+                    if state.persona_debug_meta is not None:
+                        state.persona_debug_meta["source"] = "persona_profile"
+                        state.persona_debug_meta["applied"] = bool(runtime_guidance["applied"])
+                        state.persona_debug_meta["reason"] = (
                             "selected"
                             if runtime_guidance["applied"]
                             else ("no_exemplars_selected" if persona_exemplars else "no_enabled_exemplars")
                         )
-                        persona_debug_meta["selection"] = {
+                        state.persona_debug_meta["selection"] = {
                             "selected_count": len(runtime_guidance["selected_exemplars"]),
                             "selected_exemplar_ids": [
                                 str(item.get("id"))
@@ -4411,36 +4415,36 @@ async def create_chat_completion(
                                 ),
                             },
                         }
-                        persona_debug_meta["assembly_sections"] = [
+                        state.persona_debug_meta["assembly_sections"] = [
                             str(name) for name, _, _ in runtime_guidance["sections"]
                         ]
-                        persona_debug_meta["rejected_exemplars"] = [
+                        state.persona_debug_meta["rejected_exemplars"] = [
                             {
                                 "id": str(item.get("id") or ""),
                                 "reason": str(item.get("reason") or ""),
                             }
                             for item in runtime_guidance["rejected_exemplars"]
                         ]
-                elif persona_strategy != "off" and character_db_id_for_context is not None and native_history_selection is None:
-                    user_turn_text = _extract_latest_user_turn_text(getattr(request_data, "messages", []))
+                elif persona_strategy != "off" and state.character_db_id_for_context is not None and state.native_history_selection is None:
+                    user_turn_text = _extract_latest_user_turn_text(getattr(state.request_data, "messages", []))
                     if user_turn_text:
-                        budget_override = getattr(request_data, "persona_exemplar_budget_tokens", None)
-                        budget_tokens, persona_budget_auto_adjusted, persona_budget_adjustment_reason = (
+                        budget_override = getattr(state.request_data, "persona_exemplar_budget_tokens", None)
+                        budget_tokens, state.persona_budget_auto_adjusted, state.persona_budget_adjustment_reason = (
                             _resolve_effective_persona_budget_tokens(
                                 budget_override=budget_override,
-                                user_id=user_id,
-                                character_id=character_db_id_for_context,
+                                user_id=state.user_id,
+                                character_id=state.character_db_id_for_context,
                             )
                         )
-                        persona_budget_tokens_used = int(budget_tokens)
-                        if persona_budget_auto_adjusted:
+                        state.persona_budget_tokens_used = int(budget_tokens)
+                        if state.persona_budget_auto_adjusted:
                             logger.info(
                                 "Persona budget auto-adjust applied user_id={} character_id={} base={} adjusted={} reason={}",
-                                str(user_id or "unknown"),
-                                character_db_id_for_context,
+                                str(state.user_id or "unknown"),
+                                state.character_db_id_for_context,
                                 int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET),
                                 int(budget_tokens),
-                                persona_budget_adjustment_reason or "unspecified",
+                                state.persona_budget_adjustment_reason or "unspecified",
                             )
                         selector_config = PersonaExemplarSelectorConfig(
                             budget_tokens=max(1, budget_tokens),
@@ -4454,31 +4458,31 @@ async def create_chat_completion(
                                 return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
                                     turn_text,
                                     candidates,
-                                    user_id=user_id,
-                                    character_id=character_db_id_for_context,
+                                    user_id=state.user_id,
+                                    character_id=state.character_db_id_for_context,
                                 )
 
                             embedding_callback = _embedding_callback
 
                         selected_result = select_character_exemplars(
-                            db=chat_db,
-                            character_id=character_db_id_for_context,
+                            db=state.chat_db,
+                            character_id=state.character_db_id_for_context,
                             user_turn=user_turn_text,
                             config=selector_config,
                             embedding_score_fn=embedding_callback,
                         )
-                        persona_selected_exemplars = list(selected_result.selected)
+                        state.persona_selected_exemplars = list(selected_result.selected)
                         persona_guidance_block = _format_persona_exemplar_guidance(selected_result.selected)
                         if persona_guidance_block:
-                            if final_system_message and final_system_message.strip():
-                                final_system_message = f"{final_system_message.rstrip()}\n\n{persona_guidance_block}"
+                            if state.final_system_message and state.final_system_message.strip():
+                                state.final_system_message = f"{state.final_system_message.rstrip()}\n\n{persona_guidance_block}"
                             else:
-                                final_system_message = persona_guidance_block
+                                state.final_system_message = persona_guidance_block
 
-                        if persona_debug_meta is not None:
-                            persona_debug_meta["applied"] = bool(persona_guidance_block)
-                            persona_debug_meta["reason"] = "selected" if persona_guidance_block else "no_exemplars_selected"
-                            persona_debug_meta["selection"] = {
+                        if state.persona_debug_meta is not None:
+                            state.persona_debug_meta["applied"] = bool(persona_guidance_block)
+                            state.persona_debug_meta["reason"] = "selected" if persona_guidance_block else "no_exemplars_selected"
+                            state.persona_debug_meta["selection"] = {
                                 "selected_count": len(selected_result.selected),
                                 "selected_exemplar_ids": [
                                     str(item.get("id")) for item in selected_result.selected if item.get("id")
@@ -4486,53 +4490,53 @@ async def create_chat_completion(
                                 "budget_tokens_used": selected_result.budget_tokens_used,
                                 "coverage": selected_result.coverage,
                             }
-                            persona_debug_meta["budget_tokens"] = selector_config.budget_tokens
-                            persona_debug_meta["budget_auto_adjusted"] = bool(persona_budget_auto_adjusted)
-                            if persona_budget_adjustment_reason:
-                                persona_debug_meta["budget_adjustment_reason"] = persona_budget_adjustment_reason
-                    elif persona_debug_meta is not None:
-                        persona_debug_meta["reason"] = "no_user_turn_text"
-                elif persona_debug_meta is not None:
+                            state.persona_debug_meta["budget_tokens"] = selector_config.budget_tokens
+                            state.persona_debug_meta["budget_auto_adjusted"] = bool(state.persona_budget_auto_adjusted)
+                            if state.persona_budget_adjustment_reason:
+                                state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
+                    elif state.persona_debug_meta is not None:
+                        state.persona_debug_meta["reason"] = "no_user_turn_text"
+                elif state.persona_debug_meta is not None:
                     if persona_strategy == "off":
-                        persona_debug_meta["reason"] = "disabled_by_strategy"
-                    elif character_db_id_for_context is None:
-                        persona_debug_meta["reason"] = "character_context_unavailable"
+                        state.persona_debug_meta["reason"] = "disabled_by_strategy"
+                    elif state.character_db_id_for_context is None:
+                        state.persona_debug_meta["reason"] = "character_context_unavailable"
 
-                if persona_debug_meta is not None and "budget_tokens" not in persona_debug_meta:
-                    persona_debug_meta["budget_tokens"] = int(persona_budget_tokens_used)
-                    persona_debug_meta["budget_auto_adjusted"] = bool(persona_budget_auto_adjusted)
-                    if persona_budget_adjustment_reason:
-                        persona_debug_meta["budget_adjustment_reason"] = persona_budget_adjustment_reason
+                if state.persona_debug_meta is not None and "budget_tokens" not in state.persona_debug_meta:
+                    state.persona_debug_meta["budget_tokens"] = int(state.persona_budget_tokens_used)
+                    state.persona_debug_meta["budget_auto_adjusted"] = bool(state.persona_budget_auto_adjusted)
+                    if state.persona_budget_adjustment_reason:
+                        state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
 
-                if native_history_selection is None and user_base_dir is not None and current_user and getattr(current_user, "id", None) is not None:
-                    final_system_message = await _context_integration.build_system_message_with_skills_async(
-                        final_system_message,
-                        current_user.id,
-                        user_base_dir,
-                        db=chat_db,
+                if state.native_history_selection is None and state.user_base_dir is not None and state.current_user and getattr(state.current_user, "id", None) is not None:
+                    state.final_system_message = await _context_integration.build_system_message_with_skills_async(
+                        state.final_system_message,
+                        state.current_user.id,
+                        state.user_base_dir,
+                        db=state.chat_db,
                     )
 
-                system_message_id: str | None = None
-                if should_persist and final_conversation_id:
-                    system_message_id = await _persist_system_message_if_needed(
-                        db=chat_db,
-                        conversation_id=final_conversation_id,
-                        system_message=final_system_message,
-                        save_message_fn=completion_save_message,
-                        loop=current_loop,
+                state.system_message_id: str | None = None
+                if state.should_persist and state.final_conversation_id:
+                    state.system_message_id = await _persist_system_message_if_needed(
+                        db=state.chat_db,
+                        conversation_id=state.final_conversation_id,
+                        system_message=state.final_system_message,
+                        save_message_fn=state.completion_save_message,
+                        loop=state.current_loop,
                     )
 
                 def _resolve_llamacpp_grammar_record(target_provider: str) -> dict[str, Any] | None:
                     """Resolve the saved llama.cpp grammar record for the active provider."""
-                    if target_provider != "llama.cpp" or getattr(request_data, "grammar_mode", None) != "library":
+                    if target_provider != "llama.cpp" or getattr(state.request_data, "grammar_mode", None) != "library":
                         return None
-                    grammar_id = str(getattr(request_data, "grammar_id", "") or "").strip()
+                    grammar_id = str(getattr(state.request_data, "grammar_id", "") or "").strip()
                     if not grammar_id:
                         raise ChatBadRequestError(
                             provider=target_provider,
                             message="grammar_id is required when grammar_mode is 'library'",
                         )
-                    grammar_record = chat_db.get_chat_grammar(grammar_id)
+                    grammar_record = state.chat_db.get_chat_grammar(grammar_id)
                     if not isinstance(grammar_record, dict):
                         raise ChatBadRequestError(
                             provider=target_provider,
@@ -4540,32 +4544,32 @@ async def create_chat_completion(
                         )
                     return grammar_record
 
-                llamacpp_grammar_record = _resolve_llamacpp_grammar_record(target_api_provider)
+                llamacpp_grammar_record = _resolve_llamacpp_grammar_record(state.target_api_provider)
 
                 llm_final_system_message, llm_templated_payload = inject_research_context_into_prompt(
-                    final_system_message=final_system_message,
-                    templated_llm_payload=templated_llm_payload,
-                    research_context=getattr(request_data, "research_context", None),
+                    final_system_message=state.final_system_message,
+                    templated_llm_payload=state.templated_llm_payload,
+                    research_context=getattr(state.request_data, "research_context", None),
                 )
 
                 # --- LLM Call ---
-                cleaned_args = _chat_service.build_call_params_from_request(
-                    request_data=request_data,
-                    target_api_provider=target_api_provider,
-                    provider_api_key=provider_api_key,
+                state.cleaned_args = _chat_service.build_call_params_from_request(
+                    request_data=state.request_data,
+                    target_api_provider=state.target_api_provider,
+                    provider_api_key=state.provider_api_key,
                     templated_llm_payload=llm_templated_payload,
                     final_system_message=llm_final_system_message,
-                    app_config=app_config_override,
+                    app_config=state.app_config_override,
                     grammar_record=llamacpp_grammar_record,
-                    resolved_model=model,
+                    resolved_model=state.model,
                 )
-                cleaned_args["request"] = request
-                cleaned_args["model"] = cleaned_args.get("model") or model
-                cleaned_args["credentials_resolved"] = credential_handle.credentials_resolved
-                cleaned_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = credential_handle
-                cleaned_args["_endpoint_provenance"] = _derive_endpoint_provenance(
-                    credential_handle,
-                    request_override=_request_has_endpoint_override(request_data),
+                state.cleaned_args["request"] = state.request
+                state.cleaned_args["model"] = state.cleaned_args.get("model") or state.model
+                state.cleaned_args["credentials_resolved"] = state.credential_handle.credentials_resolved
+                state.cleaned_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = state.credential_handle
+                state.cleaned_args["_endpoint_provenance"] = _derive_endpoint_provenance(
+                    state.credential_handle,
+                    request_override=_request_has_endpoint_override(state.request_data),
                 )
 
                 async def rebuild_call_params_for_provider(
@@ -4573,22 +4577,21 @@ async def create_chat_completion(
                     *,
                     force_oauth_refresh: bool = False,
                 ) -> tuple[dict[str, Any], str | None]:
-                    nonlocal cleaned_args, model, selected_provider
                     normalized_provider = target_provider.strip().lower()
-                    raw_model_str = (raw_model_input or "").strip()
+                    raw_model_str = (state.raw_model_input or "").strip()
                     raw_prefix = None
                     if raw_model_str and "/" in raw_model_str:
                         raw_prefix = raw_model_str.split("/", 1)[0].strip().lower()
                     use_target_default = (
-                        target_provider != initial_provider
+                        target_provider != state.initial_provider
                         and (
                             not raw_model_str
                             or raw_prefix is None
                             or raw_prefix != normalized_provider
                         )
                     )
-                    resolution_model = None if use_target_default else model
-                    refreshed_handle = await credential_runtime.resolve(
+                    resolution_model = None if use_target_default else state.model
+                    refreshed_handle = await state.credential_runtime.resolve(
                         target_provider,
                         model=resolution_model,
                         force_refresh=force_oauth_refresh,
@@ -4605,14 +4608,14 @@ async def create_chat_completion(
                                 provider=normalized_provider,
                             )
                     if actual_model and actual_model != resolution_model:
-                        refreshed_handle = await credential_runtime.resolve(
+                        refreshed_handle = await state.credential_runtime.resolve(
                             target_provider,
                             model=actual_model,
                         )
-                    credential_handles[normalized_provider] = refreshed_handle
-                    active_credential.update(provider=normalized_provider, handle=refreshed_handle)
+                    state.credential_handles[normalized_provider] = refreshed_handle
+                    state.active_credential.update(provider=normalized_provider, handle=refreshed_handle)
                     provider_api_key_new = refreshed_handle.api_key
-                    if provider_requires_api_key(target_provider) and not provider_auth_is_resolved(
+                    if state.provider_requires_api_key(target_provider) and not state.provider_auth_is_resolved(
                         target_provider,
                         api_key=provider_api_key_new,
                         app_config=refreshed_handle.app_config,
@@ -4631,7 +4634,7 @@ async def create_chat_completion(
                         )
 
                     refreshed_args = _chat_service.build_call_params_from_request(
-                        request_data=request_data,
+                        request_data=state.request_data,
                         target_api_provider=target_provider,
                         provider_api_key=provider_api_key_new,
                         templated_llm_payload=llm_templated_payload,
@@ -4640,26 +4643,27 @@ async def create_chat_completion(
                         grammar_record=_resolve_llamacpp_grammar_record(target_provider),
                         resolved_model=actual_model,
                     )
-                    refreshed_args["request"] = request
+                    refreshed_args["request"] = state.request
                     refreshed_args["credentials_resolved"] = refreshed_handle.credentials_resolved
                     refreshed_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = refreshed_handle
                     refreshed_args["_endpoint_provenance"] = _derive_endpoint_provenance(
                         refreshed_handle,
-                        request_override=_request_has_endpoint_override(request_data),
+                        request_override=_request_has_endpoint_override(state.request_data),
                     )
                     refreshed_model = refreshed_args.get("model")
 
                     refreshed_args["api_endpoint"] = target_provider
-                    cleaned_args = refreshed_args
-                    model = refreshed_model or model
-                    selected_provider = target_provider
+                    state.cleaned_args = refreshed_args
+                    state.model = refreshed_model or state.model
+                    state.selected_provider = target_provider
                     return refreshed_args, refreshed_model
+                state.rebuild_call_params_for_provider = rebuild_call_params_for_provider
 
                 # Use provider manager for health checks and failover
-                provider_manager = _provider_manager.get_provider_manager()
-                selected_provider = provider
+                state.provider_manager = _provider_manager.get_provider_manager()
+                state.selected_provider = state.provider
 
-                if provider_manager:
+                if state.provider_manager:
                     disabled_overrides = {
                         name
                         for name, override in get_llm_provider_overrides_snapshot().items()
@@ -4668,43 +4672,43 @@ async def create_chat_completion(
                     # Check if the requested provider is healthy first
                     # Use the circuit breaker check if the provider is registered
                     if (
-                        provider in provider_manager.circuit_breakers
-                        and provider_manager.circuit_breakers[provider].can_attempt_call()
+                        state.provider in state.provider_manager.circuit_breakers
+                        and state.provider_manager.circuit_breakers[state.provider].can_attempt_call()
                     ):
-                        selected_provider = provider
-                        logger.info(f"Using requested provider {selected_provider} (health check passed)")
-                    elif allow_provider_fallback_for_request:
+                        state.selected_provider = state.provider
+                        logger.info(f"Using requested provider {state.selected_provider} (health check passed)")
+                    elif state.allow_provider_fallback_for_request:
                         # Only try alternative providers if fallback is enabled
-                        healthy_provider = provider_manager.get_available_provider(
-                            exclude=[provider, *sorted(disabled_overrides)]
+                        healthy_provider = state.provider_manager.get_available_provider(
+                            exclude=[state.provider, *sorted(disabled_overrides)]
                         )
                         if healthy_provider:
-                            selected_provider = healthy_provider
+                            state.selected_provider = healthy_provider
                             logger.warning(
-                                f"Requested provider {provider} is unhealthy or not registered, using {selected_provider} instead (fallback enabled)"
+                                f"Requested provider {state.provider} is unhealthy or not registered, using {state.selected_provider} instead (fallback enabled)"
                             )
                         else:
-                            selected_provider = provider
-                            logger.warning(f"No healthy providers available, using {provider} anyway")
+                            state.selected_provider = state.provider
+                            logger.warning(f"No healthy providers available, using {state.provider} anyway")
                     else:
                         # Fallback disabled - use requested provider even if unhealthy
-                        selected_provider = provider
+                        state.selected_provider = state.provider
                         logger.info(
-                            f"Using requested provider {selected_provider} (fallback disabled, health check not performed)"
+                            f"Using requested provider {state.selected_provider} (fallback disabled, health check not performed)"
                         )
 
                 # Update provider in cleaned_args
                 # Note: chat_api_call expects 'api_endpoint', not 'api_provider'
                 # Update the api_endpoint with the selected provider after health check
-                cleaned_args["api_endpoint"] = selected_provider
-                if selected_provider != provider:
+                state.cleaned_args["api_endpoint"] = state.selected_provider
+                if state.selected_provider != state.provider:
                     try:
-                        refreshed_args, refreshed_model = await rebuild_call_params_for_provider(selected_provider)
-                        override_error = _llm_provider_overrides.validate_provider_override(selected_provider, refreshed_model or model, allowlist=call_credential_source(refreshed_args) != USER_KEY_SOURCE)
-                        if override_error:
-                            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=override_error)
-                        cleaned_args = refreshed_args
-                        model = refreshed_model or model
+                        state.refreshed_args, state.refreshed_model = await rebuild_call_params_for_provider(state.selected_provider)
+                        state.override_error = _llm_provider_overrides.validate_provider_override(state.selected_provider, state.refreshed_model or state.model, allowlist=call_credential_source(state.refreshed_args) != USER_KEY_SOURCE)
+                        if state.override_error:
+                            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
+                        state.cleaned_args = state.refreshed_args
+                        state.model = state.refreshed_model or state.model
                     except HTTPException:
                         raise
                     except (
@@ -4716,7 +4720,7 @@ async def create_chat_completion(
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as refresh_exc:
                         logger.error(
                             "Failed to rebuild call params for fallback provider={} error_type={}",
-                            selected_provider,
+                            state.selected_provider,
                             type(refresh_exc).__name__,
                         )
                         raise_detached_error(
@@ -4765,33 +4769,33 @@ async def create_chat_completion(
                 if admission_queue is not None:
                     try:
                         # Estimate tokens for queue gating (sanitize base64 payloads)
-                        est_tokens_for_queue = estimate_tokens_from_json(request_json)
+                        est_tokens_for_queue = estimate_tokens_from_json(state.request_json)
                         # Use user_id for per-client fairness; HIGH priority for streaming
-                        priority = RequestPriority.HIGH if bool(request_data.stream) else RequestPriority.NORMAL
+                        priority = RequestPriority.HIGH if bool(state.request_data.stream) else RequestPriority.NORMAL
                         # Use request_id generated for this call
                         logger.debug(
                             'Queue admission: enqueue request_id={} client_id={} priority={} est_tokens={}',
-                            request_id,
-                            str(user_id),
+                            state.request_id,
+                            str(state.user_id),
                             getattr(priority, "name", str(priority)),
                             est_tokens_for_queue,
                         )
                         q_future = await admission_queue.enqueue(
-                            request_id=request_id,
+                            request_id=state.request_id,
                             request_data={"endpoint": "/api/v1/chat/completions"},
-                            client_id=str(user_id),
+                            client_id=str(state.user_id),
                             priority=priority,
                             estimated_tokens=est_tokens_for_queue,
                         )
                         # Await admission; if queue times out internally, it will raise
                         await q_future
                         logger.debug(
-                            'Queue admission: admitted request_id={}', request_id
+                            'Queue admission: admitted request_id={}', state.request_id
                         )
                     except ValueError as e:
                         # Queue full or rate limit in queue -> 429
                         logger.warning(
-                            'Queue admission rejected for request_id={}: {}', request_id, e
+                            'Queue admission rejected for request_id={}: {}', state.request_id, e
                         )
                         raise HTTPException(
                             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -4800,7 +4804,7 @@ async def create_chat_completion(
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                         # Treat unexpected queue errors as service unavailable
                         logger.error(
-                            'Queue admission error for request_id={}: {}', request_id, e
+                            'Queue admission error for request_id={}: {}', state.request_id, e
                         )
                         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
                 # The request queue system has been initialized in main.py but is not yet
@@ -4835,10 +4839,10 @@ async def create_chat_completion(
                 _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
                 use_mock_provider = (
                     (
-                        _test_mode_flag and (
-                            (provider_api_key and provider_api_key in mock_friendly_keys)
+                        state._test_mode_flag and (
+                            (state.provider_api_key and state.provider_api_key in mock_friendly_keys)
                             or _force_mock
-                            or (target_api_provider in {"openai", "groq", "mistral"})
+                            or (state.target_api_provider in {"openai", "groq", "mistral"})
                         )
                     )
                     and _chat_service.perform_chat_api_call is _ORIGINAL_PERFORM_CHAT_API_CALL
@@ -4847,7 +4851,7 @@ async def create_chat_completion(
                 def _mock_chat_call(**kwargs):
                     messages_payload = kwargs.get("messages_payload") or []
                     streaming_flag = bool(kwargs.get("streaming"))
-                    model_name = kwargs.get("model") or request_data.model or "mock-model"
+                    model_name = kwargs.get("model") or state.request_data.model or "mock-model"
                     content = _build_test_mode_chat_response(
                         messages_payload,
                         system_message=kwargs.get("system_message"),
@@ -4879,7 +4883,7 @@ async def create_chat_completion(
                     total_tokens = min(MAX_TOKEN_CAP * 2, prompt_tokens + completion_tokens)
 
                     return {
-                        "id": f"mock-{target_api_provider}-{uuid.uuid4().hex[:8]}",
+                        "id": f"mock-{state.target_api_provider}-{uuid.uuid4().hex[:8]}",
                         "object": "chat.completion",
                         "created": int(time.time()),
                         "model": model_name,
@@ -4897,18 +4901,19 @@ async def create_chat_completion(
                         },
                     }
 
-                if use_mock_provider and provider in {"openai", "groq", "mistral"}:
-                    llm_call_func = partial(_mock_chat_call, **cleaned_args)
+                if use_mock_provider and state.provider in {"openai", "groq", "mistral"}:
+                    state.llm_call_func = partial(_mock_chat_call, **state.cleaned_args)
                 else:
-                    llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args, llm_surface="chat.completions")
+                    state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface="chat.completions")
 
                 def _active_provider_uses_openai_oauth() -> bool:
-                    active_handle = active_credential.get("handle")
+                    active_handle = state.active_credential.get("handle")
                     return bool(
-                        active_credential.get("provider") == "openai"
+                        state.active_credential.get("provider") == "openai"
                         and active_handle is not None
                         and active_handle.auth_source == "oauth"
                     )
+                state._active_provider_uses_openai_oauth = _active_provider_uses_openai_oauth
 
                 def _is_auth_401_error(exc: BaseException) -> bool:
                     upstream_status = getattr(exc, "upstream_status_code", None)
@@ -4921,6 +4926,7 @@ async def create_chat_completion(
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         status_code = 0
                     return status_code == status.HTTP_401_UNAUTHORIZED
+                state._is_auth_401_error = _is_auth_401_error
 
                 def _record_openai_oauth_retry(outcome: str) -> None:
                     try:
@@ -4933,18 +4939,19 @@ async def create_chat_completion(
                         )
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         pass
+                state._record_openai_oauth_retry = _record_openai_oauth_retry
 
-                oauth_retry_state = {"attempted": False}
-                if _active_provider_uses_openai_oauth() and not request_data.stream:
-                    base_llm_call_func = llm_call_func
+                state.oauth_retry_state = {"attempted": False}
+                if _active_provider_uses_openai_oauth() and not state.request_data.stream:
+                    base_llm_call_func = state.llm_call_func
 
                     def _run_refresh_on_endpoint_loop() -> tuple[dict[str, Any], str | None]:
                         future = asyncio.run_coroutine_threadsafe(
                             rebuild_call_params_for_provider(
-                                selected_provider,
+                                state.selected_provider,
                                 force_oauth_refresh=True,
                             ),
-                            current_loop,
+                            state.current_loop,
                         )
                         return future.result(timeout=20.0)
 
@@ -4952,9 +4959,9 @@ async def create_chat_completion(
                         try:
                             return base_llm_call_func()
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as initial_exc:
-                            if oauth_retry_state["attempted"] or not _is_auth_401_error(initial_exc):
+                            if state.oauth_retry_state["attempted"] or not _is_auth_401_error(initial_exc):
                                 raise
-                            oauth_retry_state["attempted"] = True
+                            state.oauth_retry_state["attempted"] = True
                             logger.info("OpenAI OAuth auth failure detected; forcing refresh and retrying once.")
                             try:
                                 refreshed_args, _ = _run_refresh_on_endpoint_loop()
@@ -5002,35 +5009,36 @@ async def create_chat_completion(
                                     sanitized_provider_stream_exception(retry_exc)
                                 )
 
-                    llm_call_func = _llm_call_with_openai_oauth_retry
+                    state.llm_call_func = _llm_call_with_openai_oauth_retry
 
                 # Build moderation getter that overlays guardian policies on output
                 def _get_moderation_with_guardian():
                     base = _moderation_service.get_moderation_service()
-                    if not _supervised_engine or not _dep_user_id:
+                    if not state._supervised_engine or not state._dep_user_id:
                         return base
                     try:
                         from tldw_Server_API.app.core.Moderation.supervised_policy import GuardianModerationProxy
 
                         return GuardianModerationProxy(
                             base,
-                            _supervised_engine,
-                            _dep_user_id,
-                            chat_type=output_moderation_chat_type,
+                            state._supervised_engine,
+                            state._dep_user_id,
+                            chat_type=state.output_moderation_chat_type,
                         )
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         return base
+                state._get_moderation_with_guardian = _get_moderation_with_guardian
 
                 async def _on_stream_full_reply_for_persona_telemetry(full_reply: str) -> None:
                     assistant_text = str(full_reply or "")
-                    if should_record_persona_telemetry:
+                    if state.should_record_persona_telemetry:
                         persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
                             output_text=assistant_text,
-                            selected_exemplars=persona_selected_exemplars,
+                            selected_exemplars=state.persona_selected_exemplars,
                         )
                         debug_id_for_logs = (
-                            str(persona_debug_meta.get("debug_id"))
-                            if isinstance(persona_debug_meta, dict) and persona_debug_meta.get("debug_id")
+                            str(state.persona_debug_meta.get("debug_id"))
+                            if isinstance(state.persona_debug_meta, dict) and state.persona_debug_meta.get("debug_id")
                             else None
                         )
                         logger.debug(
@@ -5042,23 +5050,24 @@ async def create_chat_completion(
                         )
                         _record_persona_telemetry_hooks(
                             telemetry=persona_telemetry,
-                            provider=provider,
-                            model=model,
-                            user_id=user_id,
-                            character_id=character_db_id_for_context,
-                            assistant_kind=telemetry_assistant_kind,
-                            assistant_id=telemetry_assistant_id,
+                            provider=state.provider,
+                            model=state.model,
+                            user_id=state.user_id,
+                            character_id=state.character_db_id_for_context,
+                            assistant_kind=state.telemetry_assistant_kind,
+                            assistant_id=state.telemetry_assistant_id,
                             debug_id=debug_id_for_logs,
                         )
 
                     await _persist_persona_chat_reply_if_enabled(
-                        assistant_context=assistant_context,
-                        user_id=user_id,
-                        conversation_id=final_conversation_id,
+                        assistant_context=state.assistant_context,
+                        user_id=state.user_id,
+                        conversation_id=state.final_conversation_id,
                         assistant_text=assistant_text,
                     )
+                state._on_stream_full_reply_for_persona_telemetry = _on_stream_full_reply_for_persona_telemetry
 
-                if request_data.stream:
+                if state.request_data.stream:
 
                     async def _execute_stream_response(
                         active_call_func: Callable[[], Any],
@@ -5066,31 +5075,31 @@ async def create_chat_completion(
                         stream_attempt_index: int,
                     ):
                         return await with_llm_call_context(execute_streaming_call(
-                            current_loop=current_loop,
-                            cleaned_args=cleaned_args,
-                            selected_provider=selected_provider,
-                            provider=provider,
-                            model=model,
-                            request_json=request_json,
-                            request=request,
-                            metrics=metrics,
-                            provider_manager=provider_manager,
-                            templated_llm_payload=templated_llm_payload,
-                            should_persist=should_persist,
-                            final_conversation_id=final_conversation_id,
-                            character_card_for_context=character_card_for_context,
-                            chat_db=chat_db,
-                            save_message_fn=completion_save_message,
+                            current_loop=state.current_loop,
+                            cleaned_args=state.cleaned_args,
+                            selected_provider=state.selected_provider,
+                            provider=state.provider,
+                            model=state.model,
+                            request_json=state.request_json,
+                            request=state.request,
+                            metrics=state.metrics,
+                            provider_manager=state.provider_manager,
+                            templated_llm_payload=state.templated_llm_payload,
+                            should_persist=state.should_persist,
+                            final_conversation_id=state.final_conversation_id,
+                            character_card_for_context=state.character_card_for_context,
+                            chat_db=state.chat_db,
+                            save_message_fn=state.completion_save_message,
                             native_persistence=native_stream_persistence(
-                                request_data, history_admission is not None or existing_input_selection is not None
+                                state.request_data, state.history_admission is not None or state.existing_input_selection is not None
                             ),
-                            system_message_id=system_message_id,
-                            user_message_id=continuation_runtime.get("user_message_id"),
-                            audit_service=audit_service,
-                            audit_context=context,
-                            client_id=user_id,
+                            system_message_id=state.system_message_id,
+                            user_message_id=state.continuation_runtime.get("user_message_id"),
+                            audit_service=state.audit_service,
+                            audit_context=state.context,
+                            client_id=state.user_id,
                             queue_execution_enabled=QUEUED_EXECUTION,
-                            enable_provider_fallback=(allow_provider_fallback_for_request and QUEUED_EXECUTION),
+                            enable_provider_fallback=(state.allow_provider_fallback_for_request and QUEUED_EXECUTION),
                             llm_call_func=_sanitize_provider_stream_call(
                                 active_call_func,
                                 error_state,
@@ -5100,40 +5109,41 @@ async def create_chat_completion(
                             on_provider_output=_mark_provider_used,
                             on_stream_full_reply=_on_stream_full_reply_for_persona_telemetry,
                             rg_commit_cb=_build_streaming_commit_cb(
-                                _rg_handle_id,
-                                request,
-                                _billing_enforcer,
-                                billing_org_id,
+                                state._rg_handle_id,
+                                state.request,
+                                state._billing_enforcer,
+                                state.billing_org_id,
                             ),
                             rg_refund_cb=(
                                 (
                                     lambda **_kwargs: (
-                                        request.app.state.rg_governor.commit(_rg_handle_id, actuals={"tokens": 0})
-                                        if getattr(request.app.state, "rg_governor", None) and _rg_handle_id
+                                        state.request.app.state.rg_governor.commit(state._rg_handle_id, actuals={"tokens": 0})
+                                        if getattr(state.request.app.state, "rg_governor", None) and state._rg_handle_id
                                         else None
                                     )
                                 )
-                                if _rg_handle_id
+                                if state._rg_handle_id
                                 else None
                             ),
-                            self_monitoring_service=_self_mon_service,
-                            assistant_parent_message_id=assistant_parent_message_id,
-                            continuation_metadata=continuation_meta,
+                            self_monitoring_service=state._self_mon_service,
+                            assistant_parent_message_id=state.assistant_parent_message_id,
+                            continuation_metadata=state.continuation_meta,
                             queue_request_id=(
-                                f"{request_id}:provider-stream:{stream_attempt_index}"
+                                f"{state.request_id}:provider-stream:{stream_attempt_index}"
                             ),
                             provider_factory_timeout=max(
                                 0.0,
                                 _provider_stream_prime_remaining(error_state),
                             ),
-                            forward_usage_chunk=_client_asked_for_stream_usage(request_data),
+                            forward_usage_chunk=_client_asked_for_stream_usage(state.request_data),
                         ), records_itself=True)
+                    state._execute_stream_response = _execute_stream_response
 
-                    attempted_providers: list[str] = []
-                    stream_attempt_index = 0
-                    trusted_terminal_local_response = False
+                    state.attempted_providers: list[str] = []
+                    state.stream_attempt_index = 0
+                    state.trusted_terminal_local_response = False
                     stream_execution_started_at = _provider_stream_monotonic()
-                    stream_error_state: dict[str, Any] = {
+                    state.stream_error_state: dict[str, Any] = {
                         "prime_started_at": stream_execution_started_at,
                         "prime_deadline": (
                             stream_execution_started_at
@@ -5145,7 +5155,7 @@ async def create_chat_completion(
 
                     async def _await_in_stream_preflight_budget(awaitable: Any) -> Any:
                         remaining_budget = _provider_stream_prime_remaining(
-                            stream_error_state
+                            state.stream_error_state
                         )
                         if remaining_budget <= 0:
                             if inspect.iscoroutine(awaitable):
@@ -5155,11 +5165,12 @@ async def create_chat_completion(
                             awaitable,
                             remaining_budget,
                         )
+                    state._await_in_stream_preflight_budget = _await_in_stream_preflight_budget
 
                     while True:
-                        stream_attempt_index += 1
-                        if selected_provider not in attempted_providers:
-                            attempted_providers.append(selected_provider)
+                        state.stream_attempt_index += 1
+                        if state.selected_provider not in state.attempted_providers:
+                            state.attempted_providers.append(state.selected_provider)
                         for transient_key in (
                             "code",
                             "credential_refresh_retry_certified",
@@ -5169,18 +5180,18 @@ async def create_chat_completion(
                             "raw_frame_observed",
                             "replay_certified",
                         ):
-                            stream_error_state.pop(transient_key, None)
-                        stream_error_state["prime_active"] = True
+                            state.stream_error_state.pop(transient_key, None)
+                        state.stream_error_state["prime_active"] = True
                         try:
-                            stream_response = await _await_in_stream_preflight_budget(
+                            state.stream_response = await _await_in_stream_preflight_budget(
                                 _execute_stream_response(
-                                    llm_call_func,
-                                    stream_error_state,
-                                    stream_attempt_index,
+                                    state.llm_call_func,
+                                    state.stream_error_state,
+                                    state.stream_attempt_index,
                                 ),
                             )
                         except asyncio.TimeoutError as stream_factory_timeout:
-                            stream_error_state.update(
+                            state.stream_error_state.update(
                                 code="provider_unavailable",
                                 replay_certified=False,
                                 prime_budget_exceeded=True,
@@ -5191,45 +5202,45 @@ async def create_chat_completion(
                             ) from stream_factory_timeout
 
                         if (
-                            trusted_local_chat_signal_kind(stream_response)
+                            trusted_local_chat_signal_kind(state.stream_response)
                             == "prompt_cost_guardrail"
                         ):
-                            primed_chunks = ()
-                            trusted_terminal_local_response = True
-                            stream_error_state["prime_active"] = False
+                            state.primed_chunks = ()
+                            state.trusted_terminal_local_response = True
+                            state.stream_error_state["prime_active"] = False
                             break
                         (
-                            primed_chunks,
+                            state.primed_chunks,
                             stream_error_code,
                             stream_has_output,
                             stream_complete,
                         ) = await _prime_provider_stream_response(
-                            stream_response,
-                            stream_error_state,
+                            state.stream_response,
+                            state.stream_error_state,
                         )
                         if stream_error_code is None:
                             if stream_complete and not stream_has_output:
-                                stream_error_state.update(
+                                state.stream_error_state.update(
                                     code="provider_unavailable",
                                     replay_certified=False,
                                 )
-                                await _close_provider_stream_response(stream_response)
+                                await _close_provider_stream_response(state.stream_response)
                                 raise _provider_credential_http_exception_for_code(
                                     "provider_unavailable"
                                 )
-                            if oauth_retry_state["attempted"]:
+                            if state.oauth_retry_state["attempted"]:
                                 _record_openai_oauth_retry("success")
                             break
 
                         output_started = bool(
-                            stream_error_state.get("output_started") or stream_has_output
+                            state.stream_error_state.get("output_started") or stream_has_output
                         )
                         replay_certified = bool(
-                            stream_error_state.get("replay_certified") is True
+                            state.stream_error_state.get("replay_certified") is True
                             and not output_started
                         )
                         credential_refresh_certified = bool(
-                            stream_error_state.get(
+                            state.stream_error_state.get(
                                 "credential_refresh_retry_certified"
                             )
                             is True
@@ -5241,27 +5252,27 @@ async def create_chat_completion(
                             # primed chunks, without retrying or replaying provider output.
                             break
 
-                        await _close_provider_stream_response(stream_response)
+                        await _close_provider_stream_response(state.stream_response)
                         if (
                             (replay_certified or credential_refresh_certified)
                             and stream_error_code == "provider_authentication_failed"
                             and _active_provider_uses_openai_oauth()
-                            and not oauth_retry_state["attempted"]
+                            and not state.oauth_retry_state["attempted"]
                         ):
-                            oauth_retry_state["attempted"] = True
+                            state.oauth_retry_state["attempted"] = True
                             logger.info(
                                 "OpenAI OAuth auth failure detected before stream output; "
                                 "forcing refresh and retrying once."
                             )
                             try:
-                                refreshed_args, refreshed_model = await _await_in_stream_preflight_budget(
+                                state.refreshed_args, state.refreshed_model = await _await_in_stream_preflight_budget(
                                     rebuild_call_params_for_provider(
-                                        selected_provider,
+                                        state.selected_provider,
                                         force_oauth_refresh=True,
                                     )
                                 )
                             except asyncio.TimeoutError:
-                                stream_error_state.update(
+                                state.stream_error_state.update(
                                     code="provider_unavailable",
                                     replay_certified=False,
                                     prime_budget_exceeded=True,
@@ -5283,32 +5294,32 @@ async def create_chat_completion(
                                 raise_detached_error(
                                     _provider_credential_http_exception_for_code(stream_error_code)
                                 )
-                            refreshed_key = refreshed_args.get("api_key")
+                            refreshed_key = state.refreshed_args.get("api_key")
                             if not isinstance(refreshed_key, str) or not refreshed_key.strip():
                                 _record_openai_oauth_retry("refresh_missing_api_key")
                                 raise _provider_credential_http_exception_for_code("missing_provider_credentials")
-                            cleaned_args = refreshed_args
-                            model = refreshed_model or model
-                            llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args, llm_surface="chat.completions")
+                            state.cleaned_args = state.refreshed_args
+                            state.model = state.refreshed_model or state.model
+                            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface="chat.completions")
                             continue
 
                         if replay_certified and stream_error_code == "provider_unavailable":
                             fallback_provider = None
-                            if allow_provider_fallback_for_request and provider_manager is not None:
-                                fallback_provider = provider_manager.get_available_provider(
-                                    exclude=list(attempted_providers)
+                            if state.allow_provider_fallback_for_request and state.provider_manager is not None:
+                                fallback_provider = state.provider_manager.get_available_provider(
+                                    exclude=list(state.attempted_providers)
                                 )
-                                if fallback_provider in attempted_providers:
+                                if fallback_provider in state.attempted_providers:
                                     fallback_provider = None
                             if fallback_provider:
                                 try:
-                                    refreshed_args, refreshed_model = await _await_in_stream_preflight_budget(
+                                    state.refreshed_args, state.refreshed_model = await _await_in_stream_preflight_budget(
                                         rebuild_call_params_for_provider(
                                             fallback_provider
                                         )
                                     )
                                 except asyncio.TimeoutError as fallback_timeout:
-                                    stream_error_state.update(
+                                    state.stream_error_state.update(
                                         code="provider_unavailable",
                                         replay_certified=False,
                                         prime_budget_exceeded=True,
@@ -5325,83 +5336,83 @@ async def create_chat_completion(
                                     raise _provider_credential_http_exception(
                                         fallback_refresh_error
                                     ) from fallback_refresh_error
-                                cleaned_args = refreshed_args
-                                model = refreshed_model or model
-                                selected_provider = fallback_provider
-                                llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args, llm_surface="chat.completions")
+                                state.cleaned_args = state.refreshed_args
+                                state.model = state.refreshed_model or state.model
+                                state.selected_provider = fallback_provider
+                                state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface="chat.completions")
                                 continue
 
-                        if oauth_retry_state["attempted"]:
+                        if state.oauth_retry_state["attempted"]:
                             _record_openai_oauth_retry("retry_auth_failed")
                         raise _provider_credential_http_exception_for_code(
-                            stream_error_code, stream_error_state.get("model_not_available_message"),
+                            stream_error_code, state.stream_error_state.get("model_not_available_message"),
                         )
 
-                    if persona_debug_requested and persona_debug_meta and persona_debug_meta.get("debug_id"):
+                    if state.persona_debug_requested and state.persona_debug_meta and state.persona_debug_meta.get("debug_id"):
                         try:
-                            stream_response.headers["X-TLDW-Persona-Debug-ID"] = str(persona_debug_meta["debug_id"])
+                            state.stream_response.headers["X-TLDW-Persona-Debug-ID"] = str(state.persona_debug_meta["debug_id"])
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                             pass
-                    alias_headers = _build_persona_alias_deprecation_headers(persona_alias_used)
+                    alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
                     for header_key, header_value in alias_headers.items():
-                        stream_response.headers[header_key] = header_value
+                        state.stream_response.headers[header_key] = header_value
                     _attach_credential_runtime_cleanup(
-                        stream_response,
-                        credential_runtime,
-                        primed_chunks,
-                        stream_error_state,
+                        state.stream_response,
+                        state.credential_runtime,
+                        state.primed_chunks,
+                        state.stream_error_state,
                         sanitize_provider_errors=(
-                            not trusted_terminal_local_response
+                            not state.trusted_terminal_local_response
                         ),
                     )
                     credential_runtime_owned_by_stream = True
-                    if history_admission is not None:
-                        accepted_stream = stream_response.body_iterator
+                    if state.history_admission is not None:
+                        accepted_stream = state.stream_response.body_iterator
                         async def with_history_admission():
                             try:
-                                yield "data: " + json.dumps({"tldw_history_admission_v1": history_admission}) + "\n\n"
+                                yield "data: " + json.dumps({"tldw_history_admission_v1": state.history_admission}) + "\n\n"
                                 async for chunk in accepted_stream:
                                     yield chunk
                             finally:
                                 close = getattr(accepted_stream, "aclose", None)
                                 if close is not None:
                                     await close()
-                        stream_response.body_iterator = with_history_admission()
-                    return stream_response
+                        state.stream_response.body_iterator = with_history_admission()
+                    return state.stream_response
 
                 else:  # Non-streaming
 
                     async def _execute_non_stream_response():
                         return await with_llm_call_context(_chat_service.execute_non_stream_call(
-                            current_loop=current_loop,
-                            cleaned_args=cleaned_args,
-                            selected_provider=selected_provider,
-                            provider=provider,
-                            model=model,
-                            request_json=request_json,
-                            request=request,
-                            metrics=metrics,
-                            provider_manager=provider_manager,
-                            templated_llm_payload=templated_llm_payload,
-                            should_persist=should_persist,
-                            final_conversation_id=final_conversation_id,
-                            character_card_for_context=character_card_for_context,
-                            chat_db=chat_db,
-                            save_message_fn=completion_save_message,
-                            system_message_id=system_message_id,
-                            user_message_id=continuation_runtime.get("user_message_id"),
-                            audit_service=audit_service,
-                            audit_context=context,
-                            client_id=user_id,
+                            current_loop=state.current_loop,
+                            cleaned_args=state.cleaned_args,
+                            selected_provider=state.selected_provider,
+                            provider=state.provider,
+                            model=state.model,
+                            request_json=state.request_json,
+                            request=state.request,
+                            metrics=state.metrics,
+                            provider_manager=state.provider_manager,
+                            templated_llm_payload=state.templated_llm_payload,
+                            should_persist=state.should_persist,
+                            final_conversation_id=state.final_conversation_id,
+                            character_card_for_context=state.character_card_for_context,
+                            chat_db=state.chat_db,
+                            save_message_fn=state.completion_save_message,
+                            system_message_id=state.system_message_id,
+                            user_message_id=state.continuation_runtime.get("user_message_id"),
+                            audit_service=state.audit_service,
+                            audit_context=state.context,
+                            client_id=state.user_id,
                             queue_execution_enabled=QUEUED_EXECUTION,
-                            enable_provider_fallback=allow_provider_fallback_for_request,
-                            llm_call_func=llm_call_func,
+                            enable_provider_fallback=state.allow_provider_fallback_for_request,
+                            llm_call_func=state.llm_call_func,
                             refresh_provider_params=rebuild_call_params_for_provider,
                             moderation_getter=_get_moderation_with_guardian,
                             on_success=_mark_provider_used,
-                            self_monitoring_service=_self_mon_service,
-                            assistant_parent_message_id=assistant_parent_message_id,
-                            continuation_metadata=continuation_meta,
+                            self_monitoring_service=state._self_mon_service,
+                            assistant_parent_message_id=state.assistant_parent_message_id,
+                            continuation_metadata=state.continuation_meta,
                         ), records_itself=True)
 
                     while True:
@@ -5410,15 +5421,15 @@ async def create_chat_completion(
                             break
                         except ChatAuthenticationError as fallback_auth_error:
                             if (
-                                oauth_retry_state["attempted"]
+                                state.oauth_retry_state["attempted"]
                                 or not _active_provider_uses_openai_oauth()
                                 or not _is_auth_401_error(fallback_auth_error)
                             ):
                                 raise
-                            oauth_retry_state["attempted"] = True
+                            state.oauth_retry_state["attempted"] = True
                             try:
-                                refreshed_args, refreshed_model = await rebuild_call_params_for_provider(
-                                    selected_provider,
+                                state.refreshed_args, state.refreshed_model = await rebuild_call_params_for_provider(
+                                    state.selected_provider,
                                     force_oauth_refresh=True,
                                 )
                             except Exception as refresh_exc:
@@ -5432,28 +5443,28 @@ async def create_chat_completion(
                                         "provider_authentication_failed"
                                     )
                                 )
-                            refreshed_key = refreshed_args.get("api_key")
+                            refreshed_key = state.refreshed_args.get("api_key")
                             if not isinstance(refreshed_key, str) or not refreshed_key.strip():
                                 raise_detached_error(
                                     ProviderCredentialTerminalError("missing_provider_credentials")
                                 )
-                            cleaned_args = refreshed_args
-                            model = refreshed_model or model
-                            llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args, llm_surface="chat.completions")
+                            state.cleaned_args = state.refreshed_args
+                            state.model = state.refreshed_model or state.model
+                            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface="chat.completions")
                     persona_telemetry: dict[str, Any] | None = None
                     assistant_reply_text = (
                         _extract_assistant_text_from_completion_payload(encoded_payload)
                         if isinstance(encoded_payload, dict)
                         else ""
                     )
-                    if isinstance(encoded_payload, dict) and should_record_persona_telemetry:
+                    if isinstance(encoded_payload, dict) and state.should_record_persona_telemetry:
                         persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
                             output_text=assistant_reply_text,
-                            selected_exemplars=persona_selected_exemplars,
+                            selected_exemplars=state.persona_selected_exemplars,
                         )
                         debug_id_for_logs = (
-                            str(persona_debug_meta.get("debug_id"))
-                            if isinstance(persona_debug_meta, dict) and persona_debug_meta.get("debug_id")
+                            str(state.persona_debug_meta.get("debug_id"))
+                            if isinstance(state.persona_debug_meta, dict) and state.persona_debug_meta.get("debug_id")
                             else None
                         )
                         try:
@@ -5466,56 +5477,56 @@ async def create_chat_completion(
                             )
                             _record_persona_telemetry_hooks(
                                 telemetry=persona_telemetry,
-                                provider=provider,
-                                model=model,
-                                user_id=user_id,
-                                character_id=character_db_id_for_context,
-                                assistant_kind=telemetry_assistant_kind,
-                                assistant_id=telemetry_assistant_id,
+                                provider=state.provider,
+                                model=state.model,
+                                user_id=state.user_id,
+                                character_id=state.character_db_id_for_context,
+                                assistant_kind=state.telemetry_assistant_kind,
+                                assistant_id=state.telemetry_assistant_id,
                                 debug_id=debug_id_for_logs,
                             )
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                             pass
 
                     if (
-                        persona_debug_requested
-                        and persona_debug_meta is not None
+                        state.persona_debug_requested
+                        and state.persona_debug_meta is not None
                         and isinstance(encoded_payload, dict)
                     ):
                         if persona_telemetry is None:
                             persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
                                 output_text="",
-                                selected_exemplars=persona_selected_exemplars,
+                                selected_exemplars=state.persona_selected_exemplars,
                             )
-                        persona_debug_meta["telemetry"] = persona_telemetry
+                        state.persona_debug_meta["telemetry"] = persona_telemetry
                         meta_payload = encoded_payload.get("meta")
                         if not isinstance(meta_payload, dict):
                             meta_payload = {}
                             encoded_payload["meta"] = meta_payload
-                        meta_payload["persona"] = persona_debug_meta
+                        meta_payload["persona"] = state.persona_debug_meta
 
                     if isinstance(encoded_payload, dict):
                         await _persist_persona_chat_reply_if_enabled(
-                            assistant_context=assistant_context,
-                            user_id=user_id,
-                            conversation_id=final_conversation_id,
+                            assistant_context=state.assistant_context,
+                            user_id=state.user_id,
+                            conversation_id=state.final_conversation_id,
                             assistant_text=assistant_reply_text,
                         )
                     # Track response size and return
                     if isinstance(encoded_payload, dict):
                         response_size = len(json.dumps(encoded_payload))
-                        metrics.metrics.response_size_bytes.record(
+                        state.metrics.metrics.response_size_bytes.record(
                             response_size,
                             {
-                                "provider": provider,
-                                "model": model,
+                                "provider": state.provider,
+                                "model": state.model,
                                 "streaming": "false",
                             },
                         )
                     # Resource Governor: commit actual tokens if reserved
                     try:
-                        gov = getattr(request.app.state, "rg_governor", None) if request is not None else None
-                        if gov is not None and _rg_handle_id:
+                        gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
+                        if gov is not None and state._rg_handle_id:
                             actual = None
                             try:
                                 usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
@@ -5524,22 +5535,22 @@ async def create_chat_completion(
                                     actual = {"tokens": total}
                             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                                 actual = None
-                            await gov.commit(_rg_handle_id, actuals=actual)
-                            rg_finalized = True
+                            await gov.commit(state._rg_handle_id, actuals=actual)
+                            state.rg_finalized = True
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _rg_commit_err:
                         logger.debug(f"RG tokens commit skipped/failed: {_rg_commit_err}")
                     # Billing: record actual token usage for non-streaming
-                    if _billing_enforcer is not None:
+                    if state._billing_enforcer is not None:
                         try:
                             usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
                             total = int((usage or {}).get("total_tokens") or 0) if usage else 0
                             if total > 0:
-                                _billing_enforcer.record_actual(total)
+                                state._billing_enforcer.record_actual(total)
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_err:
                             logger.debug(f"Billing token recording failed: {_billing_err}")
-                    alias_headers = _build_persona_alias_deprecation_headers(persona_alias_used)
-                    if history_admission is not None:
-                        encoded_payload["tldw_history_admission_v1"] = history_admission
+                    alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
+                    if state.history_admission is not None:
+                        encoded_payload["tldw_history_admission_v1"] = state.history_admission
                     return JSONResponse(content=encoded_payload, headers=alias_headers or None)
 
             # --- Exception Handling --- Improved with structured error handling
@@ -5547,45 +5558,45 @@ async def create_chat_completion(
             # Important: preserve HTTPException status codes raised from deeper layers
             # before a broad Exception handler can catch and normalize them.
             except ProviderCredentialTerminalError as credential_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
+                if state.request_data.stream and state.history_admission is not None:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
                     return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
+                        state.history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
                     )
                 raise_detached_error(
                     _provider_credential_http_exception_for_code(credential_error.code)
                 )
 
             except ByokResolutionError as credential_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
+                if state.request_data.stream and state.history_admission is not None:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
                     return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
+                        state.history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
                     )
                 raise_detached_error(_provider_credential_http_exception(credential_error))
 
             except ChatModelNotAvailableError as unavailable:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(
+                if state.request_data.stream and state.history_admission is not None:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(
                         "model_not_available", str(unavailable),
                     )
                     return _admitted_native_provider_error_response(
-                        history_admission, "model_not_available", str(unavailable),
+                        state.history_admission, "model_not_available", str(unavailable),
                     )
                 raise_detached_error(
                     HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=_model_not_available_detail(
-                            str(unavailable.provider or provider), str(unavailable.model),
+                            str(unavailable.provider or state.provider), str(unavailable.model),
                         ),
                     )
                 )
 
             except (ChatAuthenticationError, ChatConfigurationError) as provider_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(provider_error) or "provider_configuration_invalid")
+                if state.request_data.stream and state.history_admission is not None:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(provider_error) or "provider_configuration_invalid")
                     return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(provider_error) or "provider_configuration_invalid",
+                        state.history_admission, _provider_credential_error_code(provider_error) or "provider_configuration_invalid",
                     )
                 raise_detached_error(_provider_credential_http_exception(provider_error))
 
@@ -5596,19 +5607,19 @@ async def create_chat_completion(
                         "HTTPException server error status={} error_type={}",
                         e_http.status_code,
                         type(e_http).__name__,
-                        extra={"request_id": request_id, "status_code": e_http.status_code},
+                        extra={"request_id": state.request_id, "status_code": e_http.status_code},
                     )
                 else:
                     logger.warning(
                         "HTTPException client error status={} error_type={}",
                         e_http.status_code,
                         type(e_http).__name__,
-                        extra={"request_id": request_id, "status_code": e_http.status_code}
+                        extra={"request_id": state.request_id, "status_code": e_http.status_code}
                     )
                 provider_failure_code = _provider_credential_error_code(e_http)
-                if request_data.stream and history_admission is not None and provider_failure_code is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(provider_failure_code)
-                    return _admitted_native_provider_error_response(history_admission, provider_failure_code)
+                if state.request_data.stream and state.history_admission is not None and provider_failure_code is not None:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(provider_failure_code)
+                    return _admitted_native_provider_error_response(state.history_admission, provider_failure_code)
                 # Allow-list expected HTTP errors raised intentionally by the endpoint
                 allowed_statuses = {
                     status.HTTP_400_BAD_REQUEST,
@@ -5655,15 +5666,15 @@ async def create_chat_completion(
                 http_status = status_map.get(e_chat.code, status.HTTP_500_INTERNAL_SERVER_ERROR)
 
                 # Log audit event if service available
-                if audit_service and context:
-                    await audit_service.log_event(
+                if state.audit_service and state.context:
+                    await state.audit_service.log_event(
                         event_type=AuditEventType.API_ERROR,
-                        context=context,
+                        context=state.context,
                         action="chat_error",
                         result="failure",
                         metadata={
                             "error_code": e_chat.code.value,
-                            "request_id": request_id
+                            "request_id": state.request_id
                         }
                     )
 
@@ -5748,16 +5759,16 @@ async def create_chat_completion(
                     type(e_chat).__name__.startswith('Chat')
                 )
                 # Log audit event for chat error
-                if audit_service and context:
-                    await audit_service.log_event(
+                if state.audit_service and state.context:
+                    await state.audit_service.log_event(
                         event_type=AuditEventType.API_ERROR,
-                        context=context,
+                        context=state.context,
                         action="chat_error",
                         result="failure",
                         metadata=_build_chat_error_audit_metadata(
                             e_chat,
-                            provider=provider,
-                            model=model,
+                            provider=state.provider,
+                            model=state.model,
                         )
                     )
                 # Determine status robustly across possible module/class identity mismatches
@@ -5777,7 +5788,7 @@ async def create_chat_completion(
                         err_status = getattr(e_chat, 'status_code', status.HTTP_500_INTERNAL_SERVER_ERROR) or status.HTTP_500_INTERNAL_SERVER_ERROR
                 else:
                     err_status = status.HTTP_500_INTERNAL_SERVER_ERROR
-                safe_provider = getattr(e_chat, 'provider', provider)
+                safe_provider = getattr(e_chat, 'provider', state.provider)
                 normalized_error = normalize_provider_stream_error(e_chat)
                 error_code = normalized_error.code if normalized_error else "provider_unavailable"
                 logger.error(
@@ -5789,7 +5800,7 @@ async def create_chat_completion(
                 )
                 if not is_chat_lib_error and err_status == status.HTTP_500_INTERNAL_SERVER_ERROR:
                     try:
-                        conversation_id_for_error = final_conversation_id
+                        conversation_id_for_error = state.final_conversation_id
                         unexpected_error = ChatModuleException(
                             code=ChatErrorCode.INT_UNEXPECTED_ERROR,
                             message=(
@@ -5799,7 +5810,7 @@ async def create_chat_completion(
                             details={
                                 "error_type": type(e_chat).__name__,
                                 "error_code": "unexpected_chat_error",
-                                "request_id": request_id,
+                                "request_id": state.request_id,
                                 "conversation_id": conversation_id_for_error,
                             },
                             user_message=(
@@ -5811,7 +5822,7 @@ async def create_chat_completion(
                         if hasattr(e_chat, "__module__") and "sqlite" not in e_chat.__module__:
                             logger.critical(
                                 "ALERT: Critical error in chat module - Request ID: {}",
-                                request_id,
+                                state.request_id,
                             )
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         pass
@@ -5847,9 +5858,9 @@ async def create_chat_completion(
                         client_detail = "An unexpected internal server error occurred."
                     else:
                         client_detail = "An internal server error occurred."
-                if request_data.stream and history_admission is not None and error_code in _PROVIDER_CREDENTIAL_MESSAGES:
-                    native_stream_failure = _provider_credential_http_exception_for_code(error_code)
-                    return _admitted_native_provider_error_response(history_admission, error_code)
+                if state.request_data.stream and state.history_admission is not None and error_code in _PROVIDER_CREDENTIAL_MESSAGES:
+                    state.native_stream_failure = _provider_credential_http_exception_for_code(error_code)
+                    return _admitted_native_provider_error_response(state.history_admission, error_code)
                 raise_detached_error(
                     HTTPException(status_code=err_status, detail=client_detail)
                 )
@@ -5857,33 +5868,33 @@ async def create_chat_completion(
         finally:
             try:
                 exc_type, exc_value, exc_tb = sys.exc_info()
-                if exc_type is None and native_stream_failure is not None:
+                if exc_type is None and state.native_stream_failure is not None:
                     # Returning a receipt-bearing error stream still exits as a failed request.
-                    exc_type, exc_value, exc_tb = HTTPException, native_stream_failure, None
-                if exc_type is not None and _rg_handle_id and not rg_finalized:
+                    exc_type, exc_value, exc_tb = HTTPException, state.native_stream_failure, None
+                if exc_type is not None and state._rg_handle_id and not state.rg_finalized:
                     try:
-                        gov = getattr(request.app.state, "rg_governor", None) if request is not None else None
+                        gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
                         if gov is not None:
-                            await gov.commit(_rg_handle_id, actuals={"tokens": 0})
-                            rg_finalized = True
+                            await gov.commit(state._rg_handle_id, actuals={"tokens": 0})
+                            state.rg_finalized = True
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _rg_refund_err:
                         logger.debug(f"RG tokens refund skipped/failed: {_rg_refund_err}")
                 # Billing: finalize the LimitEnforcer context manager.
                 # For streaming: the callback handles recording via apply_usage_delta
                 # directly, so __aexit__ only needs to run for non-streaming paths
                 # (where record_actual was called before __aexit__).
-                if _billing_enforcer is not None and _billing_enforcer_entered:
+                if state._billing_enforcer is not None and state._billing_enforcer_entered:
                     try:
-                        await _billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
+                        await state._billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_exit_err:
                         logger.debug(f"Billing enforcer exit failed: {_billing_exit_err}")
-                await _track_request_cm.__aexit__(exc_type, exc_value, exc_tb)
+                await state._track_request_cm.__aexit__(exc_type, exc_value, exc_tb)
             except BaseException:
                 credential_runtime_owned_by_stream = False
                 raise
     finally:
         if not credential_runtime_owned_by_stream:
-            await credential_runtime.close()
+            await state.credential_runtime.close()
 
 
 # End of chat.py
