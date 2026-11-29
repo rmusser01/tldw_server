@@ -110,10 +110,10 @@ describe("TutorialPrompt behavior", () => {
       )
       act(() => vi.advanceTimersByTime(2000))
       const notification = infoMock.mock.calls[0][0]
-      const originalStart = notification.btn.props.children[1].props
+      const originalStart = notification.actions.props.children[1].props
         .onClick as () => void
       if (boundary === "dismiss")
-        act(() => notification.btn.props.children[0].props.onClick())
+        act(() => notification.actions.props.children[0].props.onClick())
       else if (boundary === "close") act(() => notification.onClose())
       else if (boundary === "unmount") mounted.unmount()
       else act(() => capturedNavigate?.("/media"))
@@ -161,7 +161,7 @@ describe("TutorialPrompt behavior", () => {
         </MemoryRouter>
       )
       act(() => vi.advanceTimersByTime(2000))
-      const original = infoMock.mock.calls[0][0].btn
+      const original = infoMock.mock.calls[0][0].actions
       if (boundary === "chat switch")
         act(() => {
           capturedNavigate?.("/chat?chat=chat-x")
@@ -242,7 +242,7 @@ describe("TutorialPrompt behavior", () => {
         await act(async () => view.rerender(content(true)))
         expect(destroyMock).toHaveBeenCalledWith("tutorial-prompt-global")
         await act(async () =>
-          firstPrompt.btn.props.children[1].props.onClick()
+          firstPrompt.actions.props.children[1].props.onClick()
         )
         expect(startTutorialMock).not.toHaveBeenCalled()
       }
@@ -253,7 +253,7 @@ describe("TutorialPrompt behavior", () => {
       act(() => firstPrompt?.onClose())
       expect(markPromptSeenMock).not.toHaveBeenCalled()
       const restoredPrompt = infoMock.mock.calls.at(-1)![0]
-      act(() => restoredPrompt.btn.props.children[1].props.onClick())
+      act(() => restoredPrompt.actions.props.children[1].props.onClick())
       expect(startTutorialMock).toHaveBeenCalledOnce()
       expect(markPromptSeenMock).toHaveBeenCalledWith("/chat")
     }
@@ -443,7 +443,7 @@ describe("TutorialPrompt behavior", () => {
     })
     expect(destroyMock).not.toHaveBeenCalled()
 
-    act(() => notification.btn.props.children[1].props.onClick())
+    act(() => notification.actions.props.children[1].props.onClick())
     expect(startTutorialMock).toHaveBeenCalledOnce()
     expect(markPromptSeenMock).toHaveBeenCalledWith("/notes")
   })

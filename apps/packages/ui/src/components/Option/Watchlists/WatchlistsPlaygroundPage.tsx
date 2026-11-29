@@ -568,7 +568,7 @@ const WatchlistsPage: React.FC = () => {
         message: t("watchlists:containers.deleted", "Deleted {{name}}", { name: watchlist.name }),
         placement: "bottomRight",
         duration: 15,
-        btn: (
+        actions: (
           <Button size="small" onClick={() => void undo()} data-testid="watchlists-delete-undo">
             {t("watchlists:containers.undoDelete", "Undo")}
           </Button>
@@ -1143,7 +1143,7 @@ const WatchlistsPage: React.FC = () => {
       placement: "bottomRight",
       duration: kind === "failed" ? 0 : 8,
       onClick: onOpenRun,
-      btn: (
+      actions: (
         <div className="flex items-center gap-2">
           <Button
             size="small"
@@ -1227,7 +1227,7 @@ const WatchlistsPage: React.FC = () => {
         placement: "bottomRight",
         duration: mode === "success" ? 8 : 0,
         onClick: onOpenPrimaryRun,
-        btn: (
+        actions: (
           <div className="flex items-center gap-2">
             <Button
               size="small"
