@@ -12,7 +12,7 @@ import {
   BookOpen,
   Download,
 } from "lucide-react"
-import { canPasteQueueItem, getQueueItemExclusionReason, getEligibleQueueItems } from "./queue-items"
+import { canPasteQueueItem, classifyQueueItems } from "./queue-items"
 import type { ItemProgress, WizardQueueItem, WizardResultItem } from "./types"
 import { getExtractedSourceText } from "./processing-results"
 import { ExtractedTextViewer } from "./ExtractedTextViewer"
@@ -465,10 +465,10 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   const { state, reset } = useIngestWizard()
   const { results, processingState } = state
   const queueItems = useMemo(() => state.queueItems ?? [], [state.queueItems]);
-  const eligibleIds = new Set(getEligibleQueueItems(queueItems).map(item => item.id))
-  const savedIds = getSavedMediaIds(results.filter(item => !queueItems.some(source => source.id === item.id) || eligibleIds.has(item.id) || queueItems.some(source => source.id === item.id && source.kind === "file" && !source.file)))
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
+  const savedIds = getSavedMediaIds(results.filter(item => !queueItems.some(source => source.id === item.id) || eligibility.eligibleById.has(item.id) || queueItems.some(source => source.id === item.id && source.kind === "file" && !source.file)))
   const excludedItems = queueItems.filter(item =>
-    getQueueItemExclusionReason(item, queueItems) &&
+    eligibility.reasons.get(item) &&
     !results.some(result => result.id === item.id) &&
     !interruption?.sources.some(source => source.id === item.id)
   )
@@ -568,8 +568,8 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   // -- Retryable error IDs --------------------------------------------------
 
   const conferenceRetryRequests = useMemo(
-    () => (hasDurableCollection ? buildConferenceRetryRequestItems(failures.filter(item => canRetryWizardResult(item, queueItems))) : []),
-    [failures, hasDurableCollection, queueItems]
+    () => (hasDurableCollection ? buildConferenceRetryRequestItems(failures.filter(item => canRetryWizardResult(item, eligibility))) : []),
+    [failures, hasDurableCollection, eligibility]
   )
 
   const conferenceRetryRequestsByResultId = useMemo(
@@ -585,9 +585,9 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
       hasDurableCollection
         ? conferenceRetryRequests.map((request) => request.collectionItemId)
         : failures
-            .filter((e) => canRetryWizardResult(e, queueItems))
+            .filter((e) => canRetryWizardResult(e, eligibility))
             .map((e) => e.id),
-    [conferenceRetryRequests, failures, hasDurableCollection, queueItems]
+    [conferenceRetryRequests, failures, hasDurableCollection, eligibility]
   )
 
   // -- Callbacks ------------------------------------------------------------
@@ -651,7 +651,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
 
   const getRetryHandlerForItem = useCallback(
     (item: WizardResultItem) => {
-      if (!onRetryItems || !canRetryWizardResult(item, queueItems)) return undefined
+      if (!onRetryItems || !canRetryWizardResult(item, eligibility)) return undefined
       if (!hasDurableCollection) return handleRetrySingle
       return conferenceRetryRequestsByResultId.has(item.id)
         ? handleRetrySingle
@@ -662,7 +662,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
       handleRetrySingle,
       hasDurableCollection,
       onRetryItems,
-      queueItems,
+      eligibility,
     ]
   )
 
@@ -673,7 +673,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
       category={errorCategories.get(item.id) ?? classifyError(item.error, item.data, item.httpStatus)}
       qi={qi}
       onRetry={getRetryHandlerForItem(item)}
-      onStartNewAttempt={oneScreen && canStartNewAttempt(item, queueItems, hasDurableCollection) ? onStartNewAttempt : undefined}
+      onStartNewAttempt={oneScreen && canStartNewAttempt(item, eligibility, hasDurableCollection) ? onStartNewAttempt : undefined}
       onCorrect={onCorrectItems ? repair => repair ? onCorrectItems([item.id], true) : onCorrectItems([item.id]) : undefined}
       onReattach={onReattach ? file => onReattach(item.id, file) : undefined}
     />
@@ -947,7 +947,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
         {oneScreen && failureSections}
         {excludedItems.length > 0 && <section aria-label={qi("wizard.results.excludedSection", "Excluded inputs")} className="mb-4 space-y-2">
           {excludedItems.map(item => {
-            const reason = getQueueItemExclusionReason(item, queueItems)
+            const reason = eligibility.reasons.get(item)
             const duplicateMessage = oneScreen && item.playlist?.duplicateStatus === "duplicate_existing"
               ? libraryDuplicateMessage : localDuplicateMessage
             return (
