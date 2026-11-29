@@ -11,6 +11,8 @@ import {
   importPromptsV2
 } from "@/db/dexie/helpers"
 import { db } from "@/db/dexie/schema"
+import { pageAssistDatabase } from "@/db/dexie/chat"
+import type { SessionFiles } from "@/db/dexie/types"
 import { capturePromptOwnerScope } from "@/services/prompt-local-owner"
 
 export const exportPageAssistData = async () => {
@@ -57,8 +59,8 @@ export const importPageAssistData = async (file: File) => {
         await db.transaction(
           "rw",
           // Must cover every table the import helpers below open or touch: chat
-          // (chatHistories, messages, compareStates, searchTokens), prompts,
-          // modelNickname, customModels. sessionFiles is currently unused.
+          // (chatHistories, messages, compareStates, searchTokens, sessionFiles),
+          // prompts, modelNickname, and customModels.
           [
             db.chatHistories,
             db.messages,
@@ -73,6 +75,21 @@ export const importPageAssistData = async (file: File) => {
             ownerScope.assertCurrent()
             if (data?.chat && Array.isArray(data.chat)) {
               await importChatHistoryV2(data.chat, options)
+              const attachments: SessionFiles[] = []
+              for (const item of data.chat) {
+                const record = item.sessionFiles
+                if (record == null) continue
+                if (
+                  typeof item.history?.id !== "string" ||
+                  record.sessionId !== item.history.id ||
+                  !Array.isArray(record.files) ||
+                  typeof record.retrievalEnabled !== "boolean"
+                ) {
+                  throw new Error("Invalid attachment record for this conversation")
+                }
+                attachments.push(record)
+              }
+              if (attachments.length) await pageAssistDatabase.importSessionFilesV2(attachments)
             }
 
             if (data?.prompts && Array.isArray(data.prompts)) {
