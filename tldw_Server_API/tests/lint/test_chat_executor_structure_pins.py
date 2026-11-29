@@ -659,7 +659,7 @@ def state_methods(app_root: Path, alias: str, modules: Mapping[str, tuple[str, .
 
 
 def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int, bool]]:
-    """``(kind, attribute, line, is_call)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` in ``scope``.
+    """``(kind, attribute, line, is_store)`` for ``deps.x``, ``st.deps.x``, ``state.x`` and ``st.x`` in ``scope``.
 
     Loads, stores and deletes all count (a misspelled store is as wrong as a misspelled read);
     The last element is True for a store or delete: the only forms that may not name a method (a bound method is a
