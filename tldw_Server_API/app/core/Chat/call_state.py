@@ -205,3 +205,142 @@ class StreamCall:
         if name in type(self).__slots__:
             raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+CHAT_COMPLETION_PARAMS: tuple[str, ...] = (
+    "request",
+    "request_data",
+    "scope_type",
+    "workspace_id",
+    "chat_db",
+    "routing_decision_store",
+    "current_user",
+    "Authorization",
+    "Token",
+    "X_API_KEY",
+    "audit_service",
+    "usage_log",
+    "billing_org_id",
+    "job_manager",
+)
+
+CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
+    "_active_provider_uses_openai_oauth",
+    "_await_in_stream_preflight_budget",
+    "_billing_enforcer",
+    "_billing_enforcer_entered",
+    "_dep_user_id",
+    "_execute_stream_response",
+    "_get_moderation_with_guardian",
+    "_is_auth_401_error",
+    "_mark_provider_used",
+    "_on_stream_full_reply_for_persona_telemetry",
+    "_record_openai_oauth_retry",
+    "_rg_handle_id",
+    "_self_mon_service",
+    "_supervised_engine",
+    "_test_mode_flag",
+    "_track_request_cm",
+    "active_credential",
+    "allow_provider_fallback_for_request",
+    "app_config_override",
+    "assistant_context",
+    "assistant_parent_message_id",
+    "attempted_providers",
+    "character_card_for_context",
+    "character_db_id_for_context",
+    "chat_macro_intent",
+    "cleaned_args",
+    "client_id",
+    "completion_save_message",
+    "context",
+    "continuation_meta",
+    "continuation_runtime",
+    "conversation_scope",
+    "credential_handle",
+    "credential_handles",
+    "credential_runtime",
+    "current_loop",
+    "enforce_image_size",
+    "existing_input_selection",
+    "explicit_model_requested",
+    "explicit_provider_requested",
+    "final_conversation_id",
+    "final_system_message",
+    "history_admission",
+    "initial_provider",
+    "input_moderation_chat_type",
+    "llm_call_func",
+    "max_image_bytes",
+    "metrics",
+    "model",
+    "native_history_selection",
+    "native_stream_failure",
+    "oauth_retry_state",
+    "output_moderation_chat_type",
+    "override_error",
+    "persona_alias_used",
+    "persona_budget_adjustment_reason",
+    "persona_budget_auto_adjusted",
+    "persona_budget_tokens_used",
+    "persona_debug_meta",
+    "persona_debug_requested",
+    "persona_selected_exemplars",
+    "primed_chunks",
+    "provider",
+    "provider_api_key",
+    "provider_auth_is_resolved",
+    "provider_manager",
+    "provider_requires_api_key",
+    "raw_model_input",
+    "rebuild_call_params_for_provider",
+    "refreshed_args",
+    "refreshed_model",
+    "request_id",
+    "request_json",
+    "request_model_was_explicit",
+    "rg_finalized",
+    "routing_decision",
+    "selected_model",
+    "selected_provider",
+    "should_persist",
+    "should_record_persona_telemetry",
+    "stream_attempt_index",
+    "stream_error_state",
+    "stream_response",
+    "strict_model_selection",
+    "system_message_id",
+    "target_api_provider",
+    "telemetry_assistant_id",
+    "telemetry_assistant_kind",
+    "templated_llm_payload",
+    "trusted_terminal_local_response",
+    "user_base_dir",
+    "user_id",
+    "validation_request_data",
+)
+
+
+class ChatCompletionCall:
+    """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
+
+    The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
+    prologue builds it with ``from_call_locals(locals())``, which sets only the parameters.
+    """
+
+    PARAMS = CHAT_COMPLETION_PARAMS
+    LOCALS = CHAT_COMPLETION_LOCALS
+    __slots__ = (*CHAT_COMPLETION_PARAMS, *CHAT_COMPLETION_LOCALS, "__weakref__")
+
+    @classmethod
+    def from_call_locals(cls, values: Mapping[str, Any], /) -> ChatCompletionCall:
+        """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
+        self = cls()
+        for name in CHAT_COMPLETION_PARAMS:
+            setattr(self, name, values[name])
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        if name in type(self).__slots__:
+            raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")

@@ -818,3 +818,29 @@ def test_a_direct_purge_call_is_reported() -> None:
         "list_outputs: receiver collections_db",
         "expected 10 purge calls, found 1",
     ]
+
+
+def test_chat_completion_call_params_match_the_handler_signature() -> None:
+    from tldw_Server_API.app.core.Chat import call_state
+
+    tree = ast.parse((APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_chat_completion")
+    assert call_state.CHAT_COMPLETION_PARAMS == tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
+    assert len(call_state.CHAT_COMPLETION_PARAMS) == 14
+    assert call_state.ChatCompletionCall.__slots__ == (*call_state.CHAT_COMPLETION_PARAMS, *call_state.CHAT_COMPLETION_LOCALS, "__weakref__")
+    assert not set(call_state.CHAT_COMPLETION_PARAMS) & set(call_state.CHAT_COMPLETION_LOCALS)
+
+
+def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_ep
+    from tldw_Server_API.app.core.Chat import call_state
+
+    state = call_state.ChatCompletionCall()
+    with pytest.raises(UnboundLocalError):
+        _ = state.request_data
+    assert not issubclass(UnboundLocalError, chat_ep._CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS)
+    state = call_state.ChatCompletionCall.from_call_locals({n: n for n in call_state.CHAT_COMPLETION_PARAMS})
+    assert state.request_data == "request_data"
+    with pytest.raises(AttributeError):
+        _ = state.zzz
+    assert not hasattr(state, "zzz")
