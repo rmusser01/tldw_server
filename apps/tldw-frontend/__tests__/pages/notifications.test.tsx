@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   reportRequestError: vi.fn(),
   tryAgain: vi.fn(),
   refreshPermissions: vi.fn(),
+  refreshUnreadCount: vi.fn(),
+  captureAuthority: vi.fn<() => () => boolean>(() => () => true),
   lifecycle: {
     scopeKey: 'notifications:server-a:user-a',
     lifecycleEpoch: 1,
@@ -58,11 +60,12 @@ vi.mock('@web/components/ui/ToastProvider', () => ({
 vi.mock('@web/components/notifications/NotificationLifecycleProvider', () => ({
   useNotificationLifecycle: () => ({
     ...mocks.lifecycle,
-    captureAuthority: () => () => true,
+    captureAuthority: mocks.captureAuthority,
     reportMutationError: mocks.reportMutationError,
     reportRequestError: mocks.reportRequestError,
     tryAgain: mocks.tryAgain,
     refreshPermissions: mocks.refreshPermissions,
+    refreshUnreadCount: mocks.refreshUnreadCount,
   }),
 }));
 
@@ -76,6 +79,10 @@ describe('NotificationsPage', () => {
     mocks.lifecycle.scopeKey = 'notifications:server-a:user-a';
     mocks.lifecycle.lifecycleEpoch = 1;
     mocks.lifecycle.unreadCount = 2;
+    mocks.captureAuthority.mockImplementation(() => () => true);
+    mocks.refreshUnreadCount.mockImplementation(async (decrement?: boolean) => {
+      if (decrement) mocks.lifecycle.unreadCount = Math.max(0, mocks.lifecycle.unreadCount - 1);
+    });
     mocks.lifecycle.updatedAt = 1;
     mocks.lifecycle.latestEvent = null;
     mocks.lifecycle.eventSequence = 0;
@@ -144,6 +151,42 @@ describe('NotificationsPage', () => {
       expect(mocks.markNotificationsRead).toHaveBeenCalledWith([101]);
     });
     expect(screen.getByText('Unread: 1')).toBeInTheDocument();
+  });
+
+  it.each(['Mark read', 'Dismiss', 'Snooze 15m'])('reconciles the shared unread count after %s', async (action) => {
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: action }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledOnce();
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledWith(true);
+  });
+
+  it('refreshes both the list and the shared unread count on demand', async () => {
+    render(<NotificationsPage />);
+    await screen.findByText('Job failed');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledOnce();
+    expect(mocks.listNotifications).toHaveBeenCalledTimes(4);
+  });
+
+  it('reconciles without a decrement when the server already marked the item read', async () => {
+    mocks.markNotificationsRead.mockResolvedValue({ updated: 0 });
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark read' }));
+    expect(mocks.refreshUnreadCount).toHaveBeenCalledWith(false);
+    expect(screen.getByText('Unread: 2')).toBeInTheDocument();
+  });
+
+  it('drops a completed mutation when its account changed before the page rerendered', async () => {
+    let resolve!: (result: { updated: number }) => void;
+    let current = true;
+    mocks.captureAuthority.mockImplementation(() => () => current);
+    mocks.markNotificationsRead.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    render(<NotificationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark read' }));
+    current = false;
+    await act(async () => resolve({ updated: 1 }));
+    expect(mocks.refreshUnreadCount).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Mark read' })).toBeVisible();
   });
 
   describe.each(['live', 'fetched'] as const)('%s notification destinations', (delivery) => {
@@ -374,6 +417,7 @@ describe('NotificationsPage', () => {
     await waitFor(() => expect(mocks.reportMutationError).toHaveBeenCalledWith(failure));
     expect(mocks.markNotificationsRead).toHaveBeenCalledTimes(1);
     expect(mocks.reportMutationError).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshUnreadCount).not.toHaveBeenCalled();
   });
 
   it('retries a transient mutation only after one explicit user action', async () => {
