@@ -477,6 +477,7 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Chat/completion_preparation.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
+    "api/v1/endpoints/persona.py": (),
     "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected
@@ -485,6 +486,7 @@ NOT_INJECTED: dict[str, dict[str, str]] = {
         "logger": "patched only for `_schedule_audit_background_task`, which stays: `tests/Chat/unit/test_chat_endpoint_helpers.py:120,141`",
         "sys": "patched for the handler's `finally`, which stays: `test_chat_endpoint_simplified.py:3440`",
     },
+    "api/v1/endpoints/persona.py": {},
 }
 DEPS_PROXIES: dict[str, str] = {
     "api/v1/endpoints/chat.py": "_ChatCompletionDeps",
@@ -575,6 +577,85 @@ def test_every_listed_use_case_module_exists_and_not_injected_names_are_patched(
     assert all((APP_ROOT / m).is_file() for mods in HANDLER_USE_CASE_MODULES.values() for m in mods)
     for endpoint, names in NOT_INJECTED.items():
         assert set(names) <= endpoint_patched_names(endpoint), f"{endpoint}: a NOT_INJECTED name is no longer patched"
+
+
+PERSONA_PACKAGE = "tldw_Server_API.app.core.Persona"
+PERSONA_STREAM_BANNED = ("fastapi", "starlette", "tldw_Server_API.app.api")
+
+
+def _banned_module(name: str) -> bool:
+    return any(name == b or name.startswith(b + ".") for b in PERSONA_STREAM_BANNED)
+
+
+def banned_persona_stream_imports(source: str) -> list[str]:
+    """Banned modules a ``live_stream_*.py`` source imports, anywhere in the file.
+
+    Covers ``import x``, ``from x import y`` (also ``from tldw_Server_API.app import api``), relative imports
+    resolved against ``tldw_Server_API.app.core.Persona``, imports inside functions or ``if`` blocks, and
+    ``importlib.import_module`` / ``__import__`` with a literal string. Transitive imports (a core module that
+    itself imports fastapi) are NOT covered.
+    """
+    out: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = PERSONA_PACKAGE.split(".")
+                base = ".".join([*parts[: len(parts) - node.level + 1], *([node.module] if node.module else [])])
+            names = [base, *(f"{base}.{a.name}" for a in node.names)]
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if called in {"import_module", "__import__"} and isinstance(node.args[0].value, str):
+                names = [node.args[0].value]
+        out += [f"{node.lineno}: {n}" for n in names if _banned_module(n)][:1]
+    return out
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from fastapi import WebSocket",
+        "import starlette.websockets",
+        "from tldw_Server_API.app import api",
+        "from tldw_Server_API.app.api.v1 import x",
+        "from ...api import x",
+        "def f():\n    import fastapi\n",
+        "import importlib\nimportlib.import_module('tldw_Server_API.app.api.v1.endpoints.persona')",
+        "__import__('fastapi')",
+    ],
+)
+def test_banned_persona_stream_imports_flags_each_form(source: str) -> None:
+    assert banned_persona_stream_imports(source) != []
+
+
+def test_banned_persona_stream_imports_passes_a_clean_source() -> None:
+    clean = (
+        "from typing import TYPE_CHECKING\n"
+        "from tldw_Server_API.app.core.Streaming.streams import WebSocketStream\n"
+        "from . import live_control\n"
+        "from .live_control import persona_live_stream_registry\n"
+        "if TYPE_CHECKING:\n    from tldw_Server_API.app.core.Persona.session_manager import SessionManager\n"
+    )
+    assert banned_persona_stream_imports(clean) == []
+
+
+def test_core_persona_stream_modules_import_no_websocket_or_api() -> None:
+    """D9: ``core/Persona/live_stream_*.py`` imports no fastapi, starlette or ``tldw_Server_API.app.api`` module.
+
+    Vacuous until Task M adds the first such module; it then guards every one that follows. Direct imports only:
+    a module that reaches fastapi through another core module is not caught here.
+    """
+    assert (APP_ROOT / "core/Persona").is_dir()
+    found = [
+        f"{path.name}:{hit}"
+        for path in sorted((APP_ROOT / "core/Persona").glob("live_stream_*.py"))
+        for hit in banned_persona_stream_imports(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
 
 
 def _literal_strings(node: ast.AST | None, consts: Mapping[str, ast.AST]) -> list[str]:
