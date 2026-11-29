@@ -49,6 +49,7 @@ Final implementation and filing batches are reconciled in DOC-2. DOC-3 distingui
 This review examined the backend at the pinned commit. The pull request carries its findings onto a newer dev branch. Recheck a finding against the current implementation before scheduling a fix. The audit moved from local number 12028 to TASK-15721 because dev already assigned the earlier number to an RPG task. Each finding keeps its original child suffix.
 
 The records follow [ADR-059](../../Docs/ADR/059-backlog-py-task-editor-cutover.md) for editing and [ADR-084](../../Docs/ADR/084-backlog-task-ids-unique-checked-on-every-pr.md) for ID uniqueness. This records-only change requires no new architecture decision.
+The findings are published in [PR #3730](https://github.com/rmusser01/tldw_server/pull/3730). The requested first groups run independently. Data recovery starts with atomic workflow imports, and tenant isolation starts with authenticated RAG scope. The [remediation groups](../docs/backend-api-audit-6fb5d1cb-remediation-groups.md) record six current-dev rechecks and assign all 2,470 open findings to eight work groups.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
