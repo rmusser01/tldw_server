@@ -1034,7 +1034,7 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source ON scraped_items(source_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
@@ -1398,7 +1398,7 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source ON scraped_items(source_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
@@ -1934,6 +1934,7 @@ class WatchlistsDatabase:
             SELECT sj.watchlist_id, COUNT(*) AS unread
             FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
+              AND si.status <> 'filtered' AND NOT {repeated}
             GROUP BY sj.watchlist_id
             """,
             # Paused feeds are inactive but still need the user; other inactive feeds do not.
@@ -1957,7 +1958,7 @@ class WatchlistsDatabase:
             GROUP BY sj.watchlist_id
             """,
         ):
-            for row in self.backend.execute(sql.format(placeholders=placeholders), params).rows:  # nosec B608
+            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), params).rows:  # nosec B608
                 values = dict(row)
                 summaries[int(values.pop("watchlist_id"))].update(
                     {key: value if key == "next_run_at" else int(value or 0) for key, value in values.items()}
@@ -3917,6 +3918,48 @@ class WatchlistsDatabase:
     # ------------------------
     # Scraped items
     # ------------------------
+    @staticmethod
+    def _item_rank(alias: str) -> str:
+        """SQL rank of a recorded item: full text, then a failed or filtered copy, then a repeat."""
+        return f"CASE {alias}.status WHEN 'ingested' THEN 2 WHEN 'duplicate' THEN 0 ELSE 1 END"
+
+    def _repeated_item_clause(self) -> str:
+        """SQL for an item ``si`` that repeats an article its Watchlist already lists.
+
+        Runs log an article every time they meet it, so lists and counts outside a run skip
+        all but the best and latest row. The address prefix only serves the index: whole
+        addresses can exceed what Postgres accepts in one.
+        """
+        newer, own = self._item_rank("other"), self._item_rank("si")
+        return f"""EXISTS (
+            SELECT 1 FROM scraped_items other JOIN scrape_jobs oj ON oj.id = other.job_id
+            WHERE other.source_id = si.source_id
+              AND SUBSTR(other.url, 1, 500) = SUBSTR(si.url, 1, 500) AND other.url = si.url
+              AND other.id <> si.id AND oj.user_id = sj.user_id
+              AND COALESCE(oj.watchlist_id, 0) = COALESCE(sj.watchlist_id, 0)
+              AND ({newer} > {own} OR ({newer} = {own} AND other.id > si.id))
+        )"""  # nosec B608
+
+    def _was_read(self, *, job_id: int, source_id: int, url: str | None) -> bool:
+        """Whether the Watchlist's current row for this article is read."""
+        if not url:
+            return False
+        rank = self._item_rank("si")
+        return bool(
+            self.backend.execute(
+                f"""
+                SELECT si.reviewed
+                FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+                JOIN scrape_jobs own ON own.id = ?
+                WHERE si.source_id = ? AND SUBSTR(si.url, 1, 500) = SUBSTR(?, 1, 500) AND si.url = ?
+                  AND sj.user_id = own.user_id AND COALESCE(sj.watchlist_id, 0) = COALESCE(own.watchlist_id, 0)
+                ORDER BY {rank} DESC, si.id DESC
+                LIMIT 1
+                """,  # nosec B608
+                (job_id, source_id, url, url),
+            ).scalar
+        )
+
     def record_scraped_item(
         self,
         *,
@@ -3936,12 +3979,14 @@ class WatchlistsDatabase:
         published_at = normalize_published_at(published_at)
         created_at = _utcnow_iso()
         tags_json = json.dumps(tags or [])
+        # Meeting an article again does not make it unread; getting its full text does.
+        reviewed = status != "ingested" and self._was_read(job_id=job_id, source_id=source_id, url=url)
         res = self._execute_insert(
             """
             INSERT INTO scraped_items (
                 run_id, job_id, source_id, media_id, media_uuid, url, title,
                 summary, content, published_at, tags_json, status, reviewed, queued_for_briefing, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 run_id,
@@ -3956,6 +4001,7 @@ class WatchlistsDatabase:
                 published_at,
                 tags_json,
                 status,
+                1 if reviewed else 0,
                 created_at,
             ),
         )
@@ -4696,6 +4742,11 @@ class WatchlistsDatabase:
             )
             where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
             params.extend(alert_params)
+        if run_id is None and job_id is None:
+            if not queued_for_briefing and has_alert is None and not alert_filters_requested:
+                where.append(f"NOT {self._repeated_item_clause()}")
+            if reviewed is False and not status:
+                where.append("si.status <> 'filtered'")
         where_sql = " AND ".join(where)
         order_sql = self._item_order_sql(sort_mode)
         total = int(
@@ -5293,20 +5344,33 @@ class WatchlistsDatabase:
             utc_now = datetime.now(timezone.utc)
             today_cutoff = utc_now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         where_sql = " AND ".join(where)
+        # A run or monitor counts every row it recorded.
+        counts_articles = run_id is None and job_id is None and has_alert is None and not alert_filters_requested
+        repeated_sql = self._repeated_item_clause() if counts_articles else "1 = 0"
+        # Articles left out by filters are not waiting to be read, unless the caller asks for them.
+        filtered_readable = 0 if counts_articles and not status else 1
         row = self.backend.execute(
             f"""
             SELECT
-              COUNT(*) AS all_count,
-              COALESCE(SUM(CASE WHEN si.created_at >= ? THEN 1 ELSE 0 END), 0) AS today_count,
-              COALESCE(SUM(CASE WHEN si.created_at >= ? AND si.reviewed = 0 THEN 1 ELSE 0 END), 0) AS today_unread_count,
-              COALESCE(SUM(CASE WHEN si.reviewed = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-              COALESCE(SUM(CASE WHEN si.reviewed = 1 THEN 1 ELSE 0 END), 0) AS reviewed_count,
-              COALESCE(SUM(CASE WHEN si.queued_for_briefing = 1 AND (? IS NULL OR si.run_id = ?) THEN 1 ELSE 0 END), 0) AS queued_count
-            FROM scraped_items si
-            JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE {where_sql}
+              COALESCE(SUM(listed), 0) AS all_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN listed ELSE 0 END), 0) AS today_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? AND reviewed = 0 THEN readable ELSE 0 END), 0) AS today_unread_count,
+              COALESCE(SUM(CASE WHEN reviewed = 0 THEN readable ELSE 0 END), 0) AS unread_count,
+              COALESCE(SUM(CASE WHEN reviewed = 1 THEN listed ELSE 0 END), 0) AS reviewed_count,
+              COALESCE(SUM(CASE WHEN queued_for_briefing = 1 AND run_id = COALESCE(?, run_id) THEN 1 ELSE 0 END), 0) AS queued_count
+            FROM (
+              SELECT created_at, reviewed, queued_for_briefing, run_id, listed,
+                     CASE WHEN status = 'filtered' THEN {filtered_readable} ELSE 1 END * listed AS readable
+              FROM (
+                SELECT si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
+                       CASE WHEN {repeated_sql} THEN 0 ELSE 1 END AS listed
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE {where_sql}
+              ) scoped
+            ) counted
             """,  # nosec B608
-            tuple([today_cutoff, today_cutoff, queue_run_id, queue_run_id, *params]),
+            tuple([today_cutoff, today_cutoff, queue_run_id, *params]),
         ).first
         return {
             "all": int((row or {}).get("all_count") or 0),

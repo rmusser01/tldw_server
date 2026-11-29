@@ -399,3 +399,14 @@ def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest)
 
     assert db.get_source(source.id).status == "paused:404"
     assert db.update_source(source.id, {"active": True}).consec_errors == 0
+
+
+def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest):
+    from tldw_Server_API.tests.Watchlists.test_watchlist_unread_counts import CHECKS, Feed, unread
+
+    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    for user, check in enumerate(CHECKS, start=1):
+        check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
+    feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))
+    feed.run(("x" * 3000 + "1", "error"), ("x" * 3000 + "2", "error"))
+    assert unread(feed) == 2
