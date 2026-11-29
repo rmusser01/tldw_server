@@ -14,8 +14,9 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Optional
 
 from loguru import logger
@@ -59,6 +60,18 @@ _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     json.JSONDecodeError,
 )
+
+
+@contextmanager
+def _sqlite_connection(db_path: str):
+    """Open an evaluations connection with the same adapters and constraints as the runtime."""
+    with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+        sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
+    with closing(sqlite3.connect(db_path, detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)) as conn:
+        conn.row_factory = sqlite3.Row
+        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+            conn.execute("PRAGMA foreign_keys = ON")
+        yield conn
 
 
 def _normalize_sqlalchemy_postgres_url(db_url: str) -> str:
@@ -292,8 +305,7 @@ class EvaluationsDatabase:
         self._abtest_store = None
 
         if self.backend_type == BackendType.SQLITE:
-            self._initialize_database()
-            self._apply_migrations()
+            self.initialize_sqlite_schema(self.db_path, require_migrations=False)
         else:
             if self._backend is None:
                 raise RuntimeError("Evaluations backend is not configured")
@@ -304,17 +316,8 @@ class EvaluationsDatabase:
     def get_connection(self):
         """Context manager for database connections (backend-aware)."""
         if self.backend_type == BackendType.SQLITE:
-            # Register explicit adapters to avoid deprecated defaults on Python 3.12+
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
-            conn = sqlite3.connect(self.db_path, detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)
-            conn.row_factory = sqlite3.Row
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.execute("PRAGMA foreign_keys = ON")
-            try:
+            with _sqlite_connection(self.db_path) as conn:
                 yield conn
-            finally:
-                conn.close()
             return
 
         if self.backend is None:
@@ -420,9 +423,16 @@ class EvaluationsDatabase:
         )
         return converted_query, converted_params
 
-    def _initialize_database(self):
-        """Create database tables if they don't exist"""
-        with self.get_connection() as conn:
+    @classmethod
+    def initialize_sqlite_schema(cls, db_path: str, *, require_migrations: bool = True) -> None:
+        """Bootstrap one SQLite file independently of the configured serving backend."""
+        cls._initialize_database(db_path)
+        cls._apply_migrations(db_path, required=require_migrations)
+
+    @staticmethod
+    def _initialize_database(db_path: str) -> None:
+        """Create the base evaluations tables."""
+        with _sqlite_connection(db_path) as conn:
             cursor = conn.cursor()
 
             # Evaluations table
@@ -629,7 +639,11 @@ class EvaluationsDatabase:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_type ON internal_evaluations(evaluation_type)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id)")
+            # Pre-v2 records have no owner. V5 reconciles them with a NULL owner.
+            if cursor.execute(
+                "SELECT 1 FROM pragma_table_info('internal_evaluations') WHERE name = 'user_id' COLLATE NOCASE"
+            ).fetchone():
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_webhooks_active ON webhook_registrations(active)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pipeline_presets_updated ON pipeline_presets(updated_at DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_ephemeral_created ON ephemeral_collections(created_at DESC)")
@@ -1006,7 +1020,8 @@ class EvaluationsDatabase:
         with self.backend.transaction() as conn:
             self.backend.create_tables(ddl, connection=conn)
 
-    def _apply_migrations(self):
+    @staticmethod
+    def _apply_migrations(db_path: str, *, required: bool) -> None:
         """Apply database migrations including the unified schema."""
         try:
             from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import (
@@ -1019,24 +1034,21 @@ class EvaluationsDatabase:
                 migrate_to_synthetic_eval_workflow,
             )
 
-            # Apply the unified evaluations migration
-            if migrate_to_unified_evaluations(self.db_path):
-                logger.info("Applied unified evaluations migration successfully")
-            else:
-                logger.warning("Unified evaluations migration already applied or failed")
-
-            if migrate_to_evaluation_recipes(self.db_path):
-                logger.info("Applied evaluation recipe migration successfully")
-            else:
-                logger.warning("Evaluation recipe migration already applied or failed")
-            if migrate_to_synthetic_eval_workflow(self.db_path):
-                logger.info("Applied synthetic eval workflow migration successfully")
-            else:
-                logger.warning("Synthetic eval workflow migration already applied or failed")
-        except ImportError:
-            logger.warning("Migration module not found, skipping")
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error applying migrations: {e}")
+            for name, migrate in (
+                ("unified evaluations", partial(migrate_to_unified_evaluations, verify_existing=required)),
+                ("evaluation recipes", migrate_to_evaluation_recipes),
+                ("synthetic eval workflow", migrate_to_synthetic_eval_workflow),
+            ):
+                if migrate(db_path):
+                    logger.info("Applied {} migration successfully", name)
+                elif required:
+                    raise RuntimeError(f"Failed to apply {name} migration")
+                else:
+                    logger.warning("Could not apply {} migration", name)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
+            if required:
+                raise
+            logger.error("Error applying evaluation migrations: {}", exc)
 
     def _use_unified_table(self) -> bool:
         """Check if the unified table exists and should be used."""

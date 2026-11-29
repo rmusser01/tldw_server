@@ -31,9 +31,12 @@ def init_db(ctx):
         # Ensure database directory exists
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
 
-        # Run migrations
-        from tldw_Server_API.app.core.DB_Management.migrations_v6_audit_logging import run_migration
-        run_migration(db_path)
+        from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+        from tldw_Server_API.app.core.DB_Management.migrations_v6_audit_logging import migrate_audit_logging
+
+        EvaluationsDatabase.initialize_sqlite_schema(db_path)
+        if not migrate_audit_logging(db_path):
+            raise RuntimeError("Evaluation audit migration failed")
 
         print_success(f"Database initialized at {db_path}")
 
