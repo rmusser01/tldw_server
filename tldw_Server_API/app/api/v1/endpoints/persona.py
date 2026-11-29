@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -145,7 +146,6 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceCommandListResponse,
     VoiceCommandToggleRequest,
 )
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import has_scope, normalize_scope
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     auth_subprotocol,
 )
@@ -327,7 +327,6 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _PERSONA_WAKE_BEHAVIORS,
     _PERSONA_WAKE_DEACTIVATION_REASONS,
     _PERSONA_WS_ALLOWED_STEP_TYPES,
-    _PERSONA_WS_REQUIRED_NOTICE_LEVELS,
     _apply_persona_live_trigger_phrases,
     _bounded_client_message_id,
     _bounded_label,
@@ -7263,6 +7262,33 @@ async def persona_session_export(
         raise _to_http_exception(exc, action="export persona session") from exc
 
 
+_THIS_MODULE = sys.modules[__name__]
+
+
+class _PersonaStreamDeps:
+    """Call-time view of this module for the code lifted out of ``persona_stream`` into ``core/Persona`` (TASK-13950.26).
+
+    Tests patch these names on this module, so the lifted code reads them here at the moment of the call: the proxy
+    stores nothing and never captures a value.
+    """
+
+    __slots__ = ()
+    NAMES: frozenset[str] = frozenset(
+        {
+            "_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S",
+            "_resolve_authenticated_user_id",
+        }
+    )
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in self.NAMES:
+            raise AttributeError(name)
+        return getattr(_THIS_MODULE, name)
+
+
+_PERSONA_STREAM_DEPS = _PersonaStreamDeps()
+
+
 @router.websocket("/stream")
 async def persona_stream(
     ws: WebSocket,
@@ -7281,6 +7307,7 @@ async def persona_stream(
     - Connections must authenticate before the stream is accepted.
     """
     st = _live_state.PersonaLiveStream.from_call_locals(locals())
+    st.deps = _PERSONA_STREAM_DEPS
 
     if not _feature_flags.is_persona_enabled():
         with contextlib.suppress(RuntimeError, OSError):
@@ -7350,50 +7377,14 @@ async def persona_stream(
         st.auth_watchdog_stop = asyncio.Event()
         st.auth_revoked_event = asyncio.Event()
 
-        async def _is_stream_auth_valid() -> bool:
-            try:
-                revalidated_user_id, _credentials_supplied, revalidated_ok = await _resolve_authenticated_user_id(st.ws)
-            except Exception as exc:
-                logger.debug("persona stream auth revalidation failed with exception: {}", exc)
-                return False
-            if not revalidated_ok:
-                return False
-            return str(revalidated_user_id or "").strip() == st.authenticated_user_id
+        _is_stream_auth_valid = st._is_stream_auth_valid
 
-        async def _close_for_auth_revocation() -> None:
-            if st.auth_revoked_event is not None and st.auth_revoked_event.is_set():
-                return
-            if st.auth_revoked_event is not None:
-                st.auth_revoked_event.set()
-            _increment_persona_metric(
-                "persona_ws_auth_revalidation_total",
-                {"result": "revoked"},
-            )
-            with contextlib.suppress(RuntimeError, OSError):
-                await st.stream.ws.close(code=1008)
+        _close_for_auth_revocation = st._close_for_auth_revocation
 
         st.auth_revalidate_interval_s = _get_persona_ws_auth_revalidate_interval_s()
         if st.auth_revalidate_interval_s > 0:
 
-            async def _auth_revalidation_watchdog() -> None:
-                if st.auth_watchdog_stop is None:
-                    return
-                while not st.auth_watchdog_stop.is_set():
-                    try:
-                        await asyncio.wait_for(
-                            st.auth_watchdog_stop.wait(),
-                            timeout=st.auth_revalidate_interval_s,
-                        )
-                        return
-                    except asyncio.TimeoutError:
-                        pass
-                    if not await _is_stream_auth_valid():
-                        await _close_for_auth_revocation()
-                        return
-                    _increment_persona_metric(
-                        "persona_ws_auth_revalidation_total",
-                        {"result": "ok"},
-                    )
+            _auth_revalidation_watchdog = st._auth_revalidation_watchdog
 
             st.auth_watchdog_task = asyncio.create_task(_auth_revalidation_watchdog())
 
@@ -7435,202 +7426,27 @@ async def persona_stream(
                 on_stop=lambda: loop.call_soon_threadsafe(schedule_stop),
             )
 
-        def _api_key_scope_allows(required_scope: Any) -> bool:
-            """Only a scoped API key is checked per tool, as HTTP's require_api_key_scope does."""
-            key_scopes = getattr(st.ws.state, "persona_api_key_scopes", None)
-            required = str(required_scope or "").strip().lower()
-            return key_scopes is None or not required or has_scope(normalize_scope(key_scopes), required)
+        _api_key_scope_allows = st._api_key_scope_allows
 
-        def _next_ws_event_meta(session_id: str) -> dict[str, Any]:
-            sid = _normalize_ws_identifier(session_id, fallback=st.default_session_id)
-            seq = st.ws_event_seq_by_session[sid]
-            st.ws_event_seq_by_session[sid] += 1
-            metadata = {
-                "session_id": sid,
-                "timestamp_ms": int(time.time() * 1000),
-                "event_seq": int(seq),
-            }
-            client_message_id = _persona_turn_client_message_id.get()
-            if client_message_id is not None:
-                metadata["client_message_id"] = client_message_id
-            return metadata
+        _next_ws_event_meta = st._next_ws_event_meta
 
-        def _ensure_current_turn(session_id: str) -> None:
-            task = asyncio.current_task()
-            if task in st.owned_turn_tasks and not live_conversation.persona_live_turn_registry.is_current(
-                user_id=st.authenticated_user_id, session_id=session_id, task=task,
-            ):
-                raise asyncio.CancelledError
+        _ensure_current_turn = st._ensure_current_turn
 
-        async def _emit_notice(
-            *,
-            session_id: str,
-            level: str = "info",
-            message: str,
-            reason_code: str | None = None,
-            **extra: Any,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            payload: dict[str, Any] = {
-                "event": "notice",
-                **_next_ws_event_meta(session_id),
-                "level": _bounded_label(level, allowed=_PERSONA_WS_REQUIRED_NOTICE_LEVELS, fallback="info"),
-                "message": str(message or ""),
-                "reason_code": str(reason_code) if reason_code else None,
-            }
-            payload.update(extra)
-            await st.stream.send_json(payload)
+        _emit_notice = st._emit_notice
 
-        async def _emit_assistant_delta(
-            *,
-            session_id: str,
-            text_delta: str,
-            **extra: Any,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "assistant_delta",
-                **_next_ws_event_meta(session_id),
-                "text_delta": str(text_delta or ""),
-            }
-            payload.update(extra)
-            await st.stream.send_json(payload)
+        _emit_assistant_delta = st._emit_assistant_delta
 
-        async def _emit_tool_plan(
-            *,
-            session_id: str,
-            plan_id: str,
-            steps: list[dict[str, Any]],
-            memory: dict[str, Any],
-            companion: dict[str, Any],
-            persona_id_value: str,
-        ) -> None:
-            _ensure_current_turn(session_id)
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_plan",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "steps": list(steps),
-                "memory": dict(memory or {}),
-                "companion": dict(companion or {}),
-                "persona_id": str(persona_id_value or ""),
-            }
-            await st.stream.send_json(payload)
+        _emit_tool_plan = st._emit_tool_plan
 
-        async def _emit_tool_call(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            args: dict[str, Any],
-            policy: dict[str, Any],
-            why: str | None = None,
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_call",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                "args": dict(args or {}),
-                "policy": dict(policy or {}),
-                "why": str(why or ""),
-            }
-            await st.stream.send_json(payload)
-            _schedule_persona_live_processing_notice(
-                session_id=session_id,
-                reason_code="VOICE_TOOL_EXECUTION_PROCESSING",
-                message="Tool execution is still in progress.",
-                tool=str(tool or ""),
-                step_idx=int(step_idx),
-                why=str(why or ""),
-            )
+        _emit_tool_call = st._emit_tool_call
 
-        async def _emit_tool_result(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            result: dict[str, Any],
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_result",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                **dict(result or {}),
-            }
-            payload.setdefault("ok", False)
-            payload.setdefault("output", None)
-            payload.setdefault("result", payload.get("output"))
-            payload.setdefault("reason_code", None)
-            await st.stream.send_json(payload)
+        _emit_tool_result = st._emit_tool_result
 
-        def _cancel_persona_live_processing_notice(session_id: str) -> None:
-            task = st.persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-            if task is None:
-                return
-            with contextlib.suppress(Exception):
-                task.cancel()
+        _cancel_persona_live_processing_notice = st._cancel_persona_live_processing_notice
 
-        def _mark_persona_live_processing_progress(session_id: str) -> None:
-            _cancel_persona_live_processing_notice(session_id)
+        _mark_persona_live_processing_progress = st._mark_persona_live_processing_progress
 
-        def _schedule_persona_live_processing_notice(
-            session_id: str,
-            *,
-            reason_code: str = "VOICE_TURN_PROCESSING",
-            message: str = "Still processing this voice turn.",
-            **extra: Any,
-        ) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-            notice_extra = dict(extra or {})
-
-            async def _emit_after_delay() -> None:
-                current_task = asyncio.current_task()
-                try:
-                    await asyncio.sleep(_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S)
-                    if (
-                        st.persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is not current_task
-                    ):
-                        return
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="info",
-                        reason_code=reason_code,
-                        message=message,
-                        **notice_extra,
-                    )
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    logger.debug(
-                        "persona live processing notice skipped for session {}: {}",
-                        session_id,
-                        exc,
-                    )
-                finally:
-                    if (
-                        st.persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is current_task
-                    ):
-                        st.persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-
-            st.persona_live_processing_notice_tasks_by_session[session_id] = (
-                asyncio.create_task(_emit_after_delay())
-            )
+        _schedule_persona_live_processing_notice = st._schedule_persona_live_processing_notice
 
         await _emit_notice(
             session_id=st.default_session_id,

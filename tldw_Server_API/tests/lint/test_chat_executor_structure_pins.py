@@ -477,7 +477,11 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Chat/completion_preparation.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
-    "api/v1/endpoints/persona.py": ("core/Persona/live_stream_helpers.py", "core/Persona/live_stream_state.py"),
+    "api/v1/endpoints/persona.py": (
+        "core/Persona/live_stream_events.py",
+        "core/Persona/live_stream_helpers.py",
+        "core/Persona/live_stream_state.py",
+    ),
     "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected

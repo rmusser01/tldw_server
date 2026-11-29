@@ -3,7 +3,7 @@
 ``PersonaLiveStream`` holds every parameter and every local of ``persona_stream`` that crosses a function boundary
 once the handler is decomposed. The handler and the code lifted out of it read and write them as ``st.<name>``.
 
-Stdlib only (D9: no fastapi, no ``api.*``). An unset slot raises ``UnboundLocalError``, as the local it replaces does,
+Imports only core modules (D9: no fastapi, no ``api.*``). An unset slot raises ``UnboundLocalError``, as the local it replaces does,
 whereas a plain ``AttributeError`` would be taken for a missing attribute.
 """
 
@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any, Protocol
+
+from tldw_Server_API.app.core.Persona import live_stream_events as _events
 
 
 class PersonaSocket(Protocol):
@@ -89,6 +91,23 @@ class PersonaLiveStream:
     PARAMS = PARAMS
     LOCALS = LOCALS
     __slots__ = (*PARAMS, *LOCALS, "deps", "__weakref__")
+
+    # Lifted closures: plain functions bound as class attributes, so `st.<name>(...)` passes `st` first and the state
+    # holds no closure and no bound method of itself.
+    _is_stream_auth_valid = _events._is_stream_auth_valid
+    _close_for_auth_revocation = _events._close_for_auth_revocation
+    _auth_revalidation_watchdog = _events._auth_revalidation_watchdog
+    _api_key_scope_allows = _events._api_key_scope_allows
+    _next_ws_event_meta = _events._next_ws_event_meta
+    _ensure_current_turn = _events._ensure_current_turn
+    _emit_notice = _events._emit_notice
+    _emit_assistant_delta = _events._emit_assistant_delta
+    _emit_tool_plan = _events._emit_tool_plan
+    _emit_tool_call = _events._emit_tool_call
+    _emit_tool_result = _events._emit_tool_result
+    _cancel_persona_live_processing_notice = _events._cancel_persona_live_processing_notice
+    _mark_persona_live_processing_progress = _events._mark_persona_live_processing_progress
+    _schedule_persona_live_processing_notice = _events._schedule_persona_live_processing_notice
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
