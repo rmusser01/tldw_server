@@ -661,6 +661,22 @@ required gate, change the merge queue, or change branch rules.
   API mirror already present on pinned dev. Leave those two unrelated files
   unchanged; do not claim the broader docs probe passed.
 
+### Keep The Windows Release Shard Within Budget (2026-11-29)
+
+On `090212381e`, both Windows jobs reported 110 passed and 106 skipped
+with no WinError 206. Python 3.12 completed successfully; the 3.13 job
+hit its 35-minute limit 1.6 seconds after pytest printed the summary.
+The four-file single-user family includes a cookie-session module that
+consumed 14 to 19 minutes on Windows. Isolate that family in
+`auth-integration-single-user` in all six effective matrices and keep
+both VN files in `auth-integration-s-z`. Bash expansion and contracts
+prove the 19 original files are still selected exactly once. Preserve
+FFmpeg setup, time limits, and normal PR check scope. Verify both
+owners on Windows 3.12 and 3.13 and the required checks on the new head.
+The ownership contract compares the exact two sets against the old
+`test_[s-z]*.py` match. A future bare `test_s.py` would require an explicit
+assignment; the coverage check rejects it rather than silently skipping it.
+
 ## Final Verification Commands
 
 After runtime activation, run these from the isolated root; log complete output
