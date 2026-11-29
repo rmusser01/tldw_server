@@ -261,6 +261,7 @@ async def test_last_login_failure_leaves_no_live_session(authnz_sqlite, monkeypa
             jwt_service=_JWT(),
             session_manager=SessionManager(db_pool=pool),
             settings=get_settings(),
+            credential_checked_at=None,
         )
     assert await live_ids(pool, uid) == set()
 
