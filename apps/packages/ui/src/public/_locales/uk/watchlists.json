@@ -51,7 +51,7 @@
     "message": "Створити список спостереження"
   },
   "setupWizard_containerHelp": {
-    "message": "Спочатку створіть контейнер проєкту. Джерела, періодичність, зведення, доставка й тест налаштовуються в одному процесі."
+    "message": "Назвіть його, потім виберіть джерела, розклад, формат і доставку. Нічого не зберігається, доки ви не перевірите чи не активуєте."
   },
   "setupWizard_actions_continue": {
     "message": "Перейти до джерел"
@@ -714,7 +714,7 @@
     "message": "дайджест: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Не розпочато. Перевірити зараз."
+    "message": "Зведення ще не створено. Запустіть монітор, коли будете готові."
   },
   "overview_latest_generatedAt": {
     "message": "Створено {{date}}"
@@ -870,7 +870,7 @@
     "message": "Усі звіти"
   },
   "overview_latest_actions_testNow": {
-    "message": "Перевірити зараз"
+    "message": "Запустити зараз"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} помилка. Перевірити запуск {{runId}}."
@@ -894,7 +894,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Перевірити зараз: у черзі."
+    "message": "Запуск у черзі. Перебіг з'явиться в останньому зведенні."
   },
   "overview_latest_retryError": {
     "message": "Повторити помилка. Перевірити запуск."
@@ -903,7 +903,7 @@
     "message": "Створити знову аудіо: помилка."
   },
   "overview_latest_testError": {
-    "message": "Перевірити зараз: помилка."
+    "message": "Не вдалося почати запуск."
   },
   "overview_latest_status_ready": {
     "message": "Готово"
@@ -1156,5 +1156,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Перед активацією успішно створіть аудіозразок або повний тест."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Джерело доступне, але не повернуло оновлень. Переконайтеся, що URL вказує на стрічку або сторінку зі списком."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "По одному в рядку. Вставте адреси стрічок або головну сторінку сайту й перевірте її, щоб знайти стрічку."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Необов'язково"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Результати перевірки джерел"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Використати {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Вимкнути аудіо"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Створити без зведення"
   }
 }

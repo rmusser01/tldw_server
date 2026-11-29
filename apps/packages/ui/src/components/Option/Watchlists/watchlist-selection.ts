@@ -20,10 +20,11 @@ const watchlistScore = (watchlist: WatchlistContainer): number => {
 
 export const resolvePreferredWatchlistId = (
   items: WatchlistContainer[],
-  selectedWatchlistId: number | null
+  selectedWatchlistId: number | null,
+  lastWatchlistId: number | null = null
 ): number | null => {
-  if (selectedWatchlistId != null && items.some((watchlist) => watchlist.id === selectedWatchlistId)) {
-    return selectedWatchlistId
+  for (const candidate of [selectedWatchlistId, lastWatchlistId]) {
+    if (candidate != null && items.some((watchlist) => watchlist.id === candidate)) return candidate
   }
 
   if (items.length === 0) return null
@@ -44,4 +45,23 @@ export const resolvePreferredWatchlistId = (
     })
 
   return preferred?.watchlist.id ?? null
+}
+
+const LAST_WATCHLIST_STORAGE_KEY = "watchlists:last-selected:v1"
+
+export const readLastWatchlistId = (): number | null => {
+  try {
+    const id = Number(localStorage.getItem(LAST_WATCHLIST_STORAGE_KEY))
+    return Number.isInteger(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+
+export const writeLastWatchlistId = (id: number): void => {
+  try {
+    localStorage.setItem(LAST_WATCHLIST_STORAGE_KEY, String(id))
+  } catch {
+    // Storage can be unavailable; the URL still keeps the selection.
+  }
 }

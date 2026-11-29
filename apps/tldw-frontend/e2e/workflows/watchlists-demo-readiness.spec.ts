@@ -282,6 +282,8 @@ const assertNoUnmatchedWatchlistsRequests = (state: {
 }
 
 const EXPECTED_REGENERATE_FAILURE_CONSOLE = /Failed to regenerate output:.*template_not_found: briefing_markdown/
+const EXPECTED_NO_BRIEFING_404_CONSOLE =
+  /Failed to load resource: the server responded with a status of 404 \(Not Found\)/
 const EXPECTED_OUTPUT_CREATE_400_CONSOLE =
   /Failed to load resource: the server responded with a status of 400 \(Bad Request\)/
 
@@ -835,7 +837,8 @@ test.describe("Watchlists demo readiness gate", () => {
     await assertNoUnexpectedCriticalErrors(diagnostics, {
       allowedConsoleErrorPatterns: [
         EXPECTED_REGENERATE_FAILURE_CONSOLE,
-        EXPECTED_OUTPUT_CREATE_400_CONSOLE
+        EXPECTED_OUTPUT_CREATE_400_CONSOLE,
+        EXPECTED_NO_BRIEFING_404_CONSOLE
       ]
     })
   })
@@ -862,6 +865,8 @@ test.describe("Watchlists demo readiness gate", () => {
       showAllViews: false
     })
 
+    // The fixtures are dated July 2026; the schedule preview counts from now.
+    await page.clock.setFixedTime(new Date("2026-07-10T12:00:00-07:00"))
     await page.goto("/watchlists?tab=overview", { waitUntil: "domcontentloaded" })
     await waitForConnection(page)
 
@@ -869,11 +874,11 @@ test.describe("Watchlists demo readiness gate", () => {
     const wizard = page.getByRole("dialog", { name: "Set up briefing" })
     await expect(wizard).toBeVisible()
 
-    await expect(wizard.getByRole("navigation", { name: "Briefing setup steps" })).toContainText("Sources")
+    await expect(wizard.getByRole("navigation", { name: "Briefing setup steps" })).toContainText("Feeds")
     for (const fixtureSource of deterministicSources) {
       await wizard.getByText(fixtureSource.name, { exact: true }).click()
     }
-    await wizard.getByRole("button", { name: "Test source" }).click()
+    await wizard.getByRole("button", { name: "Test feed" }).click()
     await expect(wizard.getByText(/Ready/).first()).toBeVisible()
     await page.getByTestId("watchlists-pipeline-next-step").click()
 
@@ -884,6 +889,7 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await wizard.getByRole("radio", { name: "Sportscast" }).check()
     await wizard.getByLabel("Show name").fill("Demo Sports Desk")
+    await wizard.getByRole("switch", { name: "Audio" }).click()
     await wizard.getByLabel("Target duration in minutes").fill("15")
     await wizard.getByLabel("Target duration in minutes").blur()
     await wizard.getByLabel("Cast size").click()
@@ -911,7 +917,7 @@ test.describe("Watchlists demo readiness gate", () => {
     const receipt = wizard.getByTestId("watchlists-pipeline-receipt")
     await expect(receipt).toContainText(/Saturday, July 11 at 8:00 AM/)
     await expect(receipt).toContainText("America/Los_Angeles")
-    await expect(receipt).toContainText("3 sources")
+    await expect(receipt).toContainText("3 feeds")
     await expect(receipt).toContainText("text")
     await expect(receipt).toContainText("targeting 15 minutes")
     await expect(receipt).toContainText("Reports")
@@ -991,7 +997,7 @@ test.describe("Watchlists demo readiness gate", () => {
     await scriptDialog.getByRole("button", { name: "Close" }).click()
     await expect(page.getByRole("button", { name: "Open show notes: Demo Sports Desk" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Inspect run 404: Demo Sports Desk" })).toBeVisible()
-    await page.getByRole("button", { name: "Test now: Demo Sports Desk" }).click()
+    await page.getByRole("button", { name: "Run now: Demo Sports Desk" }).click()
     await expect.poll(() => state.runTriggers.length).toBeGreaterThanOrEqual(2)
 
     assertNoUnmatchedWatchlistsRequests(state)

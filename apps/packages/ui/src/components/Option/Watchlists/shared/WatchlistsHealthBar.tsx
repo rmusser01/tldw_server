@@ -8,13 +8,13 @@ import {
   Newspaper,
   RefreshCw,
   Rss,
-  Settings,
   Workflow
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { fetchWatchlistsOverviewData } from "@/services/watchlists-overview"
+import { describeNextRun } from "./next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 
@@ -40,17 +40,19 @@ const writeHealthBarExpanded = (expanded: boolean): void => {
 }
 
 interface HealthBarProps {
-  onOpenSettings?: () => void
   onNavigate?: (tab: string) => void
 }
 
-export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, onNavigate }) => {
+export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [expanded, setExpanded] = useState(readHealthBarExpanded)
-  const { data, isLoading: loading, isRefetching: refreshing } =
-    useWatchlistsQuery("overview", {}, ({ signal }) => fetchWatchlistsOverviewData({}, signal), {
-      refetchInterval: HEALTH_BAR_REFRESH_MS
-    })
+  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const { data, isLoading: loading, isRefetching: refreshing } = useWatchlistsQuery(
+    "overview",
+    { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal),
+    { enabled: selectedWatchlistId != null, refetchInterval: HEALTH_BAR_REFRESH_MS }
+  )
   const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const overviewHealth = data?.health
   const goToTab = onNavigate ?? storeSetActiveTab
@@ -77,9 +79,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   const outputsTotal = data?.outputs.total ?? 0
   const lastCheckedAt = runningRuns > 0
     ? t("watchlists:healthBar.runningNow", "running now")
-    : data?.jobs.nextRunAt
-      ? formatRelativeTime(data.jobs.nextRunAt, t)
-      : data?.fetchedAt
+    : data?.fetchedAt
         ? formatRelativeTime(data.fetchedAt, t)
         : null
   const unreadUpdates = data?.items.unread ?? 0
@@ -121,7 +121,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   if (lastCheckedAt && hasOperationalData) {
     summaryParts.push(
       data?.jobs.nextRunAt
-        ? t("watchlists:healthBar.nextRun", "Next run {{time}}", { time: lastCheckedAt })
+        ? describeNextRun(data.jobs.nextRunAt, t)
         : t("watchlists:healthBar.lastChecked", "Checked {{time}}", { time: lastCheckedAt })
     )
   }
@@ -206,22 +206,6 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               data-testid="watchlists-health-bar-refresh"
             />
           </Tooltip>
-          {onOpenSettings && (
-            <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
-              <Button
-                type="text"
-                size="small"
-                icon={<Settings className="h-3.5 w-3.5" aria-hidden />}
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:accessibilityHardening.health.settings", "Open Watchlists settings")}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onOpenSettings()
-                }}
-                data-testid="watchlists-health-bar-settings"
-              />
-            </Tooltip>
-          )}
         </div>
       </div>
 

@@ -24,7 +24,24 @@ const SOURCE_STATUS_MAP: Record<string, SourceStatusVisual> = {
   warning: { color: "gold", label: "Warning", iconToken: "attention" },
   error: { color: "red", label: "Error", iconToken: "error" },
   failed: { color: "red", label: "Failed", iconToken: "error" },
-  unreachable: { color: "red", label: "Unreachable", iconToken: "error" }
+  unreachable: { color: "red", label: "Unreachable", iconToken: "error" },
+  "not modified": { color: "green", label: "No changes", iconToken: "healthy" },
+  "not modified backoff": { color: "green", label: "No changes", iconToken: "healthy" },
+  "forum disabled": { color: "default", label: "Forums turned off", iconToken: "neutral" },
+  partial: { color: "gold", label: "Some articles unreadable", iconToken: "attention" },
+  skipped: { color: "gold", label: "Skipped", iconToken: "attention" }
+}
+
+/** Plain-language labels for the detail after "error:" (an HTTP code or a pipeline stage). */
+const errorLabel = (detail: string): string => {
+  if (detail === "processing") return "Could not read articles"
+  if (detail === "extraction") return "Could not read articles"
+  const code = Number(detail)
+  if (code === 404 || code === 410) return `Not found (${code})`
+  if (code === 401 || code === 403) return `Access denied (${code})`
+  if (code === 429) return `Too many requests (${code})`
+  if (code >= 500) return `Server error (${code})`
+  return code > 0 ? `Error (${code})` : "Error"
 }
 
 const toTitleCase = (value: string): string =>
@@ -52,6 +69,11 @@ export const getSourceStatusVisual = (
   const normalized = normalizeStatus(status)
   const mapped = SOURCE_STATUS_MAP[normalized]
   if (mapped) return mapped
+
+  // The pipeline qualifies a status after a colon: "error:404", "partial:extraction".
+  const [base, detail = ""] = normalized.split(":", 2)
+  if (base === "error") return { ...SOURCE_STATUS_MAP.error, label: errorLabel(detail) }
+  if (detail && SOURCE_STATUS_MAP[base]) return SOURCE_STATUS_MAP[base]
 
   return {
     color: "default",

@@ -187,8 +187,8 @@ describe("Watchlists pipeline locale contract", () => {
       interpolation: { escapeValue: false }
     })
 
-    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 source")
-    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 sources")
+    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 feed")
+    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 feeds")
     await instance.changeLanguage("ru")
     expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 источник")
     expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 источника")

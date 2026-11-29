@@ -192,10 +192,6 @@ vi.mock("@/services/watchlists", () => ({
   unsubscribeJobFromCluster: (...args: any[]) => mocks.unsubscribeJobFromClusterMock(...args)
 }))
 
-vi.mock("@/utils/humanize-milliseconds", () => ({
-  humanizeMilliseconds: (value: number) => `${value} ms`
-}))
-
 vi.mock("@/utils/dateFormatters", () => ({
   formatRelativeTime: () => "just now"
 }))
@@ -233,7 +229,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related Topics (Claim Clusters)")
+        screen.getByText("Related topics")
       ).toBeInTheDocument()
     })
 
@@ -249,7 +245,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("TTL values are configured on the server.")
+        screen.getByText("Set on the server by an administrator.")
       ).toBeInTheDocument()
     })
 
@@ -260,14 +256,14 @@ describe("SettingsTab contextual help", () => {
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
-          "TTL values are configured on the server."
+          "Set on the server by an administrator."
         )
       )
     ).toBe(true)
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
-          "Select a monitor to manage cluster subscriptions."
+          "Choose a monitor to turn topics on or off."
         )
       )
     ).toBe(true)
@@ -278,7 +274,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related Topics (Claim Clusters)")
+        screen.getByText("Related topics")
       ).toBeInTheDocument()
     })
 
@@ -299,7 +295,7 @@ describe("SettingsTab contextual help", () => {
     render(<SettingsTab />)
 
     await waitFor(() => {
-      expect(screen.getByText("Output Retention")).toBeInTheDocument()
+      expect(screen.getByText("How long reports are kept")).toBeInTheDocument()
     })
 
     expect(screen.queryByText("Onboarding")).not.toBeInTheDocument()

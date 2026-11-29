@@ -528,7 +528,10 @@ describe("items view preset persistence helpers", () => {
 
   it("builds server saved-view create payloads from legacy presets", () => {
     expect(toServerItemSortMode("unreadFirst")).toBe("unread_first")
-    expect(toServerItemSortMode("reviewedFirst")).toBe("created_desc")
+    expect(toServerItemSortMode("reviewedFirst")).toBe("published_desc")
+    // Feeds are collected newest first, so collection order runs backwards.
+    expect(toServerItemSortMode("newest")).toBe("published_desc")
+    expect(toServerItemSortMode("oldest")).toBe("published_asc")
 
     expect(
       buildServerItemViewCreatePayload({

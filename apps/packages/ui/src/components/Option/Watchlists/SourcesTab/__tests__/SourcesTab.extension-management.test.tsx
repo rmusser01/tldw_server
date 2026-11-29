@@ -313,7 +313,7 @@ describe("SourcesTab constrained management", () => {
     expect(within(card).getByText("CISA KEV RSS")).toBeInTheDocument()
     expect(
       within(card).getByRole("link", {
-        name: "Open source website: CISA KEV RSS"
+        name: "Open feed website: CISA KEV RSS"
       })
     ).toHaveAttribute(
       "href",
@@ -325,9 +325,9 @@ describe("SourcesTab constrained management", () => {
     expect(within(card).getByText("Healthy")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle active: CISA KEV RSS" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Check now: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Open source health: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Edit source: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Delete source: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Open feed health: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Edit feed: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Delete feed: CISA KEV RSS" })).toBeInTheDocument()
   })
 
   it("keeps constrained source selection and bulk actions reachable without a table", async () => {

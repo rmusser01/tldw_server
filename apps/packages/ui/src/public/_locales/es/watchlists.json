@@ -51,7 +51,7 @@
     "message": "Crear lista de seguimiento"
   },
   "setupWizard_containerHelp": {
-    "message": "Crea primero el contenedor del proyecto. Las fuentes, la cadencia, el informe, la entrega y la prueba continúan en un único flujo de configuración."
+    "message": "Ponle nombre y elige fuentes, horario, formato y entrega. No se guarda nada hasta que pruebes o actives."
   },
   "setupWizard_actions_continue": {
     "message": "Continuar a Fuentes"
@@ -705,7 +705,7 @@
     "message": "Tu primer resumen está programado para {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "No iniciado. Probar ahora."
+    "message": "Aún no se ha generado ningún informe. Ejecuta el monitor cuando quieras."
   },
   "overview_latest_generatedAt": {
     "message": "Generado {{date}}"
@@ -861,7 +861,7 @@
     "message": "Ver todos los informes"
   },
   "overview_latest_actions_testNow": {
-    "message": "Probar ahora"
+    "message": "Ejecutar ahora"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} falló. Inspeccionar ejecución {{runId}}."
@@ -885,7 +885,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Probar ahora: en cola."
+    "message": "Ejecución en cola. El progreso aparecerá en el último informe."
   },
   "overview_latest_retryError": {
     "message": "Reintentar falló. Inspeccionar ejecución."
@@ -894,7 +894,7 @@
     "message": "Regenerar audio: falló."
   },
   "overview_latest_testError": {
-    "message": "Probar ahora: falló."
+    "message": "No se pudo iniciar la ejecución."
   },
   "overview_latest_status_ready": {
     "message": "Listo"
@@ -1147,5 +1147,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Genera correctamente una muestra de audio o una prueba completa antes de activar."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Una por línea. Pega direcciones de feeds o la página principal de un sitio y pruébala para encontrar su feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Opcional"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultados de la prueba de fuentes"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Usar {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Desactivar audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Crear sin informe"
   }
 }

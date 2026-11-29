@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "ウォッチリストを作成",
     "containerTitle": "ウォッチリストを作成",
-    "containerHelp": "最初にプロジェクトのコンテナーを作成します。ソース、頻度、ブリーフィング、配信、テストは一つの設定フローで続けて構成できます。",
+    "containerHelp": "名前を付け、ソース、スケジュール、形式、配信を選びます。テストまたは有効化するまで何も保存されません。",
     "actions": {
-      "continue": "ソースへ進む"
+      "continue": "ソースへ進む",
+      "createOnly": "ブリーフィングなしで作成"
     },
     "sections": {
       "preset": "分野のプリセット"
@@ -103,7 +104,9 @@
         "fallback": "ソース {{id}}"
       },
       "sources": {
-        "help": "既存のソースを選ぶか新しいソースを追加して、接続をテストします。"
+        "help": "既存のソースを選ぶか新しいソースを追加して、接続をテストします。",
+        "urlsHelp": "1 行に 1 件。フィードのアドレス、またはサイトのトップページを貼り付けてテストすると、フィードを見つけられます。",
+        "nameOptional": "任意"
       },
       "sourcesLoading": "ソースを読み込んでいます...",
       "sourcesError": "設定用のフィードを読み込めませんでした。",
@@ -116,7 +119,10 @@
         "sample": "サンプル項目",
         "readyItem": "準備完了",
         "filteredItem": "除外",
-        "untitled": "無題の項目"
+        "untitled": "無題の項目",
+        "empty": "ソースには接続できましたが、更新が返されませんでした。URL がフィードまたは一覧ページを指しているか確認してください。",
+        "results": "ソースのテスト結果",
+        "useFeed": "{{url}} を使用"
       },
       "fields": {
         "sources": "ソース",
@@ -305,7 +311,8 @@
           "failed": "失敗",
           "skipped": "スキップ",
           "cancelled": "キャンセル"
-        }
+        },
+        "turnOffAudio": "音声をオフにする"
       },
       "activate": {
         "ready": "スケジュールを有効化しました。",
@@ -338,7 +345,7 @@
       },
       "empty": {
         "scheduled": "最初のブリーフィングは{{date}}に予定されています。",
-        "manual": "まだ開始されていません。今すぐテストできます。"
+        "manual": "ブリーフィングはまだ作成されていません。準備ができたらモニターを実行してください。"
       },
       "generatedAt": "生成日時 {{date}}",
       "untitled": "ブリーフィング {{runId}}",
@@ -415,7 +422,7 @@
         "inspect": "実行を確認",
         "inspectAria": "実行を確認 {{runId}}: {{name}}",
         "viewReports": "すべてのレポートを表示",
-        "testNow": "今すぐテスト",
+        "testNow": "今すぐ実行",
         "downloadAudio": "音声をダウンロード",
         "downloadAudioAria": "音声をダウンロード：{{name}}",
         "retryExactAria": "再試行 {{stage}}: {{name}}",
@@ -430,11 +437,11 @@
         "readyText": "{{name}}：レポートの準備ができました。",
         "readyWithAudio": "{{name}}：音声とショーノートの準備ができました。",
         "stageProgress": "{{name}}：{{stage}}は{{status}}です。",
-        "testQueued": "テストをキューに追加しました。"
+        "testQueued": "実行をキューに追加しました。進行状況は最新のブリーフィングに表示されます。"
       },
       "retryError": "再試行 失敗. 実行を確認.",
       "regenerateError": "再生成 音声: 失敗.",
-      "testError": "今すぐテスト: 失敗.",
+      "testError": "実行を開始できませんでした。",
       "status": {
         "ready": "準備完了",
         "failed": "失敗",

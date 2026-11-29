@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "创建监视列表",
     "containerTitle": "创建监视列表",
-    "containerHelp": "请先创建项目容器。随后在同一设置流程中配置来源、频率、简报、投递和测试。",
+    "containerHelp": "为其命名，然后选择来源、计划、格式和投递方式。在测试或激活之前不会保存任何内容。",
     "actions": {
-      "continue": "继续前往来源"
+      "continue": "继续前往来源",
+      "createOnly": "创建但不设简报"
     },
     "sections": {
       "preset": "领域预设"
@@ -103,7 +104,9 @@
         "fallback": "来源 {{id}}"
       },
       "sources": {
-        "help": "选择现有来源或添加一个新来源，然后测试连接。"
+        "help": "选择现有来源或添加一个新来源，然后测试连接。",
+        "urlsHelp": "每行一个。粘贴订阅源地址，或粘贴网站首页并测试以查找其订阅源。",
+        "nameOptional": "可选"
       },
       "sourcesLoading": "正在加载来源...",
       "sourcesError": "无法为设置工具加载订阅源。",
@@ -116,7 +119,10 @@
         "sample": "示例项目",
         "readyItem": "已就绪",
         "filteredItem": "已筛选",
-        "untitled": "无标题项目"
+        "untitled": "无标题项目",
+        "empty": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。",
+        "results": "来源测试结果",
+        "useFeed": "使用 {{url}}"
       },
       "fields": {
         "sources": "来源",
@@ -305,7 +311,8 @@
           "failed": "失败",
           "skipped": "已跳过",
           "cancelled": "已取消"
-        }
+        },
+        "turnOffAudio": "关闭音频"
       },
       "activate": {
         "ready": "计划已启用。",
@@ -338,7 +345,7 @@
       },
       "empty": {
         "scheduled": "首份简报计划于{{date}}生成。",
-        "manual": "尚未开始。立即测试。"
+        "manual": "尚未生成简报。准备好后运行监控。"
       },
       "generatedAt": "生成于 {{date}}",
       "untitled": "简报 {{runId}}",
@@ -415,7 +422,7 @@
         "inspect": "检查运行",
         "inspectAria": "检查运行 {{runId}}: {{name}}",
         "viewReports": "查看所有报告",
-        "testNow": "立即测试",
+        "testNow": "立即运行",
         "downloadAudio": "下载音频",
         "downloadAudioAria": "下载音频：{{name}}",
         "retryExactAria": "重试 {{stage}}: {{name}}",
@@ -430,11 +437,11 @@
         "readyText": "{{name}}：报告已就绪。",
         "readyWithAudio": "{{name}}：音频和节目说明已就绪。",
         "stageProgress": "{{name}}：{{stage}}{{status}}。",
-        "testQueued": "测试已排队。"
+        "testQueued": "运行已排队。进度将显示在最新简报中。"
       },
       "retryError": "重试 失败. 检查运行.",
       "regenerateError": "重新生成 音频: 失败.",
-      "testError": "立即测试: 失败.",
+      "testError": "无法开始运行。",
       "status": {
         "ready": "就绪",
         "failed": "失败",

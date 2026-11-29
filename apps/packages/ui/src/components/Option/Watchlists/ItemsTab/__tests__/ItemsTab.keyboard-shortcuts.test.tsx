@@ -298,6 +298,32 @@ describe("ItemsTab keyboard shortcuts", () => {
     )
   })
 
+  it("handles its keys before page-level shortcuts see them", async () => {
+    const pageKeys: string[] = []
+    const onPageKey = (event: KeyboardEvent) => {
+      if (!event.defaultPrevented) pageKeys.push(event.key)
+    }
+    document.addEventListener("keydown", onPageKey)
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    for (const key of ["j", "k", "r", "n", "?"]) fireEvent.keyDown(document.body, { key })
+    document.removeEventListener("keydown", onPageKey)
+    expect(pageKeys).toEqual([])
+  })
+
+  it("leaves keys alone while another dialog is open", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "dialog")
+    document.body.appendChild(dialog)
+
+    expect(fireEvent.keyDown(document.body, { key: "j" })).toBe(true)
+    dialog.remove()
+    expect(fireEvent.keyDown(document.body, { key: "j" })).toBe(false)
+  })
+
   it("opens shortcut help panel from keyboard", async () => {
     render(<ItemsTab />)
 

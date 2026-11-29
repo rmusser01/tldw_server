@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Criar lista de monitoramento",
     "containerTitle": "Criar lista de monitoramento",
-    "containerHelp": "Crie primeiro o contêiner do projeto. Fontes, frequência, briefing, entrega e teste seguem em um único fluxo de configuração.",
+    "containerHelp": "Dê um nome e escolha fontes, agenda, formato e entrega. Nada é salvo até você testar ou ativar.",
     "actions": {
-      "continue": "Continuar para Fontes"
+      "continue": "Continuar para Fontes",
+      "createOnly": "Criar sem briefing"
     },
     "sections": {
       "preset": "Predefinição de domínio"
@@ -103,7 +104,9 @@
         "fallback": "Fonte {{id}}"
       },
       "sources": {
-        "help": "Escolha fontes existentes ou adicione uma e teste a conexão."
+        "help": "Escolha fontes existentes ou adicione uma e teste a conexão.",
+        "urlsHelp": "Uma por linha. Cole endereços de feeds ou a página inicial de um site e teste para encontrar o feed.",
+        "nameOptional": "Opcional"
       },
       "sourcesLoading": "Carregando fontes...",
       "sourcesError": "Não foi possível carregar os feeds para a configuração.",
@@ -116,7 +119,10 @@
         "sample": "Itens de exemplo",
         "readyItem": "Pronta",
         "filteredItem": "Filtrado",
-        "untitled": "Item sem título"
+        "untitled": "Item sem título",
+        "empty": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista.",
+        "results": "Resultados do teste de fontes",
+        "useFeed": "Usar {{url}}"
       },
       "fields": {
         "sources": "Fontes",
@@ -308,7 +314,8 @@
           "failed": "Falhou",
           "skipped": "Ignorado",
           "cancelled": "Cancelado"
-        }
+        },
+        "turnOffAudio": "Desativar áudio"
       },
       "activate": {
         "ready": "Agendamento ativado.",
@@ -341,7 +348,7 @@
       },
       "empty": {
         "scheduled": "resumo: {{date}}.",
-        "manual": "Não iniciado. Testar agora."
+        "manual": "Nenhum briefing foi gerado ainda. Execute o monitor quando quiser."
       },
       "generatedAt": "Gerado {{date}}",
       "untitled": "resumo {{runId}}",
@@ -418,7 +425,7 @@
         "inspect": "Inspecionar execução",
         "inspectAria": "Inspecionar execução {{runId}}: {{name}}",
         "viewReports": "Ver todos os relatórios",
-        "testNow": "Testar agora",
+        "testNow": "Executar agora",
         "downloadAudio": "Baixar áudio",
         "downloadAudioAria": "Baixar áudio: {{name}}",
         "retryExactAria": "Tentar novamente {{stage}}: {{name}}",
@@ -433,11 +440,11 @@
         "readyText": "{{name}}: relatório pronto.",
         "readyWithAudio": "{{name}}: Pronto. áudio / notas do programa.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Testar agora: na fila."
+        "testQueued": "Execução na fila. O progresso aparecerá no briefing mais recente."
       },
       "retryError": "Tentar novamente falhou. Inspecionar execução.",
       "regenerateError": "Regenerar áudio: falhou.",
-      "testError": "Testar agora: falhou.",
+      "testError": "Não foi possível iniciar a execução.",
       "status": {
         "ready": "Pronto",
         "failed": "Falhou",

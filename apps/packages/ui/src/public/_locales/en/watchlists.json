@@ -35,17 +35,11 @@
   "help_tabs_alerts": {
     "message": "Alert guidance"
   },
-  "alerts_healthBoundary": {
-    "message": "Run failures and source problems are health issues, not content alerts."
-  },
-  "alerts_boundaryDescription": {
-    "message": "Use content alert rules for newly collected items that match a descriptor, keyword, classification, entity, IOC, CVE, or source constraint."
-  },
   "alerts_rulesTitle": {
     "message": "Content alert rules"
   },
   "alerts_rulesDescription": {
-    "message": "Create a rule to be notified when new Watchlist items match a descriptor, keyword, classification, entity, or source constraint."
+    "message": "Be notified when a new update matches a keyword, descriptor, classification, entity or source. Failed runs and feed problems are shown in Activity."
   },
   "alerts_inboxTitle": {
     "message": "Alert inbox"
@@ -165,7 +159,7 @@
     "message": "Start with an empty Watchlist and configure details yourself."
   },
   "setupWizard_startModes_sources_label": {
-    "message": "Start from sources"
+    "message": "Start from feeds"
   },
   "setupWizard_startModes_sources_description": {
     "message": "Create a Watchlist with initial feeds and an optional monitor."
@@ -180,7 +174,7 @@
     "message": "Start from report goal"
   },
   "setupWizard_startModes_report_goal_description": {
-    "message": "Define the briefing goal first, then connect sources and templates."
+    "message": "Define the briefing goal first, then connect feeds and templates."
   },
   "setupWizard_boundaries_alerts": {
     "message": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
@@ -332,20 +326,14 @@
   "sources_never": {
     "message": "Never"
   },
-  "sources_staleCount": {
-    "message": "Stale x{{count}}"
-  },
-  "sources_backoffUntil": {
-    "message": "Backoff {{time}}"
-  },
   "sources_seenInfo": {
-    "message": "Source Health & Dedup Stats"
+    "message": "Feed health"
   },
   "sources_checkNowForSourceAria": {
     "message": "Check now for {{name}}"
   },
   "sources_seenInfoForSourceAria": {
-    "message": "Source Health & Dedup Stats for {{name}}"
+    "message": "Feed health for {{name}}"
   },
   "sources_editSourceAria": {
     "message": "Edit {{name}}"
@@ -366,7 +354,7 @@
     "message": "Tags"
   },
   "sources_columns_lastScraped": {
-    "message": "Last Scraped"
+    "message": "Last checked"
   },
   "sources_columns_active": {
     "message": "Active"
@@ -432,13 +420,13 @@
     "message": "Test completed, but no preview items were returned."
   },
   "sources_form_testSourceError": {
-    "message": "Source test failed"
+    "message": "Feed test failed"
   },
   "sources_form_testSourceSummary": {
     "message": "Test Summary"
   },
   "sources_form_testSourceSummaryDescription": {
-    "message": "{{total}} preview item{{plural}}, {{ingestable}} ingestable, {{filtered}} filtered."
+    "message": "{{total}} preview item{{plural}}, {{ingestable}} to collect, {{filtered}} left out by filters."
   },
   "sources_form_type": {
     "message": "Type"
@@ -456,7 +444,7 @@
     "message": "Add or select tags"
   },
   "sources_form_tagsHelp": {
-    "message": "Add tags to organize and filter your sources"
+    "message": "Add tags to organize and filter your feeds"
   },
   "jobs_title": {
     "message": "Monitors"
@@ -525,13 +513,10 @@
     "message": "Activate this monitor to run it manually"
   },
   "jobs_showAdvancedDetails": {
-    "message": "Show advanced details"
+    "message": "Show all columns"
   },
   "jobs_hideAdvancedDetails": {
-    "message": "Hide advanced details"
-  },
-  "jobs_metricsHint": {
-    "message": "Showing core columns. Use advanced mode for scope, filters, and run timing."
+    "message": "Show fewer columns"
   },
   "jobs_compactSummary": {
     "message": "{{scope}} • {{filters}} filters"
@@ -675,7 +660,7 @@
     "message": "Save this monitor once to load sample candidates for live filter preview."
   },
   "jobs_form_previewSummary": {
-    "message": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items."
+    "message": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items."
   },
   "jobs_form_liveSummaryTitle": {
     "message": "Live setup summary"
@@ -777,7 +762,7 @@
     "message": "Loading sample candidates..."
   },
   "filters_preview_summary": {
-    "message": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items."
+    "message": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items."
   },
   "filters_preview_empty": {
     "message": "No sample candidates available."
@@ -927,10 +912,10 @@
     "message": "Filter by status"
   },
   "runs_showAdvancedFilters": {
-    "message": "Show advanced filters"
+    "message": "More filters"
   },
   "runs_hideAdvancedFilters": {
-    "message": "Hide advanced filters"
+    "message": "Fewer filters"
   },
   "runs_activeFilters": {
     "message": "Active filters"
@@ -940,9 +925,6 @@
   },
   "runs_activeFiltersStatus": {
     "message": "Status: {{status}}"
-  },
-  "runs_metricsHint": {
-    "message": "Showing core columns. Use advanced mode for run metrics."
   },
   "runs_autoRefreshing": {
     "message": "Auto-refreshing"
@@ -1005,13 +987,10 @@
     "message": "Items Found"
   },
   "runs_detail_statsLabels_itemsIngested": {
-    "message": "Items Ingested"
+    "message": "Collected"
   },
   "runs_detail_statsLabels_itemsFiltered": {
     "message": "Items Filtered"
-  },
-  "runs_detail_statsLabels_errors": {
-    "message": "Errors"
   },
   "runs_detail_logs": {
     "message": "Logs"
@@ -1032,13 +1011,13 @@
     "message": "No items found"
   },
   "runs_detail_toggleReviewedAria": {
-    "message": "Toggle reviewed for {{title}}"
+    "message": "Mark read or unread: {{title}}"
   },
   "runs_detail_reviewed": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "runs_detail_needsReview": {
-    "message": "Needs review"
+    "message": "Unread"
   },
   "runs_detail_openSource": {
     "message": "Open source"
@@ -1095,19 +1074,19 @@
     "message": "Feeds"
   },
   "items_today": {
-    "message": "Today"
+    "message": "Collected today"
   },
   "items_unread": {
     "message": "All Unread"
   },
   "items_reviewedOnly": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "items_unreadCount": {
     "message": "{{count}} unread"
   },
   "items_sourcesError": {
-    "message": "Failed to load sources"
+    "message": "Failed to load feeds"
   },
   "items_fetchError": {
     "message": "Failed to load updates"
@@ -1119,7 +1098,7 @@
     "message": "All Feeds"
   },
   "items_allFeedsHint": {
-    "message": "Browse items from every source"
+    "message": "Browse items from every feed"
   },
   "items_noFeeds": {
     "message": "No feeds found"
@@ -1131,16 +1110,16 @@
     "message": "All"
   },
   "items_filters_ingested": {
-    "message": "Ingested"
+    "message": "Full text"
   },
   "items_filters_filtered": {
-    "message": "Filtered"
+    "message": "Filtered out"
   },
   "items_empty": {
     "message": "No updates found"
   },
   "items_unknownSource": {
-    "message": "Unknown source"
+    "message": "Unknown feed"
   },
   "items_untitled": {
     "message": "Untitled item"
@@ -1155,7 +1134,7 @@
     "message": "Select an item to view its content"
   },
   "items_reviewed": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "items_published": {
     "message": "Published: {{date}}"
@@ -1167,16 +1146,16 @@
     "message": "Open Original"
   },
   "items_markReviewed": {
-    "message": "Mark as reviewed"
+    "message": "Mark as read"
   },
   "items_markUnreviewed": {
-    "message": "Mark as unreviewed"
+    "message": "Mark as unread"
   },
   "items_markedReviewed": {
-    "message": "Marked as reviewed"
+    "message": "Marked as read"
   },
   "items_markedUnreviewed": {
-    "message": "Marked as unreviewed"
+    "message": "Marked as unread"
   },
   "items_updateError": {
     "message": "Failed to update item"
@@ -1194,43 +1173,43 @@
     "message": "{{count}} selected"
   },
   "items_batch_markSelected": {
-    "message": "Mark selected as reviewed"
+    "message": "Mark selected as read"
   },
   "items_batch_markPage": {
-    "message": "Mark page as reviewed"
+    "message": "Mark page as read"
   },
   "items_batch_markAllFiltered": {
-    "message": "Mark all filtered updates"
+    "message": "Mark all matching as read"
   },
   "items_batch_noSelected": {
-    "message": "Select one or more items to review."
+    "message": "Select one or more unread updates."
   },
   "items_batch_noPage": {
-    "message": "All updates on this page are already reviewed."
+    "message": "All updates on this page are already read."
   },
   "items_batch_noFiltered": {
-    "message": "No matching unread updates to review."
+    "message": "No unread updates match."
   },
   "items_batch_confirmSelectedTitle": {
-    "message": "Mark selected updates as reviewed?"
+    "message": "Mark selected updates as read?"
   },
   "items_batch_confirmPageTitle": {
-    "message": "Mark this page of updates as reviewed?"
+    "message": "Mark this page of updates as read?"
   },
   "items_batch_confirmAllFilteredTitle": {
-    "message": "Mark all filtered updates as reviewed?"
+    "message": "Mark all filtered updates as read?"
   },
   "items_batch_confirmDescription": {
-    "message": "This will mark {{count}} update{{plural}} as reviewed."
+    "message": "This will mark {{count}} update{{plural}} as read."
   },
   "items_batch_completed": {
-    "message": "Marked {{count}} item{{plural}} as reviewed."
+    "message": "Marked {{count}} item{{plural}} as read."
   },
   "items_batch_partial": {
-    "message": "Marked {{success}} item{{successPlural}} as reviewed; {{failed}} failed."
+    "message": "Marked {{success}} item{{successPlural}} as read; {{failed}} failed."
   },
   "items_batch_failed": {
-    "message": "Failed to mark updates as reviewed."
+    "message": "Failed to mark updates as read."
   },
   "items_savedViews_label": {
     "message": "Saved views"
@@ -1251,7 +1230,7 @@
     "message": "Save current view"
   },
   "items_savedViews_saveDescription": {
-    "message": "Save the current source, smart feed, status, and search filters."
+    "message": "Save the current feed, smart feed, status, and search filters."
   },
   "items_savedViews_namePlaceholder": {
     "message": "Daily triage"
@@ -1290,7 +1269,7 @@
     "message": "Move to next or previous update in the list."
   },
   "items_shortcuts_toggleReviewed": {
-    "message": "Toggle reviewed state for the selected update."
+    "message": "Mark the selected update read or unread."
   },
   "items_shortcuts_openOriginal": {
     "message": "Open the selected update in a new tab."
@@ -1299,7 +1278,7 @@
     "message": "Refresh feeds, updates, and smart counts."
   },
   "items_shortcuts_newFlow": {
-    "message": "Start a new feed flow by opening Add Source."
+    "message": "Start a new feed flow by opening Add Feed."
   },
   "items_shortcuts_help": {
     "message": "Open this shortcuts help panel."
@@ -1317,7 +1296,7 @@
     "message": "Proceed with warnings"
   },
   "reports_builder_generate": {
-    "message": "Generate defensible report"
+    "message": "Generate report"
   },
   "reports_builder_loadingQueue": {
     "message": "Loading queued updates"
@@ -1335,7 +1314,7 @@
     "message": "Evidence table"
   },
   "reports_evidence_legacyTitle": {
-    "message": "Live provenance only"
+    "message": "No saved evidence"
   },
   "reports_evidence_legacyDescription": {
     "message": "This older report was created before evidence snapshots were available."
@@ -1527,7 +1506,7 @@
     "message": "Delete"
   },
   "sources_bulkDeleteConfirm": {
-    "message": "Delete selected sources?"
+    "message": "Delete selected feeds?"
   },
   "sources_bulkDeleteConfirmTitle": {
     "message": "Delete {{count}} selected feeds?"
@@ -1542,13 +1521,13 @@
     "message": "+{{count}} more active monitor{{plural}}"
   },
   "sources_bulkUpdated": {
-    "message": "{{count}} sources updated"
+    "message": "{{count}} feeds updated"
   },
   "sources_bulkUpdatePartial": {
     "message": "Updated {{success}} feeds, {{failed}} failed"
   },
   "sources_bulkDeleted": {
-    "message": "{{count}} sources deleted"
+    "message": "{{count}} feeds deleted"
   },
   "sources_bulkDeletePartial": {
     "message": "Deleted {{success}} feeds, {{failed}} failed"
@@ -1578,7 +1557,7 @@
     "message": "Groups"
   },
   "groups_all": {
-    "message": "All Feeds"
+    "message": "All feeds"
   },
   "groups_create": {
     "message": "Create Group"
@@ -1610,14 +1589,11 @@
   "groups_parentCycleError": {
     "message": "Cannot move a group into itself or one of its descendants."
   },
-  "groups_empty": {
-    "message": "No groups yet"
-  },
   "groups_nameRequired": {
     "message": "Please enter a name"
   },
   "groups_namePlaceholder": {
-    "message": "News Sources"
+    "message": "News Feeds"
   },
   "groups_descriptionPlaceholder": {
     "message": "Optional description"
@@ -1641,7 +1617,7 @@
     "message": "Monitor Preview"
   },
   "jobs_preview_summary": {
-    "message": "{{total}} candidates: {{ingestable}} ingestable, {{filtered}} filtered"
+    "message": "{{total}} sample items: {{ingestable}} to collect, {{filtered}} left out by filters"
   },
   "jobs_preview_empty": {
     "message": "No preview data available"
@@ -1674,7 +1650,7 @@
     "message": "Suggested recovery steps"
   },
   "runs_detail_remediationFallback": {
-    "message": "Open logs and adjust source or monitor settings, then retry."
+    "message": "Open logs and adjust feed or monitor settings, then retry."
   },
   "runs_detail_retryRun": {
     "message": "Retry run"
@@ -1683,7 +1659,7 @@
     "message": "Edit monitor schedule"
   },
   "runs_detail_openSources": {
-    "message": "Review source settings"
+    "message": "Review feed settings"
   },
   "runs_detail_itemsUntitled": {
     "message": "Untitled"
@@ -1773,7 +1749,7 @@
     "message": "Status"
   },
   "runs_detail_itemsColumns_reviewed": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "runs_detail_itemsColumns_source": {
     "message": "Source"
@@ -1782,7 +1758,7 @@
     "message": "Published"
   },
   "runs_detail_itemsColumns_created": {
-    "message": "Ingested"
+    "message": "Collected"
   },
   "runs_detail_itemsSourceReference": {
     "message": "#{{id}}"
@@ -1791,7 +1767,7 @@
     "message": "Generated briefings and reports from your watchlist monitors."
   },
   "outputs_totalItems": {
-    "message": "{{total}} outputs"
+    "message": "{{total}} reports"
   },
   "outputs_fetchError": {
     "message": "Failed to load outputs"
@@ -1812,16 +1788,13 @@
     "message": "Filter by monitor"
   },
   "outputs_showAdvancedFilters": {
-    "message": "Show advanced filters"
+    "message": "More filters"
   },
   "outputs_hideAdvancedFilters": {
-    "message": "Hide advanced filters"
+    "message": "Fewer filters"
   },
   "outputs_activeFilters": {
     "message": "Active filters"
-  },
-  "outputs_metricsHint": {
-    "message": "Showing core columns. Use advanced mode for format/run details."
   },
   "outputs_deliveryOverflowTitle": {
     "message": "Additional delivery statuses"
@@ -1980,7 +1953,7 @@
     "message": "Actions"
   },
   "templates_description": {
-    "message": "Templates for generating briefing outputs."
+    "message": "Templates set how briefings and reports look."
   },
   "templates_fetchError": {
     "message": "Failed to load templates"
@@ -2160,7 +2133,7 @@
     "message": "Create a Watchlist first"
   },
   "overview_noWatchlist_description": {
-    "message": "Use the Watchlist setup action above to create the project container before adding sources, monitors, or reports."
+    "message": "Use the Watchlist setup action above to create the project container before adding feeds, monitors, or reports."
   },
   "overview_openSources": {
     "message": "Open"
@@ -2448,7 +2421,7 @@
     "message": "Pending {{count}}"
   },
   "overview_failedRuns_title": {
-    "message": "Recent Failed Runs"
+    "message": "Recent failed runs"
   },
   "overview_failedRuns_empty": {
     "message": "No recent failures"
@@ -2544,28 +2517,28 @@
     "message": "Run #{{id}} failed. {{hint}}"
   },
   "notifications_failureHints_auth": {
-    "message": "Source may require authentication. Verify credentials or access rules."
+    "message": "Feed may require authentication. Verify credentials or access rules."
   },
   "notifications_failureHints_rateLimit": {
-    "message": "Source is rate-limiting requests. Reduce schedule frequency and retry."
+    "message": "Feed is rate-limiting requests. Reduce schedule frequency and retry."
   },
   "notifications_failureHints_timeout": {
-    "message": "The source request timed out. Retry, or lower concurrency for this source."
+    "message": "The feed request timed out. Retry, or lower concurrency for this feed."
   },
   "notifications_failureHints_dns": {
-    "message": "Source host could not be resolved. Verify the source URL and DNS availability."
+    "message": "Feed host could not be resolved. Verify the feed URL and DNS availability."
   },
   "notifications_failureHints_tls": {
     "message": "TLS/SSL validation failed. Verify certificate chain or endpoint URL."
   },
   "notifications_failureHints_network": {
-    "message": "Source could not be reached. Check connectivity and endpoint availability."
+    "message": "Feed could not be reached. Check connectivity and endpoint availability."
   },
   "notifications_failureHints_unknownEmpty": {
     "message": "Open run details to inspect logs and retry."
   },
   "notifications_failureHints_unknown": {
-    "message": "Open run details to inspect logs and adjust source or filter settings."
+    "message": "Open run details to inspect logs and adjust feed or filter settings."
   },
   "errors_retry": {
     "message": "Retry"
@@ -2685,7 +2658,7 @@
     "message": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
   },
   "settings_description": {
-    "message": "Manage retention and related topic subscriptions for this watchlist workspace."
+    "message": "How long reports are kept, and which topics your briefings follow."
   },
   "settings_fetchError": {
     "message": "Failed to load settings"
@@ -2697,16 +2670,16 @@
     "message": "Could not load server settings. Make sure the server is running."
   },
   "settings_ttl_title": {
-    "message": "Output Retention"
+    "message": "How long reports are kept"
   },
   "settings_ttl_defaultOutput": {
-    "message": "Default Output TTL"
+    "message": "Reports"
   },
   "settings_ttl_temporaryOutput": {
-    "message": "Temporary Output TTL"
+    "message": "Temporary reports and previews"
   },
   "settings_ttl_note": {
-    "message": "TTL values are configured on the server."
+    "message": "Set on the server by an administrator."
   },
   "settings_diagnostics_title": {
     "message": "Internal diagnostics"
@@ -2730,43 +2703,43 @@
     "message": "Internal diagnostics are enabled for this environment."
   },
   "settings_clusters_title": {
-    "message": "Related Topics (Claim Clusters)"
+    "message": "Related topics"
   },
   "settings_clusters_help": {
-    "message": "Claim clusters group similar claims detected across feeds. Subscribe a monitor to include those cluster updates in briefings."
+    "message": "A topic groups similar statements found across your feeds. Turn a topic on for a monitor to include it in that monitor's briefings."
   },
   "settings_clusters_jobPlaceholder": {
     "message": "Select monitor"
   },
   "settings_clusters_searchPlaceholder": {
-    "message": "Search clusters"
+    "message": "Search topics"
   },
   "settings_clusters_selectJob": {
-    "message": "Select a monitor to manage cluster subscriptions."
+    "message": "Choose a monitor to turn topics on or off."
   },
   "settings_clusters_fetchError": {
-    "message": "Failed to load claim clusters"
+    "message": "Failed to load topics"
   },
   "settings_clusters_updateError": {
-    "message": "Failed to update cluster subscription"
+    "message": "Failed to update topic"
   },
   "settings_clusters_empty": {
-    "message": "No clusters found"
+    "message": "No topics yet. They appear as your monitors collect updates."
   },
   "settings_clusters_idLabel": {
     "message": "ID {{id}}"
   },
   "settings_clusters_columns_cluster": {
-    "message": "Cluster"
+    "message": "Topic"
   },
   "settings_clusters_columns_members": {
-    "message": "Members"
+    "message": "Statements"
   },
   "settings_clusters_columns_updated": {
     "message": "Updated"
   },
   "settings_clusters_columns_subscribed": {
-    "message": "Subscribed"
+    "message": "Included"
   },
   "tabs_attentionBadgeAria": {
     "message": "{{count}} attention items"
@@ -2817,7 +2790,7 @@
     "message": "Intent, health, and next actions"
   },
   "mobileNav_sourcesDescription": {
-    "message": "Sources, groups, tags, and imports"
+    "message": "Feeds, groups, tags, and imports"
   },
   "mobileNav_jobsDescription": {
     "message": "Schedules, scope, filters, and run now"
@@ -2925,10 +2898,10 @@
     "message": "Feeds need review ({{count}})"
   },
   "overview_attention_runs": {
-    "message": "Failed activity runs ({{count}})"
+    "message": "Runs need review ({{count}})"
   },
   "overview_attention_outputs": {
-    "message": "Reports with delivery issues ({{count}})"
+    "message": "Reports need review ({{count}})"
   },
   "overview_attention_jobs": {
     "message": "Monitors need schedule fixes ({{count}})"
@@ -2976,7 +2949,7 @@
     "message": "Loading sample candidates..."
   },
   "overview_onboarding_quickSetup_candidatePreview_summary": {
-    "message": "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items."
+    "message": "{{ingestable}} to collect, {{filtered}} left out by filters, from {{total}} sample items."
   },
   "overview_onboarding_quickSetup_candidatePreview_empty": {
     "message": "No sample candidates returned yet. You can still add the collection and validate with a test run."
@@ -3087,7 +3060,7 @@
     "message": "update"
   },
   "errors_next_dns": {
-    "message": "Verify the source host resolves correctly and retry."
+    "message": "Verify the feed host resolves correctly and retry."
   },
   "errors_next_tls": {
     "message": "Verify TLS certificate settings for the endpoint and retry."
@@ -3120,13 +3093,13 @@
     "message": "Could not restore this monitor. Refresh Monitors and retry while the undo timer is active."
   },
   "jobs_outputLinkage_label": {
-    "message": "Output linkage"
+    "message": "Output"
   },
   "jobs_outputLinkage_templateNamed": {
-    "message": "Template: {{name}}"
+    "message": "Layout: {{name}}"
   },
   "jobs_outputLinkage_templateDefault": {
-    "message": "Template: default"
+    "message": "Standard layout"
   },
   "jobs_outputLinkage_audioEnabled": {
     "message": "Audio: enabled"
@@ -3324,10 +3297,7 @@
     "message": "Reports"
   },
   "runs_attention_title": {
-    "message": "Reliability attention required"
-  },
-  "runs_attention_description": {
-    "message": "{{failed}} failed run{{failedPlural}} and {{stalled}} stalled run{{stalledPlural}} need review."
+    "message": "Some runs need attention"
   },
   "runs_attention_viewFailedRun": {
     "message": "View newest failed run"
@@ -3363,7 +3333,7 @@
     "message": "Run status: {{status}}"
   },
   "runs_progressAria": {
-    "message": "Run ingestion progress {{percent}} percent"
+    "message": "Run collection progress {{percent}} percent"
   },
   "runs_live_loadError": {
     "message": "Activity refresh failed."
@@ -3380,29 +3350,17 @@
   "runs_live_cancelRunError": {
     "message": "Failed to cancel run #{{id}}."
   },
-  "runs_detail_linkageTitle": {
-    "message": "Run linkage"
-  },
-  "runs_detail_linkageDescription": {
-    "message": "Monitor #{{jobId}} produced {{count}} report{{plural}} for this run."
-  },
   "runs_detail_openMonitor": {
     "message": "Open monitor settings"
   },
   "runs_detail_openRunOutputs": {
     "message": "Open reports for this run"
   },
-  "runs_detail_itemsStatusInBriefing": {
-    "message": "Included in briefing"
-  },
-  "runs_detail_itemsStatusFilteredOut": {
-    "message": "Excluded from briefing"
-  },
   "items_unreadToday": {
-    "message": "Unread today"
+    "message": "New today"
   },
   "items_sourceCatalogCapHint": {
-    "message": "Showing first {{count}} feeds. Use Feeds tab filters to narrow your source list."
+    "message": "Showing the first {{count}} feeds. Use the filters in Feeds to narrow the list."
   },
   "items_sourceWindowHint": {
     "message": "Showing {{visible}} of {{total}} feeds. Scroll to load more."
@@ -3426,7 +3384,7 @@
     "message": "Unread"
   },
   "items_rowStatusReviewed": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "items_rowAriaLabel": {
     "message": "{{title}}. {{state}}. Source: {{source}}."
@@ -3465,19 +3423,19 @@
     "message": "all filtered updates"
   },
   "items_batch_confirmDescriptionScoped": {
-    "message": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as reviewed."
+    "message": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as read."
   },
   "items_batch_completedScoped": {
-    "message": "Marked {{count}} {{scope}} as reviewed."
+    "message": "Marked {{count}} {{scope}} as read."
   },
   "items_batch_incompleteScoped": {
-    "message": "Marked {{success}} {{scope}} as reviewed; more matching updates may remain."
+    "message": "Marked {{success}} {{scope}} as read; more matching updates may remain."
   },
   "items_batch_partialScoped": {
-    "message": "Marked {{success}} {{scope}} as reviewed; {{failed}} failed."
+    "message": "Marked {{success}} {{scope}} as read; {{failed}} failed."
   },
   "items_batch_failedScoped": {
-    "message": "Failed to mark {{scope}} as reviewed."
+    "message": "Failed to mark {{scope}} as read."
   },
   "items_batch_progress_label": {
     "message": "Batch progress"
@@ -3507,10 +3465,10 @@
     "message": "High-priority"
   },
   "items_savedViews_defaults_needsReview": {
-    "message": "Needs review"
+    "message": "All unread"
   },
   "items_shortcuts_hintStrip": {
-    "message": "Shortcuts: j/k navigate, space toggles reviewed, o opens original update, ? shows help."
+    "message": "Shortcuts: j/k navigate, space marks read or unread, o opens original update, ? shows help."
   },
   "items_shortcuts_openPanel": {
     "message": "View all"
@@ -3708,7 +3666,7 @@
     "message": "Briefing setup steps"
   },
   "overview_pipelineSetup_steps_sources": {
-    "message": "Sources"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_steps_cadence": {
     "message": "Cadence"
@@ -3726,40 +3684,40 @@
     "message": "Continue to {{step}}"
   },
   "overview_pipelineSetup_source_existing": {
-    "message": "Use existing sources"
+    "message": "Use existing feeds"
   },
   "overview_pipelineSetup_source_new": {
-    "message": "Add a new source"
+    "message": "Add a new feed"
   },
   "overview_pipelineSetup_sources_help": {
-    "message": "Choose existing sources or add one, then test the connection."
+    "message": "Choose existing feeds or add one, then test the connection."
   },
   "overview_pipelineSetup_sourcesLoading": {
-    "message": "Loading sources..."
+    "message": "Loading feeds..."
   },
   "overview_pipelineSetup_sourcesError": {
     "message": "Failed to load feeds for the pipeline builder."
   },
   "overview_pipelineSetup_sourceTest_action": {
-    "message": "Test source"
+    "message": "Test feed"
   },
   "overview_pipelineSetup_sourceTest_ready": {
-    "message": "Source is ready."
+    "message": "Feed is ready."
   },
   "overview_pipelineSetup_sourceTest_cancelled": {
-    "message": "Source test cancelled."
+    "message": "Feed test cancelled."
   },
   "overview_pipelineSetup_sourceTest_failed": {
-    "message": "Source test failed. {{message}}"
+    "message": "Feed test failed. {{message}}"
   },
   "overview_pipelineSetup_fields_sources": {
-    "message": "Sources"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_fields_sourceName": {
-    "message": "Source name"
+    "message": "Feed name"
   },
   "overview_pipelineSetup_fields_sourceUrl": {
-    "message": "Source URL"
+    "message": "Feed URL"
   },
   "overview_pipelineSetup_fields_monitorName": {
     "message": "Monitor name"
@@ -3891,7 +3849,7 @@
     "message": "What are you making?"
   },
   "overview_pipelineSetup_briefing_help": {
-    "message": "Choose the editorial shape. Every option stays grounded in your selected sources."
+    "message": "Choose the editorial shape. Every option stays grounded in your selected feeds."
   },
   "overview_pipelineSetup_briefing_advanced": {
     "message": "Advanced briefing settings"
@@ -3978,7 +3936,7 @@
     "message": "Test progress"
   },
   "overview_pipelineSetup_test_stages_collection": {
-    "message": "Collect sources"
+    "message": "Collect feeds"
   },
   "overview_pipelineSetup_test_stages_selection": {
     "message": "Select updates"
@@ -4038,7 +3996,7 @@
     "message": "Schedule could not be activated. Your draft is saved. {{message}}"
   },
   "overview_pipelineSetup_validation_sourcesRequired": {
-    "message": "Choose at least one source before continuing."
+    "message": "Choose at least one feed before continuing."
   },
   "overview_pipelineSetup_validationError": {
     "message": "Review the highlighted fields before continuing."
@@ -4047,10 +4005,10 @@
     "message": "Create Watchlist"
   },
   "setupWizard_containerHelp": {
-    "message": "Create the project container first. Sources, cadence, briefing, delivery, and Test follow in one setup flow."
+    "message": "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate."
   },
   "setupWizard_actions_continue": {
-    "message": "Continue to Sources"
+    "message": "Continue to feeds"
   },
   "setupWizard_sections_preset": {
     "message": "Domain preset"
@@ -4068,7 +4026,7 @@
     "message": "Could not create the Watchlist."
   },
   "overview_pipelineSetup_source_fallback": {
-    "message": "Source {{id}}"
+    "message": "Feed {{id}}"
   },
   "overview_pipelineSetup_sourceTest_summary": {
     "message": "{{ready}} ready, {{filtered}} filtered"
@@ -4092,7 +4050,7 @@
     "message": "Schedule"
   },
   "overview_pipelineSetup_receipt_labels_sources": {
-    "message": "Sources"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_receipt_labels_artifacts": {
     "message": "Artifacts"
@@ -4119,7 +4077,7 @@
     "message": "{{date}} ({{timezone}})"
   },
   "overview_pipelineSetup_receipt_sources": {
-    "message": "{{count}} sources"
+    "message": "{{count}} feeds"
   },
   "overview_pipelineSetup_receipt_artifacts_textReport": {
     "message": "text report"
@@ -4224,10 +4182,10 @@
     "message": "Cancelled"
   },
   "overview_pipelineSetup_validation_sourceNameRequired": {
-    "message": "Enter a source name."
+    "message": "Enter a feed name."
   },
   "overview_pipelineSetup_validation_sourceUrlInvalid": {
-    "message": "Enter a valid HTTP or HTTPS source URL."
+    "message": "Enter a valid HTTP or HTTPS feed URL."
   },
   "overview_pipelineSetup_validation_monitorNameRequired": {
     "message": "Enter a monitor name."
@@ -4269,10 +4227,10 @@
     "message": "Enter at least one valid email address."
   },
   "overview_pipelineSetup_receipt_sources_one": {
-    "message": "{{count}} source"
+    "message": "{{count}} feed"
   },
   "overview_pipelineSetup_receipt_sources_other": {
-    "message": "{{count}} sources"
+    "message": "{{count}} feeds"
   },
   "overview_pipelineSetup_receipt_cast_one": {
     "message": "{{count}} speaker"
@@ -4302,22 +4260,22 @@
     "message": "Your first briefing is scheduled for {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Not started. Test now."
+    "message": "No briefing has been generated yet. Run the monitor when you are ready."
   },
   "overview_latest_generatedAt": {
     "message": "Generated {{date}}"
   },
   "overview_latest_untitled": {
-    "message": "briefing {{runId}}"
+    "message": "Run {{runId}}"
   },
   "overview_latest_artifacts": {
-    "message": "report / audio"
+    "message": "Artifact status"
   },
   "overview_latest_audio": {
-    "message": "audio"
+    "message": "Audio"
   },
   "overview_latest_audioFailed": {
-    "message": "audio failed"
+    "message": "Audio failed"
   },
   "overview_latest_ready": {
     "message": "Ready"
@@ -4329,10 +4287,10 @@
     "message": "Waiting"
   },
   "overview_latest_script": {
-    "message": "audio report"
+    "message": "Audio script"
   },
   "overview_latest_stageWithStatus": {
-    "message": "{{stage}}: {{status}}"
+    "message": "{{stage}} {{status}}"
   },
   "overview_latest_noUpdates": {
     "message": "No qualifying updates were found. A status {{noun}} was saved."
@@ -4341,10 +4299,10 @@
     "message": "Next run: {{date}}"
   },
   "overview_latest_nextRunRelative": {
-    "message": "Next run: {{relative}}"
+    "message": "Starts {{relative}}"
   },
   "overview_latest_counts": {
-    "message": "briefing: Included, Unread, New"
+    "message": "Briefing counts"
   },
   "overview_latest_count_included": {
     "message": "Included {{count}}"
@@ -4377,13 +4335,13 @@
     "message": "{{count}} tracked sources"
   },
   "overview_latest_delivery_reports": {
-    "message": "View all reports"
+    "message": "Reports"
   },
   "overview_latest_delivery_retryAria": {
-    "message": "Retry {{adapter}}: {{name}}"
+    "message": "Retry {{adapter}} delivery for {{name}}"
   },
   "overview_latest_delivery_retryUnknownAria": {
-    "message": "Outcome unknown. Retry {{adapter}}: {{name}}"
+    "message": "Review and retry {{adapter}} delivery for {{name}}"
   },
   "overview_latest_delivery_reviewRetry": {
     "message": "Review and retry"
@@ -4392,7 +4350,7 @@
     "message": "The provider did not confirm {{adapter}} delivery to {{destination}}. Retrying may send a duplicate."
   },
   "overview_latest_playback_region": {
-    "message": "audio: {{name}}"
+    "message": "Audio playback for {{name}}"
   },
   "overview_latest_playback_playAria": {
     "message": "Play {{name}}"
@@ -4404,13 +4362,13 @@
     "message": "Resume {{name}}"
   },
   "overview_latest_playback_seekAria": {
-    "message": "audio: {{name}}"
+    "message": "Seek {{name}}"
   },
   "overview_latest_playback_loading": {
     "message": "Loading audio"
   },
   "overview_latest_playback_error": {
-    "message": "audio failed. Open report / Regenerate audio."
+    "message": "Audio could not be played. Open the report or regenerate audio."
   },
   "overview_latest_playback_play": {
     "message": "Play"
@@ -4422,19 +4380,19 @@
     "message": "Resume"
   },
   "overview_latest_actions_label": {
-    "message": "Latest briefing"
+    "message": "Latest briefing actions"
   },
   "overview_latest_actions_openReport": {
     "message": "Open {{report}}"
   },
   "overview_latest_actions_openReportAria": {
-    "message": "Open {{report}}: {{name}}"
+    "message": "Open {{report}} for {{name}}"
   },
   "overview_latest_actions_regenerateAudio": {
     "message": "Regenerate audio"
   },
   "overview_latest_actions_regenerateAudioAria": {
-    "message": "Regenerate {{style}} {{noun}} audio: {{name}}"
+    "message": "Regenerate {{style}} {{noun}} audio for {{name}}"
   },
   "overview_latest_actions_retry": {
     "message": "Retry"
@@ -4446,52 +4404,52 @@
     "message": "Retry report: {{name}}"
   },
   "overview_latest_actions_retryStage": {
-    "message": "Retry: {{stage}}"
+    "message": "Retry {{stage}}"
   },
   "overview_latest_actions_inspect": {
     "message": "Inspect run"
   },
   "overview_latest_actions_inspectAria": {
-    "message": "Inspect run {{runId}}: {{name}}"
+    "message": "Inspect run {{runId}} for {{name}}"
   },
   "overview_latest_actions_viewReports": {
     "message": "View all reports"
   },
   "overview_latest_actions_testNow": {
-    "message": "Test now"
+    "message": "Run now"
   },
   "overview_latest_announcements_blockingFailure": {
-    "message": "{{name}} failed. Inspect run {{runId}}."
+    "message": "{{name}} failed. Inspect run {{runId}} to recover it."
   },
   "overview_latest_announcements_delivered": {
-    "message": "{{name}}: delivered."
+    "message": "{{name}} was delivered."
   },
   "overview_latest_announcements_nextRunUpdated": {
-    "message": "{{name}}: next run."
+    "message": "{{name}} next run was updated."
   },
   "overview_latest_announcements_partialAudioFailure": {
-    "message": "{{name}}: show notes ready, audio failed."
+    "message": "{{name}} show notes are ready, but audio failed."
   },
   "overview_latest_announcements_readyText": {
-    "message": "{{name}}: report ready."
+    "message": "{{name}} is ready. The report is available."
   },
   "overview_latest_announcements_readyWithAudio": {
-    "message": "{{name}}: Ready. audio / show notes."
+    "message": "{{name}} is ready. Audio and show notes are available."
   },
   "overview_latest_announcements_stageProgress": {
-    "message": "{{name}}: {{stage}} {{status}}."
+    "message": "{{name}}: {{stage}} is {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Test now: queued."
+    "message": "Run queued. Progress will appear in the latest briefing."
   },
   "overview_latest_retryError": {
-    "message": "Retry failed. Inspect run."
+    "message": "Could not retry this briefing stage. Inspect the run for details."
   },
   "overview_latest_regenerateError": {
-    "message": "Regenerate audio: failed."
+    "message": "Could not regenerate audio. Inspect the run for details."
   },
   "overview_latest_testError": {
-    "message": "Test now: failed."
+    "message": "Could not start the run."
   },
   "overview_latest_status_ready": {
     "message": "Ready"
@@ -4530,22 +4488,22 @@
     "message": "Sending"
   },
   "overview_latest_stages_renderText": {
-    "message": "report"
+    "message": "Text report"
   },
   "overview_latest_stages_persistText": {
-    "message": "Saved report"
+    "message": "Save report in Reports"
   },
   "overview_latest_stages_composeScript": {
-    "message": "audio report"
+    "message": "Audio script"
   },
   "overview_latest_stages_persistScript": {
-    "message": "Saved audio report"
+    "message": "Save audio script"
   },
   "overview_latest_stages_generateAudio": {
-    "message": "audio"
+    "message": "Audio"
   },
   "overview_latest_stages_persistAudio": {
-    "message": "Saved audio"
+    "message": "Save audio"
   },
   "overview_latest_nouns_briefing": {
     "message": "briefing"
@@ -4683,16 +4641,16 @@
     "message": "Check now: {{name}}"
   },
   "accessibilityHardening_source_openWebsite": {
-    "message": "Open source website: {{name}}"
+    "message": "Open feed website: {{name}}"
   },
   "accessibilityHardening_source_openHealth": {
-    "message": "Open source health: {{name}}"
+    "message": "Open feed health: {{name}}"
   },
   "accessibilityHardening_source_edit": {
-    "message": "Edit source: {{name}}"
+    "message": "Edit feed: {{name}}"
   },
   "accessibilityHardening_source_delete": {
-    "message": "Delete source: {{name}}"
+    "message": "Delete feed: {{name}}"
   },
   "accessibilityHardening_item_open": {
     "message": "Open update: {{title}}"
@@ -4785,7 +4743,7 @@
     "message": "Reports"
   },
   "tabs_itemsTooltip": {
-    "message": "Updates collected from your sources"
+    "message": "Updates collected from your feeds"
   },
   "quickActions_repeatLabel": {
     "message": "Jump to"
@@ -4925,9 +4883,6 @@
   "commandPalette_noResults": {
     "message": "No matching commands"
   },
-  "commandPalette_hint": {
-    "message": "Tip: Use Cmd+K to open this palette anytime"
-  },
   "commandPalette_commands_openFeeds": {
     "message": "Open Feeds"
   },
@@ -4947,10 +4902,10 @@
     "message": "Open Templates"
   },
   "commandPalette_commands_createFeed": {
-    "message": "Create feed"
+    "message": "Add feed"
   },
   "commandPalette_commands_createMonitor": {
-    "message": "Create monitor"
+    "message": "Add monitor"
   },
   "commandPalette_commands_refresh": {
     "message": "Refresh current view"
@@ -4968,10 +4923,10 @@
     "message": "Command palette"
   },
   "keyboardShortcuts_switchTab": {
-    "message": "Switch tab (1-3)"
+    "message": "Switch tab"
   },
   "keyboardShortcuts_newEntity": {
-    "message": "New entity"
+    "message": "Add a feed (or a monitor, in Monitors)"
   },
   "keyboardShortcuts_refresh": {
     "message": "Refresh"
@@ -5067,7 +5022,7 @@
     "message": "Pattern"
   },
   "alerts_form_sourceTags": {
-    "message": "Source tags"
+    "message": "Feed tags"
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "advisory, cti"
@@ -5080,9 +5035,6 @@
   },
   "alerts_filters_rule": {
     "message": "Rule"
-  },
-  "alerts_filters_sourceId": {
-    "message": "Source ID"
   },
   "alerts_filters_allRules": {
     "message": "All rules"
@@ -5166,7 +5118,7 @@
     "message": "Show all views"
   },
   "healthBar_showAllViewsTooltip": {
-    "message": "Switch to the full 8-tab layout"
+    "message": "Give every view its own tab"
   },
   "jobs_deleteConfirmDescription": {
     "message": "You can undo this deletion for {{seconds}} seconds."
@@ -5223,25 +5175,25 @@
     "message": "Common causes"
   },
   "runs_detail_commonCauses_auth1": {
-    "message": "Source requires authentication or API key"
+    "message": "Feed requires authentication or API key"
   },
   "runs_detail_commonCauses_auth2": {
     "message": "Credentials expired or permissions changed"
   },
   "runs_detail_commonCauses_rateLimit1": {
-    "message": "Monitor schedule is too frequent for this source"
+    "message": "Monitor schedule is too frequent for this feed"
   },
   "runs_detail_commonCauses_rateLimit2": {
-    "message": "Source has per-IP rate limits"
+    "message": "Feed has per-IP rate limits"
   },
   "runs_detail_commonCauses_timeout1": {
-    "message": "Source is slow to respond or temporarily unavailable"
+    "message": "Feed is slow to respond or temporarily unavailable"
   },
   "runs_detail_commonCauses_timeout2": {
     "message": "Too many concurrent requests — reduce concurrency"
   },
   "runs_detail_commonCauses_network1": {
-    "message": "Source host is unreachable or has changed"
+    "message": "Feed host is unreachable or has changed"
   },
   "runs_detail_commonCauses_network2": {
     "message": "Local network or DNS configuration issue"
@@ -5295,22 +5247,22 @@
     "message": "Generate report from queue"
   },
   "items_batch_progressLabel": {
-    "message": "Batch review progress"
+    "message": "Marking updates as read"
   },
   "items_batch_progressRunning": {
     "message": "Processing {{processed}} of {{total}} items ({{succeeded}} succeeded, {{failed}} failed)."
   },
   "items_batch_progressComplete": {
-    "message": "Batch review complete: {{succeeded}} succeeded, {{failed}} failed."
+    "message": "Done: {{succeeded}} marked as read, {{failed}} failed."
   },
   "items_batch_progressIncomplete": {
-    "message": "Batch review partial: {{succeeded}} succeeded; more matching updates may remain."
+    "message": "{{succeeded}} marked as read; more matching updates may remain."
   },
   "items_batch_progressPartial": {
-    "message": "Batch review complete: {{succeeded}} succeeded, {{failed}} failed."
+    "message": "Done: {{succeeded}} marked as read, {{failed}} failed."
   },
   "items_batch_progressFailed": {
-    "message": "Batch review failed: {{failed}} failed."
+    "message": "Could not mark {{failed}} updates as read."
   },
   "items_batch_retryFailed": {
     "message": "Retry {{count}} failed"
@@ -5340,7 +5292,7 @@
     "message": "Include evidence table"
   },
   "reports_builder_includeExcluded": {
-    "message": "Include excluded trail"
+    "message": "List what was left out"
   },
   "reports_builder_includedUpdates": {
     "message": "Included updates"
@@ -5352,19 +5304,19 @@
     "message": "{{count}} source{{plural}}"
   },
   "reports_builder_created": {
-    "message": "Generated defensible report."
+    "message": "Report generated."
   },
   "reports_builder_createError": {
     "message": "Failed to generate report."
   },
   "reports_builder_excludedTrail": {
-    "message": "Excluded trail"
+    "message": "Left out"
   },
   "reports_builder_excludedCount": {
     "message": "{{count}} update{{plural}} not queued"
   },
   "reports_builder_noExcluded": {
-    "message": "No excluded updates in this run."
+    "message": "Nothing in this run was left out."
   },
   "reports_builder_ready": {
     "message": "Ready"
@@ -5388,7 +5340,7 @@
     "message": "Blocked"
   },
   "reports_readiness_legacyLiveOnly": {
-    "message": "Live provenance only"
+    "message": "No saved evidence"
   },
   "reports_table_sourceCount": {
     "message": "{{count}} sources"
@@ -5421,10 +5373,10 @@
     "message": "No report evidence available"
   },
   "reports_evidence_reviewed": {
-    "message": "Reviewed"
+    "message": "Read"
   },
   "reports_evidence_needsReview": {
-    "message": "Needs review"
+    "message": "Unread"
   },
   "reports_evidence_queued": {
     "message": "Queued"
@@ -5451,7 +5403,7 @@
     "message": "Alert evidence"
   },
   "reports_evidence_columns_state": {
-    "message": "Review/queue state"
+    "message": "Read and queued"
   },
   "reports_evidence_columns_link": {
     "message": "Link"
@@ -5551,5 +5503,488 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Generate a successful audio sample or full test before activation."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "The feed is reachable but returned no updates. Check that the address points to a feed or a list page."
+  },
+  "templates_versionOption": {
+    "message": "v{{version}}"
+  },
+  "notifications_stalledHint": {
+    "message": "Open Activity to inspect logs, then cancel or retry."
+  },
+  "overview_firstBriefing_help": {
+    "message": "Choose feeds, a schedule and a format to get your first briefing."
+  },
+  "overview_nextRunReaderTime": {
+    "message": "{{time}} your time"
+  },
+  "overview_runNow_confirmTitle": {
+    "message": "Run and deliver this briefing?"
+  },
+  "overview_runNow_confirmBody": {
+    "message": "This run will also be sent to:"
+  },
+  "overview_runNow_confirm": {
+    "message": "Run and deliver"
+  },
+  "runs_statusLabels_partial": {
+    "message": "Partly completed"
+  },
+  "runs_sources_title": {
+    "message": "Feeds in this run"
+  },
+  "runs_sources_summary": {
+    "message": "{{items}} updates from {{working}} of {{total}} feeds."
+  },
+  "runs_sources_feed": {
+    "message": "Feed"
+  },
+  "runs_sources_result": {
+    "message": "Result"
+  },
+  "runs_sources_collected": {
+    "message": "Collected"
+  },
+  "runs_sources_actions": {
+    "message": "Actions"
+  },
+  "runs_sources_unknown": {
+    "message": "Unknown feed"
+  },
+  "runs_sources_count": {
+    "message": "{{ingested}} of {{found}}"
+  },
+  "runs_sources_edit": {
+    "message": "Edit feed"
+  },
+  "runs_sources_editAria": {
+    "message": "Edit feed: {{name}}"
+  },
+  "runs_detail_reportsProduced": {
+    "message": "Reports produced by this run: {{count}}"
+  },
+  "runs_detail_reportsTitle": {
+    "message": "Reports and settings"
+  },
+  "runs_detail_statsLabels_sourceErrors": {
+    "message": "Feeds with problems"
+  },
+  "runs_detail_remediationSources": {
+    "message": "Edit or remove the feeds marked above, then retry. Updates already collected are kept."
+  },
+  "runs_detail_noLogsKept": {
+    "message": "This run did not keep a log. See Statistics for what each feed did."
+  },
+  "runs_detail_itemsStatusCollected": {
+    "message": "Collected"
+  },
+  "runs_detail_itemsStatusFiltered": {
+    "message": "Excluded by filters"
+  },
+  "runs_detail_itemsStatusSummaryOnly": {
+    "message": "Summary only"
+  },
+  "runs_detail_titleForMonitor": {
+    "message": "{{monitor}}, run #{{id}}"
+  },
+  "runs_detail_titleForRun": {
+    "message": "Run #{{id}}"
+  },
+  "notifications_runPartialTitle": {
+    "message": "Run finished with problems"
+  },
+  "notifications_runPartialDescription": {
+    "message": "Run #{{id}}: {{hint}}"
+  },
+  "notifications_runPartialGroupedTitle": {
+    "message": "Runs finished with problems"
+  },
+  "notifications_runPartialGroupedDescription": {
+    "message": "{{count}} runs had feeds with problems."
+  },
+  "documentTitle": {
+    "message": "{{name}} | Watchlists"
+  },
+  "subViews_collect": {
+    "message": "Feeds and monitors"
+  },
+  "subViews_review": {
+    "message": "Updates and activity"
+  },
+  "subViews_reports": {
+    "message": "Reports and templates"
+  },
+  "containers_delete": {
+    "message": "Delete Watchlist"
+  },
+  "containers_deleteTitle": {
+    "message": "Delete {{name}}?"
+  },
+  "containers_deleteBody": {
+    "message": "Its monitors stop running and it leaves this list. Feeds, updates and reports are kept, and you can undo right after deleting."
+  },
+  "containers_deleted": {
+    "message": "Deleted {{name}}"
+  },
+  "containers_undoDelete": {
+    "message": "Undo"
+  },
+  "containers_deleteError": {
+    "message": "Could not delete the Watchlist"
+  },
+  "containers_restoreError": {
+    "message": "Could not restore the Watchlist"
+  },
+  "commandPalette_keyHint": {
+    "message": "Press . on this page to open commands."
+  },
+  "commandPalette_categories_navigate": {
+    "message": "Navigate"
+  },
+  "commandPalette_categories_create": {
+    "message": "Create"
+  },
+  "commandPalette_categories_action": {
+    "message": "Actions"
+  },
+  "commandPalette_commands_openOverview": {
+    "message": "Open Overview"
+  },
+  "commandPalette_commands_openAlerts": {
+    "message": "Open Alerts"
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "One per line. Paste feed addresses, or a site's home page and test it to find its feed."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Optional"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Feed test results"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Use {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Turn off audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Create without a briefing"
+  },
+  "items_filters_error": {
+    "message": "Summary only"
+  },
+  "items_filters_label": {
+    "message": "Collected text"
+  },
+  "items_filtersToggle": {
+    "message": "Feeds and filters: {{feed}}"
+  },
+  "items_toolsToggle": {
+    "message": "Saved views and bulk actions"
+  },
+  "items_backToList": {
+    "message": "Back to list"
+  },
+  "items_summaryOnly_explain": {
+    "message": "The full article could not be read, so this is the feed's summary. The site may block automated reading."
+  },
+  "items_summaryOnly_retry": {
+    "message": "Check {{feed}} again"
+  },
+  "items_summaryOnly_retried": {
+    "message": "Feed checked. New text appears if it could be read."
+  },
+  "items_summaryOnly_retryError": {
+    "message": "Could not check this feed. Try again later."
+  },
+  "overview_attention_heading": {
+    "message": "Needs attention"
+  },
+  "overview_firstRun_other": {
+    "message": "Or start with feeds and set up the briefing later."
+  },
+  "overview_firstRun_addFeed": {
+    "message": "Add a feed"
+  },
+  "overview_firstRun_importFeeds": {
+    "message": "Import feeds"
+  },
+  "overview_allClear_scheduled": {
+    "message": "No problems found. {{nextRun}}."
+  },
+  "overview_allClear_manual": {
+    "message": "No problems found. No monitor is scheduled to run."
+  },
+  "overview_failedRuns_viewRunAria": {
+    "message": "View run: {{monitor}}"
+  },
+  "overview_stats_feedProblems": {
+    "message": "{{count}} with problems"
+  },
+  "overview_stats_monitorsActive": {
+    "message": "{{active}} of {{total}} active"
+  },
+  "overview_stats_unread": {
+    "message": "{{count}} unread"
+  },
+  "overview_stats_running": {
+    "message": "{{count}} running"
+  },
+  "alerts_filters_feed": {
+    "message": "Feed"
+  },
+  "alerts_filters_allFeeds": {
+    "message": "All feeds"
+  },
+  "sources_unchangedChecks": {
+    "message": "No new items in {{count}} checks"
+  },
+  "sources_nextCheck": {
+    "message": "Next check {{time}}"
+  },
+  "sources_setUpBriefingCta": {
+    "message": "Or set up a briefing in one go"
+  },
+  "sources_selectAllAria": {
+    "message": "Select all feeds on this page"
+  },
+  "groups_emptyHint": {
+    "message": "Sort feeds into groups to filter them together."
+  },
+  "settings_ttl_keepForever": {
+    "message": "Until you delete them"
+  },
+  "reports_builder_runLabel": {
+    "message": "{{monitor}}, {{time}} (run #{{id}})"
+  },
+  "reports_builder_notStarted": {
+    "message": "not started"
+  },
+  "reports_builder_templateDefault": {
+    "message": "Standard layout"
+  },
+  "reports_builder_openUpdates": {
+    "message": "Choose updates to include"
+  },
+  "templates_builtIn_briefing_markdown_name": {
+    "message": "Briefing"
+  },
+  "templates_builtIn_briefing_markdown_description": {
+    "message": "Numbered list of updates with short summaries."
+  },
+  "templates_builtIn_cti_osint_report_markdown_name": {
+    "message": "Threat intelligence report"
+  },
+  "templates_builtIn_cti_osint_report_markdown_description": {
+    "message": "Executive summary, findings, alert matches and evidence."
+  },
+  "templates_builtIn_daily_md_name": {
+    "message": "Simple list"
+  },
+  "templates_builtIn_daily_md_description": {
+    "message": "Numbered headlines only."
+  },
+  "templates_builtIn_grouped_briefing_markdown_name": {
+    "message": "Grouped briefing"
+  },
+  "templates_builtIn_grouped_briefing_markdown_description": {
+    "message": "Updates grouped together, with an executive summary when one is available."
+  },
+  "templates_builtIn_mece_markdown_name": {
+    "message": "Briefing by tag"
+  },
+  "templates_builtIn_mece_markdown_description": {
+    "message": "Every update listed once, under its first tag."
+  },
+  "templates_builtIn_news_briefing_markdown_name": {
+    "message": "News briefing"
+  },
+  "templates_builtIn_news_briefing_markdown_description": {
+    "message": "What changed, then a timeline and the sources used."
+  },
+  "templates_builtIn_newsletter_html_name": {
+    "message": "Newsletter (HTML)"
+  },
+  "templates_builtIn_newsletter_html_description": {
+    "message": "One section per update, ready to email."
+  },
+  "templates_builtIn_newsletter_markdown_name": {
+    "message": "Newsletter (Markdown)"
+  },
+  "templates_builtIn_newsletter_markdown_description": {
+    "message": "One section per update, with a link to the full article."
+  },
+  "templates_builtIn_reading_digest_suggestions_name": {
+    "message": "Reading digest"
+  },
+  "templates_builtIn_reading_digest_suggestions_description": {
+    "message": "Digest items, followed by suggested reads."
+  },
+  "schedule_overdue": {
+    "message": "Overdue, was due {{time}}"
+  },
+  "sources_showAdvancedDetails": {
+    "message": "Show tags"
+  },
+  "sources_hideAdvancedDetails": {
+    "message": "Hide tags"
+  },
+  "runs_attention_failed": {
+    "message": "{{count}} failed."
+  },
+  "runs_attention_stalled": {
+    "message": "{{count}} stalled."
+  },
+  "jobs_outputLinkage_reportsTabOnly": {
+    "message": "Kept in Reports"
+  },
+  "outputs_untitled": {
+    "message": "Report #{{id}}"
+  },
+  "outputs_totalItems_one": {
+    "message": "{{total}} report"
+  },
+  "outputs_totalItems_other": {
+    "message": "{{total}} reports"
+  },
+  "alerts_emptyInboxNoRules": {
+    "message": "Alerts appear here when an update matches one of your rules."
+  },
+  "items_filters_summary": {
+    "message": "Summary"
+  },
+  "notifications_runCompletedGroupedDescription_one": {
+    "message": "{{count}} run completed successfully."
+  },
+  "notifications_runCompletedGroupedDescription_other": {
+    "message": "{{count}} runs completed successfully."
+  },
+  "notifications_runFailedGroupedDescription_one": {
+    "message": "{{count}} run failed. {{hint}}"
+  },
+  "notifications_runFailedGroupedDescription_other": {
+    "message": "{{count}} runs failed. {{hint}}"
+  },
+  "notifications_runStalledDescription_one": {
+    "message": "{{count}} run appears stalled. {{hint}}"
+  },
+  "notifications_runStalledDescription_other": {
+    "message": "{{count}} runs appear stalled. {{hint}}"
+  },
+  "notifications_runPartialGroupedDescription_one": {
+    "message": "{{count}} run had feeds with problems."
+  },
+  "notifications_runPartialGroupedDescription_other": {
+    "message": "{{count}} runs had feeds with problems."
+  },
+  "alerts_totalItems_one": {
+    "message": "{{total}} alert"
+  },
+  "alerts_totalItems_other": {
+    "message": "{{total}} alerts"
+  },
+  "healthBar_feedsSummary_one": {
+    "message": "{{count}} feed"
+  },
+  "healthBar_feedsSummary_other": {
+    "message": "{{count}} feeds"
+  },
+  "healthBar_monitorsActive_one": {
+    "message": "{{count}} monitor active"
+  },
+  "healthBar_monitorsActive_other": {
+    "message": "{{count}} monitors active"
+  },
+  "healthBar_articlesPending_one": {
+    "message": "{{count}} update pending"
+  },
+  "healthBar_articlesPending_other": {
+    "message": "{{count}} updates pending"
+  },
+  "healthBar_attentionTooltip_one": {
+    "message": "{{count}} item needs attention"
+  },
+  "healthBar_attentionTooltip_other": {
+    "message": "{{count}} items need attention"
+  },
+  "sources_totalItems_one": {
+    "message": "{{total}} feed"
+  },
+  "sources_totalItems_other": {
+    "message": "{{total}} feeds"
+  },
+  "sources_undoBulkDeleteTitle_one": {
+    "message": "{{count}} feed deleted"
+  },
+  "sources_undoBulkDeleteTitle_other": {
+    "message": "{{count}} feeds deleted"
+  },
+  "sources_bulkUpdated_one": {
+    "message": "{{count}} feed updated"
+  },
+  "sources_bulkUpdated_other": {
+    "message": "{{count}} feeds updated"
+  },
+  "sources_bulkDeleted_one": {
+    "message": "{{count}} feed deleted"
+  },
+  "sources_bulkDeleted_other": {
+    "message": "{{count}} feeds deleted"
+  },
+  "jobs_totalItems_one": {
+    "message": "{{total}} monitor"
+  },
+  "jobs_totalItems_other": {
+    "message": "{{total}} monitors"
+  },
+  "runs_totalItems_one": {
+    "message": "{{total}} run"
+  },
+  "runs_totalItems_other": {
+    "message": "{{total}} runs"
+  },
+  "runs_live_statusChangedMultiple_one": {
+    "message": "{{count}} run changed status."
+  },
+  "runs_live_statusChangedMultiple_other": {
+    "message": "{{count}} runs changed status."
+  },
+  "runs_detail_itemsTotal_one": {
+    "message": "{{total}} item"
+  },
+  "runs_detail_itemsTotal_other": {
+    "message": "{{total}} items"
+  },
+  "items_totalItems_one": {
+    "message": "{{total}} item"
+  },
+  "items_totalItems_other": {
+    "message": "{{total}} items"
+  },
+  "reports_table_sourceCount_one": {
+    "message": "{{count}} source"
+  },
+  "reports_table_sourceCount_other": {
+    "message": "{{count}} sources"
+  },
+  "reports_table_alertCount_one": {
+    "message": "{{count}} alert"
+  },
+  "reports_table_alertCount_other": {
+    "message": "{{count}} alerts"
+  },
+  "sources_undoBulkMoveTitle_one": {
+    "message": "Moved {{count}} feed"
+  },
+  "sources_undoBulkMoveTitle_other": {
+    "message": "Moved {{count}} feeds"
+  },
+  "sources_undoBulkToggleTitle_one": {
+    "message": "Updated {{count}} feed"
+  },
+  "sources_undoBulkToggleTitle_other": {
+    "message": "Updated {{count}} feeds"
   }
 }

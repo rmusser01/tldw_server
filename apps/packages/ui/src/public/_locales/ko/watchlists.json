@@ -51,7 +51,7 @@
     "message": "관심 목록 만들기"
   },
   "setupWizard_containerHelp": {
-    "message": "먼저 프로젝트 컨테이너를 만드세요. 소스, 주기, 브리핑, 전송, 테스트를 하나의 설정 흐름에서 이어서 구성할 수 있습니다."
+    "message": "이름을 정한 다음 소스, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다."
   },
   "setupWizard_actions_continue": {
     "message": "소스로 계속"
@@ -696,7 +696,7 @@
     "message": "브리핑: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "시작 안 함. 지금 테스트."
+    "message": "아직 생성된 브리핑이 없습니다. 준비되면 모니터를 실행하세요."
   },
   "overview_latest_generatedAt": {
     "message": "생성됨 {{date}}"
@@ -852,7 +852,7 @@
     "message": "모든 보고서 보기"
   },
   "overview_latest_actions_testNow": {
-    "message": "지금 테스트"
+    "message": "지금 실행"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} 실패. 실행 검사 {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "지금 테스트: 대기열."
+    "message": "실행이 대기열에 추가되었습니다. 진행 상황은 최신 브리핑에 표시됩니다."
   },
   "overview_latest_retryError": {
     "message": "다시 시도 실패. 실행 검사."
@@ -885,7 +885,7 @@
     "message": "재생성 오디오: 실패."
   },
   "overview_latest_testError": {
-    "message": "지금 테스트: 실패."
+    "message": "실행을 시작할 수 없습니다."
   },
   "overview_latest_status_ready": {
     "message": "준비됨"
@@ -1138,5 +1138,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "활성화하기 전에 오디오 샘플이나 전체 테스트를 성공적으로 생성하세요."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "소스에 연결할 수 있지만 업데이트가 없습니다. URL이 피드 또는 목록 페이지를 가리키는지 확인하세요."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "한 줄에 하나씩. 피드 주소를 붙여넣거나 사이트 홈페이지를 붙여넣고 테스트하여 피드를 찾으세요."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "선택 사항"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "소스 테스트 결과"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "{{url}} 사용"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "오디오 끄기"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "브리핑 없이 만들기"
   }
 }

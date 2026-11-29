@@ -50,6 +50,7 @@ import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
@@ -85,7 +86,16 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
+# Publish time for ordering. Text that could not be read as a date does not sort;
+# those rows use collection time instead.
+_ITEM_PUBLISHED_SQL = (
+    "CASE WHEN SUBSTR(si.published_at, 1, 1) BETWEEN '0' AND '9' THEN si.published_at ELSE si.created_at END"
+)
+
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_UNSCOPED_SOURCE_SQL = (
+    "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
+)
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -129,6 +139,26 @@ _OUTPUT_PRESET_TOP_LEVEL_KEYS = {
 _NESTED_REGEX_QUANTIFIER_RE = re.compile(
     r"\((?:[^()\\]|\\.)*(?:\*|\+|\{\d+(?:,\d*)?\})(?:[^()\\]|\\.)*\)\s*(?:\*|\+|\{\d+(?:,\d*)?\})"
 )
+
+
+def normalize_published_at(value: str | None) -> str | None:
+    """Return a feed's publish date as UTC ISO-8601, or None when it cannot be read.
+
+    Feeds mix ISO-8601 (Atom) and RFC-822 (RSS) text; a single format lets SQL order by it.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _utcnow_iso() -> str:
@@ -660,6 +690,23 @@ class WatchlistsDatabase:
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
         ensure_tag_identity(self.backend, WATCHLIST_TAGS)
+        self._normalize_stored_publish_dates()
+
+    def _normalize_stored_publish_dates(self) -> None:
+        """Convert publish dates stored as feed text, so they order with new rows.
+
+        Text that cannot be read is kept; ordering uses collection time for it.
+        """
+        rows = self.backend.execute(
+            "SELECT id, published_at FROM scraped_items "
+            "WHERE published_at IS NOT NULL AND SUBSTR(published_at, 1, 1) NOT BETWEEN '0' AND '9'"
+        ).rows
+        updates = [(iso, row["id"]) for row in rows if (iso := normalize_published_at(row["published_at"]))]
+        if updates:
+            with self.backend.transaction() as connection:
+                self.backend.execute_many(
+                    "UPDATE scraped_items SET published_at = ? WHERE id = ?", updates, connection=connection
+                )
 
     def ensure_schema_once(self) -> None:
         """Ensure the schema, skipping the work when it is demonstrably present.
@@ -1904,24 +1951,44 @@ class WatchlistsDatabase:
             self.backfill_default_watchlist_scope(int(watchlist.id))
         return watchlist
 
+    def ensure_default_watchlist_for_unscoped_content(self) -> WatchlistRow | None:
+        """Give sources and monitors that belong to no Watchlist a home; do nothing when there are none.
+
+        Creating the default unconditionally would bring it back after a rename or delete.
+        """
+        has_unscoped = self.backend.execute(
+            f"""
+            SELECT 1 FROM sources WHERE {_UNSCOPED_SOURCE_SQL}
+            UNION ALL
+            SELECT 1 FROM scrape_jobs WHERE user_id = ? AND watchlist_id IS NULL
+            LIMIT 1
+            """,  # nosec B608 - constant SQL fragment
+            (self.user_id, self.user_id),
+        ).first
+        if not has_unscoped:
+            return None
+        watchlist = self.ensure_default_watchlist()
+        self.backfill_default_watchlist_scope(int(watchlist.id))
+        return watchlist
+
     def backfill_default_watchlist_scope(self, watchlist_id: int | None = None) -> None:
         target = int(watchlist_id or self.ensure_default_watchlist().id)
         self.get_watchlist(target)
         now = _utcnow_iso()
         try:
             self.backend.execute(
-                """
+                f"""
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 SELECT ?, id, ?
                 FROM sources
-                WHERE user_id = ?
+                WHERE {_UNSCOPED_SOURCE_SQL}
                 ON CONFLICT(watchlist_id, source_id) DO NOTHING
-                """,
+                """,  # nosec B608 - constant SQL fragment
                 (target, now, self.user_id),
             )
         except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
             source_rows = self.backend.execute(
-                "SELECT id FROM sources WHERE user_id = ?",
+                f"SELECT id FROM sources WHERE {_UNSCOPED_SOURCE_SQL}",  # nosec B608 - constant SQL fragment
                 (self.user_id,),
             ).rows
             for source_row in source_rows:
@@ -3791,6 +3858,7 @@ class WatchlistsDatabase:
         status: str,
         content: str | None = None,
     ) -> ScrapedItemRow:
+        published_at = normalize_published_at(published_at)
         created_at = _utcnow_iso()
         tags_json = json.dumps(tags or [])
         res = self._execute_insert(
@@ -3863,11 +3931,11 @@ class WatchlistsDatabase:
         if sort == "created_asc":
             return "si.created_at ASC, si.id ASC"
         if sort == "published_desc":
-            return "COALESCE(si.published_at, si.created_at) DESC, si.id DESC"
+            return f"{_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "published_asc":
-            return "COALESCE(si.published_at, si.created_at) ASC, si.id ASC"
+            return f"{_ITEM_PUBLISHED_SQL} ASC, si.id ASC"
         if sort == "unread_first":
-            return "si.reviewed ASC, si.created_at DESC, si.id DESC"
+            return f"si.reviewed ASC, {_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "source_asc":
             return "si.source_id ASC, si.created_at DESC, si.id DESC"
         if sort == "alert_severity_desc":

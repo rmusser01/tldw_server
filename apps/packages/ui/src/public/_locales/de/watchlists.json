@@ -51,7 +51,7 @@
     "message": "Watchlist erstellen"
   },
   "setupWizard_containerHelp": {
-    "message": "Erstellen Sie zuerst den Projektcontainer. Quellen, Rhythmus, Briefing, Zustellung und Test folgen in einem gemeinsamen Einrichtungsablauf."
+    "message": "Benenne sie und wähle dann Quellen, Zeitplan, Format und Zustellung. Gespeichert wird erst beim Testen oder Aktivieren."
   },
   "setupWizard_actions_continue": {
     "message": "Weiter zu Quellen"
@@ -696,7 +696,7 @@
     "message": "Ihr erstes Briefing ist für {{date}} geplant."
   },
   "overview_latest_empty_manual": {
-    "message": "Nicht gestartet. Jetzt testen."
+    "message": "Es wurde noch kein Briefing erstellt. Starte den Monitor, wenn du bereit bist."
   },
   "overview_latest_generatedAt": {
     "message": "Erstellt {{date}}"
@@ -852,7 +852,7 @@
     "message": "Alle Berichte anzeigen"
   },
   "overview_latest_actions_testNow": {
-    "message": "Jetzt testen"
+    "message": "Jetzt ausführen"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} fehlgeschlagen. Lauf prüfen {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Jetzt testen: eingereiht."
+    "message": "Lauf eingereiht. Der Fortschritt erscheint im neuesten Briefing."
   },
   "overview_latest_retryError": {
     "message": "Erneut versuchen fehlgeschlagen. Lauf prüfen."
@@ -885,7 +885,7 @@
     "message": "Neu erzeugen Audio: fehlgeschlagen."
   },
   "overview_latest_testError": {
-    "message": "Jetzt testen: fehlgeschlagen."
+    "message": "Der Lauf konnte nicht gestartet werden."
   },
   "overview_latest_status_ready": {
     "message": "Bereit"
@@ -1138,5 +1138,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Erzeugen Sie vor der Aktivierung erfolgreich eine Audioprobe oder einen vollständigen Test."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Eine pro Zeile. Füge Feed-Adressen ein oder die Startseite einer Website und teste sie, um ihren Feed zu finden."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Optional (freiwillig)"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Ergebnisse des Quellentests"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "{{url}} verwenden"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Audio ausschalten"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Ohne Briefing erstellen"
   }
 }

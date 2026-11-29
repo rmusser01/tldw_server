@@ -51,7 +51,7 @@
     "message": "Skapa bevakningslista"
   },
   "setupWizard_containerHelp": {
-    "message": "Skapa projektbehållaren först. Källor, frekvens, briefing, leverans och test följer i ett gemensamt konfigurationsflöde."
+    "message": "Namnge den och välj sedan källor, schema, format och leverans. Inget sparas förrän du testar eller aktiverar."
   },
   "setupWizard_actions_continue": {
     "message": "Fortsätt till Källor"
@@ -696,7 +696,7 @@
     "message": "briefing: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Inte startad. Testa nu."
+    "message": "Ingen briefing har skapats ännu. Kör bevakningen när du är redo."
   },
   "overview_latest_generatedAt": {
     "message": "Skapad {{date}}"
@@ -852,7 +852,7 @@
     "message": "Visa alla rapporter"
   },
   "overview_latest_actions_testNow": {
-    "message": "Testa nu"
+    "message": "Kör nu"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} misslyckades. Granska körning {{runId}}."
@@ -876,7 +876,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Testa nu: i kö."
+    "message": "Körningen är köad. Förloppet visas i den senaste briefingen."
   },
   "overview_latest_retryError": {
     "message": "Försök igen misslyckades. Granska körning."
@@ -885,7 +885,7 @@
     "message": "Återskapa ljud: misslyckades."
   },
   "overview_latest_testError": {
-    "message": "Testa nu: misslyckades."
+    "message": "Körningen kunde inte startas."
   },
   "overview_latest_status_ready": {
     "message": "Klar"
@@ -1138,5 +1138,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Skapa ett lyckat ljudprov eller fullständigt test före aktivering."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Källan kan nås men returnerade inga uppdateringar. Kontrollera att URL:en pekar på ett flöde eller en listsida."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "En per rad. Klistra in flödesadresser, eller en webbplats startsida och testa den för att hitta flödet."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Valfritt"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultat av källtest"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Använd {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Stäng av ljud"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Skapa utan briefing"
   }
 }

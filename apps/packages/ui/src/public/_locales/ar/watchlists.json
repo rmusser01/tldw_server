@@ -51,7 +51,7 @@
     "message": "إنشاء قائمة مراقبة"
   },
   "setupWizard_containerHelp": {
-    "message": "أنشئ حاوية المشروع أولاً. ثم اضبط المصادر ودورية التشغيل والموجز والتسليم والاختبار ضمن مسار إعداد واحد."
+    "message": "سمِّها، ثم اختر المصادر والجدول والتنسيق والتسليم. لا يُحفظ شيء حتى تختبر أو تفعّل."
   },
   "setupWizard_actions_continue": {
     "message": "المتابعة إلى المصادر"
@@ -732,7 +732,7 @@
     "message": "سيتم إنشاء أول موجز لك في {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "لم يبدأ. اختبار الآن."
+    "message": "لم يُنشأ أي موجز بعد. شغّل المراقب عندما تكون جاهزًا."
   },
   "overview_latest_generatedAt": {
     "message": "تم الإنشاء {{date}}"
@@ -888,7 +888,7 @@
     "message": "عرض كل التقارير"
   },
   "overview_latest_actions_testNow": {
-    "message": "اختبار الآن"
+    "message": "تشغيل الآن"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} فشل. فحص التشغيل {{runId}}."
@@ -912,7 +912,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "اختبار الآن: في قائمة الانتظار."
+    "message": "تمت جدولة التشغيل. سيظهر التقدم في أحدث موجز."
   },
   "overview_latest_retryError": {
     "message": "إعادة المحاولة فشل. فحص التشغيل."
@@ -921,7 +921,7 @@
     "message": "إعادة الإنشاء صوت: فشل."
   },
   "overview_latest_testError": {
-    "message": "اختبار الآن: فشل."
+    "message": "تعذر بدء التشغيل."
   },
   "overview_latest_status_ready": {
     "message": "جاهز"
@@ -1174,5 +1174,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "أنشئ عينة صوتية أو اختباراً كاملاً بنجاح قبل التفعيل."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "يمكن الوصول إلى المصدر لكنه لم يُرجع أي تحديثات. تأكد من أن الرابط يشير إلى خلاصة أو صفحة قائمة."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "عنوان واحد في كل سطر. الصق عناوين الخلاصات، أو الصفحة الرئيسية لموقع ثم اختبرها للعثور على خلاصته."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "اختياري"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "نتائج اختبار المصادر"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "استخدام {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "إيقاف الصوت"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "إنشاء بدون موجز"
   }
 }

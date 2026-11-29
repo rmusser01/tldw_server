@@ -364,6 +364,39 @@ _FEED_RETENTION_MAX_ITEMS = int(os.getenv("COLLECTIONS_FEED_MAX_ITEMS", "0") or 
 _FEED_RETENTION_DAYS = int(os.getenv("COLLECTIONS_FEED_RETENTION_DAYS", "0") or "0")  # 0 = unlimited
 
 
+def _deferred_source_outcome(src: SourceRow) -> tuple[str, str | None]:
+    """Status and error for a source whose wait has not elapsed."""
+    consec_errors = int(getattr(src, "consec_errors", 0) or 0)
+    if not consec_errors:
+        return "deferred", None
+    # Waiting to retry a failing source is not the same as having nothing new.
+    return (
+        "error:backoff",
+        f"Waiting to retry after {consec_errors} failed attempts; next try after {src.defer_until}",
+    )
+
+
+def _processing_failure_outcome(failed: int, ingested: int) -> tuple[str, str]:
+    """Status and error for a source with articles that could not be read or saved."""
+    if ingested > 0:
+        return "partial:extraction", f"{failed} of {failed + ingested} articles could not be read"
+    return "error:processing", f"{failed} article(s) could not be read or saved"
+
+
+def _run_outcome(source_statuses: list[dict[str, Any]], items_ingested: int) -> tuple[str, int]:
+    """Terminal run status and the number of sources with problems (ADR-109)."""
+    statuses = [str(entry.get("status") or "") for entry in source_statuses]
+    source_errors = sum(status.startswith(("error", "partial:")) for status in statuses)
+    if not source_errors:
+        return "succeeded", 0
+    # Failing sources still leave something to brief on when the run collected an item
+    # or reached at least one source.
+    usable = items_ingested > 0 or any(
+        status == "ok" or status.startswith("not_modified") for status in statuses
+    )
+    return ("partial" if usable else "failed"), source_errors
+
+
 def _apply_feed_retention(collections_db: CollectionsDatabase, origin: str, src) -> None:
     """Apply per-source retention policy after successful ingestion."""
     try:
@@ -769,7 +802,7 @@ async def run_watchlist_job(
                         defer_dt = _dt.fromisoformat(str(src.defer_until))
                         if now_utc < defer_dt:
                             # still deferred
-                            source_status = "deferred"
+                            source_status, source_error = _deferred_source_outcome(src)
                             continue
                         # past due: clear defer
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
@@ -1259,8 +1292,9 @@ async def run_watchlist_job(
                         _apply_feed_retention(collections_db, collections_origin, src)
 
                     if processing_failure_count:
-                        source_status = "error:processing"
-                        source_error = f"{processing_failure_count} article(s) failed extraction or persistence"
+                        source_status, source_error = _processing_failure_outcome(
+                            processing_failure_count, items_ingested - source_items_ingested_start
+                        )
                     if not _run_is_cancelled(db, run.id):
                         # A failed item must remain fetchable on the next real retry.
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
@@ -1660,11 +1694,7 @@ async def run_watchlist_job(
                             exc,
                         )
 
-        source_errors = sum(
-            1
-            for source_status_entry in source_statuses
-            if str(source_status_entry.get("status") or "").startswith(("error", "partial:"))
-        )
+        run_status, source_errors = _run_outcome(source_statuses, items_ingested)
         stats = {
             "items_found": items_found,
             "items_ingested": items_ingested,
@@ -1706,21 +1736,20 @@ async def run_watchlist_job(
             db.set_job_history(job_id=job_id, last_run_at=_utcnow_iso(), next_run_at=_compute_next_run(job.schedule_expr, job.schedule_timezone))
             return {"run_id": run.id, "status": "cancelled", **stats}
 
-        run_status = "failed" if source_errors else "succeeded"
         db.update_run(
             run.id,
             status=run_status,
             finished_at=_utcnow_iso(),
             stats_json=json.dumps(stats),
-            error_msg=(f"{source_errors} source(s) failed; inspect source statuses" if source_errors else None),
+            error_msg=f"{source_errors} of {len(source_statuses)} feeds had problems" if source_errors else None,
         )
         collection_succeeded = True
 
         # Update job history
         next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
         db.set_job_history(job_id=job_id, last_run_at=_utcnow_iso(), next_run_at=next_run)
-        if source_errors:
-            return {"run_id": run.id, "status": "failed", **stats}
+        if run_status == "failed":
+            return {"run_id": run.id, "status": run_status, **stats}
         try:
             if isinstance(job_output_prefs, dict):
                 _maybe_promote_feed_schedule(db=db, job=job, job_output_prefs=job_output_prefs)
@@ -1763,7 +1792,7 @@ async def run_watchlist_job(
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"post-run stats persistence failed for run {run.id}: {exc}")
 
-        return {"run_id": run.id, **stats}
+        return {"run_id": run.id, "status": run_status, **stats}
     except asyncio.CancelledError:
         if not collection_succeeded:
             with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):

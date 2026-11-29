@@ -53,6 +53,9 @@ const mocks = vi.hoisted(() => {
     fetchWatchlistRunsMock: vi.fn(),
     fetchWatchlistsMock: vi.fn(),
     updateWatchlistMock: vi.fn(),
+    deleteWatchlistMock: vi.fn(),
+    fetchWatchlistJobsMock: vi.fn(),
+    updateWatchlistJobMock: vi.fn(),
     notificationDestroyMock: vi.fn(),
     openJobFormMock: vi.fn(),
     openRunDetailMock: vi.fn(),
@@ -196,6 +199,10 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistRuns: (...args: unknown[]) => mocks.fetchWatchlistRunsMock(...args),
   fetchWatchlists: (...args: unknown[]) => mocks.fetchWatchlistsMock(...args),
   updateWatchlist: (...args: unknown[]) => mocks.updateWatchlistMock(...args),
+  updateWatchlistJob: (...args: unknown[]) => mocks.updateWatchlistJobMock(...args),
+  fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobsMock(...args),
+  deleteWatchlist: (...args: unknown[]) => mocks.deleteWatchlistMock(...args),
+  restoreWatchlist: vi.fn(),
   recordWatchlistsIaExperimentTelemetry: (...args: unknown[]) =>
     mocks.recordWatchlistsIaExperimentTelemetryMock(...args)
 }))
@@ -298,37 +305,28 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
   })
 
   it.each([
-    { primary: "items", destination: "runs", section: "activity" },
-    { primary: "sources", destination: "jobs", section: "monitors" },
-    { primary: "outputs", destination: "templates", section: "templates" }
-  ] as const)("B07 reveals and can collapse $section after a child selects $destination", async ({ primary, destination, section }) => {
-    const keys = ["watchlists:show-all-views:v1", "watchlists:secondary-expanded:v1"]
-    const previous = keys.map((key) => localStorage.getItem(key))
-    try {
-      localStorage.setItem(keys[0], "false")
-      localStorage.setItem(keys[1], "{}")
-      mocks.state.activeTab = primary
-      mocks.state.selectedWatchlistId = container.id
-      const view = render(<WatchlistsPlaygroundPage />)
-      const header = within(await screen.findByTestId(`watchlists-secondary-${section}`)).getByRole("button")
-      expect(header).toHaveAttribute("aria-expanded", "false")
+    { primary: "items", secondary: "runs", tab: "Activity", content: "Runs tab" },
+    { primary: "sources", secondary: "jobs", tab: "Monitors", content: "Jobs tab" },
+    { primary: "outputs", secondary: "templates", tab: "Templates", content: "Templates tab" }
+  ] as const)("shows $tab beside $primary and opens it when a child view selects it", async ({ primary, secondary, content }) => {
+    localStorage.setItem("watchlists:show-all-views:v1", "false")
+    mocks.state.activeTab = primary
+    mocks.state.selectedWatchlistId = container.id
+    const view = render(<WatchlistsPlaygroundPage />)
 
-      // Child views select the canonical destination directly through the shared store.
-      mocks.state.activeTab = destination
-      view.rerender(<WatchlistsPlaygroundPage />)
-      await waitFor(() => expect(header).toHaveAttribute("aria-expanded", "true"))
-      fireEvent.click(header)
-      await waitFor(() => expect(header).toHaveAttribute("aria-expanded", "false"))
+    const switcher = await screen.findByTestId(`watchlists-sub-view-${secondary}`)
+    expect(switcher).toBeVisible()
+    expect(switcher).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(switcher)
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith(secondary)
 
-      mocks.state.activeTab = destination
-      view.rerender(<WatchlistsPlaygroundPage />)
-      await waitFor(() => expect(header).toHaveAttribute("aria-expanded", "true"))
-    } finally {
-      keys.forEach((key, index) => {
-        if (previous[index] === null) localStorage.removeItem(key)
-        else localStorage.setItem(key, previous[index]!)
-      })
-    }
+    // Child views select the canonical destination directly through the shared store.
+    mocks.state.activeTab = secondary
+    view.rerender(<WatchlistsPlaygroundPage />)
+    await waitFor(() =>
+      expect(screen.getByTestId(`watchlists-sub-view-${secondary}`)).toHaveAttribute("aria-pressed", "true")
+    )
+    expect(await screen.findByText(content)).toBeInTheDocument()
   })
 
   it("exposes distinct canonical workflow controls while Watchlists Basics is active", async () => {
@@ -376,26 +374,65 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     expect(screen.getByTestId("watchlists-tab-alerts")).toBeInTheDocument()
   })
 
-  it("leads Overview with identity and Latest while keeping project and health controls in Help or below", async () => {
+  it("leads Overview with identity and Latest, with project controls in the header", async () => {
     mocks.state.activeTab = "overview"
     mocks.state.selectedWatchlistId = container.id
     render(<WatchlistsPlaygroundPage />)
 
     const identity = await screen.findByTestId("watchlists-container-shell")
     const latest = await screen.findByTestId("watchlists-overview-latest")
-    const health = screen.getByTestId("watchlists-health-bar")
-
     expect(identity.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(latest.compareDocumentPosition(health) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.queryByTestId("watchlists-orientation-alert")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("watchlists-create-container")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("watchlists-edit-container")).not.toBeInTheDocument()
+    // Overview already reports health; a second summary would repeat it.
+    expect(screen.queryByTestId("watchlists-health-bar")).not.toBeInTheDocument()
+
+    expect(screen.getByTestId("watchlists-create-container")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Edit Watchlist" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
-    expect(screen.getByTestId("watchlists-create-container")).toBeInTheDocument()
-    expect(screen.getByTestId("watchlists-edit-container")).toBeInTheDocument()
     expect(screen.getByText("Overview: watchlist health at a glance")).toBeInTheDocument()
-    expect(screen.getByText(/Review current health and attention signals/)).toBeInTheDocument()
+    expect(within(screen.getByTestId("watchlists-help-panel")).queryByTestId("watchlists-create-container")).not.toBeInTheDocument()
+  })
+
+  it("names the browser tab after the Watchlist", async () => {
+    mocks.state.selectedWatchlistId = container.id
+    render(<WatchlistsPlaygroundPage />)
+
+    await waitFor(() => expect(document.title).toBe("Healthcare ransomware | Watchlists"))
+  })
+
+  it("hides details that say nothing, such as default priority and status", async () => {
+    mocks.fetchWatchlistsMock.mockResolvedValue({
+      items: [{ ...container, domain: "general", priority: "medium", status: "active" }],
+      total: 1,
+      has_more: false
+    })
+    mocks.state.selectedWatchlistId = container.id
+    render(<WatchlistsPlaygroundPage />)
+
+    const identity = within(await screen.findByTestId("watchlists-container-shell"))
+    for (const label of ["General", "Medium", "Active"]) {
+      expect(identity.queryByText(label)).not.toBeInTheDocument()
+    }
+  })
+
+  it("deletes a Watchlist from Edit, after confirming", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({ items: [{ id: 3, active: true }], total: 1 })
+    mocks.updateWatchlistJobMock.mockResolvedValue({})
+    mocks.deleteWatchlistMock.mockResolvedValue({ success: true })
+    mocks.state.selectedWatchlistId = container.id
+    render(<WatchlistsPlaygroundPage />)
+
+    fireEvent.click(await screen.findByTestId("watchlists-edit-container"))
+    fireEvent.click(screen.getByTestId("watchlists-delete-container"))
+    expect(mocks.deleteWatchlistMock).not.toHaveBeenCalled()
+
+    const confirm = screen.getByRole("dialog", { name: "Delete Healthcare ransomware?" })
+    expect(confirm).toHaveTextContent("Its monitors stop running")
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete Watchlist" }))
+
+    await waitFor(() => expect(mocks.deleteWatchlistMock).toHaveBeenCalledWith(container.id))
+    expect(mocks.updateWatchlistJobMock).toHaveBeenCalledWith(3, { active: false })
   })
 
   it("selects the preferred active Watchlist when the list loads", async () => {
@@ -465,7 +502,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
 
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(await screen.findByTestId("watchlists-create-container"))
     const wizard = within(screen.getByRole("dialog", { name: "Create Watchlist" }))
     fireEvent.change(wizard.getByLabelText("Domain preset"), { target: { value: "news" } })
@@ -473,7 +509,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     fireEvent.change(wizard.getByLabelText("Objective"), {
       target: { value: "Track source diversity and recency" }
     })
-    fireEvent.click(wizard.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(wizard.getByRole("button", { name: "Create without a briefing" }))
 
     await waitFor(() =>
       expect(mocks.createWatchlistMock).toHaveBeenCalledWith(
@@ -487,9 +523,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
         })
       )
     )
-    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.click(pipeline.getAllByRole("button", { name: "Cancel" }).at(-1)!)
-
     await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(77))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
   })
@@ -509,7 +542,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
 
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(await screen.findByTestId("watchlists-create-container"))
     const wizard = within(screen.getByRole("dialog", { name: "Create Watchlist" }))
     fireEvent.change(wizard.getByLabelText("Domain preset"), { target: { value: "cti_osint" } })
@@ -519,7 +551,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     fireEvent.change(wizard.getByLabelText("Objective"), {
       target: { value: "Find ransomware reports affecting hospitals" }
     })
-    fireEvent.click(wizard.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(wizard.getByRole("button", { name: "Create without a briefing" }))
 
     await waitFor(() =>
       expect(mocks.createWatchlistMock).toHaveBeenCalledWith(
@@ -532,9 +564,6 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
         })
       )
     )
-    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.click(pipeline.getAllByRole("button", { name: "Cancel" }).at(-1)!)
-
     await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(88))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
   })

@@ -282,7 +282,7 @@ describe("ItemsTab batch throughput controls", () => {
         watchlist_id: 42,
         name: "Updated server view",
         filters: {},
-        sort: "created_desc",
+        sort: "published_desc",
         is_default: false,
         created_at: "2026-02-18T08:00:00Z",
         updated_at: "2026-02-18T08:05:00Z",
@@ -867,7 +867,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
       expect.objectContaining({
-        sort: "created_desc",
+        sort: "published_desc",
         include_alert_summary: true
       }),
       expect.any(AbortSignal)
@@ -895,7 +895,7 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
         expect.objectContaining({
-          sort: "created_asc",
+          sort: "published_asc",
           include_alert_summary: true
         }),
         expect.any(AbortSignal)
