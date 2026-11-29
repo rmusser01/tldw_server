@@ -161,10 +161,14 @@ describe('NotificationsPage', () => {
       return { active, snoozed, page };
     };
     const controls = (title: string) => within(screen.getByText(title, { selector: 'h2' }).closest('li')!);
-    const more = (snoozed = false) => screen.getByRole('button', {
-      name: snoozed ? 'Load more snoozed notifications' : 'Load more notifications',
-    });
-    const showSnoozed = () => screen.getByRole('button', { name: /Show snoozed/ });
+    // A full page has hundreds of row actions. Check the name on the target button.
+    const historyButton = (label: string | RegExp) => {
+      const button = screen.getByText(label, { selector: 'button' });
+      expect(button).toHaveAccessibleName(label);
+      return button;
+    };
+    const more = (snoozed = false) => historyButton(snoozed ? 'Load more snoozed notifications' : 'Load more notifications');
+    const showSnoozed = () => historyButton(/Show snoozed/);
 
     it('reaches and acts on row 101 in each list with independent bounded requests', async () => {
       const user = userEvent.setup();
@@ -206,14 +210,14 @@ describe('NotificationsPage', () => {
       more(snoozed).focus();
       await user.keyboard('{Enter}');
       const label = snoozed ? 'snoozed notifications' : 'notifications';
-      const pending = screen.getByRole('button', { name: 'Loading more ' + label + '…' });
+      const pending = historyButton('Loading more ' + label + '…');
       expect(pending).toHaveAttribute('aria-disabled', 'true');
       await user.keyboard('{Enter}');
       expect(attempts).toBe(1);
       await act(async () => fail(new Error('Page temporarily unavailable')));
       expect(screen.getByText(/Page temporarily unavailable/)).toBeInTheDocument();
       expect(screen.getByText('Active 1')).toBeInTheDocument();
-      const retry = screen.getByRole('button', { name: 'Retry loading ' + label });
+      const retry = historyButton('Retry loading ' + label);
       expect(retry).toHaveFocus();
       await user.keyboard('{Enter}');
       expect(await screen.findByText(snoozed ? 'Snoozed 101' : 'Active 101')).toBeInTheDocument();
@@ -316,7 +320,7 @@ describe('NotificationsPage', () => {
       await user.click(more());
       active.unshift(...Array.from({ length: 250 }, (_, index) => row(index - 250)));
       const before = mocks.listNotifications.mock.calls.length;
-      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await user.click(historyButton('Refresh'));
       expect(await screen.findByText('Active -250')).toBeInTheDocument();
       expect(screen.getAllByText('Active 200')).toHaveLength(1);
       expect(mocks.listNotifications.mock.calls.slice(before).filter(([p]) => !p.only_snoozed)
@@ -338,7 +342,7 @@ describe('NotificationsPage', () => {
       const moved = active.pop()!;
       snoozed.splice(1, 1);
       snoozed.push({ ...moved, dismissed_at: '2026-11-29T01:00:00Z' });
-      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await user.click(historyButton('Refresh'));
       await waitFor(() => expect(controls('Active 101').getByRole('button', { name: 'Cancel snooze' })).toBeInTheDocument());
       expect(screen.getAllByText('Active 101')).toHaveLength(1);
       expect(screen.getByText('Snoozed 101')).toBeInTheDocument();
