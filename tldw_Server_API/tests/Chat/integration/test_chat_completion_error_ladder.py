@@ -213,3 +213,27 @@ def test_stream_and_non_stream_return_the_same_reply_and_persist_once(
     for cid in ids.values():
         roles = [m["sender"] for m in mock_chacha_db.get_messages_for_conversation(cid)]
         assert roles.count("assistant") == 1
+
+
+def test_an_unexpected_error_logs_its_conversation_id(
+    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, monkeypatch
+):
+    logged = []
+
+    async def raiser(**kwargs):
+        raise RuntimeError("boom")
+
+    def record_log(self, level="error"):
+        logged.append((self.code, level, self.details))
+
+    monkeypatch.setattr(chat_service, "execute_non_stream_call", raiser)
+    monkeypatch.setattr(ChatModuleException, "log", record_log)
+    cid = mock_chacha_db.add_conversation({"character_id": 1, "title": "unexpected"})
+    response = authenticated_client.post(
+        "/api/v1/chat/completions", json={**_BODY, "save_to_db": True, "conversation_id": cid}
+    )
+
+    assert response.status_code == 500
+    (code, level, details), = [entry for entry in logged if entry[0] == ChatErrorCode.INT_UNEXPECTED_ERROR]
+    assert level == "critical"
+    assert details["conversation_id"] == cid

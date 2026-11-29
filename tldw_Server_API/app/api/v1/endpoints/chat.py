@@ -5789,7 +5789,7 @@ async def create_chat_completion(
                 )
                 if not is_chat_lib_error and err_status == status.HTTP_500_INTERNAL_SERVER_ERROR:
                     try:
-                        conversation_id_for_error = locals().get("final_conversation_id")
+                        conversation_id_for_error = final_conversation_id
                         unexpected_error = ChatModuleException(
                             code=ChatErrorCode.INT_UNEXPECTED_ERROR,
                             message=(
