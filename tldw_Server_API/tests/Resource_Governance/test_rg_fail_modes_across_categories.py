@@ -387,19 +387,27 @@ async def test_a_loading_redis_does_not_start_the_cooldown(answers, expected_sen
 
 @contextlib.asynccontextmanager
 async def _redis_that_closes_its_first_connection():
-    """Yield ``host:port`` of a Redis stand-in that answers every command +PONG, and closes its first connection after
-    the first PING, as Redis's ``timeout`` setting (or a proxy's idle timeout) closes an idle client."""
-    connections = []
+    """Serve the Redis handshake and PING, closing the first socket after PING."""
+    connection_count = 0
+    responses = {b"HELLO": b"%1\r\n$5\r\nproto\r\n:3\r\n", b"PING": b"+PONG\r\n"}
 
-    async def _serve(reader, writer):
-        connections.append(writer)
-        first = len(connections) == 1
-        while data := await reader.read(65536):
-            writer.write(b"+PONG\r\n" * data.count(b"*"))  # one reply per command; redis-py's connect handshake accepts it
-            await writer.drain()
-            if first and b"PING" in data:
-                break
-        writer.close()
+    async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connection_count
+        connection_count += 1
+        first = connection_count == 1
+        try:
+            while header := await reader.readline():
+                arguments = []
+                for _ in range(int(header[1:])):
+                    size = int((await reader.readline())[1:])
+                    arguments.append((await reader.readexactly(size + 2))[:-2])
+                command = arguments[0].upper()
+                writer.write(responses.get(command, b"+OK\r\n"))
+                await writer.drain()
+                if first and command == b"PING":
+                    break
+        finally:
+            writer.close()
 
     server = await asyncio.start_server(_serve, "127.0.0.1", 0)
     try:
@@ -414,8 +422,10 @@ async def test_a_connection_redis_closed_while_idle_does_not_start_the_cooldown(
     an answer, so RG keeps calling Redis. Starting the cooldown here would refuse every user under fail_closed (TASK-13882)."""
     from tldw_Server_API.app.core.Resource_Governance import governor_redis
 
-    async with _redis_that_closes_its_first_connection() as address:
-        raw = aioredis.from_url(f"redis://{address}", socket_timeout=1)
+    async with (
+        _redis_that_closes_its_first_connection() as address,
+        aioredis.from_url(f"redis://{address}", socket_timeout=1) as raw,
+    ):
         client = governor_redis._stop_calling_redis_while_unreachable(raw, cooldown_s=10)
         assert await client.ping()  # the connection the stand-in then closes
         await asyncio.sleep(0.05)
@@ -424,7 +434,6 @@ async def test_a_connection_redis_closed_while_idle_does_not_start_the_cooldown(
         with contextlib.suppress(RedisConnectionError):
             await client.ping()
         answered = await client.ping()
-        await raw.aclose()
 
     assert answered is True
 

@@ -529,7 +529,6 @@ async def _pipe_server(
     output_file = os.fdopen(output_write_fd, "wb", buffering=0)
     captured: list[_OwnedStdioAdapters] = []
     owned_threads: list[threading.Thread] = []
-    prior_threads = set(threading.enumerate())
 
     async def selector(
         direction: str,
@@ -539,7 +538,7 @@ async def _pipe_server(
         if not captured:
             adapters = await opener(input_file, output_file, selected_limits)
             captured.append(adapters)
-            owned_threads.extend(thread for thread in threading.enumerate() if thread not in prior_threads)
+            owned_threads.extend(worker._thread for worker in adapters.workers)
             input_file.close()
             output_file.close()
         return captured[0]
@@ -603,14 +602,13 @@ async def test_threaded_fallback_propagates_cancellation_and_joins_threads() -> 
     output_file = os.fdopen(output_write_fd, "wb", buffering=0)
     captured: list[_OwnedStdioAdapters] = []
     owned_threads: list[threading.Thread] = []
-    prior_threads = set(threading.enumerate())
 
     async def selector(direction: str, limits: GatewayLimits) -> _OwnedStdioAdapters:
         del direction
         if not captured:
             adapters = await _open_threaded_stdio(input_file, output_file, limits)
             captured.append(adapters)
-            owned_threads.extend(thread for thread in threading.enumerate() if thread not in prior_threads)
+            owned_threads.extend(worker._thread for worker in adapters.workers)
             input_file.close()
             output_file.close()
         return captured[0]
@@ -646,14 +644,13 @@ async def test_threaded_fallback_fatal_write_reaps_workers_and_fds() -> None:
     output_file = os.fdopen(output_write_fd, "wb", buffering=0)
     captured: list[_OwnedStdioAdapters] = []
     owned_threads: list[threading.Thread] = []
-    prior_threads = set(threading.enumerate())
 
     async def selector(direction: str, limits: GatewayLimits) -> _OwnedStdioAdapters:
         del direction
         if not captured:
             adapters = await _open_threaded_stdio(input_file, output_file, limits)
             captured.append(adapters)
-            owned_threads.extend(thread for thread in threading.enumerate() if thread not in prior_threads)
+            owned_threads.extend(worker._thread for worker in adapters.workers)
             input_file.close()
             output_file.close()
         return captured[0]
@@ -692,12 +689,14 @@ async def test_default_adapter_preserves_globals_and_closes_only_duplicated_fds(
         output_adapters.writer,
         input_adapters.workers + output_adapters.workers,
     )
-    owned_reader_fd = getattr(adapters.reader, "_fd", None)
-    if owned_reader_fd is None:
-        owned_reader_fd = adapters.reader._stream.fileno()  # type: ignore[attr-defined]
-    owned_writer_fd = getattr(adapters.writer, "_fd", None)
-    if owned_writer_fd is None:
-        owned_writer_fd = adapters.writer._stream.fileno()  # type: ignore[attr-defined]
+    owned_files = []
+    owned_fds = {}
+    for adapter in (adapters.reader, adapters.writer):
+        fd = getattr(adapter, "_fd", None)
+        if fd is None:
+            owned_files.append(adapter._stream)  # type: ignore[attr-defined]
+        else:
+            owned_fds[fd] = os.fstat(fd)
     await adapters.shutdown(0.5)
 
     assert fake_sys.stdin is fake_stdin
@@ -706,10 +705,14 @@ async def test_default_adapter_preserves_globals_and_closes_only_duplicated_fds(
     assert output_file.closed is False
     os.fstat(input_file.fileno())
     os.fstat(output_file.fileno())
-    with pytest.raises(OSError):
-        os.fstat(owned_reader_fd)
-    with pytest.raises(OSError):
-        os.fstat(owned_writer_fd)
+    assert all(stream.closed for stream in owned_files)  # nosec B101 - Owned streams must close.
+    # A closed native descriptor number may already name a different resource.
+    for fd, original in owned_fds.items():
+        try:
+            current = os.fstat(fd)
+        except OSError:
+            continue
+        assert not os.path.samestat(original, current)  # nosec B101 - The original resource must close.
 
     input_file.close()
     output_file.close()

@@ -159,17 +159,28 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
 
 def test_invalid_config_path_candidate_log_omits_raw_path_and_exception_text(
     captured_phoneme_override_logs,
+    monkeypatch,
+    tmp_path,
 ):
-    secret_path = "SECRET_CONFIG_PATH_\0invalid"
+    secret_path = tmp_path / "SECRET_CONFIG_PATH_tts_phonemes.json"
+    exists = Path.exists
 
-    entries = load_override_entries(secret_path)
+    def fail_candidate_probe(path):
+        if path == secret_path:
+            raise ValueError("SECRET_CONFIG_PROBE_ERROR")
+        return exists(path)
+
+    monkeypatch.delenv("TTS_PHONEME_OVERRIDES_PATH", raising=False)
+    monkeypatch.setattr(Path, "exists", fail_candidate_probe)
+
+    entries = load_override_entries(str(secret_path))
 
     log_text = "\n".join(captured_phoneme_override_logs)
     assert entries == []
     assert "Skipping invalid config path candidate" in log_text
     assert "ValueError" in log_text
     assert "SECRET_CONFIG_PATH" not in log_text
-    assert "File name too long" not in log_text
+    assert "SECRET_CONFIG_PROBE_ERROR" not in log_text
 
 
 def test_failed_entry_parse_log_omits_raw_exception_text(captured_phoneme_override_logs):

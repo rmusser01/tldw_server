@@ -209,12 +209,11 @@ def test_convert_to_wav_avoids_redundant_version_checks(monkeypatch, tmp_path):
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.subprocess.run",
         fake_run,
     )
+    monkeypatch.setattr(atlib, "_find_ffmpeg", lambda: "ffmpeg")
 
     # Reset version-check cache for deterministic assertions
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
-
-    atlib._FFMPEG_VERSION_CHECKED = False
-    atlib._FFMPEG_CMD_FOR_VERSION = None
+    monkeypatch.setattr(atlib, "_FFMPEG_VERSION_CHECKED", False)
+    monkeypatch.setattr(atlib, "_FFMPEG_CMD_FOR_VERSION", None)
 
     # Call convert_to_wav twice; the ffmpeg -version probe should run once.
     convert_to_wav(str(input_file), overwrite=True)
@@ -222,6 +221,7 @@ def test_convert_to_wav_avoids_redundant_version_checks(monkeypatch, tmp_path):
 
     version_checks = [cmd for cmd in commands if "-version" in cmd]
     assert len(version_checks) == 1
+    assert sum("-i" in cmd for cmd in commands) == 2  # nosec B101 - Both conversions ran.
 
 
 @pytest.mark.unit
@@ -251,8 +251,6 @@ def test_convert_to_wav_can_skip_prevalidation(monkeypatch, tmp_path):
 
         return Result()
 
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
-
     # Ensure any calls to validate_audio_file would fail the test if prevalidation is not skipped.
     def _fail_validate(_):
         raise AssertionError("validate_audio_file should not be called when prevalidation is skipped")
@@ -265,15 +263,15 @@ def test_convert_to_wav_can_skip_prevalidation(monkeypatch, tmp_path):
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.subprocess.run",
         fake_run,
     )
+    monkeypatch.setattr(atlib, "_find_ffmpeg", lambda: "ffmpeg")
 
-    # Flip the module-level flag to skip prevalidation for this test.
-    original_skip = atlib.SKIP_AUDIO_PREVALIDATION
-    atlib.SKIP_AUDIO_PREVALIDATION = True
-    try:
-        output_path = convert_to_wav(str(input_file), overwrite=True)
-        assert Path(output_path).suffix == ".wav"
-    finally:
-        atlib.SKIP_AUDIO_PREVALIDATION = original_skip
+    # Keep the fake executable's version cache local to this test.
+    monkeypatch.setattr(atlib, "_FFMPEG_VERSION_CHECKED", False)
+    monkeypatch.setattr(atlib, "_FFMPEG_CMD_FOR_VERSION", None)
+    monkeypatch.setattr(atlib, "SKIP_AUDIO_PREVALIDATION", True)
+    output_path = Path(convert_to_wav(str(input_file), overwrite=True))
+    assert output_path.suffix == ".wav"
+    assert output_path.read_bytes() == b"RIFF"  # nosec B101 - The converter wrote the test output.
 
 
 @pytest.mark.unit

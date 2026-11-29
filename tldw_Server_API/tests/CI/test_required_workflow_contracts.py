@@ -2701,17 +2701,17 @@ def test_release_python313_platforms_keep_the_same_complete_suite() -> None:
     release = [job for name, job in jobs.items() if name.endswith("313-release-shards")]
     assert len(release) == 2
     reference = release[0]
+    runner_budgets = {
+        "macos-latest": jobs["full-suite-macos-312-shards"]["timeout-minutes"],
+        "windows-latest": jobs["full-suite-windows-312-shards"]["timeout-minutes"],
+    }
     platforms = []
     for job in release:
         matrix = job["strategy"]["matrix"]
         assert len(matrix["os"]) == 1
         platform, = matrix["os"]
         platforms.append(platform)
-        # The Windows 3.12 workload already needs a longer runner budget.
-        expected_timeout = (
-            jobs["full-suite-windows-312-shards"]["timeout-minutes"] if platform == "windows-latest" else 35
-        )
-        assert job["timeout-minutes"] == expected_timeout  # nosec B101 - CI contract.
+        assert job["timeout-minutes"] == runner_budgets[platform]  # nosec B101 - CI contract.
         assert matrix["shard"] == reference["strategy"]["matrix"]["shard"]
         for key in (
             "name",
