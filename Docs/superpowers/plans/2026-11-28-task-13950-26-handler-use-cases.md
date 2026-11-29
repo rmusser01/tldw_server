@@ -95,8 +95,8 @@ All line numbers are at `05a349201e` unless a step says otherwise.
   export PYTHONPATH=. TEST_MODE=true DISABLE_HEAVY_STARTUP=1
   export BACKLOG_TASK_FORMAT_BASE=$(git merge-base HEAD <base branch>)
   # Focus sets (I7)
-  FOCUS_CHAT="tldw_Server_API/tests/Chat tldw_Server_API/tests/Chat_NEW $(git grep -lE 'endpoints import chat|endpoints\.chat( |$|\.)|/chat/completions' -- tldw_Server_API/tests ':!**/e2e/**' ':!tldw_Server_API/tests/Chat/**' ':!tldw_Server_API/tests/Chat_NEW/**' | tr '\n' ' ')"
-  FOCUS_PERSONA="tldw_Server_API/tests/Persona tldw_Server_API/tests/DB_Management/test_persona_transcript_backends.py tldw_Server_API/tests/Personalization/test_companion_activity_adapters.py tldw_Server_API/app/core/MCP_unified/tests/test_persona_visuals_module.py $(git grep -lE 'endpoints import ([a-z_]+, )*persona|endpoints\.persona( |$|\.)' -- tldw_Server_API/tests ':!tldw_Server_API/tests/Persona/**' | tr '\n' ' ')"
+  FOCUS_CHAT="tldw_Server_API/tests/Chat tldw_Server_API/tests/Chat_NEW $(git grep -lE 'endpoints import chat|endpoints\.chat( |$|\.)|/chat/completions' -- 'tldw_Server_API/tests/**/test_*.py' 'tldw_Server_API/tests/test_*.py' ':!**/e2e/**' ':!tldw_Server_API/tests/Chat/**' ':!tldw_Server_API/tests/Chat_NEW/**' | tr '\n' ' ')"
+  FOCUS_PERSONA="tldw_Server_API/tests/Persona tldw_Server_API/tests/DB_Management/test_persona_transcript_backends.py tldw_Server_API/tests/Personalization/test_companion_activity_adapters.py tldw_Server_API/app/core/MCP_unified/tests/test_persona_visuals_module.py $(git grep -lE 'endpoints import ([a-z_]+, )*persona|endpoints\.persona( |$|\.)' -- 'tldw_Server_API/tests/**/test_*.py' 'tldw_Server_API/tests/test_*.py' ':!tldw_Server_API/tests/Persona/**' | tr '\n' ' ')"
   # V1 focused suites (FOCUS per task). FOCUS_CHAT is about 181 files plus tests/Chat and tests/Chat_NEW; its wall time is unmeasured, so record it in the PR body. Tasks that run move_check.py add tldw_Server_API/tests/Helper_Scripts/test_move_check.py to FOCUS.
   $PY -m pytest -q -p no:cacheprovider --basetemp $TMPDIR/t26-<L>-1 -n 2 ${=FOCUS}; rm -rf $TMPDIR/t26-<L>-1
   # V2 the Enforce step's ratchets, both runs
