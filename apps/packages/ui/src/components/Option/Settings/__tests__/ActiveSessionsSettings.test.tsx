@@ -125,6 +125,23 @@ describe("ActiveSessionsSettings", () => {
     expect(screen.getByText(/an authenticator code you never set up/)).toBeInTheDocument()
   })
 
+  it("reads a server time without a zone as UTC", async () => {
+    const originalTimezone = process.env.TZ
+    process.env.TZ = "America/Los_Angeles"
+    try {
+      list.mockResolvedValue([
+        current,
+        session({ id: 3, created_at: "2026-11-29T08:02:58", last_activity: "2026-11-29T08:02:58Z" })
+      ])
+      await renderPage()
+      const zoneless = await screen.findByTitle("2026-11-29T08:02:58")
+      expect(zoneless.textContent).toBe(screen.getByTitle("2026-11-29T08:02:58Z").textContent)
+    } finally {
+      if (originalTimezone === undefined) delete process.env.TZ
+      else process.env.TZ = originalTimezone
+    }
+  })
+
   // guard: passes before the notice exists; a query string anyone can craft must never show it
   it("shows no notice from a crafted query string", async () => {
     await renderPage("/settings/sessions?unlocked=1&reset=1")

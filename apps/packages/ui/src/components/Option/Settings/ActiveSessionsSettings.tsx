@@ -23,8 +23,11 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short"
 })
+// The server sends some times without a zone designator (the sessions' created_at and
+// last_activity, the keys' created_at); they are UTC, not the browser's local time.
+const ZONE_DESIGNATOR = /(?:Z|[+-]\d{2}:?\d{2})$/i
 const formatTime = (iso: string) => {
-  const date = new Date(iso)
+  const date = new Date(ZONE_DESIGNATOR.test(iso) ? iso : `${iso}Z`)
   return Number.isNaN(date.getTime()) ? iso : timeFormat.format(date)
 }
 
