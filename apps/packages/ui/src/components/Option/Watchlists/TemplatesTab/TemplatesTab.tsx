@@ -22,6 +22,7 @@ import {
 import type { WatchlistJob, WatchlistTemplate } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { findActiveTemplateUsage } from "./template-usage"
+import { getTemplateDisplay } from "./template-display"
 import { TemplateEditor } from "./TemplateEditor"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 
@@ -186,8 +187,8 @@ export const TemplatesTab: React.FC = () => {
       dataIndex: "name",
       key: "name",
       ellipsis: true,
-      render: (name: string) => (
-        <span className="font-medium">{name}</span>
+      render: (_: string, record) => (
+        <span className="font-medium" title={record.name}>{getTemplateDisplay(record, t).name}</span>
       )
     },
     {
@@ -195,9 +196,9 @@ export const TemplatesTab: React.FC = () => {
       dataIndex: "description",
       key: "description",
       ellipsis: true,
-      render: (desc: string | null) => (
+      render: (_: string | null, record) => (
         <span className="text-sm text-text-muted">
-          {desc || "-"}
+          {getTemplateDisplay(record, t).description || t("watchlists:templates.noDescription", "No description")}
         </span>
       )
     },
@@ -269,9 +270,9 @@ export const TemplatesTab: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
-                <div className="font-medium text-text">{template.name}</div>
+                <div className="font-medium text-text" title={template.name}>{getTemplateDisplay(template, t).name}</div>
                 <div className="text-sm text-text-muted">
-                  {template.description || t("watchlists:templates.noDescription", "No description")}
+                  {getTemplateDisplay(template, t).description || t("watchlists:templates.noDescription", "No description")}
                 </div>
               </div>
               <span className="rounded border border-border px-2 py-0.5 text-xs font-medium text-text-muted">

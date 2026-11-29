@@ -51,7 +51,7 @@
     "message": "Créer une liste de veille"
   },
   "setupWizard_containerHelp": {
-    "message": "Créez d’abord le conteneur du projet. Les sources, la cadence, le briefing, la diffusion et le test suivent dans un même parcours de configuration."
+    "message": "Nommez-la, puis choisissez sources, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation."
   },
   "setupWizard_actions_continue": {
     "message": "Continuer vers Sources"
@@ -705,7 +705,7 @@
     "message": "Votre premier briefing est prévu pour le {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Non démarré. Tester maintenant."
+    "message": "Aucun briefing n'a encore été généré. Lancez le moniteur quand vous êtes prêt."
   },
   "overview_latest_generatedAt": {
     "message": "Généré {{date}}"
@@ -861,7 +861,7 @@
     "message": "Voir tous les rapports"
   },
   "overview_latest_actions_testNow": {
-    "message": "Tester maintenant"
+    "message": "Exécuter maintenant"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}} échec. Inspecter l’exécution {{runId}}."
@@ -885,7 +885,7 @@
     "message": "{{name}}: {{stage}} {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Tester maintenant: en file."
+    "message": "Exécution en file d'attente. La progression apparaîtra dans le dernier briefing."
   },
   "overview_latest_retryError": {
     "message": "Réessayer échec. Inspecter l’exécution."
@@ -894,7 +894,7 @@
     "message": "Régénérer audio: échec."
   },
   "overview_latest_testError": {
-    "message": "Tester maintenant: échec."
+    "message": "Impossible de démarrer l'exécution."
   },
   "overview_latest_status_ready": {
     "message": "Prêt"
@@ -1147,5 +1147,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Générez avec succès un échantillon audio ou un test complet avant l’activation."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Une par ligne. Collez des adresses de flux, ou la page d'accueil d'un site et testez-la pour trouver son flux."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Facultatif"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Résultats du test des sources"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Utiliser {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Désactiver l'audio"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Créer sans briefing"
   }
 }

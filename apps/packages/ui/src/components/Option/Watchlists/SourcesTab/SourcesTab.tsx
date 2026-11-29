@@ -80,7 +80,8 @@ import {
   SOURCE_DELETE_UNDO_WINDOW_SECONDS,
   toSourceRestoreId
 } from "./source-undo"
-import { getSourceStatusVisual, type SourceStatusIconToken } from "./sourceStatus"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
+import { getSourceStatusVisual, type SourceStatusIconToken, type SourceStatusVisual } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -124,6 +125,15 @@ const persistDisclosureState = (key: string, value: boolean): void => {
   } catch {
     // Ignore storage persistence failures
   }
+}
+
+// The app stylesheet gives every antd Tag the same neutral colours; Badge keeps the meaning.
+const SOURCE_STATUS_BADGE: Record<SourceStatusVisual["color"], BadgeVariant> = {
+  green: "success",
+  blue: "info",
+  gold: "warning",
+  red: "danger",
+  default: "secondary"
 }
 
 const renderSourceStatusIcon = (iconToken: SourceStatusIconToken) => {
@@ -1128,7 +1138,6 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.name", "Name"),
       dataIndex: "name",
       key: "name",
-      width: 260,
       render: (name: string, record) => {
         const safeUrl = safeExternalUrl(record.url)
         return (
@@ -1143,10 +1152,10 @@ export const SourcesTab: React.FC = () => {
                   rel="noopener noreferrer"
                   aria-label={t(
                     "watchlists:accessibilityHardening.source.openWebsite",
-                    "Open source website: {{name}}",
+                    "Open feed website: {{name}}",
                     { name: record.name }
                   )}
-                  className="text-text-subtle hover:text-text-muted"
+                  className="inline-flex min-h-6 min-w-6 items-center justify-center text-text-subtle hover:text-text-muted"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden />
@@ -1182,7 +1191,7 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.type", "Type"),
       dataIndex: "source_type",
       key: "source_type",
-      width: 100,
+      width: 80,
       render: (type: SourceType) => (
         <Tag color={SOURCE_TYPE_COLORS[type] || "default"}>
           {type.toUpperCase()}
@@ -1192,47 +1201,14 @@ export const SourcesTab: React.FC = () => {
     {
       title: t("watchlists:sources.columns.status", "Status"),
       key: "status",
-      width: 300,
-      render: (_, record) => {
-        const statusVisual = getSourceStatusVisual(record.status, record.active)
-        const health = sourceHealthById?.[record.id]
-        const deferUntil = health?.defer_until
-        const consecutiveNotModified = health?.consec_not_modified ?? 0
-        const hasBackoff = typeof deferUntil === "string" && deferUntil.length > 0
-
-        return (
-          <div className="flex flex-wrap items-center gap-1">
-            <Tag color={statusVisual.color}>
-              <span className="inline-flex items-center gap-1">
-                {renderSourceStatusIcon(statusVisual.iconToken)}
-                <span>{statusVisual.label}</span>
-              </span>
-            </Tag>
-            {consecutiveNotModified > 0 && (
-              <Tag color={consecutiveNotModified >= 5 ? "red" : "gold"}>
-                {t("watchlists:sources.staleCount", "Stale x{{count}}", {
-                  count: consecutiveNotModified
-                })}
-              </Tag>
-            )}
-            {hasBackoff && (
-              <Tooltip title={new Date(deferUntil).toLocaleString()}>
-                <Tag color="gold">
-                  {t("watchlists:sources.backoffUntil", "Backoff {{time}}", {
-                    time: formatRelativeTime(deferUntil, t, { compact: true })
-                  })}
-                </Tag>
-              </Tooltip>
-            )}
-          </div>
-        )
-      }
+      width: 180,
+      render: (_, record) => renderSourceStatus(record)
     },
     {
-      title: t("watchlists:sources.columns.lastScraped", "Last Scraped"),
+      title: t("watchlists:sources.columns.lastScraped", "Last checked"),
       dataIndex: "last_scraped_at",
       key: "last_scraped_at",
-      width: 190,
+      width: 150,
       render: (date: string | null, record) => {
         const checkNowLoading = checkingSourceIds.includes(record.id)
         const checkNowTooltip = t(
@@ -1274,7 +1250,7 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.active", "Active"),
       dataIndex: "active",
       key: "active",
-      width: 140,
+      width: 120,
       align: "center",
       render: (active: boolean, record) => (
         <span className="inline-flex items-center gap-2">
@@ -1303,16 +1279,16 @@ export const SourcesTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit source: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit feed: {{name}}", { name: record.name })}
               icon={<Edit2 className="h-4 w-4" aria-hidden />}
               onClick={() => handleOpenExistingSourceForm(record.id)}
             />
           </Tooltip>
-          <Tooltip title={t("watchlists:sources.seenInfo", "Source Health & Dedup Stats")}>
+          <Tooltip title={t("watchlists:sources.seenInfo", "Feed health")}>
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open source health: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open feed health: {{name}}", { name: record.name })}
               icon={<Eye className="h-4 w-4" aria-hidden />}
               onClick={() => setSeenDrawerSourceId(record.id)}
             />
@@ -1331,7 +1307,7 @@ export const SourcesTab: React.FC = () => {
               type="text"
               size="small"
               danger
-              aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete source: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete feed: {{name}}", { name: record.name })}
               icon={<Trash2 className="h-4 w-4" aria-hidden />}
               onClick={() => void requestDeleteConfirmation(record)}
             />
@@ -1350,29 +1326,31 @@ export const SourcesTab: React.FC = () => {
     const health = sourceHealthById?.[source.id]
     const deferUntil = health?.defer_until
     const consecutiveNotModified = health?.consec_not_modified ?? 0
-    const hasBackoff = typeof deferUntil === "string" && deferUntil.length > 0
+    const hasBackoff = typeof deferUntil === "string" && Date.parse(deferUntil) > Date.now()
 
     return (
       <div className="flex flex-wrap items-center gap-1">
-        <Tag color={statusVisual.color}>
+        <Badge variant={SOURCE_STATUS_BADGE[statusVisual.color]}>
           <span className="inline-flex items-center gap-1">
             {renderSourceStatusIcon(statusVisual.iconToken)}
             <span>{statusVisual.label}</span>
           </span>
-        </Tag>
-        {consecutiveNotModified > 0 && (
-          <Tag color={consecutiveNotModified >= 5 ? "red" : "gold"}>
-            {t("watchlists:sources.staleCount", "Stale x{{count}}", {
+        </Badge>
+        {consecutiveNotModified >= 5 && (
+          <Tag>
+            {t("watchlists:sources.unchangedChecks", "No new items in {{count}} checks", {
               count: consecutiveNotModified
             })}
           </Tag>
         )}
         {hasBackoff && (
-          <Tag color="gold">
-            {t("watchlists:sources.backoffUntil", "Backoff {{time}}", {
-              time: formatRelativeTime(deferUntil, t, { compact: true })
-            })}
-          </Tag>
+          <Tooltip title={new Date(deferUntil).toLocaleString()}>
+            <Tag color="gold">
+              {t("watchlists:sources.nextCheck", "Next check {{time}}", {
+                time: formatRelativeTime(deferUntil, t, { compact: true })
+              })}
+            </Tag>
+          </Tooltip>
         )}
       </div>
     )
@@ -1391,7 +1369,7 @@ export const SourcesTab: React.FC = () => {
         const sourceSafeUrl = safeExternalUrl(source.url)
         const sourceWebsiteLabel = t(
           "watchlists:accessibilityHardening.source.openWebsite",
-          "Open source website: {{name}}",
+          "Open feed website: {{name}}",
           { name: source.name }
         )
 
@@ -1484,7 +1462,7 @@ export const SourcesTab: React.FC = () => {
                   type="text"
                   size="small"
                   className="min-h-11 min-w-11"
-                  aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open source health: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open feed health: {{name}}", { name: source.name })}
                   icon={<Eye className="h-4 w-4" aria-hidden />}
                   onClick={() => setSeenDrawerSourceId(source.id)}
                 />
@@ -1500,7 +1478,7 @@ export const SourcesTab: React.FC = () => {
                   type="text"
                   size="small"
                   className="min-h-11 min-w-11"
-                  aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit source: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit feed: {{name}}", { name: source.name })}
                   icon={<Edit2 className="h-4 w-4" aria-hidden />}
                   onClick={() => handleOpenExistingSourceForm(source.id)}
                 />
@@ -1509,7 +1487,7 @@ export const SourcesTab: React.FC = () => {
                   size="small"
                   className="min-h-11 min-w-11"
                   danger
-                  aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete source: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete feed: {{name}}", { name: source.name })}
                   icon={<Trash2 className="h-4 w-4" aria-hidden />}
                   onClick={() => void requestDeleteConfirmation(source)}
                 />
@@ -1519,7 +1497,7 @@ export const SourcesTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal })}
+        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal, count: sourcesTotal })}
       </div>
       {sourcesTotal > sourcesPageSize && (
         <Pagination
@@ -1527,7 +1505,7 @@ export const SourcesTab: React.FC = () => {
           pageSize={sourcesPageSize}
           total={sourcesTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total })}
+          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total })}
           onChange={(page, pageSize) => {
             setSourcesPage(page)
             if (pageSize !== sourcesPageSize) {
@@ -1544,15 +1522,17 @@ export const SourcesTab: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <Search
-            placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
-            value={sourcesSearch}
-            onChange={(e) => setSourcesSearch(e.target.value)}
-            onSearch={refreshSources}
-            allowClear
-            className="w-64"
-          />
+          <div className="w-64 max-w-full">
+            <Search
+              placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
+              value={sourcesSearch}
+              onChange={(e) => setSourcesSearch(e.target.value)}
+              onSearch={refreshSources}
+              allowClear
+            />
+          </div>
           <Select
+            aria-label={t("watchlists:sources.filterByTag", "Filter by tag")}
             placeholder={t("watchlists:sources.filterByTag", "Filter by tag")}
             value={selectedTagName}
             onChange={setSelectedTagName}
@@ -1564,6 +1544,7 @@ export const SourcesTab: React.FC = () => {
             }))}
           />
           <Select
+            aria-label={t("watchlists:sources.filterByType", "Filter by type")}
             placeholder={t("watchlists:sources.filterByType", "Filter by type")}
             value={selectedTypeFilter}
             onChange={(value) => {
@@ -1571,7 +1552,7 @@ export const SourcesTab: React.FC = () => {
               setSourcesPage(1)
             }}
             allowClear
-            className="w-32"
+            className="w-36"
             options={[
               { label: "RSS", value: "rss" },
               { label: "Site", value: "site" },
@@ -1620,15 +1601,6 @@ export const SourcesTab: React.FC = () => {
         </div>
       </div>
 
-      {!showAdvancedColumns && (
-        <div className="text-xs text-text-muted" data-testid="watchlists-sources-density-hint">
-          {t(
-            "watchlists:sources.metricsHint",
-            "Showing core columns. Use advanced mode for tag-level source details."
-          )}
-        </div>
-      )}
-
       {sourcesLoadError && (
         <Alert
           type={sourcesLoadError.severity}
@@ -1676,6 +1648,7 @@ export const SourcesTab: React.FC = () => {
             size="small"
             allowClear
             className="w-52"
+            aria-label={t("watchlists:sources.moveSelectGroup", "Move to group")}
             placeholder={t("watchlists:sources.moveSelectGroup", "Move to group")}
             value={bulkMoveTargetValue}
             onChange={(value) => setBulkMoveTargetValue((value as BulkMoveTargetValue) ?? null)}
@@ -1714,27 +1687,22 @@ export const SourcesTab: React.FC = () => {
             description={
               <div className="space-y-2">
                 <p className="text-text-muted">
-                  {t("watchlists:sources.emptyInitialTitle", "No watchlist sources yet")}
+                  {t("watchlists:sources.emptyInitialTitle", "No feeds yet")}
                 </p>
                 <p className="text-sm text-text-subtle">
                   {t(
                     "watchlists:sources.emptyInitialDescription",
-                    "Add a source or import OPML to start monitoring updates."
+                    "Add a feed, or import the feeds you already follow."
                   )}
                 </p>
               </div>
             }
           >
             <Space orientation="vertical" align="center" size="middle">
-              <Button
-                type="primary"
-                size="large"
-                onClick={() => setActiveTab("overview")}
-              >
-                {t("watchlists:sources.quickSetupCta", "Get started with Quick Setup")}
-              </Button>
-              <Space>
+              <Space wrap className="justify-center">
                 <Button
+                  type="primary"
+                  size="large"
                   icon={<Plus className="h-4 w-4" />}
                   onClick={handleOpenNewSourceForm}
                 >
@@ -1742,6 +1710,7 @@ export const SourcesTab: React.FC = () => {
                 </Button>
                 <Tooltip title={t("watchlists:sources.importTooltip", "Import feeds from an OPML file (standard RSS reader export format)")}>
                   <Button
+                    size="large"
                     icon={<UploadCloud className="h-4 w-4" />}
                     onClick={() => setImportOpen(true)}
                   >
@@ -1749,12 +1718,15 @@ export const SourcesTab: React.FC = () => {
                   </Button>
                 </Tooltip>
               </Space>
+              <Button type="link" onClick={() => setActiveTab("overview")}>
+                {t("watchlists:sources.setUpBriefingCta", "Or set up a briefing in one go")}
+              </Button>
             </Space>
           </Empty>
         </div>
       ) : (
-        <div className="flex flex-col gap-4 lg:flex-row">
-          <div className="w-full lg:w-72 shrink-0 space-y-4">
+        <div className={`flex flex-col gap-4 ${groups.length > 0 ? "xl:flex-row" : ""}`}>
+          <div className={groups.length > 0 ? "w-full shrink-0 xl:w-56" : "w-full"}>
             <GroupsTree
               groups={groups}
               selectedGroupId={selectedGroupId}
@@ -1764,7 +1736,7 @@ export const SourcesTab: React.FC = () => {
             />
           </div>
 
-          <div className="flex-1">
+          <div className="min-w-0 flex-1 overflow-x-auto">
             {isConstrained ? (
               renderConstrainedSourceList()
             ) : (
@@ -1787,7 +1759,13 @@ export const SourcesTab: React.FC = () => {
                 }}
                 rowSelection={{
                   selectedRowKeys,
-                  onChange: setSelectedRowKeys
+                  onChange: setSelectedRowKeys,
+                  getCheckboxProps: (record): { disabled?: boolean } & React.AriaAttributes => ({
+                    "aria-label": t("watchlists:sources.selectSourceAria", "Select {{name}}", { name: record.name })
+                  }),
+                  getTitleCheckboxProps: () => ({
+                    "aria-label": t("watchlists:sources.selectAllAria", "Select all feeds on this page")
+                  })
                 }}
                 pagination={{
                   current: sourcesPage,
@@ -1795,7 +1773,7 @@ export const SourcesTab: React.FC = () => {
                   total: sourcesTotal,
                   showSizeChanger: true,
                   showTotal: (total) =>
-                    t("watchlists:sources.totalItems", "{{total}} sources", { total }),
+                    t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total }),
                   onChange: (page, pageSize) => {
                     setSourcesPage(page)
                     if (pageSize !== sourcesPageSize) {
@@ -1804,7 +1782,7 @@ export const SourcesTab: React.FC = () => {
                   }
                 }}
                 size="middle"
-                scroll={{ x: "max-content" }}
+                className="min-w-[44rem]"
               />
             )}
           </div>

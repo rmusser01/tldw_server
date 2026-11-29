@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Créer une liste de veille",
     "containerTitle": "Créer une liste de veille",
-    "containerHelp": "Créez d’abord le conteneur du projet. Les sources, la cadence, le briefing, la diffusion et le test suivent dans un même parcours de configuration.",
+    "containerHelp": "Nommez-la, puis choisissez sources, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation.",
     "actions": {
-      "continue": "Continuer vers Sources"
+      "continue": "Continuer vers Sources",
+      "createOnly": "Créer sans briefing"
     },
     "sections": {
       "preset": "Préréglage du domaine"
@@ -103,7 +104,9 @@
         "fallback": "Source {{id}}"
       },
       "sources": {
-        "help": "Choisissez des sources existantes ou ajoutez-en une, puis testez la connexion."
+        "help": "Choisissez des sources existantes ou ajoutez-en une, puis testez la connexion.",
+        "urlsHelp": "Une par ligne. Collez des adresses de flux, ou la page d'accueil d'un site et testez-la pour trouver son flux.",
+        "nameOptional": "Facultatif"
       },
       "sourcesLoading": "Chargement des sources...",
       "sourcesError": "Impossible de charger les flux pour le configurateur.",
@@ -116,7 +119,10 @@
         "sample": "Éléments d’exemple",
         "readyItem": "Prête",
         "filteredItem": "Filtré",
-        "untitled": "Élément sans titre"
+        "untitled": "Élément sans titre",
+        "empty": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste.",
+        "results": "Résultats du test des sources",
+        "useFeed": "Utiliser {{url}}"
       },
       "fields": {
         "sources": "Sources",
@@ -308,7 +314,8 @@
           "failed": "Échec",
           "skipped": "Ignoré",
           "cancelled": "Annulé"
-        }
+        },
+        "turnOffAudio": "Désactiver l'audio"
       },
       "activate": {
         "ready": "Planification activée.",
@@ -341,7 +348,7 @@
       },
       "empty": {
         "scheduled": "Votre premier briefing est prévu pour le {{date}}.",
-        "manual": "Non démarré. Tester maintenant."
+        "manual": "Aucun briefing n'a encore été généré. Lancez le moniteur quand vous êtes prêt."
       },
       "generatedAt": "Généré {{date}}",
       "untitled": "briefing {{runId}}",
@@ -418,7 +425,7 @@
         "inspect": "Inspecter l’exécution",
         "inspectAria": "Inspecter l’exécution {{runId}}: {{name}}",
         "viewReports": "Voir tous les rapports",
-        "testNow": "Tester maintenant",
+        "testNow": "Exécuter maintenant",
         "downloadAudio": "Télécharger audio",
         "downloadAudioAria": "Télécharger audio: {{name}}",
         "retryExactAria": "Réessayer {{stage}}: {{name}}",
@@ -433,11 +440,11 @@
         "readyText": "{{name}}: rapport prêt.",
         "readyWithAudio": "{{name}}: Prêt. audio / notes d’émission.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Tester maintenant: en file."
+        "testQueued": "Exécution en file d'attente. La progression apparaîtra dans le dernier briefing."
       },
       "retryError": "Réessayer échec. Inspecter l’exécution.",
       "regenerateError": "Régénérer audio: échec.",
-      "testError": "Tester maintenant: échec.",
+      "testError": "Impossible de démarrer l'exécution.",
       "status": {
         "ready": "Prêt",
         "failed": "Échec",

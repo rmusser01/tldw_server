@@ -1,23 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   Button,
-  Card,
   Empty,
-  List,
   message,
-  Space,
-  Spin,
-  Statistic,
-  Tag
+  Modal,
+  Spin
 } from "antd"
 import {
   AlertTriangle,
   BellRing,
   CheckCircle2,
   Newspaper,
+  Play,
   Rss,
   Workflow
 } from "lucide-react"
+import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import {
   useAssertCurrentWatchlistsAccount,
@@ -31,12 +29,12 @@ import {
   createWatchlistSource,
   fetchWatchlistRuns,
   fetchWatchlistSources,
+  getWatchlistJob,
   getWatchlistTemplate,
   getWatchlistRunBriefing,
   previewWatchlistSchedule,
   previewWatchlistTemplate,
   retryWatchlistBriefingStage,
-  testWatchlistSourceDraft,
   triggerWatchlistRun,
   updateWatchlistJob,
   updateWatchlistSource
@@ -46,6 +44,7 @@ import {
   getOverviewTabBadges,
   type WatchlistsOverviewData
 } from "@/services/watchlists-overview"
+import { describeNextRun } from "../shared/next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Alert as DesignSystemAlert } from "@/components/ui"
 import {
@@ -60,20 +59,20 @@ import {
   buildPipelineWizardSchedule,
   toBriefingPipelineDraft,
   getPipelineWizardBriefingOutcome,
-  getPipelineWizardSourceSignature,
-  toPipelineWizardSourcePayload,
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft,
   waitForPipelineWizardBriefing
 } from "./pipeline-wizard-state"
+import { syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
+import { normalizeLegacyBriefingContract } from "../shared/briefing-contract"
 import { isWatchlistRunSuccessful } from "../shared/runStatus"
 import { normalizeWatchlistTemplateName } from "../shared/templateNames"
 import { trackWatchlistsOnboardingTelemetry } from "@/utils/watchlists-onboarding-telemetry"
-import type { WatchlistSource } from "@/types/watchlists"
+import type { WatchlistJob, WatchlistSource } from "@/types/watchlists"
 import type {
   WatchlistBriefingProjection,
   WatchlistBriefingRetryStage
@@ -140,6 +139,45 @@ export const extractPipelineErrorMessage = (error: unknown): string => {
     : ""
 }
 
+interface OverviewStatProps {
+  icon: React.ReactNode
+  label: string
+  value: string
+  detail?: string
+  onClick: () => void
+  testId?: string
+}
+
+/** One figure that opens the view behind it. */
+const OverviewStat: React.FC<OverviewStatProps> = ({ icon, label, value, detail, onClick, testId }) => (
+  <button
+    type="button"
+    className="flex min-h-16 cursor-pointer flex-col items-start gap-1 rounded-xl border border-border bg-surface p-3 text-start transition-colors hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    onClick={onClick}
+    data-testid={testId}
+  >
+    <span className="flex items-center gap-2 text-xs font-medium text-text-muted">{icon}{label}</span>
+    <span className="text-base font-semibold text-text">{value}</span>
+    {detail && <span className="text-xs text-text-muted">{detail}</span>}
+  </button>
+)
+
+const externalDeliveryLabels = (job: WatchlistJob, t: TFunction): string[] => {
+  const { delivery } = normalizeLegacyBriefingContract(job.output_prefs, {
+    scheduled: Boolean(job.schedule_expr)
+  }).contract
+  const labels: string[] = []
+  if (delivery.email.enabled) {
+    labels.push(t("watchlists:overview.pipelineSetup.receipt.destinations.email", "Email: {{recipients}}", {
+      recipients: (delivery.email.recipients ?? []).join(", ")
+    }))
+  }
+  if (delivery.chatbook.enabled) {
+    labels.push(t("watchlists:overview.pipelineSetup.fields.chatbookDelivery", "Chatbook"))
+  }
+  return labels
+}
+
 export const OverviewTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const [politeAnnouncement, setPoliteAnnouncement] = useState("")
@@ -168,6 +206,7 @@ export const OverviewTab: React.FC = () => {
   const setRunsStatusFilter = useWatchlistsStore((s) => s.setRunsStatusFilter)
   const openRunDetail = useWatchlistsStore((s) => s.openRunDetail)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
+  const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
   const openOutputPreview = useWatchlistsStore((s) => s.openOutputPreview)
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const hasSelectedWatchlist = selectedWatchlistId != null
@@ -415,10 +454,6 @@ export const OverviewTab: React.FC = () => {
     setActiveTab("outputs")
   }, [setActiveTab])
 
-  const handleOpenAttentionSources = useCallback(() => {
-    setActiveTab("sources")
-  }, [setActiveTab])
-
   useEffect(() => {
     if (!pipelineSetupOpen || !pipelineSourcesQuery.isError) return
     message.error(t(
@@ -427,6 +462,7 @@ export const OverviewTab: React.FC = () => {
     ))
   }, [pipelineSetupOpen, pipelineSourcesQuery.isError, t])
 
+  const hasSources = (data?.sources.total ?? 0) > 0
   const openPipelineSetup = useCallback(() => {
     pipelineSetupRestoreFocusTargetRef.current = getFocusableActiveElement()
     setPipelinePreviewError(null)
@@ -434,32 +470,61 @@ export const OverviewTab: React.FC = () => {
     setPipelinePreviewRunId(null)
     setPipelinePreviewWarnings([])
     setPipelineSetupError(null)
-    setPipelineInitialDraft(undefined)
+    setPipelineInitialDraft(hasSources ? undefined : { sourceMode: "new" })
     pipelinePersistedJobIdRef.current = null
     pipelineSourceBindingRef.current = null
     setPipelineSessionKey((value) => value + 1)
     setPipelineSetupOpen(true)
     void trackWatchlistsOnboardingTelemetry({ type: "pipeline_setup_opened" })
-  }, [])
+  }, [hasSources])
 
   const handleTestLatest = useCallback(async (jobId?: number) => {
     if (!jobId) {
       openPipelineSetup()
       return
     }
-    try {
-      await triggerWatchlistRun(jobId)
-      explicitPoliteAnnouncementRef.current = true
-      setPoliteAnnouncement(t(
-        "watchlists:overview.latest.announcements.testQueued",
-        "Test run queued. Progress will appear in the latest briefing."
-      ))
-      void invalidate("overview", "runs")
-    } catch (err) {
-      if ((err as { name?: string } | null)?.name === "AbortError") return
-      console.error("Failed to start watchlists briefing test:", err)
-      message.error(t("watchlists:overview.latest.testError", "Could not start the test run."))
+    const run = async () => {
+      try {
+        await triggerWatchlistRun(jobId)
+        explicitPoliteAnnouncementRef.current = true
+        setPoliteAnnouncement(t(
+          "watchlists:overview.latest.announcements.testQueued",
+          "Run queued. Progress will appear in the latest briefing."
+        ))
+        void invalidate("overview", "runs")
+      } catch (err) {
+        if ((err as { name?: string } | null)?.name === "AbortError") return
+        console.error("Failed to start watchlists briefing run:", err)
+        message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      }
     }
+    let destinations: string[]
+    try {
+      destinations = externalDeliveryLabels(await getWatchlistJob(jobId), t)
+    } catch (err) {
+      console.error("Failed to check watchlists delivery settings before running:", err)
+      message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      return
+    }
+    if (destinations.length === 0) {
+      await run()
+      return
+    }
+    // A run is live: it sends to every configured destination.
+    Modal.confirm({
+      title: t("watchlists:overview.runNow.confirmTitle", "Run and deliver this briefing?"),
+      content: (
+        <>
+          <p>{t("watchlists:overview.runNow.confirmBody", "This run will also be sent to:")}</p>
+          <ul className="list-disc ps-5">
+            {destinations.map((destination) => <li key={destination}>{destination}</li>)}
+          </ul>
+        </>
+      ),
+      okText: t("watchlists:overview.runNow.confirm", "Run and deliver"),
+      cancelText: t("common:cancel", "Cancel"),
+      onOk: run
+    })
   }, [invalidate, openPipelineSetup, t])
 
   const closePipelineSetup = useCallback(() => {
@@ -602,56 +667,21 @@ export const OverviewTab: React.FC = () => {
     testOptions?: PipelineWizardTestOptions
   ) => {
     assertCurrentAccount(testOptions?.signal)
-    const signature = getPipelineWizardSourceSignature(wizardDraft)
-    const sourcePayload = toPipelineWizardSourcePayload(
-      wizardDraft,
-      selectedWatchlistId ?? undefined
-    )
-    let sourceIds = wizardDraft.sourceIds
-    if (wizardDraft.sourceMode === "new" && sourcePayload) {
-      const binding = pipelineSourceBindingRef.current
-      const ownsBoundSource = binding?.mode === "new" &&
-        binding.createdByWizard &&
-        binding.sessionKey === pipelineSessionKey &&
-        binding.ids.length === 1
-      if (ownsBoundSource && binding.signature !== signature) {
-        const updatePayload = { ...sourcePayload }
-        delete updatePayload.watchlist_id
-        await updateWatchlistSource(binding.ids[0], updatePayload)
-        void invalidate("overview", "sources")
-        sourceIds = binding.ids
-        pipelineSourceBindingRef.current = {
-          mode: "new",
-          signature,
-          ids: sourceIds,
-          createdByWizard: true,
-          sessionKey: pipelineSessionKey
-        }
-      } else if (ownsBoundSource && binding.signature === signature) {
-        sourceIds = binding.ids
-      } else {
-        const source = await createWatchlistSource(sourcePayload)
-        void invalidate("overview", "sources")
-        sourceIds = [source.id]
-        pipelineSourceBindingRef.current = {
-          mode: "new",
-          signature,
-          ids: sourceIds,
-          createdByWizard: true,
-          sessionKey: pipelineSessionKey
-        }
-      }
-    } else if (wizardDraft.sourceMode === "new") {
-      if (!sourcePayload) throw new Error("Source details are incomplete.")
-    } else {
-      pipelineSourceBindingRef.current = {
-        mode: "existing",
-        signature,
-        ids: sourceIds,
-        createdByWizard: false,
-        sessionKey: pipelineSessionKey
-      }
-    }
+    const binding = await syncPipelineWizardSources({
+      draft: wizardDraft,
+      watchlistId: selectedWatchlistId,
+      sessionKey: pipelineSessionKey,
+      binding: pipelineSourceBindingRef.current,
+      create: async (payloads) => {
+        const ids: number[] = []
+        for (const payload of payloads) ids.push((await createWatchlistSource(payload)).id)
+        return ids
+      },
+      update: updateWatchlistSource
+    })
+    if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
+    pipelineSourceBindingRef.current = binding
+    const sourceIds = binding.ids
 
     assertCurrentAccount(testOptions?.signal)
     const draft = toBriefingPipelineDraft(wizardDraft, sourceIds)
@@ -742,38 +772,18 @@ export const OverviewTab: React.FC = () => {
     }
   }, [assertCurrentAccount, closePipelineSetup, invalidate, persistInactivePipeline, setActiveTab])
 
-  const testPipelineSource = useCallback(async (wizardDraft: PipelineWizardDraft) => {
-    if (wizardDraft.sourceMode === "new") {
-      const result = await testWatchlistSourceDraft({
-        url: wizardDraft.sourceUrl,
-        source_type: wizardDraft.sourceType
-      }, { limit: 6 })
-      return { status: "ready" as const, sourceTest: result }
-    } else {
-      const selectedSources = pipelineSources.filter((source) =>
-        wizardDraft.sourceIds.includes(source.id)
-      )
-      const results = await Promise.all(
-        selectedSources.map((source) =>
-          testWatchlistSourceDraft(
-            { url: source.url, source_type: source.source_type },
-            { limit: 6 }
-          )
-        )
-      )
-      return {
-        status: "ready" as const,
-        sourceTest: {
-          total: results.reduce((total, result) => total + result.total, 0),
-          ingestable: results.reduce((total, result) => total + result.ingestable, 0),
-          filtered: results.reduce((total, result) => total + result.filtered, 0),
-          items: results.flatMap((result) => result.items).slice(0, 6)
-        }
-      }
-    }
-  }, [pipelineSources])
+  const testPipelineSource = useCallback(
+    (wizardDraft: PipelineWizardDraft) => testPipelineWizardSources(wizardDraft, pipelineSources),
+    [pipelineSources]
+  )
 
   const overviewBadges = getOverviewTabBadges(data?.health)
+  const isNewWatchlist = Boolean(data) &&
+    data!.sources.total + data!.jobs.total + data!.outputs.total + data!.items.unread === 0
+  const handleAddFirstFeed = () => {
+    setActiveTab("sources")
+    openSourceForm()
+  }
 
   if (!hasSelectedWatchlist) {
     return (
@@ -847,365 +857,160 @@ export const OverviewTab: React.FC = () => {
         />
       )}
 
-      {data && data.sources.total > 0 && data.jobs.total === 0 && (
-        <DesignSystemAlert
-          variant="info"
-          title={t("watchlists:overview.noBriefing.title", "Ready for a briefing schedule")}
-          action={{
-            label: t("watchlists:overview.noBriefing.setup", "Set up briefing"),
-            onClick: openPipelineSetup
-          }}
-        >
-          {t(
-            "watchlists:overview.noBriefing.description",
-            "Your feeds are ready. Choose cadence, format, audio, and delivery in the same setup flow."
-          )}
-        </DesignSystemAlert>
-      )}
-
       {error && (
         <DesignSystemAlert variant="error" title={error} />
       )}
 
-      {data && (
+      {data && isNewWatchlist && (
+        <section
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-border p-4"
+          data-testid="watchlists-overview-first-run"
+        >
+          <p className="m-0 text-sm text-text-muted">
+            {t("watchlists:overview.firstRun.other", "Or start with feeds and set up the briefing later.")}
+          </p>
+          <Button onClick={handleAddFirstFeed}>
+            {t("watchlists:overview.firstRun.addFeed", "Add a feed")}
+          </Button>
+          <Button onClick={handleOpenSources}>
+            {t("watchlists:overview.firstRun.importFeeds", "Import feeds")}
+          </Button>
+        </section>
+      )}
+
+      {data && !isNewWatchlist && (
         <>
-          <DesignSystemAlert
-            variant={data.systemHealth === "degraded" ? "warning" : "success"}
-            title={
-              data.systemHealth === "degraded"
-                ? t("watchlists:overview.health.degradedTitle", "System requires attention")
-                : t("watchlists:overview.health.healthyTitle", "System healthy")
-            }
-          >
-            {data.systemHealth === "degraded"
-              ? t(
-                  "watchlists:overview.health.degradedDescription",
-                  "Some sources, recent runs, or reports need review. Open the linked surface to investigate."
-                )
-              : t(
-                  "watchlists:overview.health.healthyDescription",
-                  "No recent failed runs and source health is stable."
-                )}
-          </DesignSystemAlert>
-
-          <Card
-            size="small"
-            title={t("watchlists:overview.alertHealth.title", "Alerts and health")}
-            data-testid="watchlists-overview-alert-health-summary"
-          >
-            <div className="grid gap-3 md:grid-cols-2">
-              <div
-                className="rounded-md border border-border bg-background p-3"
-                data-testid="watchlists-overview-content-alerts"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-2 font-medium text-text">
-                    <BellRing className="h-4 w-4" />
-                    {t("watchlists:overview.alertHealth.contentTitle", "Content alerts")}
-                  </div>
-                  <Tag color={(data.alerts?.unread || 0) > 0 ? "orange" : "default"}>
-                    {data.alerts?.unread || 0}
-                  </Tag>
-                </div>
-                <div className="mt-2 text-sm font-medium text-text">
-                  {(data.alerts?.unread || 0) > 0
-                    ? t("watchlists:overview.alertHealth.unreadAlerts", "Unread content alerts")
-                    : t("watchlists:overview.alertHealth.noUnreadAlerts", "No unread content alerts")}
-                </div>
-                <p className="mb-3 mt-1 text-sm text-text-muted">
-                  {t(
-                    "watchlists:overview.alertHealth.contentDescription",
-                    "New updates matching your Watchlist alert rules."
-                  )}
-                </p>
-                <Button size="small" onClick={handleOpenAlerts}>
-                  {(data.alerts?.unread || 0) > 0
-                    ? t("watchlists:overview.alertHealth.reviewAlerts", "Review alerts")
-                    : t("watchlists:overview.alertHealth.createRule", "Create content alert rule")}
-                </Button>
-              </div>
-
-              <div
-                className="rounded-md border border-border bg-background p-3"
-                data-testid="watchlists-overview-health-issues"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-2 font-medium text-text">
-                    <AlertTriangle className="h-4 w-4" />
-                    {t("watchlists:overview.alertHealth.healthTitle", "Health issues")}
-                  </div>
-                  <Tag color={data.health.attention.total > 0 ? "red" : "default"}>
-                    {data.health.attention.total}
-                  </Tag>
-                </div>
-                <div className="mt-2 text-sm font-medium text-text">
-                  {data.health.attention.total > 0
-                    ? t("watchlists:overview.alertHealth.healthIssues", "Health issues")
-                    : t("watchlists:overview.alertHealth.noHealthIssues", "No health issues")}
-                </div>
-                <p className="mb-3 mt-1 text-sm text-text-muted">
-                  {t(
-                    "watchlists:overview.alertHealth.healthDescription",
-                    "Run failures and source problems are health issues, not content alerts."
-                  )}
-                </p>
-                <Button size="small" onClick={handleOpenRuns}>
-                  {t("watchlists:overview.alertHealth.openActivity", "Open Activity")}
-                </Button>
-              </div>
-            </div>
-          </Card>
-
-          {data.health.attention.total > 0 && (
-            <Card
-              size="small"
-              title={t("watchlists:overview.attention.title", "Attention needed")}
+          {data.health.attention.total > 0 ? (
+            <section
+              className="rounded-xl border border-border bg-surface p-4"
+              aria-labelledby="watchlists-overview-attention-heading"
+              data-testid="watchlists-overview-attention"
             >
-              <p className="mb-3 text-sm text-text-muted">
-                {t(
-                  "watchlists:overview.attention.description",
-                  "Open the highest-risk surfaces directly from here."
-                )}
-              </p>
-              <Space wrap>
+              <h2 id="watchlists-overview-attention-heading" className="m-0 mb-3 flex items-center gap-2 text-base font-semibold text-text">
+                <AlertTriangle className="h-4 w-4 text-warn" aria-hidden />
+                {t("watchlists:overview.attention.heading", "Needs attention")}
+              </h2>
+              <div className="flex flex-wrap gap-2">
                 {overviewBadges.sources > 0 && (
-                  <Button
-                    danger
-                    onClick={handleOpenAttentionSources}
-                    data-testid="watchlists-overview-attention-sources"
-                  >
+                  <Button onClick={handleOpenSources} data-testid="watchlists-overview-attention-sources">
                     {t("watchlists:overview.attention.sources", "Feeds need review ({{count}})", {
                       count: overviewBadges.sources
                     })}
                   </Button>
                 )}
                 {overviewBadges.runs > 0 && (
-                  <Button
-                    danger
-                    onClick={handleOpenFailedRuns}
-                    data-testid="watchlists-overview-attention-runs"
-                  >
+                  <Button onClick={handleOpenFailedRuns} data-testid="watchlists-overview-attention-runs">
                     {t("watchlists:overview.attention.runs", "Activity needs review ({{count}})", {
                       count: overviewBadges.runs
                     })}
                   </Button>
                 )}
                 {overviewBadges.outputs > 0 && (
-                  <Button
-                    danger
-                    onClick={handleOpenAttentionOutputs}
-                    data-testid="watchlists-overview-attention-outputs"
-                  >
+                  <Button onClick={handleOpenAttentionOutputs} data-testid="watchlists-overview-attention-outputs">
                     {t("watchlists:overview.attention.outputs", "Reports need review ({{count}})", {
                       count: overviewBadges.outputs
                     })}
                   </Button>
                 )}
                 {data.jobs.attention > 0 && (
-                  <Button
-                    onClick={handleOpenJobs}
-                    data-testid="watchlists-overview-attention-jobs"
-                  >
+                  <Button onClick={handleOpenJobs} data-testid="watchlists-overview-attention-jobs">
                     {t("watchlists:overview.attention.jobs", "Monitors need schedule fixes ({{count}})", {
                       count: data.jobs.attention
                     })}
                   </Button>
                 )}
-              </Space>
-            </Card>
-          )}
-
-          {data.sources.total > 0 && data.jobs.total > 0 && (
-            <DesignSystemAlert
-              variant="info"
-              title={t("watchlists:overview.setupComplete.title", "Setup complete")}
-              action={{
-                label: t("watchlists:overview.setupComplete.openActivity", "Open Activity"),
-                onClick: handleOpenRuns
-              }}
-            >
-              {data.jobs.nextRunAt
-                ? t(
-                    "watchlists:overview.setupComplete.nextRunDescription",
-                    "Your next monitor run is {{time}}. New content will appear in Updates and Activity.",
-                    { time: formatRelativeTime(data.jobs.nextRunAt, t) }
-                  )
-                : t(
-                    "watchlists:overview.setupComplete.runNowDescription",
-                    "Run a monitor from Monitors to generate your first Updates and Activity entries."
-                  )}
-            </DesignSystemAlert>
-          )}
-
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <Card
-              size="small"
-              title={(
-                <span className="flex items-center gap-2">
-                  <Rss className="h-4 w-4" />
-                  {t("watchlists:overview.cards.sources.title", "Feeds")}
-                </span>
-              )}
-              extra={(
-                <Button type="link" size="small" onClick={handleOpenSources}>
-                  {t("watchlists:overview.openSources", "Open")}
-                </Button>
-              )}
-            >
-              <Statistic
-                value={data.sources.total}
-                title={t("watchlists:overview.cards.sources.total", "Total")}
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Tag color="green">
-                  {t("watchlists:overview.cards.sources.healthy", "Healthy {{count}}", {
-                    count: data.sources.healthy
-                  })}
-                </Tag>
-                <Tag color={data.sources.degraded > 0 ? "red" : "default"}>
-                  {t("watchlists:overview.cards.sources.degraded", "Degraded {{count}}", {
-                    count: data.sources.degraded
-                  })}
-                </Tag>
-                <Tag>
-                  {t("watchlists:overview.cards.sources.inactive", "Inactive {{count}}", {
-                    count: data.sources.inactive
-                  })}
-                </Tag>
               </div>
-            </Card>
-
-            <Card
-              size="small"
-              title={(
-                <span className="flex items-center gap-2">
-                  <Workflow className="h-4 w-4" />
-                  {t("watchlists:overview.cards.jobs.title", "Monitors")}
-                </span>
-              )}
-              extra={(
-                <Button type="link" size="small" onClick={handleOpenJobs}>
-                  {t("watchlists:overview.openJobs", "Open")}
-                </Button>
-              )}
-            >
-              <Statistic
-                value={data.jobs.active}
-                title={t("watchlists:overview.cards.jobs.active", "Active")}
-                suffix={`/ ${data.jobs.total}`}
-              />
-              <div className="mt-3 text-xs text-text-muted">
-                {data.jobs.nextRunAt
-                  ? t("watchlists:overview.cards.jobs.nextRun", "Next run {{time}}", {
-                      time: formatRelativeTime(data.jobs.nextRunAt, t, { compact: true })
-                    })
-                  : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
-              </div>
-            </Card>
-
-            <Card
-              size="small"
-              title={(
-                <span className="flex items-center gap-2">
-                  <Newspaper className="h-4 w-4" />
-                  {t("watchlists:overview.cards.items.title", "Updates")}
-                </span>
-              )}
-              extra={(
-                <Button type="link" size="small" onClick={handleOpenItems}>
-                  {t("watchlists:overview.openItems", "Open")}
-                </Button>
-              )}
-            >
-              <Statistic
-                value={data.items.unread}
-                title={t("watchlists:overview.cards.items.unread", "Unread")}
-              />
-            </Card>
-
-            <Card
-              size="small"
-              title={(
-                <span className="flex items-center gap-2">
-                  {data.runs.running + data.runs.pending > 0 ? (
-                    <AlertTriangle className="h-4 w-4 text-warning" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4 text-success" />
-                  )}
-                  {t("watchlists:overview.cards.runs.title", "Activity")}
-                </span>
-              )}
-              extra={(
-                <Button type="link" size="small" onClick={() => setActiveTab("runs")}>
-                  {t("watchlists:overview.openRuns", "Open")}
-                </Button>
-              )}
-            >
-              <Statistic
-                value={data.runs.running}
-                title={t("watchlists:overview.cards.runs.running", "Running")}
-              />
-              <div className="mt-3 text-xs text-text-muted">
-                {t("watchlists:overview.cards.runs.pending", "Pending {{count}}", {
-                  count: data.runs.pending
-                })}
-              </div>
-            </Card>
-          </div>
-
-          <Card
-            size="small"
-            title={t("watchlists:overview.failedRuns.title", "Recent Failed Runs")}
-          >
-            {data.runs.recentFailed.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t("watchlists:overview.failedRuns.empty", "No recent failures")}
-              />
-            ) : (
-              <List
-                dataSource={data.runs.recentFailed}
-                renderItem={(run) => (
-                  <List.Item
-                    actions={[
-                      <Button
-                        key={`open-${run.id}`}
-                        size="small"
-                        type="link"
-                        onClick={() => handleOpenRun(run.id)}
-                      >
-                        {t("watchlists:overview.failedRuns.viewRun", "View run")}
-                      </Button>
-                    ]}
-                  >
-                    <List.Item.Meta
-                      title={(
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium">
-                            {run.job_name ||
-                              t("watchlists:overview.failedRuns.jobFallback", "Monitor #{{id}}", {
-                                id: run.job_id
-                              })}
-                          </span>
-                          <Tag color="red">{t("watchlists:overview.failedRuns.failed", "Failed")}</Tag>
+              {data.runs.recentFailed.length > 0 && (
+                <ul className="m-0 mt-3 list-none divide-y divide-border p-0" aria-label={t("watchlists:overview.failedRuns.title", "Recent failed runs")}>
+                  {data.runs.recentFailed.map((run) => {
+                    const monitor = run.job_name ||
+                      t("watchlists:overview.failedRuns.jobFallback", "Monitor #{{id}}", { id: run.job_id })
+                    return (
+                      <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                        <span className="min-w-0">
+                          <span className="font-medium text-text">{monitor}</span>
                           {run.finished_at && (
-                            <span className="text-xs text-text-muted">
-                              {formatRelativeTime(run.finished_at, t)}
-                            </span>
+                            <span className="ms-2 text-xs text-text-muted">{formatRelativeTime(run.finished_at, t)}</span>
                           )}
-                        </div>
-                      )}
-                      description={
-                        run.error_msg || t("watchlists:overview.failedRuns.noError", "No error details available")
-                      }
-                    />
-                  </List.Item>
-                )}
-              />
-            )}
-          </Card>
+                          {run.error_msg && <span className="block text-text-muted">{run.error_msg}</span>}
+                        </span>
+                        <Button
+                          size="small"
+                          type="link"
+                          aria-label={t("watchlists:overview.failedRuns.viewRunAria", "View run: {{monitor}}", { monitor })}
+                          onClick={() => handleOpenRun(run.id)}
+                        >
+                          {t("watchlists:overview.failedRuns.viewRun", "View run")}
+                        </Button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          ) : (
+            <p
+              className="m-0 flex items-center gap-2 text-sm text-text-muted"
+              role="status"
+              data-testid="watchlists-overview-all-clear"
+            >
+              <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
+              {data.jobs.nextRunAt
+                ? t("watchlists:overview.allClear.scheduled", "No problems found. {{nextRun}}.", {
+                    nextRun: describeNextRun(data.jobs.nextRunAt, t)
+                  })
+                : t("watchlists:overview.allClear.manual", "No problems found. No monitor is scheduled to run.")}
+            </p>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" data-testid="watchlists-overview-stats">
+            <OverviewStat
+              icon={<Rss className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.sources.title", "Feeds")}
+              value={String(data.sources.total)}
+              detail={data.sources.degraded > 0
+                ? t("watchlists:overview.stats.feedProblems", "{{count}} with problems", { count: data.sources.degraded })
+                : undefined}
+              onClick={handleOpenSources}
+            />
+            <OverviewStat
+              icon={<Workflow className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.jobs.title", "Monitors")}
+              value={t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
+                active: data.jobs.active,
+                total: data.jobs.total
+              })}
+              detail={data.jobs.nextRunAt
+                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
+                : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
+              onClick={handleOpenJobs}
+            />
+            <OverviewStat
+              icon={<Newspaper className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.items.title", "Updates")}
+              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })}
+              onClick={handleOpenItems}
+            />
+            <OverviewStat
+              icon={<BellRing className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.alertHealth.contentTitle", "Content alerts")}
+              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })}
+              onClick={handleOpenAlerts}
+              testId="watchlists-overview-content-alerts"
+            />
+            <OverviewStat
+              icon={<Play className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.runs.title", "Activity")}
+              value={t("watchlists:overview.stats.running", "{{count}} running", { count: data.runs.running })}
+              detail={data.runs.pending > 0
+                ? t("watchlists:overview.cards.runs.pending", "Pending {{count}}", { count: data.runs.pending })
+                : undefined}
+              onClick={handleOpenRuns}
+            />
+          </div>
         </>
       )}
+
 
       <PipelineWizard
         open={pipelineSetupOpen}

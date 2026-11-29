@@ -194,8 +194,8 @@ describe("ReportEvidencePanel", () => {
 
     render(<ReportEvidencePanel outputId={77} />)
 
-    expect(await screen.findByText("Live provenance only")).toBeInTheDocument()
-    expect(screen.getByText("Live provenance only").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    expect(await screen.findByText("No saved evidence")).toBeInTheDocument()
+    expect(screen.getByText("No saved evidence").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     expect(
       screen.getByText("This older report was created before evidence snapshots were available.")
     ).toBeInTheDocument()

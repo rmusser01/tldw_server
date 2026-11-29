@@ -5,6 +5,7 @@ import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
   createWatchlistOutput,
   fetchScrapedItems,
+  fetchWatchlistJobs,
   fetchWatchlistRuns,
   fetchWatchlistTemplates
 } from "@/services/watchlists"
@@ -12,11 +13,14 @@ import type {
   ScrapedItem,
   WatchlistContainer,
   WatchlistOutput,
-  WatchlistReportPreset
+  WatchlistReportPreset,
+  WatchlistRun
 } from "@/types/watchlists"
 import { Alert } from "@/components/ui"
 import { Badge } from "@/components/ui/primitives/Badge"
 import { READY_STATE_LABEL } from "@/design-system/states"
+import { formatRelativeTime } from "@/utils/dateFormatters"
+import { getTemplateDisplay } from "../TemplatesTab/template-display"
 
 interface ReportBuilderDrawerProps {
   open: boolean
@@ -24,6 +28,8 @@ interface ReportBuilderDrawerProps {
   defaultRunId?: number | null
   onClose: () => void
   onCreated: (output: WatchlistOutput) => void
+  /** Leave for Updates, where items are queued for a report. */
+  onOpenUpdates?: () => void
 }
 
 interface PreflightWarning {
@@ -81,7 +87,7 @@ const buildPreflightWarnings = (
   if (queuedItems.some((item) => !item.reviewed)) {
     warnings.push({
       code: "unreviewed_updates",
-      label: "One or more queued updates have not been reviewed.",
+      label: "One or more queued updates are unread.",
       severity: "warning"
     })
   }
@@ -94,7 +100,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   selectedWatchlist,
   defaultRunId,
   onClose,
-  onCreated
+  onCreated,
+  onOpenUpdates
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [preset, setPreset] = useState<WatchlistReportPreset>(() => presetForWatchlist(selectedWatchlist))
@@ -139,7 +146,20 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const { data: templatePage } = useWatchlistsQuery("templates", null, ({ signal }) => fetchWatchlistTemplates(signal), {
     enabled: open
   })
+  const jobsParams = { watchlist_id: watchlistId, page: 1, size: 200 }
+  const { data: jobsPage } = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal), {
+    enabled: open
+  })
   const runs = runsQuery.data?.items ?? []
+  const describeRun = (run: WatchlistRun): string => {
+    const monitor = jobsPage?.items.find((job) => job.id === run.job_id)?.name ??
+      t("watchlists:overview.failedRuns.jobFallback", "Monitor #{{id}}", { id: run.job_id })
+    return t("watchlists:reports.builder.runLabel", "{{monitor}}, {{time}} (run #{{id}})", {
+      monitor,
+      time: run.started_at ? formatRelativeTime(run.started_at, t) : t("watchlists:reports.builder.notStarted", "not started"),
+      id: run.id
+    })
+  }
   const templates = templatePage?.items ?? []
   const loadingRuns = runsQuery.isLoading
   const choiceMatchesScope = runSelection &&
@@ -208,7 +228,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         require_reviewed_items: false,
         template_name: templateName || undefined
       })
-      message.success(t("watchlists:reports.builder.created", "Generated defensible report."))
+      message.success(t("watchlists:reports.builder.created", "Report generated."))
       onCreated(created)
     } catch (err) {
       console.error("Failed to create Watchlist report:", err)
@@ -231,7 +251,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
 
   const generateLabel = hasNonBlockingWarnings
     ? t("watchlists:reports.builder.proceedWithWarnings", "Proceed with warnings")
-    : t("watchlists:reports.builder.generate", "Generate defensible report")
+    : t("watchlists:reports.builder.generate", "Generate report")
 
   return (
     <Drawer
@@ -257,8 +277,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         data-layout={isConstrained ? "stacked" : "wide"}
       >
         <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1">
+          <div className="grid gap-3">
+            <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
                 {t("watchlists:reports.builder.preset", "Report preset")}
               </span>
@@ -274,7 +294,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 ]}
               />
             </label>
-            <label className="space-y-1">
+            <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
                 {t("watchlists:reports.builder.run", "Run")}
               </span>
@@ -288,7 +308,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 className="w-full"
                 options={runs.map((run) => ({
                   value: run.id,
-                  label: `Run #${run.id}`
+                  label: describeRun(run)
                 }))}
               />
             </label>
@@ -307,12 +327,13 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
           </label>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1">
+            <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
                 {t("watchlists:reports.builder.format", "Format")}
               </span>
               <Select
                 data-testid="report-builder-format"
+                className="w-full"
                 value={format}
                 onChange={(value) => setFormat(value === "html" ? "html" : "md")}
                 options={[
@@ -321,18 +342,20 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 ]}
               />
             </label>
-            <label className="space-y-1">
+            <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
                 {t("watchlists:reports.builder.template", "Template")}
               </span>
               <Select
                 data-testid="report-builder-template"
+                className="w-full"
+                placeholder={t("watchlists:reports.builder.templateDefault", "Standard layout")}
                 value={templateName ?? undefined}
                 onChange={(value) => setTemplateName(typeof value === "string" && value ? value : null)}
                 allowClear
                 options={templates.map((template) => ({
                   value: template.name,
-                  label: template.name
+                  label: getTemplateDisplay(template, t).name
                 }))}
               />
             </label>
@@ -365,7 +388,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                   <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                     <span>{item.title || `Update #${item.id}`}</span>
                     <div className="flex flex-wrap gap-1">
-                      {item.reviewed ? <Tag color="green">Reviewed</Tag> : <Tag color="gold">Needs review</Tag>}
+                      {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
                       {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
                     </div>
                   </div>
@@ -376,7 +399,13 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={t("watchlists:reports.builder.emptyQueue", "No queued updates found for this run.")}
-            />
+            >
+              {onOpenUpdates && (
+                <Button onClick={onOpenUpdates}>
+                  {t("watchlists:reports.builder.openUpdates", "Choose updates to include")}
+                </Button>
+              )}
+            </Empty>
           )}
         </div>
 

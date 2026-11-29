@@ -2,9 +2,10 @@
 
 import React from "react"
 import axe from "axe-core"
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { useTutorialStore } from "@/store/tutorials"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
 import {
   WATCHLISTS_ISSUE_REPORT_URL,
@@ -454,50 +455,38 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
     )
   })
 
-  it("supports guided-tour start and resume with persisted progress", () => {
-    const { unmount } = render(<WatchlistsPlaygroundPage />)
-
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
-    fireEvent.click(screen.getByTestId("watchlists-start-guide"))
-    expect(screen.queryByRole("dialog", { name: "Watchlists help" })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("dialog")).toHaveLength(1)
-    expect(screen.getByRole("dialog", { name: "Watchlists guided tour" })).toBeInTheDocument()
-    expect(screen.getByText("Step 1 of 5")).toBeInTheDocument()
-    expect(
-      screen.getByText("Feeds are inputs for monitors. Add RSS/site feeds before scheduling Activity checks.")
-    ).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Next" }))
-    expect(screen.getByText("Step 2 of 5")).toBeInTheDocument()
-    expect(
-      screen.getByText("Monitors define schedule, filters, and template-driven reports, including optional audio.")
-    ).toBeInTheDocument()
-
-    const persisted = JSON.parse(localStorage.getItem("watchlists:guided-tour:v1") || "{}")
-    expect(persisted.status).toBe("in_progress")
-    expect(persisted.step).toBe(1)
-    expect(mocks.trackWatchlistsOnboardingTelemetryMock).toHaveBeenCalledWith({
-      type: "guided_tour_started"
-    })
-    expect(mocks.trackWatchlistsOnboardingTelemetryMock).toHaveBeenCalledWith({
-      type: "guided_tour_step_viewed",
-      step: 1
-    })
-
-    unmount()
+  it("starts the one page tour from Help", async () => {
     render(<WatchlistsPlaygroundPage />)
 
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
-    expect(screen.getByTestId("watchlists-resume-guide")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-resume-guide"))
+    fireEvent.click(screen.getByTestId("watchlists-start-guide"))
+
+    await waitFor(() => expect(useTutorialStore.getState().activeTutorialId).toBe("watchlists-basics"))
     expect(screen.queryByRole("dialog", { name: "Watchlists help" })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("dialog")).toHaveLength(1)
-    expect(screen.getByRole("dialog", { name: "Watchlists guided tour" })).toBeInTheDocument()
-    expect(screen.getByText("Step 2 of 5")).toBeInTheDocument()
-    expect(mocks.trackWatchlistsOnboardingTelemetryMock).toHaveBeenCalledWith({
-      type: "guided_tour_resumed",
-      step: 2
-    })
+    useTutorialStore.getState().endTutorial()
+  })
+
+  it("keeps the same tabs while the tour runs", async () => {
+    localStorage.setItem("watchlists:show-all-views:v1", "false")
+    render(<WatchlistsPlaygroundPage />)
+    const tabs = () => screen.getAllByTestId(/^watchlists-tab-(overview|sources|jobs|runs|items|alerts|outputs|templates|settings)$/)
+      .map((tab) => tab.dataset.testid)
+    await screen.findByTestId("watchlists-tab-sources")
+    const before = tabs()
+
+    act(() => useTutorialStore.getState().startTutorial("watchlists-basics"))
+    expect(tabs()).toEqual(before)
+    act(() => useTutorialStore.getState().endTutorial())
+  })
+
+  it("documents the shortcuts that work", () => {
+    render(<WatchlistsPlaygroundPage />)
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
+
+    const help = screen.getByTestId("watchlists-help-panel")
+    expect(help).toHaveTextContent("1 \u2013 5")
+    expect(help).not.toHaveTextContent("Ctrl + K")
+    expect(help).not.toHaveTextContent("8-tab")
   })
 
   it("reflows constrained RTL Help with long localized copy and reachable controls", () => {
@@ -531,24 +520,6 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
     }
   })
 
-  it("restores Help trigger focus after escaping the guided tour", async () => {
-    render(<WatchlistsPlaygroundPage />)
-
-    const helpTrigger = screen.getByRole("button", { name: "Open Watchlists help" })
-    helpTrigger.focus()
-    fireEvent.click(helpTrigger)
-    fireEvent.click(screen.getByTestId("watchlists-start-guide"))
-
-    const tour = await screen.findByRole("dialog", { name: "Watchlists guided tour" })
-    expect(screen.getAllByRole("dialog")).toHaveLength(1)
-    fireEvent.keyDown(tour, { key: "Escape" })
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Watchlists guided tour" })).not.toBeInTheDocument()
-      expect(helpTrigger).toHaveFocus()
-    })
-  })
-
   it("shows first-time teach points for jobs/templates and persists dismissal", () => {
     mocks.state.activeTab = "jobs"
     const { rerender } = render(<WatchlistsPlaygroundPage />)
@@ -576,25 +547,6 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
     )
     const nextPersisted = JSON.parse(localStorage.getItem("watchlists:teach-points:v1") || "{}")
     expect(nextPersisted.templatesAuthoring).toBe(true)
-  })
-
-  it("marks guided tour complete and shows completion notice", () => {
-    render(<WatchlistsPlaygroundPage />)
-
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
-    fireEvent.click(screen.getByTestId("watchlists-start-guide"))
-    fireEvent.click(screen.getByRole("button", { name: "Next" }))
-    fireEvent.click(screen.getByRole("button", { name: "Next" }))
-    fireEvent.click(screen.getByRole("button", { name: "Next" }))
-    fireEvent.click(screen.getByRole("button", { name: "Next" }))
-    fireEvent.click(screen.getByRole("button", { name: "Finish" }))
-
-    expect(screen.getByText("Guided tour complete")).toBeInTheDocument()
-    const persisted = JSON.parse(localStorage.getItem("watchlists:guided-tour:v1") || "{}")
-    expect(persisted.status).toBe("completed")
-    expect(mocks.trackWatchlistsOnboardingTelemetryMock).toHaveBeenCalledWith({
-      type: "guided_tour_completed"
-    })
   })
 
   it("exposes attention badge labels and passes aria-name baseline checks", async () => {

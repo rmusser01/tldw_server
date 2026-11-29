@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Opret overvågningsliste",
     "containerTitle": "Opret overvågningsliste",
-    "containerHelp": "Opret først projektbeholderen. Kilder, frekvens, briefing, levering og test følger i ét samlet opsætningsforløb.",
+    "containerHelp": "Navngiv den, og vælg derefter kilder, tidsplan, format og levering. Intet gemmes, før du tester eller aktiverer.",
     "actions": {
-      "continue": "Fortsæt til Kilder"
+      "continue": "Fortsæt til Kilder",
+      "createOnly": "Opret uden briefing"
     },
     "sections": {
       "preset": "Domæneforvalg"
@@ -103,7 +104,9 @@
         "fallback": "Kilde {{id}}"
       },
       "sources": {
-        "help": "Vælg eksisterende kilder, eller tilføj en, og test derefter forbindelsen."
+        "help": "Vælg eksisterende kilder, eller tilføj en, og test derefter forbindelsen.",
+        "urlsHelp": "Én pr. linje. Indsæt feedadresser, eller en hjemmeside og test den for at finde dens feed.",
+        "nameOptional": "Valgfrit"
       },
       "sourcesLoading": "Indlæser kilder...",
       "sourcesError": "Feeds til opsætningen kunne ikke indlæses.",
@@ -116,7 +119,10 @@
         "sample": "Eksempelelementer",
         "readyItem": "Klar",
         "filteredItem": "Filtreret",
-        "untitled": "Element uden titel"
+        "untitled": "Element uden titel",
+        "empty": "Kilden kan nås, men returnerede ingen opdateringer. Kontrollér, at URL'en peger på et feed eller en listeside.",
+        "results": "Resultater af kildetest",
+        "useFeed": "Brug {{url}}"
       },
       "fields": {
         "sources": "Kilder",
@@ -305,7 +311,8 @@
           "failed": "Mislykket",
           "skipped": "Sprunget over",
           "cancelled": "Annulleret"
-        }
+        },
+        "turnOffAudio": "Slå lyd fra"
       },
       "activate": {
         "ready": "Tidsplan aktiveret.",
@@ -338,7 +345,7 @@
       },
       "empty": {
         "scheduled": "Din første briefing er planlagt til {{date}}.",
-        "manual": "Ikke startet. Test nu."
+        "manual": "Der er endnu ikke oprettet en briefing. Kør overvågningen, når du er klar."
       },
       "generatedAt": "Genereret {{date}}",
       "untitled": "briefing {{runId}}",
@@ -415,7 +422,7 @@
         "inspect": "Undersøg kørsel",
         "inspectAria": "Undersøg kørsel {{runId}}: {{name}}",
         "viewReports": "Se alle rapporter",
-        "testNow": "Test nu",
+        "testNow": "Kør nu",
         "downloadAudio": "Download lyd",
         "downloadAudioAria": "Download lyd: {{name}}",
         "retryExactAria": "Prøv igen {{stage}}: {{name}}",
@@ -430,11 +437,11 @@
         "readyText": "{{name}}: rapport klar.",
         "readyWithAudio": "{{name}}: Klar. lyd / shownoter.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Test nu: i kø."
+        "testQueued": "Kørslen er sat i kø. Fremdrift vises i den seneste briefing."
       },
       "retryError": "Prøv igen mislykket. Undersøg kørsel.",
       "regenerateError": "Gendan lyd: mislykket.",
-      "testError": "Test nu: mislykket.",
+      "testError": "Kørslen kunne ikke startes.",
       "status": {
         "ready": "Klar",
         "failed": "Mislykket",

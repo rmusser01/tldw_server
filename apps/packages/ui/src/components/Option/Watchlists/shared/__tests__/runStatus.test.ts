@@ -3,7 +3,8 @@ import {
   isWatchlistRunActive,
   isWatchlistRunSuccessful,
   isWatchlistRunTerminal,
-  normalizeWatchlistRunStatus
+  normalizeWatchlistRunStatus,
+  toBackendRunStatus
 } from "../runStatus"
 
 describe("watchlist run status helpers", () => {
@@ -26,5 +27,17 @@ describe("watchlist run status helpers", () => {
     expect(isWatchlistRunTerminal("cancelled")).toBe(true)
     expect(isWatchlistRunTerminal("canceled")).toBe(true)
     expect(isWatchlistRunTerminal("running")).toBe(false)
+  })
+
+  it("filters finished runs by the status the API stores", () => {
+    expect(toBackendRunStatus("completed")).toBe("succeeded")
+    expect(toBackendRunStatus("failed")).toBe("failed")
+    expect(toBackendRunStatus(undefined)).toBeUndefined()
+  })
+
+  it("treats a partial run as finished but never as a success", () => {
+    expect(isWatchlistRunTerminal("partial")).toBe(true)
+    expect(isWatchlistRunActive("partial")).toBe(false)
+    expect(isWatchlistRunSuccessful("partial")).toBe(false)
   })
 })

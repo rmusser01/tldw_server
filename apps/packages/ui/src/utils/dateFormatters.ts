@@ -6,6 +6,45 @@ interface FormatRelativeTimeOptions {
   locale?: string
 }
 
+const CLOCK_SKEW_TOLERANCE_MS = 60_000
+
+const formatFutureTime = (
+  date: Date,
+  aheadMs: number,
+  t: TFunction,
+  { compact = false, locale }: FormatRelativeTimeOptions
+): string => {
+  const mins = Math.round(aheadMs / (1000 * 60))
+  const hours = Math.round(aheadMs / (1000 * 60 * 60))
+  const days = Math.round(aheadMs / (1000 * 60 * 60 * 24))
+
+  if (mins < 60) {
+    return compact
+      ? t("relativeTime.inMinutesShort", { count: mins, defaultValue: `in ${mins}m` })
+      : t("relativeTime.inMinutes", {
+          count: mins,
+          defaultValue: `in ${mins} minute${mins !== 1 ? "s" : ""}`
+        })
+  }
+  if (hours < 24) {
+    return compact
+      ? t("relativeTime.inHoursShort", { count: hours, defaultValue: `in ${hours}h` })
+      : t("relativeTime.inHours", {
+          count: hours,
+          defaultValue: `in ${hours} hour${hours !== 1 ? "s" : ""}`
+        })
+  }
+  if (days < 7) {
+    return compact
+      ? t("relativeTime.inDaysShort", { count: days, defaultValue: `in ${days}d` })
+      : t("relativeTime.inDays", {
+          count: days,
+          defaultValue: `in ${days} day${days !== 1 ? "s" : ""}`
+        })
+  }
+  return date.toLocaleDateString(locale)
+}
+
 export const formatRelativeTime = (
   isoString: string,
   t: TFunction,
@@ -21,6 +60,11 @@ export const formatRelativeTime = (
   const diffMins = Math.floor(diffMs / (1000 * 60))
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
+
+  // Server clocks can run slightly ahead; so under a minute ahead still reads as now.
+  if (diffMs < -CLOCK_SKEW_TOLERANCE_MS) {
+    return formatFutureTime(date, -diffMs, t, { compact, locale })
+  }
 
   if (diffMins < 1) {
     return t("relativeTime.justNow", "Just now")

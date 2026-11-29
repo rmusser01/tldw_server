@@ -1,0 +1,71 @@
+import React from "react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+import { RunSourceResults } from "../RunSourceResults"
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (_key: string, fallback: string, options?: Record<string, unknown>) =>
+      fallback.replace(/\{\{(\w+)\}\}/g, (_match, token) => String(options?.[token] ?? ""))
+  })
+}))
+
+const statuses = [
+  { source_id: 1, name: "The Verge", status: "ok", error: null, items_found: 10, items_ingested: 10 },
+  { source_id: 2, name: "Dead blog", status: "error:404", error: "HTTP 404", items_found: 0, items_ingested: 0 },
+  {
+    source_id: 3,
+    name: "Hacker News",
+    status: "partial:extraction",
+    error: "1 of 20 articles could not be read",
+    items_found: 20,
+    items_ingested: 19
+  }
+]
+
+const renderResults = (value: unknown) => {
+  const onEditSource = vi.fn()
+  render(<RunSourceResults statuses={value} onEditSource={onEditSource} />)
+  return { onEditSource }
+}
+
+describe("RunSourceResults", () => {
+  it("names every source, what happened and why", () => {
+    renderResults(statuses)
+
+    const rows = screen.getAllByRole("row").slice(1)
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent("Dead blog")
+    expect(rows[0]).toHaveTextContent("Not found (404)")
+    expect(rows[0]).toHaveTextContent("HTTP 404")
+    expect(rows[1]).toHaveTextContent("Hacker News")
+    expect(rows[1]).toHaveTextContent("19 of 20")
+    expect(rows[2]).toHaveTextContent("The Verge")
+    expect(rows[2]).toHaveTextContent("Healthy")
+  })
+
+  it("summarizes how many sources worked", () => {
+    renderResults(statuses)
+    expect(screen.getByText("29 updates from 2 of 3 sources.")).toBeInTheDocument()
+  })
+
+  it("offers to fix only the sources with problems", () => {
+    const { onEditSource } = renderResults(statuses)
+
+    expect(screen.queryByRole("button", { name: "Edit feed: The Verge" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Edit feed: Dead blog" }))
+    expect(onEditSource).toHaveBeenCalledWith(2)
+  })
+
+  it.each([undefined, null, "nope", []])("renders nothing for %s", (value) => {
+    renderResults(value)
+    expect(screen.queryByRole("table")).not.toBeInTheDocument()
+  })
+
+  it("tolerates malformed entries", () => {
+    renderResults([null, { status: "error" }])
+    const [row] = screen.getAllByRole("row").slice(1)
+    expect(within(row).getByText("Unknown feed")).toBeInTheDocument()
+    expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+  })
+})

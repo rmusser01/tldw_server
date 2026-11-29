@@ -546,7 +546,7 @@ export const JobsTab: React.FC = () => {
     {
       title: t("watchlists:jobs.columns.actions", "Actions"),
       key: "actions",
-      width: 140,
+      width: 190,
       align: "center",
       render: (_, record) => {
         const runNowTooltip = record.active
@@ -777,7 +777,7 @@ export const JobsTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:jobs.totalItems", "{{total}} monitors", { total: jobsTotal })}
+        {t("watchlists:jobs.totalItems", "{{total}} monitors", { total: jobsTotal, count: jobsTotal })}
       </div>
       {jobsTotal > jobsPageSize && (
         <Pagination
@@ -785,7 +785,7 @@ export const JobsTab: React.FC = () => {
           pageSize={jobsPageSize}
           total={jobsTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:jobs.totalItems", "{{total}} monitors", { total })}
+          showTotal={(total) => t("watchlists:jobs.totalItems", "{{total}} monitors", { total, count: total })}
           onChange={(page, pageSize) => {
             setJobsPage(page)
             if (pageSize !== jobsPageSize) {
@@ -831,11 +831,6 @@ export const JobsTab: React.FC = () => {
           </Button>
         </div>
       </div>
-      {!showAdvancedColumns && (
-        <div className="text-xs text-text-subtle">
-          {t("watchlists:jobs.metricsHint", "Showing core columns. Use advanced mode for scope, filters, and run timing.")}
-        </div>
-      )}
 
       {jobsLoadError && (
         <Alert
@@ -889,7 +884,7 @@ export const JobsTab: React.FC = () => {
             total: jobsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
-              t("watchlists:jobs.totalItems", "{{total}} monitors", { total }),
+              t("watchlists:jobs.totalItems", "{{total}} monitors", { total, count: total }),
             onChange: (page, pageSize) => {
               setJobsPage(page)
               if (pageSize !== jobsPageSize) {

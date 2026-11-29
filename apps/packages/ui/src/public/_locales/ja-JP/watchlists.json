@@ -51,7 +51,7 @@
     "message": "ウォッチリストを作成"
   },
   "setupWizard_containerHelp": {
-    "message": "最初にプロジェクトのコンテナーを作成します。ソース、頻度、ブリーフィング、配信、テストは一つの設定フローで続けて構成できます。"
+    "message": "名前を付け、ソース、スケジュール、形式、配信を選びます。テストまたは有効化するまで何も保存されません。"
   },
   "setupWizard_actions_continue": {
     "message": "ソースへ進む"
@@ -696,7 +696,7 @@
     "message": "最初のブリーフィングは{{date}}に予定されています。"
   },
   "overview_latest_empty_manual": {
-    "message": "まだ開始されていません。今すぐテストできます。"
+    "message": "ブリーフィングはまだ作成されていません。準備ができたらモニターを実行してください。"
   },
   "overview_latest_generatedAt": {
     "message": "生成日時 {{date}}"
@@ -852,7 +852,7 @@
     "message": "すべてのレポートを表示"
   },
   "overview_latest_actions_testNow": {
-    "message": "今すぐテスト"
+    "message": "今すぐ実行"
   },
   "overview_latest_announcements_blockingFailure": {
     "message": "{{name}}に失敗しました。実行{{runId}}を確認してください。"
@@ -876,7 +876,7 @@
     "message": "{{name}}：{{stage}}は{{status}}です。"
   },
   "overview_latest_announcements_testQueued": {
-    "message": "テストをキューに追加しました。"
+    "message": "実行をキューに追加しました。進行状況は最新のブリーフィングに表示されます。"
   },
   "overview_latest_retryError": {
     "message": "再試行 失敗. 実行を確認."
@@ -885,7 +885,7 @@
     "message": "再生成 音声: 失敗."
   },
   "overview_latest_testError": {
-    "message": "今すぐテスト: 失敗."
+    "message": "実行を開始できませんでした。"
   },
   "overview_latest_status_ready": {
     "message": "準備完了"
@@ -1138,5 +1138,26 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "有効化する前に、音声サンプルまたは完全テストを正常に生成してください。"
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "ソースには接続できましたが、更新が返されませんでした。URL がフィードまたは一覧ページを指しているか確認してください。"
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "1 行に 1 件。フィードのアドレス、またはサイトのトップページを貼り付けてテストすると、フィードを見つけられます。"
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "任意"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "ソースのテスト結果"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "{{url}} を使用"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "音声をオフにする"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "ブリーフィングなしで作成"
   }
 }

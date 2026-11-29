@@ -340,7 +340,7 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
       await page.goto("/watchlists", { waitUntil: "domcontentloaded" })
       await waitForConnection(page)
 
-      await expect(page.getByTestId("watchlists-health-bar")).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
       // Repeated guidance and commands now live in the Help disclosure.
       await page.getByTestId("watchlists-help-icon").click()
       await expect(page.getByTestId("watchlists-help-panel")).toBeVisible()
@@ -369,14 +369,14 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
       await page.getByTestId("watchlists-open-command-palette").click()
       await page.getByTestId("watchlists-command-nav-activity").click()
 
-      const activitySection = page.getByTestId("watchlists-secondary-activity")
-      await expect(page.getByLabel(/Activity runs table/i)).toBeVisible()
-      await expect(activitySection.getByText("Morning Brief")).toBeVisible()
-      await expect(activitySection.getByRole("button", { name: /Open Reports/i })).toBeVisible()
+      const activityTable = page.getByLabel(/Activity runs table/i)
+      await expect(activityTable).toBeVisible()
+      await expect(activityTable.getByText("Morning Brief")).toBeVisible()
+      await expect(activityTable.getByRole("button", { name: /Open Reports/i })).toBeVisible()
     })
 
     await test.step("Verify the ingested article appears in Updates", async () => {
-      await page.getByRole("tab", { name: /^Updates$/ }).click()
+      await page.getByTestId("watchlists-sub-view-items").click()
 
       const row = page.getByTestId("watchlists-item-row-9001")
       await expect(row).toBeVisible()

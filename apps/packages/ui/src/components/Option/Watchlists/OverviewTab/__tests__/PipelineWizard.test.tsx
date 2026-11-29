@@ -479,15 +479,19 @@ describe("PipelineWizard", () => {
       },
       onTestSource: vi.fn().mockResolvedValue({
         status: "ready",
-        sourceTest: {
-          total: 3,
-          ingestable: 2,
-          filtered: 1,
-          items: [
-            { source_id: 1, source_type: "rss", title: "Ready item", decision: "ingest" },
-            { source_id: 1, source_type: "rss", title: "Filtered item", decision: "filtered" }
-          ]
-        }
+        sourceTests: [{
+          name: "Policy feed",
+          url: "https://example.com/policy.xml",
+          result: {
+            total: 3,
+            ingestable: 2,
+            filtered: 1,
+            items: [
+              { source_id: 1, source_type: "rss", title: "Ready item", decision: "ingest" },
+              { source_id: 1, source_type: "rss", title: "Filtered item", decision: "filtered" }
+            ]
+          }
+        }]
       })
     })
 
@@ -501,13 +505,133 @@ describe("PipelineWizard", () => {
         })
       )
     })
-    expect(inDialog().getByText("2 ready, 1 filtered from 3 items.")).toBeInTheDocument()
+    expect(inDialog().getByText("2 ready, 1 filtered")).toBeInTheDocument()
     const sample = inDialog().getByRole("list", { name: "Source test sample" })
     const [readyItem, filteredItem] = within(sample).getAllByRole("listitem")
     expect(within(readyItem).getByText("Ready item")).toBeInTheDocument()
     expect(within(readyItem).getByText("Ready")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered item")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered")).toBeInTheDocument()
+  })
+
+  it("reports an unreachable source as a failure, not as ready", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Dead feed",
+        sourceUrl: "https://example.com/nope.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [{
+          name: "Dead feed",
+          url: "https://example.com/nope.xml",
+          result: {
+            total: 0,
+            ingestable: 0,
+            filtered: 0,
+            items: [],
+            diagnostics: { fetch_mode: "rss", fetch_status: 404, fetch_error: "HTTP 404" }
+          }
+        }]
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+
+    expect(await inDialog().findByText("Source test failed. HTTP 404")).toBeInTheDocument()
+    expect(inDialog().queryByText(/ready/i)).not.toBeInTheDocument()
+  })
+
+  it("warns when a reachable source returned nothing to collect", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Empty feed",
+        sourceUrl: "https://example.com/empty.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [{
+          name: "Empty feed",
+          url: "https://example.com/empty.xml",
+          result: { total: 0, ingestable: 0, filtered: 0, items: [] }
+        }]
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+
+    expect(
+      await inDialog().findByText(/reachable but returned no updates/i)
+    ).toBeInTheDocument()
+  })
+
+  it("shows every source's outcome when several are tested", async () => {
+    renderWizard({
+      initialDraft: { sourceMode: "new", sourceUrl: "good.example\nbad.example" },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [
+          { name: "good.example", url: "https://good.example", result: { total: 4, ingestable: 4, filtered: 0, items: [] } },
+          { name: "bad.example", url: "https://bad.example", error: "Timed out" }
+        ]
+      })
+    })
+
+    expect(inDialog().queryByLabelText("Source name")).not.toBeInTheDocument()
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+
+    const results = await inDialog().findByRole("list", { name: "Source test results" })
+    const [good, bad] = within(results).getAllByRole("listitem")
+    expect(good).toHaveTextContent("good.example: 4 ready, 0 filtered")
+    expect(bad).toHaveTextContent("bad.example: Source test failed. Timed out")
+    expect(bad).toHaveTextContent("bad.example")
+  })
+
+  it("offers the feed a pasted web page advertises", async () => {
+    const onTestSource = vi.fn().mockResolvedValue({
+      status: "ready",
+      sourceTests: [{
+        name: "news.example",
+        url: "https://news.example/",
+        result: {
+          total: 0,
+          ingestable: 0,
+          filtered: 0,
+          items: [],
+          diagnostics: {
+            fetch_error: "This is a web page, not a feed",
+            suggested_feed_urls: ["https://news.example/rss.xml"]
+          }
+        }
+      }]
+    })
+    renderWizard({
+      initialDraft: { sourceMode: "new", sourceUrl: "https://other.example/feed\nhttps://news.example/" },
+      onTestSource
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+    fireEvent.click(await inDialog().findByRole("button", { name: "Use https://news.example/rss.xml" }))
+
+    expect(inDialog().getByLabelText("Source URL")).toHaveValue(
+      "https://other.example/feed\nhttps://news.example/rss.xml"
+    )
+    expect(inDialog().queryByRole("list", { name: "Source test results" })).not.toBeInTheDocument()
+  })
+
+  it("lets someone without speech providers drop audio and activate", async () => {
+    const props = renderWizard({ initialStep: "test", initialDraft: sportscastDraft })
+
+    expect(await readyActionButton("Activate schedule")).toBeDisabled()
+    fireEvent.click(inDialog().getByRole("button", { name: "Turn off audio" }))
+    const activate = await readyActionButton("Activate schedule")
+    expect(activate).toBeEnabled()
+    fireEvent.click(activate)
+    await waitFor(() =>
+      expect(props.onActivate).toHaveBeenCalledWith(expect.objectContaining({ audioEnabled: false }), expect.any(Object))
+    )
   })
 
   it("keeps the draft after server failure and distinguishes explicit cancellation", async () => {
@@ -687,14 +811,14 @@ describe("PipelineWizard", () => {
 
     fireEvent.click(inDialog().getByRole("button", { name: "Next: Cadence" }))
 
-    const sourceName = inDialog().getByLabelText("Source name")
-    await waitFor(() => expect(sourceName).toHaveFocus())
-    expect(sourceName).toHaveAttribute("id", "pipeline-source-name")
-    expect(sourceName).toHaveAttribute("aria-invalid", "true")
-    expect(sourceName).toHaveAttribute("aria-describedby", "pipeline-source-name-error")
-    expect(inDialog().getByText("Enter a source name.")).toHaveAttribute(
+    const sourceUrl = inDialog().getByLabelText("Source URL")
+    await waitFor(() => expect(sourceUrl).toHaveFocus())
+    expect(sourceUrl).toHaveAttribute("id", "pipeline-source-url")
+    expect(sourceUrl).toHaveAttribute("aria-invalid", "true")
+    expect(sourceUrl).toHaveAttribute("aria-describedby", "pipeline-source-url-error")
+    expect(inDialog().getByText("Enter a valid HTTP or HTTPS source URL.")).toHaveAttribute(
       "id",
-      "pipeline-source-name-error"
+      "pipeline-source-url-error"
     )
   })
 
@@ -734,7 +858,7 @@ describe("PipelineWizard", () => {
     }
     renderWizard({
       sources: [{ ...sources[0], name: "" }],
-      initialDraft: { sourceIds: [1] }
+      initialDraft: { sourceIds: [1], audioEnabled: true }
     })
 
     expect(inDialog().getByRole("button", { name: "Siguiente: Ritmo" })).toBeInTheDocument()

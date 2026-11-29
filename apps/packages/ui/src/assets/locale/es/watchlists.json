@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "Crear lista de seguimiento",
     "containerTitle": "Crear lista de seguimiento",
-    "containerHelp": "Crea primero el contenedor del proyecto. Las fuentes, la cadencia, el informe, la entrega y la prueba continúan en un único flujo de configuración.",
+    "containerHelp": "Ponle nombre y elige fuentes, horario, formato y entrega. No se guarda nada hasta que pruebes o actives.",
     "actions": {
-      "continue": "Continuar a Fuentes"
+      "continue": "Continuar a Fuentes",
+      "createOnly": "Crear sin informe"
     },
     "sections": {
       "preset": "Preajuste de dominio"
@@ -103,7 +104,9 @@
         "fallback": "Fuente {{id}}"
       },
       "sources": {
-        "help": "Elige fuentes existentes o añade una y después prueba la conexión."
+        "help": "Elige fuentes existentes o añade una y después prueba la conexión.",
+        "urlsHelp": "Una por línea. Pega direcciones de feeds o la página principal de un sitio y pruébala para encontrar su feed.",
+        "nameOptional": "Opcional"
       },
       "sourcesLoading": "Cargando fuentes...",
       "sourcesError": "No se pudieron cargar las fuentes para el configurador.",
@@ -116,7 +119,10 @@
         "sample": "Elementos de muestra",
         "readyItem": "Lista",
         "filteredItem": "Filtrado",
-        "untitled": "Elemento sin título"
+        "untitled": "Elemento sin título",
+        "empty": "La fuente está disponible, pero no devolvió actualizaciones. Comprueba que la URL apunte a un feed o a una página de listado.",
+        "results": "Resultados de la prueba de fuentes",
+        "useFeed": "Usar {{url}}"
       },
       "fields": {
         "sources": "Fuentes",
@@ -308,7 +314,8 @@
           "failed": "Fallida",
           "skipped": "Omitida",
           "cancelled": "Cancelada"
-        }
+        },
+        "turnOffAudio": "Desactivar audio"
       },
       "activate": {
         "ready": "Programación activada.",
@@ -341,7 +348,7 @@
       },
       "empty": {
         "scheduled": "Tu primer resumen está programado para {{date}}.",
-        "manual": "No iniciado. Probar ahora."
+        "manual": "Aún no se ha generado ningún informe. Ejecuta el monitor cuando quieras."
       },
       "generatedAt": "Generado {{date}}",
       "untitled": "resumen {{runId}}",
@@ -418,7 +425,7 @@
         "inspect": "Inspeccionar ejecución",
         "inspectAria": "Inspeccionar ejecución {{runId}}: {{name}}",
         "viewReports": "Ver todos los informes",
-        "testNow": "Probar ahora",
+        "testNow": "Ejecutar ahora",
         "downloadAudio": "Descargar audio",
         "downloadAudioAria": "Descargar audio: {{name}}",
         "retryExactAria": "Reintentar {{stage}}: {{name}}",
@@ -433,11 +440,11 @@
         "readyText": "{{name}}: informe listo.",
         "readyWithAudio": "{{name}}: Listo. audio / notas del programa.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "Probar ahora: en cola."
+        "testQueued": "Ejecución en cola. El progreso aparecerá en el último informe."
       },
       "retryError": "Reintentar falló. Inspeccionar ejecución.",
       "regenerateError": "Regenerar audio: falló.",
-      "testError": "Probar ahora: falló.",
+      "testError": "No se pudo iniciar la ejecución.",
       "status": {
         "ready": "Listo",
         "failed": "Falló",

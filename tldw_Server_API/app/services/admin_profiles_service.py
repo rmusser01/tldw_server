@@ -931,6 +931,7 @@ async def bulk_update_user_profiles(
                 catalog_map=catalog_map,
             )
 
+            # own_email_authorized stays False: this route never authorizes a change of the caller's own email.
             if payload.dry_run:
                 result = await update_service.apply_updates(
                     user_id=int(user_id),

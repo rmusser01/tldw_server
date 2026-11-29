@@ -292,7 +292,7 @@ describe("SourcesTab delete confirmation copy", () => {
   it("shows undo-window copy for single-feed delete confirmation", async () => {
     render(<SourcesTab />)
 
-    fireEvent.click(await screen.findByLabelText("Delete source: Feed 101"))
+    fireEvent.click(await screen.findByLabelText("Delete feed: Feed 101"))
 
     await waitFor(() => {
       expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
@@ -319,7 +319,7 @@ describe("SourcesTab delete confirmation copy", () => {
 
     render(<SourcesTab />)
 
-    fireEvent.click(await screen.findByLabelText("Delete source: Feed 101"))
+    fireEvent.click(await screen.findByLabelText("Delete feed: Feed 101"))
 
     await waitFor(() => {
       expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)

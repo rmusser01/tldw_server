@@ -250,10 +250,38 @@ describe("RunDetailDrawer source column", () => {
 
     await waitFor(() => {
       expect(screen.getByText("TechCrunch")).toBeInTheDocument()
-      expect(screen.getByText("Included in briefing")).toBeInTheDocument()
-      expect(screen.getByText("Monitor #1 produced 1 report for this run.")).toBeInTheDocument()
-      expect(screen.getByText("Run linkage").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+      // Collected is not the same as used in a briefing.
+      expect(screen.getByText("Collected")).toBeInTheDocument()
+      expect(screen.queryByText("Included in briefing")).not.toBeInTheDocument()
+      expect(screen.getByText("Reports produced by this run: 1")).toBeInTheDocument()
+      expect(screen.getByText("Reports and settings").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     })
+  })
+
+  it("lists what each feed did and counts the ones with problems", async () => {
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({ items: [], total: 0, page: 1, size: 200, has_more: false })
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "partial",
+      error_msg: "1 of 2 sources had problems",
+      stats: {
+        ...baseRunDetails.stats,
+        source_errors: 1,
+        source_statuses: [
+          { source_id: 1, name: "The Verge", status: "ok", items_found: 3, items_ingested: 3 },
+          { source_id: 2, name: "Dead blog", status: "error:404", error: "HTTP 404", items_found: 0, items_ingested: 0 }
+        ]
+      }
+    })
+
+    render(<RunDetailDrawer open runId={10} getMonitorName={() => "Morning sweep"} onClose={vi.fn()} />)
+
+    expect(await screen.findByText("Morning sweep, run #10")).toBeInTheDocument()
+    const feeds = screen.getByTestId("watchlists-run-source-results")
+    expect(within(feeds).getByText("Dead blog")).toBeInTheDocument()
+    expect(within(feeds).getByText("Not found (404)")).toBeInTheDocument()
+    expect(screen.getByText(/Edit or remove the feeds marked above/)).toBeInTheDocument()
+    expect(screen.queryByText("Open run details to inspect logs and adjust source or filter settings.")).not.toBeInTheDocument()
   })
 
   it("shows mapped load failure with retry action", async () => {
@@ -529,7 +557,7 @@ describe("RunDetailDrawer source column", () => {
     render(<RunDetailDrawer open runId={10} onClose={onClose} />)
 
     await waitFor(() => {
-      expect(screen.getByText("Monitor #1 produced 3 reports for this run.")).toBeInTheDocument()
+      expect(screen.getByText("Reports produced by this run: 3")).toBeInTheDocument()
     })
 
     expect(screen.getAllByRole("button", { name: "Open reports for this run" })).toHaveLength(1)

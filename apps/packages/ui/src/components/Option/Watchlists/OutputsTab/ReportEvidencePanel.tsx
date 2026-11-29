@@ -257,7 +257,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
     return (
       <Alert
         variant="info"
-        title={t("watchlists:reports.evidence.legacyTitle", "Live provenance only")}
+        title={t("watchlists:reports.evidence.legacyTitle", "No saved evidence")}
       >
         {warning?.message ||
           t(

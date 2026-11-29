@@ -737,7 +737,7 @@ async def list_watchlists(
 ) -> WatchlistsListResponse:
     _ = current_user
     try:
-        db.ensure_default_watchlist()
+        db.ensure_default_watchlist_for_unscoped_content()
         limit = size
         offset = (page - 1) * limit
         rows, total = db.list_watchlists(
@@ -2704,7 +2704,10 @@ async def _build_source_preview_response(
                 if isinstance(status, int):
                     diagnostics.fetch_status = status
                     if status // 100 != 2 and status != 304:
-                        diagnostics.fetch_error = f"HTTP {status}"
+                        diagnostics.fetch_error = (
+                            _format_fetch_diagnostic_error(res.get("error")) or f"HTTP {status}"
+                        )
+                diagnostics.suggested_feed_urls = list(res.get("feed_links") or [])
             items = res.get("items", []) if isinstance(res, dict) else []
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"watchlists.test_source: rss fetch failed: {exc}")
@@ -4659,7 +4662,7 @@ async def cancel_run(
         raise HTTPException(status_code=404, detail="run_not_found") from None
 
     status_now = str(run.status or "").strip().lower()
-    terminal_statuses = {"completed", "succeeded", "failed", "cancelled"}
+    terminal_statuses = {"completed", "succeeded", "partial", "failed", "cancelled"}
     cancellable_statuses = {"queued", "pending", "running"}
 
     if status_now == "cancelled":

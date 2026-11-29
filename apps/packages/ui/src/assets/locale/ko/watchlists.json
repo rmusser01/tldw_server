@@ -29,9 +29,10 @@
   "setupWizard": {
     "title": "관심 목록 만들기",
     "containerTitle": "관심 목록 만들기",
-    "containerHelp": "먼저 프로젝트 컨테이너를 만드세요. 소스, 주기, 브리핑, 전송, 테스트를 하나의 설정 흐름에서 이어서 구성할 수 있습니다.",
+    "containerHelp": "이름을 정한 다음 소스, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다.",
     "actions": {
-      "continue": "소스로 계속"
+      "continue": "소스로 계속",
+      "createOnly": "브리핑 없이 만들기"
     },
     "sections": {
       "preset": "분야 사전 설정"
@@ -103,7 +104,9 @@
         "fallback": "소스 {{id}}"
       },
       "sources": {
-        "help": "기존 소스를 선택하거나 새 소스를 추가한 다음 연결을 테스트하세요."
+        "help": "기존 소스를 선택하거나 새 소스를 추가한 다음 연결을 테스트하세요.",
+        "urlsHelp": "한 줄에 하나씩. 피드 주소를 붙여넣거나 사이트 홈페이지를 붙여넣고 테스트하여 피드를 찾으세요.",
+        "nameOptional": "선택 사항"
       },
       "sourcesLoading": "소스 불러오는 중...",
       "sourcesError": "설정 도구에 사용할 피드를 불러오지 못했습니다.",
@@ -116,7 +119,10 @@
         "sample": "샘플 항목",
         "readyItem": "준비됨",
         "filteredItem": "필터링됨",
-        "untitled": "제목 없는 항목"
+        "untitled": "제목 없는 항목",
+        "empty": "소스에 연결할 수 있지만 업데이트가 없습니다. URL이 피드 또는 목록 페이지를 가리키는지 확인하세요.",
+        "results": "소스 테스트 결과",
+        "useFeed": "{{url}} 사용"
       },
       "fields": {
         "sources": "소스",
@@ -305,7 +311,8 @@
           "failed": "실패",
           "skipped": "건너뜀",
           "cancelled": "취소됨"
-        }
+        },
+        "turnOffAudio": "오디오 끄기"
       },
       "activate": {
         "ready": "일정이 활성화되었습니다.",
@@ -338,7 +345,7 @@
       },
       "empty": {
         "scheduled": "브리핑: {{date}}.",
-        "manual": "시작 안 함. 지금 테스트."
+        "manual": "아직 생성된 브리핑이 없습니다. 준비되면 모니터를 실행하세요."
       },
       "generatedAt": "생성됨 {{date}}",
       "untitled": "브리핑 {{runId}}",
@@ -415,7 +422,7 @@
         "inspect": "실행 검사",
         "inspectAria": "실행 검사 {{runId}}: {{name}}",
         "viewReports": "모든 보고서 보기",
-        "testNow": "지금 테스트",
+        "testNow": "지금 실행",
         "downloadAudio": "다운로드 오디오",
         "downloadAudioAria": "다운로드 오디오: {{name}}",
         "retryExactAria": "다시 시도 {{stage}}: {{name}}",
@@ -430,11 +437,11 @@
         "readyText": "{{name}}: 보고서 준비됨.",
         "readyWithAudio": "{{name}}: 준비됨. 오디오 / 쇼 노트.",
         "stageProgress": "{{name}}: {{stage}} {{status}}.",
-        "testQueued": "지금 테스트: 대기열."
+        "testQueued": "실행이 대기열에 추가되었습니다. 진행 상황은 최신 브리핑에 표시됩니다."
       },
       "retryError": "다시 시도 실패. 실행 검사.",
       "regenerateError": "재생성 오디오: 실패.",
-      "testError": "지금 테스트: 실패.",
+      "testError": "실행을 시작할 수 없습니다.",
       "status": {
         "ready": "준비됨",
         "failed": "실패",

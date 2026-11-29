@@ -65,6 +65,7 @@ import {
   isAudioOutput
 } from "./outputMetadata"
 import { ReportBuilderDrawer } from "./ReportBuilderDrawer"
+import { getTemplateDisplay } from "../TemplatesTab/template-display"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import {
   getFocusableActiveElement,
@@ -489,11 +490,10 @@ export const OutputsTab: React.FC = () => {
       title: t("watchlists:outputs.columns.title", "Title"),
       dataIndex: "title",
       key: "title",
-      ellipsis: true,
       render: (title: string | null, record) => (
         <div className="space-y-1">
           <span className="inline-flex flex-wrap items-center gap-2">
-            <span className="font-medium">{title || `Output #${record.id}`}</span>
+            <span className="font-medium">{title || t("watchlists:outputs.untitled", "Report #{{id}}", { id: record.id })}</span>
             <Tag color={getOutputArtifactTagColor(record)}>
               {getOutputArtifactLabel(record)}
             </Tag>
@@ -503,17 +503,21 @@ export const OutputsTab: React.FC = () => {
               </Tag>
             ) : null}
           </span>
-          <span className="inline-flex flex-wrap gap-2 text-xs text-text-muted">
-            <span>
-              {t("watchlists:reports.table.sourceCount", "{{count}} sources", {
-                count: getSourceCount(record.metadata)
-              })}
-            </span>
-            <span>
-              {t("watchlists:reports.table.alertCount", "{{count}} alerts", {
-                count: getAlertCount(record.metadata)
-              })}
-            </span>
+          <div className="flex flex-wrap gap-2 text-xs text-text-muted">
+            {getSourceCount(record.metadata) > 0 && (
+              <span>
+                {t("watchlists:reports.table.sourceCount", "{{count}} sources", {
+                  count: getSourceCount(record.metadata)
+                })}
+              </span>
+            )}
+            {getAlertCount(record.metadata) > 0 && (
+              <span>
+                {t("watchlists:reports.table.alertCount", "{{count}} alerts", {
+                  count: getAlertCount(record.metadata)
+                })}
+              </span>
+            )}
             {getWeakEvidenceWarningCount(record.metadata) > 0 && (
               <span>
                 {t("watchlists:reports.table.weakWarningCount", "{{count}} weak evidence warnings", {
@@ -521,7 +525,7 @@ export const OutputsTab: React.FC = () => {
                 })}
               </span>
             )}
-          </span>
+          </div>
         </div>
       )
     },
@@ -912,8 +916,9 @@ export const OutputsTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:outputs.totalItems", "{{total}} outputs", {
-          total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal
+        {t("watchlists:outputs.totalItems", "{{total}} reports", {
+          total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal,
+          count: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal
         })}
       </div>
     </div>
@@ -1007,26 +1012,23 @@ export const OutputsTab: React.FC = () => {
               options={deliveryStatusFilterOptions}
             />
           )}
-          {!showAdvancedFilters && (
-            <span className="text-xs text-text-subtle">
-              {t("watchlists:outputs.metricsHint", "Showing core columns. Use advanced mode for format/run details.")}
-            </span>
-          )}
         </div>
-        <Button
-          icon={<RefreshCw className="h-4 w-4" />}
-          onClick={() => void outputsQuery.refetch()}
-          loading={outputsLoading}
-        >
-          {t("common:refresh", "Refresh")}
-        </Button>
-        <Button
-          type="primary"
-          icon={<PlusCircle className="h-4 w-4" />}
-          onClick={() => setReportBuilderOpen(true)}
-        >
-          {t("watchlists:reports.builder.createReport", "Create report")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            icon={<RefreshCw className="h-4 w-4" />}
+            onClick={() => void outputsQuery.refetch()}
+            loading={outputsLoading}
+          >
+            {t("common:refresh", "Refresh")}
+          </Button>
+          <Button
+            type="primary"
+            icon={<PlusCircle className="h-4 w-4" />}
+            onClick={() => setReportBuilderOpen(true)}
+          >
+            {t("watchlists:reports.builder.createReport", "Create report")}
+          </Button>
+        </div>
       </div>
 
       {/* Description */}
@@ -1094,7 +1096,7 @@ export const OutputsTab: React.FC = () => {
             total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
-              t("watchlists:outputs.totalItems", "{{total}} outputs", { total }),
+              t("watchlists:outputs.totalItems", "{{total}} reports", { total, count: total }),
             onChange: (page, pageSize) => {
               setOutputsPage(page)
               if (pageSize !== outputsPageSize) {
@@ -1120,6 +1122,10 @@ export const OutputsTab: React.FC = () => {
           selectedWatchlist={selectedWatchlist}
           defaultRunId={outputsRunFilter}
           onClose={() => setReportBuilderOpen(false)}
+          onOpenUpdates={() => {
+            setReportBuilderOpen(false)
+            setActiveTab("items")
+          }}
           onCreated={() => {
             setReportBuilderOpen(false)
             void invalidateWatchlists("outputs", "overview")
@@ -1156,7 +1162,7 @@ export const OutputsTab: React.FC = () => {
                   }}
                   placeholder={t("watchlists:outputs.templatePlaceholder", "Select a template")}
                   options={templates.map((template) => ({
-                    label: template.name,
+                    label: getTemplateDisplay(template, t).name,
                     value: template.name
                   }))}
                   loading={templatesLoading}

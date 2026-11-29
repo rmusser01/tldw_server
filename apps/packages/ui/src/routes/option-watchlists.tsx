@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom"
 import { RouteErrorBoundary } from "@/components/Common/RouteErrorBoundary"
 import OptionLayout from "@/components/Layouts/Layout"
 import { WatchlistsPlaygroundPage } from "@/components/Option/Watchlists/WatchlistsPlaygroundPage"
+import { getWatchlistJob, getWatchlistOutput, getWatchlistRun } from "@/services/watchlists"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type { WatchlistTab } from "@/types/watchlists"
 
@@ -23,9 +24,20 @@ const TAB_ALIASES: Record<string, WatchlistTab> = {
   feeds: "sources",
   monitors: "jobs",
   activity: "runs",
+  updates: "items",
   articles: "items",
   reports: "outputs"
 }
+
+/** Names written to the URL; they match the labels on the page. */
+const TAB_URL_NAMES: Partial<Record<WatchlistTab, string>> = {
+  sources: "feeds",
+  jobs: "monitors",
+  runs: "activity",
+  items: "updates",
+  outputs: "reports"
+}
+const WATCHLIST_PARAMS = ["watchlist", "watchlist_id"]
 
 const parsePositiveIntegerParam = (
   params: URLSearchParams,
@@ -64,8 +76,25 @@ const parseTabParam = (params: URLSearchParams): WatchlistTab | undefined => {
   return undefined
 }
 
+/** Links from other pages name a monitor, run or report; find the Watchlist that owns it. */
+const resolveOwningWatchlistId = async (params: URLSearchParams): Promise<number | null> => {
+  const runId = parsePositiveIntegerParam(params, ["run_id", "runId"])
+  const outputId = parsePositiveIntegerParam(params, ["output_id", "outputId"])
+  const jobId =
+    parsePositiveIntegerParam(params, ["job_id", "jobId"]) ??
+    (runId !== undefined
+      ? (await getWatchlistRun(runId)).job_id
+      : outputId !== undefined
+        ? (await getWatchlistOutput(outputId)).job_id
+        : undefined)
+  return jobId ? (await getWatchlistJob(jobId)).watchlist_id ?? null : null
+}
+
 const OptionWatchlists = () => {
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = useWatchlistsStore((s) => s.activeTab)
+  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
   const setItemsSmartFilter = useWatchlistsStore((s) => s.setItemsSmartFilter)
@@ -85,7 +114,13 @@ const OptionWatchlists = () => {
     const shouldOpenRun = params.get("open_run") === "1"
     const shouldOpenOutput = params.get("open_output") === "1"
 
-    if (tab) setActiveTab(tab)
+    // A URL without a tab means Overview, so Back returns there.
+    setActiveTab(tab ?? "overview")
+
+    const watchlistId = parsePositiveIntegerParam(params, WATCHLIST_PARAMS)
+    if (watchlistId !== undefined) {
+      setSelectedWatchlistId(watchlistId)
+    }
 
     const sourceId = parsePositiveIntegerParam(params, ["source_id", "sourceId"])
     if (sourceId !== undefined) {
@@ -142,8 +177,47 @@ const OptionWatchlists = () => {
     setOutputsJobFilter,
     setOutputsRunFilter,
     setRunsJobFilter,
-    setRunsStatusFilter
+    setRunsStatusFilter,
+    setSelectedWatchlistId
   ])
+
+  useEffect(() => {
+    const params = new URLSearchParams(deepLinkSignature)
+    if (parsePositiveIntegerParam(params, WATCHLIST_PARAMS) !== undefined) return
+    let stale = false
+    resolveOwningWatchlistId(params)
+      .then((id) => {
+        if (!stale && id != null) setSelectedWatchlistId(id)
+      })
+      .catch((error) => {
+        // The linked item may be gone; the page still opens on the usual Watchlist.
+        console.warn("Could not find the Watchlist for this link:", error)
+      })
+    return () => { stale = true }
+    // Only the link the page was opened with needs an owner.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    // Read the store: the effect above may just have applied this URL.
+    const current = useWatchlistsStore.getState()
+    const params = new URLSearchParams(deepLinkSignature)
+    const urlTab = parseTabParam(params) ?? "overview"
+    const urlWatchlistId = parsePositiveIntegerParam(params, WATCHLIST_PARAMS) ?? null
+    const tabChanged = current.activeTab !== urlTab
+    if (!tabChanged && (current.selectedWatchlistId === urlWatchlistId || current.selectedWatchlistId == null)) return
+
+    // Filling in the Watchlist keeps a deep link intact. After that only the place is
+    // kept; one-time details such as run_id have done their job.
+    const next = new URLSearchParams(tabChanged || urlWatchlistId != null ? undefined : params)
+    if (current.selectedWatchlistId != null) next.set("watchlist", String(current.selectedWatchlistId))
+    if (current.activeTab !== "overview") {
+      next.set("tab", TAB_URL_NAMES[current.activeTab] ?? current.activeTab)
+    }
+    setSearchParams(next, { replace: !tabChanged })
+    // deepLinkSignature and setSearchParams are left out: this runs when the page moves, not the URL.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, selectedWatchlistId])
 
   return (
     <RouteErrorBoundary routeId="watchlists" routeLabel="Watchlists">
