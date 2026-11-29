@@ -159,6 +159,17 @@ async def test_admin_endpoints_pg(test_db_pool):
         team = r.json()
         assert team['name'] == 'Ops'
 
+        team_list = client.get(f"/api/v1/admin/orgs/{org['id']}/teams")
+        assert team_list.status_code == 200, team_list.text
+        self_service_teams = client.get(f"/api/v1/orgs/{org['id']}/teams")
+        assert self_service_teams.status_code == 200, self_service_teams.text
+        detail = client.get(f"/api/v1/admin/teams/{team['id']}")
+        assert detail.status_code == 200, detail.text
+        expected_team = detail.json()
+        assert expected_team["created_at"] and expected_team["updated_at"]
+        assert expected_team in team_list.json()
+        assert expected_team in self_service_teams.json()["items"]
+
         # Create virtual key
         r = client.post(
             f"/api/v1/admin/users/{user_id}/virtual-keys",
