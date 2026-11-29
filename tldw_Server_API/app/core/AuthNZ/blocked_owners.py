@@ -2,9 +2,10 @@
 
 One per-process snapshot of the blocked user ids, read synchronously from the AuthNZ database at most every
 ``BLOCKED_OWNER_CACHE_SECONDS``. The read never runs on an event-loop thread: there the current snapshot is
-returned at once and one daemon thread refreshes it. Off the loop a due read runs inline, or waits for the one
-already running. Everything fails open, with a warning: while the settings do not load the answer is empty, and a
-read that fails pauses nothing new and keeps the last snapshot; nothing here raises into a caller.
+returned at once and one daemon thread refreshes it. Off the loop a due read runs inline, or waits up to
+``READ_DEADLINE_SECONDS`` for the one already running. Everything fails open, with a warning: while the settings do
+not load the answer is empty, a read that fails pauses nothing new and keeps the last snapshot, and a first read that
+has not finished by the deadline lets callers go on with nothing blocked; nothing here raises into a caller.
 
 Each refresh carries a token ``(started_at, key, reset_count)``. Its result is stored only while its key and reset
 count still match and no refresh that started later has stored one, so a refresh abandoned past
@@ -159,6 +160,7 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     on_loop = _on_event_loop()
     now = _monotonic()
     token: _Token | None = None
+    timed_out = False
     cond = _state.cond
     with cond:
         if _state.key != cache_key:
@@ -172,10 +174,13 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
             token = _state.refreshing = (now, cache_key, _state.reset_count)
             invalidations = _state.invalidations
         elif due and not on_loop:  # single flight: wait for the running refresh, then use what it left
-            cond.wait_for(lambda: _state.refreshing is not running, READ_DEADLINE_SECONDS)
+            finished = cond.wait_for(lambda: _state.refreshing is not running, READ_DEADLINE_SECONDS)
+            timed_out = not finished and _state.first_read_started_at is not None  # and still no read finished
         first = _state.first_read_started_at
         pending_for = now - first if on_loop and first is not None else None
         ids, keys = _state.ids, _state.keys
+    if timed_out:
+        _warn_pause_not_applied_once()
     if token is None:
         return ids, keys, pending_for
     if on_loop:
@@ -191,12 +196,25 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
             with cond:
                 if _state.refreshing is token:
                     _state.refreshing = None
+                    _state.last_attempt_at = token[0]  # the retry, and this warning, at most every 30 s
                 cond.notify_all()
             logger.warning("Blocked owners not refreshed ({}); the refresh thread did not start", type(exc).__name__)
         return ids, keys, pending_for
     _refresh(token, invalidations, database_url, auth_mode)
     with _state.cond:
         return _state.ids, _state.keys, None
+
+
+def _warn_pause_not_applied_once() -> None:
+    """The one warning per key that no read of blocked owners finished within ``READ_DEADLINE_SECONDS``."""
+    with _state.lock:
+        warn, _state.deadline_warned = not _state.deadline_warned, True
+    if warn:
+        logger.warning(
+            "Background pause not applied yet: no read of blocked owners finished within {} s; going on with nothing "
+            "blocked",
+            READ_DEADLINE_SECONDS,
+        )
 
 
 def blocked_owner_ids() -> frozenset[int]:
@@ -215,14 +233,7 @@ def blocked_owner_keys() -> tuple[str, ...] | None:
         return keys
     if pending_for < READ_DEADLINE_SECONDS:
         return None
-    with _state.lock:
-        warn, _state.deadline_warned = not _state.deadline_warned, True
-    if warn:
-        logger.warning(
-            "Background pause not applied yet: no read of blocked owners finished within {} s; claiming with nothing "
-            "blocked",
-            READ_DEADLINE_SECONDS,
-        )
+    _warn_pause_not_applied_once()
     return ()
 
 

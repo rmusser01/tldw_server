@@ -478,6 +478,25 @@ async def test_an_owner_blocked_cancel_during_a_step_from_continue_run_sends_no_
     assert (run.status, run.status_reason, sent, _ran(db, run_id)) == ("cancelled", "owner_blocked", [], 0)  # was sent
 
 
+async def test_a_cancelled_run_whose_cancel_flag_is_unset_starts_no_further_step(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-cancelled-flag-unset"
+    _create_owned_run(db, run_id, [{"id": "a", "type": "unflagged", "config": {}}, _traced_step("b")])
+
+    async def _cancelled_without_its_flag(_config, _context):
+        # what cancel() leaves when its status write succeeds and its set_cancel_requested fails
+        db.update_run_status(run_id, status="cancelled", status_reason="cancelled_by_user")
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        engine_mod, "get_adapter", lambda t: _cancelled_without_its_flag if t == "unflagged" else _traced_adapters(t)
+    )
+
+    await WorkflowEngine(db).start_run(run_id, RunMode.SYNC)
+
+    assert (_ran(db, run_id), db.is_cancel_requested(run_id), db.get_run(run_id).status) == (0, True, "cancelled")
+
+
 def test_a_failed_sweep_does_not_undo_a_cancel(tmp_path, monkeypatch):
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
     run_id = "run-sweep-fails"

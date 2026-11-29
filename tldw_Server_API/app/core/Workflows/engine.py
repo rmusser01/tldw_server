@@ -538,7 +538,8 @@ class WorkflowEngine:
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
         """Cooperatively wait while run is paused; break if cancel is requested.
 
-        An active run whose owner is locked or deactivated is cancelled instead (TASK-15701).
+        An active run whose owner is locked or deactivated is cancelled instead (TASK-15701). A cancelled run whose
+        cancel flag is unset (cancel() could not write it) gets the flag, so its step loop stops.
         """
         while True:
             run = self.db.get_run(run_id)
@@ -549,6 +550,11 @@ class WorkflowEngine:
             ):
                 if self.cancel(run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
                     logger.info("WorkflowEngine: run {} cancelled, owner {} is blocked", run_id, run.user_id)
+                return
+            if run and run.status == "cancelled":
+                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                    if not self.db.is_cancel_requested(run_id):
+                        self.db.set_cancel_requested(run_id, True)
                 return
             if not run or run.status != "paused":
                 return
