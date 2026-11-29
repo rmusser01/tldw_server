@@ -37,6 +37,7 @@ Media Analysis (.543). eb0c8c9e52 repaired result ownership. Three mounted tests
 Quick Ingest (.546). 7c0d5da09b repaired cancellation before queue-full fallback. Seven controlled transport cases covered native files, serialized files, URLs, the corresponding active-upload controls, and one late accepted batch. Cancellation suppressed every persistent fallback. Each active control made one appropriate fallback and a late accepted batch received one remote stop. A mounted wizard confirmed that stopping the file before its deferred 429 produced no second upload.
 Validation on current dev included 15 targeted component/service cases across the three workflows, 17 Settings navigation checks, and both Chromium journeys. The permanent route regression and its adjacent Next navigation tests passed. The transport assertions used controlled responses. This batch adds Settings regression coverage and a Backlog record. It changes no runtime implementation. Bandit has no Python scope.
 The full Next navigation folder passed 89 tests across 18 suites. The directory check covered all 31 menu destinations, including 29 under /settings. ESLint passed for both changed test files.
+Settings regression coverage and verified dispositions are in https://github.com/rmusser01/tldw_server/pull/3758 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
