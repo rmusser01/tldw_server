@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.Persona import live_stream_events as _events
+from tldw_Server_API.app.core.Persona import live_stream_tools as _tools
 from tldw_Server_API.app.core.Persona import live_stream_voice as _voice
 
 
@@ -124,6 +125,17 @@ class PersonaLiveStream:
     _upsert_persona_live_session_summary_safe = _voice._upsert_persona_live_session_summary_safe
     _record_persona_live_voice_event_safe = _voice._record_persona_live_voice_event_safe
     _ensure_persona_live_manual_mode_notice = _voice._ensure_persona_live_manual_mode_notice
+    _admit_persona_tool_session = _tools._admit_persona_tool_session
+    _pending_retry_key = _tools._pending_retry_key
+    _load_pending_retry_approvals = _tools._load_pending_retry_approvals
+    _store_pending_retry_approval = _tools._store_pending_retry_approval
+    _consume_pending_retry_approval = _tools._consume_pending_retry_approval
+    _call_mcp_tool = _tools._call_mcp_tool
+    _call_skill = _tools._call_skill
+    _emit_and_persist_tool_step_result = _tools._emit_and_persist_tool_step_result
+    _emit_denied_tool_step = _tools._emit_denied_tool_step
+    _execute_persona_tool_step = _tools._execute_persona_tool_step
+    _propose_plan = _tools._propose_plan
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
