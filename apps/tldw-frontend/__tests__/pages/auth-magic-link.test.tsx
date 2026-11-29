@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+import React from "react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const routerMock = vi.hoisted(() => ({
+  isReady: true,
+  query: {} as Record<string, unknown>,
+  replace: vi.fn(),
+  push: vi.fn()
+}))
+vi.mock("next/router", () => ({ useRouter: () => routerMock }))
+
+const deploymentMock = vi.hoisted(() => ({ hosted: false }))
+vi.mock("@/services/tldw/deployment-mode", () => ({
+  isHostedTldwDeployment: () => deploymentMock.hosted
+}))
+
+const clientMock = vi.hoisted(() => ({ getConfig: vi.fn() }))
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
+
+const authMock = vi.hoisted(() => ({ verifyMagicLink: vi.fn(), requestMagicLink: vi.fn() }))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: authMock }))
+
+import MagicLinkPage from "../../pages/auth/magic-link"
+
+const b64 = (o: object) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))))
+  .replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")
+const link = (claims: object) => `h.${b64(claims)}.s`
+
+const NEUTRAL_LINE = "This link does not say which account it is for. Continue only if you asked for it."
+
+const refusal = (status: number, detail: unknown) =>
+  Object.assign(new Error(`Request failed: ${status} (POST /api/v1/auth/magic-link/verify)`), {
+    status,
+    details: { detail }
+  })
+
+const clickSignIn = async () => {
+  const view = render(<MagicLinkPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+  return view
+}
+
+describe("/auth/magic-link", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    deploymentMock.hosted = false
+    routerMock.isReady = true
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
+    authMock.verifyMagicLink.mockResolvedValue({ access_token: "a", token_type: "bearer" })
+    authMock.requestMagicLink.mockResolvedValue("If the account exists, a sign-in link has been sent")
+  })
+
+  it("does not redeem on load and removes the token from the address bar", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled()
+    expect(authMock.verifyMagicLink).not.toHaveBeenCalled()
+    expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
+  })
+
+  it("shows the address the link signs in to before the button", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com" }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(
+      "This link signs in to alice@example.com. If this is not your address, close this page.")).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ email: "a@example.com", purpose: "account_unlock", restore_email: false }, "This link unlocks the account with the address a@example.com"],
+    [{ email: "a@example.com", purpose: "account_unlock", restore_email: true }, "This link makes a@example.com the account's email address again"]
+  ])("says what an unlock or take-back link will do (%j)", async (claims, text) => {
+    routerMock.query = { token: link(claims) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(new RegExp(text))).toBeInTheDocument()
+  })
+
+  it("shows no address when the link has none it can read", async () => {
+    routerMock.query = { token: "not-a-jwt" }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(NEUTRAL_LINE)).toBeInTheDocument()
+    expect(screen.queryByText(/@/)).toBeNull()
+  })
+
+  it("shows the neutral line for an unlock link without an address, whatever its other claims say", async () => {
+    routerMock.query = { token: link({ purpose: "account_unlock", restore_email: true, user_id: 7 }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(NEUTRAL_LINE)).toBeInTheDocument()
+    expect(screen.queryByText(/This link makes/)).toBeNull()
+  })
+
+  it("shows the neutral line for an administrator's step-up link", async () => {
+    routerMock.query = { token: link({ email: "admin@example.com", purpose: "admin_reauth" }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(/This link does not say which account it is for/)).toBeInTheDocument()
+    expect(screen.queryByText(/admin@example.com/)).toBeNull()
+  })
+
+  it("shows a non-ASCII address as written", async () => {
+    routerMock.query = { token: link({ email: "jöran@exämple.com" }) }
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(/This link signs in to jöran@exämple.com\./)).toBeInTheDocument()
+  })
+
+  it("says the browser is not connected before calling it a network error", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(new Error("tldw server not configured"))
+    await clickSignIn()
+    expect(await screen.findByText(/This browser is not connected to a tldw server yet/)).toBeInTheDocument()
+    expect(screen.queryByText(/Could not reach the server/)).toBeNull()
+  })
+
+  it("says when this browser is signed in to another account", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "9", username: "mallory" }) })
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(
+      "This browser is signed in to mallory. Continuing signs it in to the account of this link instead.")).toBeInTheDocument()
+  })
+
+  it("says when this browser is already signed in to the link's account", async () => {
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "7", username: "alice" }) })
+    render(<MagicLinkPage />)
+    expect(await screen.findByText("This browser is already signed in to this account.")).toBeInTheDocument()
+  })
+
+  it("redeems once on a double click and goes home after an ordinary sign-in", async () => {
+    authMock.verifyMagicLink.mockResolvedValue({ access_token: "a", token_type: "bearer" })
+    render(<MagicLinkPage />)
+    const button = await screen.findByRole("button", { name: "Sign in" })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/"))
+    expect(authMock.verifyMagicLink).toHaveBeenCalledTimes(1)
+    expect(sessionStorage.getItem("tldw:unlock-landing")).toBeNull()
+  })
+
+  it.each([
+    [{ purpose: "account_unlock", restore_email: false }, "unlocked"],
+    [{ purpose: "account_unlock", restore_email: true }, "taken_back"]
+  ])("records the landing and opens Active sessions after an unlock link %j", async (claims, kind) => {
+    routerMock.query = { token: link({ email: "a@example.com", ...claims }) }
+    await clickSignIn()
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/settings/sessions"))
+    expect(JSON.parse(sessionStorage.getItem("tldw:unlock-landing")!)).toEqual({ kind, at: expect.any(Number) })
+  })
+
+  it("redeems from a fresh browser whose seeded config says single-user", async () => {
+    const token = link({ email: "alice@example.com", user_id: 7 })
+    routerMock.query = { token }
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
+    await clickSignIn()
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledWith(token))
+  })
+
+  it("explains an expired link and sends a new one", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(Object.assign(new Error("Magic link token has expired (POST /x)"),
+      { status: 400, details: { detail: "Magic link token has expired" } }))
+    await clickSignIn()
+    expect(await screen.findByRole("alert")).toHaveTextContent("This link has expired. Send yourself a new one.")
+    fireEvent.change(screen.getByLabelText("Your email address"), { target: { value: "alice@example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send me a new link" }))
+    await waitFor(() => expect(authMock.requestMagicLink).toHaveBeenCalledWith("alice@example.com"))
+  })
+
+  it("keeps the Sign in button after a network error or a 503", async () => {
+    const cases: Array<[Error, string]> = [
+      [new Error("Failed to fetch"), "Could not reach the server. Check your connection and try again."],
+      [refusal(503, "Magic link sign-in is unavailable"),
+        "Sign-in by link is unavailable right now. Try again in a minute; if this link no longer works, send yourself a new one."]
+    ]
+    for (const [error, text] of cases) {
+      authMock.verifyMagicLink.mockRejectedValueOnce(error)
+      const view = await clickSignIn()
+      expect(await screen.findByRole("alert")).toHaveTextContent(text)
+      expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
+      view.unmount()
+    }
+    expect(authMock.verifyMagicLink).toHaveBeenCalledTimes(2)
+  })
+
+  it("explains a 423 without assuming which link it was", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(refusal(423, { code: "account_locked", message: "m" }))
+    await clickSignIn()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This link cannot unlock the account. Use the newest \"Your account was locked\" email, or send yourself a new link.")
+    expect(screen.getByLabelText("Your email address")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  })
+
+  it("says the server does not use emailed links in single-user mode", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(
+      refusal(400, "Magic link sign-in is only available in multi-user mode"))
+    await clickSignIn()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This server does not use emailed sign-in links. Sign in with your API key in Settings.")
+    expect(screen.getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "/settings/tldw")
+    expect(screen.queryByLabelText("Your email address")).toBeNull()
+  })
+
+  it("asks for the link again when the page has no token", async () => {
+    routerMock.query = {}
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(/Open the link in the email again/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  })
+})

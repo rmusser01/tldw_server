@@ -28,6 +28,7 @@ const HOSTED_PLACEHOLDER_ROUTES = [
   {
     path: "/auth/magic-link",
     title: /Magic Link Sign-In Is Not Active Here/i,
+    realPageInSelfHost: true,
   },
   {
     path: "/auth/verify-email",
@@ -40,7 +41,9 @@ const hostedMode =
   "hosted"
 
 test.describe("Hosted placeholder routes", () => {
-  for (const route of HOSTED_PLACEHOLDER_ROUTES) {
+  for (const route of HOSTED_PLACEHOLDER_ROUTES.filter(
+    (entry) => hostedMode || !entry.realPageInSelfHost
+  )) {
     test(`${route.path} renders its OSS placeholder`, async ({
       authedPage,
       diagnostics,

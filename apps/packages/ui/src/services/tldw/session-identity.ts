@@ -124,3 +124,42 @@ export const clearAccountLockedNotice = (): void => {
     // ignore
   }
 }
+
+// The landing after an unlock link: /auth/magic-link records what the link
+// did, and Active sessions says so once. Per tab, and only for a few minutes,
+// so a tab restored later does not repeat it.
+export const UNLOCK_LANDING_KEY = "tldw:unlock-landing"
+export const UNLOCK_LANDING_MAX_AGE_MS = 5 * 60_000
+export type UnlockLanding = "unlocked" | "taken_back"
+
+export const noteUnlockLanding = (kind: UnlockLanding, now = Date.now()): void => {
+  try {
+    sessionStorage.setItem(UNLOCK_LANDING_KEY, JSON.stringify({ kind, at: now }))
+  } catch {
+    // storage unavailable: the notice is best-effort
+  }
+}
+
+export const readUnlockLanding = (now = Date.now()): UnlockLanding | null => {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(UNLOCK_LANDING_KEY) ?? "null") as {
+      kind?: unknown
+      at?: unknown
+    } | null
+    const kind = value?.kind
+    const at = value?.at
+    if (kind !== "unlocked" && kind !== "taken_back") return null
+    if (typeof at !== "number" || now - at > UNLOCK_LANDING_MAX_AGE_MS) return null
+    return kind
+  } catch {
+    return null
+  }
+}
+
+export const clearUnlockLanding = (): void => {
+  try {
+    sessionStorage.removeItem(UNLOCK_LANDING_KEY)
+  } catch {
+    // ignore
+  }
+}

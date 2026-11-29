@@ -254,7 +254,7 @@ If you did not request this, you can ignore this email.
             <center>
                 <a href="{{ unlock_link }}" class="button">Unlock my account</a>
             </center>
-            <p>If you prefer, copy the token below and paste it where the page asks for it:</p>
+            <p>If the button does not work, copy the token below into the "Magic link token" field in Settings (WebUI or extension):</p>
             <div class="code-box">{{ magic_token }}</div>
             {% if restores_address %}<div class="note">Using this link makes this address the account's email again and removes the current password.</div>{% endif %}
         </div>
@@ -277,7 +277,7 @@ Locked at {{ locked_at }} from {{ device }}{% if ip_address %} (IP {{ ip_address
 Use this link to unlock the account (expires in {{ expiry_minutes }} minute(s)):
 {{ unlock_link }}
 
-Or copy this token where the page asks for it:
+Or copy this token into the "Magic link token" field in Settings (WebUI or extension):
 {{ magic_token }}
 {% if restores_address %}
 Using this link makes this address the account's email again and removes the current password.

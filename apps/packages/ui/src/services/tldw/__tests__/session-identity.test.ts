@@ -3,11 +3,14 @@ import {
   accountLockedNotice,
   clearAccountLockedNotice,
   clearSessionReplacedNotice,
+  clearUnlockLanding,
   getInstallIdHeaders,
   hasSessionReplacedNotice,
   isAccountLockedError,
   noteAccountLocked,
-  noteSessionReplaced
+  noteSessionReplaced,
+  noteUnlockLanding,
+  readUnlockLanding
 } from "@/services/tldw/session-identity"
 
 describe("session identity", () => {
@@ -67,6 +70,19 @@ describe("session identity", () => {
       throw new Error("blocked")
     })
     expect(() => noteAccountLocked()).not.toThrow()
+  })
+
+  it("hands the unlock landing over once and ignores anything else", () => {
+    noteUnlockLanding("taken_back", 1_000)
+    expect(sessionStorage.getItem("tldw:unlock-landing")).toBe('{"kind":"taken_back","at":1000}')
+    expect(readUnlockLanding(1_000 + 60_000)).toBe("taken_back")
+    expect(readUnlockLanding(1_000 + 5 * 60_000 + 1)).toBeNull()  // a tab restored later
+    clearUnlockLanding()
+    expect(readUnlockLanding(1_000)).toBeNull()
+    sessionStorage.setItem("tldw:unlock-landing", '{"kind":"admin","at":1000}')
+    expect(readUnlockLanding(1_000)).toBeNull()
+    sessionStorage.setItem("tldw:unlock-landing", '{"kind":"unlocked"}')
+    expect(readUnlockLanding(1_000)).toBeNull()
   })
 
   it.each([

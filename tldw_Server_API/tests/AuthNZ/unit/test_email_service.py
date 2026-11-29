@@ -74,6 +74,18 @@ class TestEmailTemplates:
         """Email-changed notice template should be defined (TASK-15640)."""
         assert "email_changed" in EMAIL_TEMPLATES
 
+    def test_account_locked_template_names_the_settings_token_field(self):
+        """The lock mail names the Settings field the token goes in (TASK-15698)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": False}
+        text = Template(EMAIL_TEMPLATES["account_locked"]["text"]).render(**data)
+        html = Template(EMAIL_TEMPLATES["account_locked"]["html"]).render(**data)
+        assert 'Or copy this token into the "Magic link token" field in Settings (WebUI or extension):' in text
+        assert 'into the "Magic link token" field in Settings (WebUI or extension):</p>' in html
+        assert "where the page asks for it" not in text + html
+
 
 class TestEmailServiceInitialization:
     """Tests for EmailService initialization."""
