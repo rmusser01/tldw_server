@@ -952,3 +952,101 @@ def test_an_unlisted_closure_store_is_reported(tmp_path: Path) -> None:
     path = tmp_path / "h.py"
     path.write_text(src)
     assert unreleased_closure_stores(_handler(path, "h"), frozenset({"listed"})) == ["new_cb", "p", "q"]
+
+
+# TASK-13950.26 PR H: a deps proxy keeps no value, so a patch made at any time (even on a live socket) lands.
+def deps_proxy_violations(app_root: Path, proxies: Mapping[str, str]) -> list[str]:
+    """Shape violations of each endpoint's deps proxy class that exists; a proxy that does not exist yet is skipped."""
+    out: list[str] = []
+    for endpoint, cls_name in sorted(proxies.items()):
+        path = app_root / endpoint
+        if not path.is_file():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        cls = _find_class(tree, cls_name)
+        if cls is None:
+            continue
+        where = f"{endpoint}:{cls_name}"
+        slots = next(
+            (n for n in cls.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__slots__" for t in n.targets)),
+            None,
+        )
+        if slots is None or not (isinstance(slots.value, ast.Tuple) and not slots.value.elts):
+            out.append(f"{where}: __slots__ must be ()")
+        methods = {n.name: n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        if "__init__" in methods:
+            out.append(f"{where}: must not define __init__ (a proxy stores nothing)")
+        getter = methods.get("__getattr__")
+        if getter is None:
+            out.append(f"{where}: no __getattr__")
+        else:
+            body = ast.dump(ast.Module(getter.body, []))
+            if "NAMES" not in body or "AttributeError" not in body:
+                out.append(f"{where}: __getattr__ must check NAMES and raise AttributeError")
+            reads_module = any(
+                isinstance(n, ast.Return)
+                and isinstance(n.value, ast.Call)
+                and isinstance(n.value.func, ast.Name)
+                and n.value.func.id == "getattr"
+                and n.value.args
+                and isinstance(n.value.args[0], ast.Name)
+                and n.value.args[0].id == "_THIS_MODULE"
+                for n in ast.walk(getter)
+            )
+            if not reads_module:
+                out.append(f"{where}: __getattr__ must return getattr(_THIS_MODULE, name)")
+        this_module = [
+            n
+            for n in tree.body
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_THIS_MODULE" for t in n.targets)
+            and ast.unparse(n.value) == "sys.modules[__name__]"
+        ]
+        if len(this_module) != 1:
+            out.append(f"{endpoint}: _THIS_MODULE = sys.modules[__name__] must sit once at module level")
+        instances = [
+            n
+            for n in tree.body
+            if isinstance(n, (ast.Assign, ast.AnnAssign))
+            and isinstance(n.value, ast.Call)
+            and isinstance(n.value.func, ast.Name)
+            and n.value.func.id == cls_name
+        ]
+        if len(instances) != 1:
+            out.append(f"{where}: expected exactly one module-level instance, found {len(instances)}")
+    return out
+
+
+def test_endpoint_deps_read_the_module_at_call_time() -> None:
+    assert deps_proxy_violations(APP_ROOT, DEPS_PROXIES) == []
+    # not vacuous: the chat proxy exists once PR H lands
+    assert (APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8").count("class _ChatCompletionDeps") == 1
+
+
+_GOOD_PROXY = (
+    "import sys\n_THIS_MODULE = sys.modules[__name__]\n\n\nclass _ChatCompletionDeps:\n    __slots__ = ()\n"
+    "    NAMES: frozenset[str] = frozenset({'a'})\n\n    def __getattr__(self, name):\n"
+    "        if name not in self.NAMES:\n            raise AttributeError(name)\n        return getattr(_THIS_MODULE, name)\n\n\n"
+    "_CHAT_COMPLETION_DEPS = _ChatCompletionDeps()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        ("    __slots__ = ()\n", "    __slots__ = ('v',)\n"),
+        ("    NAMES: frozenset[str]", "    def __init__(self):\n        self.v = a\n\n    NAMES: frozenset[str]"),
+        ("return getattr(_THIS_MODULE, name)", "return globals()[name]"),
+        ("        if name not in self.NAMES:\n            raise AttributeError(name)\n", ""),
+        ("_THIS_MODULE = sys.modules[__name__]", "_THIS_MODULE = sys"),
+        ("_CHAT_COMPLETION_DEPS = _ChatCompletionDeps()\n", ""),
+    ],
+)
+def test_a_deps_proxy_that_stores_or_misreads_is_reported(tmp_path: Path, mutation: tuple[str, str]) -> None:
+    (tmp_path / "api/v1/endpoints").mkdir(parents=True)
+    ep = tmp_path / "api/v1/endpoints/chat.py"
+    proxies = {"api/v1/endpoints/chat.py": "_ChatCompletionDeps"}
+    ep.write_text(_GOOD_PROXY)
+    assert deps_proxy_violations(tmp_path, proxies) == []
+    ep.write_text(_GOOD_PROXY.replace(*mutation))
+    assert len(deps_proxy_violations(tmp_path, proxies)) == 1
