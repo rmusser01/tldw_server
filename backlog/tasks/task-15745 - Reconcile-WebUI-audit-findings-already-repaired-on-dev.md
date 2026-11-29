@@ -17,7 +17,7 @@ references:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Verify the current behavior of previously reported prompt-save refusal, Data Management navigation, stale media analysis and canceled ingest fallback. Record the governing dev revisions, user actions, exact results and any remaining gap so each historical finding has a current disposition.
+Verify historical WebUI findings that have already been repaired on dev: Prompt Studio save refusal, Data Management navigation, stale media analysis, canceled ingest fallback, and Repo2Txt provider switching and text decoding. Record the upstream repairs, user actions and verification so each finding has a current disposition.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -38,12 +38,13 @@ Quick Ingest (.546). 7c0d5da09b repaired cancellation before queue-full fallback
 Validation on current dev included 15 targeted component/service cases across the three workflows, 17 Settings navigation checks, and both Chromium journeys. The permanent route regression and its adjacent Next navigation tests passed. The transport assertions used controlled responses. This batch adds Settings regression coverage and a Backlog record. It changes no runtime implementation. Bandit has no Python scope.
 The full Next navigation folder passed 89 tests across 18 suites. The directory check covered all 31 menu destinations, including 29 under /settings. ESLint passed for both changed test files.
 Settings regression coverage and verified dispositions are in https://github.com/rmusser01/tldw_server/pull/3758 against dev.
+Repo2Txt (.324, .326) was repaired by eb0c8c9e52 under TASK-13260.278.18.83.45 C07. On 0cb8fe10f7 one Next route test, 44 checked-in shared tests and nine mounted route probes passed. Two Chromium journeys on the actual Next page confirmed Cancel then Local ZIP ignores late GitHub work, a multilingual download is byte-exact (135 bytes), and embedded-NUL binary content disables Copy and Download. GitHub replies were controlled locally. The frontend route and providers were identical on dev 99bb66c1ae. The separate 5,000-row tree finding remains tracked in TASK-15723.325.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Reconciled four historical findings against current dev and added regressions for every Settings navigation destination and the Data Management keyboard and refresh journey.
+Verified six upstream fixes against the corresponding workflows on dev, including Repo2Txt provider cancellation and UTF-8 downloads. Added regressions for every Settings navigation destination and the Data Management keyboard and refresh journey.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
