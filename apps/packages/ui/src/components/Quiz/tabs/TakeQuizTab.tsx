@@ -632,6 +632,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   } = useQuizAutoSave(attempt?.id ?? null, attempt?.quiz_id ?? activeQuizId, answers, setAnswers)
 
   const timerState = useQuizTimer({
+    attemptId: attempt?.id,
     timeLimitSeconds: quizDetails?.time_limit_seconds,
     startedAt: attempt?.started_at,
     enabled: attempt != null && result == null,
