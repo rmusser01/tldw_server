@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { markdownLineToPlainText, toPlainPreview } from "../plain-text-preview"
+import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview } from "../plain-text-preview"
 
 // NL-04 (#3101): list previews show one line of plain text, not raw Markdown.
 
@@ -89,5 +89,49 @@ describe("toPlainPreview", () => {
 
   it("handles CRLF content", () => {
     expect(toPlainPreview("# Title\r\nBody line\r\n", { skipLine: "Title" })).toBe("Body line")
+  })
+})
+
+describe("toChatMatchPreview", () => {
+  it("keeps the server-selected excerpt through the match at the end", () => {
+    const context = "context ".repeat(19)
+    expect(toChatMatchPreview(`…${context}**term**…`)).toBe(`…${context}term…`)
+  })
+
+  it("keeps the matching table cell when separators widen the preview", () => {
+    expect(toChatMatchPreview("|a|b|findme|")).toBe("a · b · findme")
+  })
+
+  it("keeps the code in a flattened fenced excerpt", () => {
+    expect(toChatMatchPreview("```python print(base ** power) ```")).toBe(
+      "python print(base ** power)"
+    )
+  })
+
+  it("preserves fenced code between formatted prose", () => {
+    expect(toChatMatchPreview("**Example:** ```tsx const el = <LaunchButton /> ``` **Done.**")).toBe(
+      "Example: tsx const el = <LaunchButton /> Done."
+    )
+  })
+
+  it.each([
+    ["**Example:** ```tsx const el = <LaunchButton />…", "Example: tsx const el = <LaunchButton />…"],
+    ["…const el = <LaunchButton />…", "…const el = <LaunchButton />…"],
+    ["Use `<LaunchButton />` in the form.", "Use <LaunchButton /> in the form."],
+    ["Use `__init__` as the method.", "Use __init__ as the method."],
+    ["Use `C:\\_temp` as the path.", "Use C:\\_temp as the path."],
+    ["…base**launch**power ``` **Done**…", "…base**launch**power **Done**…"]
+  ])("keeps literal code from %j", (source, preview) => {
+    expect(toChatMatchPreview(source)).toBe(preview)
+  })
+
+  it("keeps a searchable destination alongside its link label", () => {
+    expect(toChatMatchPreview("See [the docs](https://example.test/__init__).")).toBe(
+      "See the docs (https://example.test/__init__)."
+    )
+  })
+
+  it.each([null, "   ", "***", "```"])("omits the empty excerpt %j", (excerpt) => {
+    expect(toChatMatchPreview(excerpt)).toBe("")
   })
 })

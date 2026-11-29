@@ -19,6 +19,7 @@ const MAX_LINE_SCAN = 4000
 const ELLIPSIS = '…'
 
 const FENCE_LINE = /^(`{3,}|~{3,})/
+const EXCERPT_FENCE = /`{3,}|~{3,}/g
 const RULE_LINE = /^([-*_])(\s*\1){2,}\s*$/
 const SETEXT_UNDERLINE = /^=+\s*$/
 const TABLE_SEPARATOR_LINE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/
@@ -29,17 +30,23 @@ const FRONT_MATTER_KEY = /^[\w-]+\s*:/
 const MAX_FRONT_MATTER_LINES = 50
 
 /** A link or image target: one level of parentheses in the URL, an optional title. */
-const LINK_TARGET = String.raw`\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)`
+const LINK_TARGET = String.raw`\(((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?)\)`
 const IMAGE = new RegExp(String.raw`!\[([^\]]*)\]` + LINK_TARGET, 'g')
 const LINK = new RegExp(String.raw`\[([^\]]+)\]` + LINK_TARGET, 'g')
 const AUTOLINK = /<((?:https?|mailto):[^<>\s]+)>/g
 const HTML_TAG = /<\/?[a-zA-Z][^<>]*>/g
 const CALLOUT_MARKER = /^\[![\w-]+\][+-]?\s*/
+const INLINE_CODE = /`([^`]+)`/g
 
 /** A backslash-escaped character is held in the private use area until the markup is gone. */
-const ESCAPED_CHARACTER = /\\([\\`*_{}[\]()#+\-.!|~<>])/g
+const MARKUP_CHARACTER = /[\\`*_{}[\]()#+\-.!|~<>]/g
+const ESCAPED_CHARACTER = new RegExp(String.raw`\\(${MARKUP_CHARACTER.source})`, 'g')
+const ESCAPE_OR_CODE = new RegExp(`${ESCAPED_CHARACTER.source}|${INLINE_CODE.source}`, 'g')
 const ESCAPE_BASE = 0xe000
 const HELD_CHARACTER = /[-]/g
+const holdCharacter = (character: string): string =>
+  String.fromCharCode(ESCAPE_BASE + character.charCodeAt(0))
+const holdLiteral = (value: string): string => value.replace(MARKUP_CHARACTER, holdCharacter)
 
 /** `[[id:UUID]]` links name a note by id; the raw id is not preview text (XP-14). */
 const ID_WIKILINK_PREFIX = /^id:/i
@@ -64,13 +71,15 @@ const tableRowToText = (line: string): string =>
     : line
 
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
-export const markdownLineToPlainText = (line: string): string => {
-  const held = line
-    .slice(0, MAX_LINE_SCAN)
-    .trim()
-    .replace(ESCAPED_CHARACTER, (_match, character: string) =>
-      String.fromCharCode(ESCAPE_BASE + character.charCodeAt(0))
-    )
+export const markdownLineToPlainText = (line: string, preserveSearchText = false): string => {
+  const linkLabel = (_match: string, label: string, target: string): string =>
+    preserveSearchText && target ? `${label} (${holdLiteral(target)})` : label
+  const source = line.slice(0, MAX_LINE_SCAN).trim()
+  const held = preserveSearchText
+    ? source.replace(ESCAPE_OR_CODE, (_match, escaped: string | undefined, code: string) =>
+        escaped ? holdCharacter(escaped) : holdLiteral(code)
+      )
+    : source.replace(ESCAPED_CHARACTER, (_match, character: string) => holdCharacter(character))
   const blocks = held
     .replace(/^#{1,6}\s+/, '')
     .replace(/\s+#+\s*$/, '')
@@ -79,12 +88,12 @@ export const markdownLineToPlainText = (line: string): string => {
     .replace(/^([-*+]|\d+[.)])\s+/, '')
     .replace(/^\[[ xX]\]\s+/, '')
   return tableRowToText(blocks)
-    .replace(AUTOLINK, '$1')
-    .replace(HTML_TAG, ' ')
-    .replace(/`([^`]+)`/g, '$1')
+    .replace(AUTOLINK, (_match, target: string) => preserveSearchText ? holdLiteral(target) : target)
+    .replace(HTML_TAG, (tag) => preserveSearchText ? holdLiteral(tag) : ' ')
+    .replace(INLINE_CODE, '$1')
     .replace(/\[\[([^\]]+)\]\]/g, replaceWikilink)
-    .replace(IMAGE, '$1')
-    .replace(LINK, '$1')
+    .replace(IMAGE, linkLabel)
+    .replace(LINK, linkLabel)
     .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
     .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, '$1$2')
     .replace(/(^|[^\w_])_(?=\S)([^_]+?)(?<=\S)_(?![\w_])/g, '$1$2')
@@ -123,6 +132,8 @@ type PlainPreviewOptions = {
   /** A line whose text matches this one is skipped (a note body that repeats its title). */
   skipLine?: string | null
   maxLength?: number
+  /** Keep link destinations and literal tags that the server can match. */
+  preserveSearchText?: boolean
 }
 
 /**
@@ -137,10 +148,38 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
   for (let index = bodyStart(lines); index < lines.length; index += 1) {
     const line = lines[index].trim()
     if (!line || isMarkupOnlyLine(line)) continue
-    const text = markdownLineToPlainText(line.slice(0, scanLimit))
+    const text = markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText)
     if (!text) continue
     if (skip && text.toLowerCase() === skip) continue
     return clip(text, maxLength, line.length > scanLimit)
   }
   return ''
+}
+
+/** Format the server-selected chat excerpt while keeping its match window. */
+export const toChatMatchPreview = (snippet: string | null | undefined): string => {
+  const excerpt = snippet?.trim()
+  if (!excerpt) return ''
+
+  // The server already bounds the excerpt. Formatting can make it slightly longer.
+  const formatProse = (part: string) =>
+    toPlainPreview(part, { maxLength: Infinity, preserveSearchText: true })
+  const parts: string[] = []
+  let offset = 0
+  let openFence: string | undefined
+
+  // The server flattens line breaks. Keep code between visible fences literal.
+  for (const match of excerpt.matchAll(EXCERPT_FENCE)) {
+    const fence = match[0]
+    if (openFence && !fence.startsWith(openFence)) continue
+    const part = excerpt.slice(offset, match.index)
+    // A left-clipped excerpt may start inside code and show only the closing fence.
+    const keepLiteral = openFence || (offset === 0 && excerpt.startsWith(ELLIPSIS))
+    parts.push(keepLiteral ? part.trim() : formatProse(part))
+    openFence = openFence ? undefined : fence
+    offset = match.index + fence.length
+  }
+  const tail = excerpt.slice(offset)
+  parts.push(openFence ? tail.trim() : formatProse(tail))
+  return parts.filter(Boolean).join(' ')
 }

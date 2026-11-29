@@ -54,11 +54,11 @@ const renderRow = (chat: ServerChatHistoryItem, overrides: { isPinned?: boolean;
 }
 
 describe("ServerChatRow search match snippet (CS-02)", () => {
-  it("shows what was said under the title when the chat matched by message content", () => {
+  it("displays a plain-text excerpt under the title for a content match", () => {
     renderRow(
       createChat({
         matched_in: ["content"],
-        match_snippet: "…the launch codeword is zebrafinch."
+        match_snippet: "…the **launch** codeword is `zebrafinch`."
       })
     )
 
