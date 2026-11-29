@@ -4,7 +4,11 @@ import React from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createAudioCaptureSessionCoordinator } from "@/audio"
+import { notification } from "antd"
+import {
+  createAudioCaptureSessionCoordinator,
+  getGlobalAudioCaptureSessionCoordinator
+} from "@/audio"
 
 type QueryOptions = {
   queryKey?: readonly unknown[]
@@ -42,6 +46,7 @@ const AUDIO_CAPTURE_COORDINATOR_KEY = Symbol.for(
 const {
   storageValues,
   mockTrackStop,
+  mockRecorderStart,
   mockGetUserMedia,
   mockEnumerateDevices,
   invalidateQueriesMock,
@@ -50,6 +55,7 @@ const {
 } = vi.hoisted(() => ({
   storageValues: new Map<string, unknown>(),
   mockTrackStop: vi.fn(),
+  mockRecorderStart: vi.fn(),
   mockGetUserMedia: vi.fn(),
   mockEnumerateDevices: vi.fn(),
   invalidateQueriesMock: vi.fn(),
@@ -73,6 +79,7 @@ class MockMediaRecorder {
 
   start = vi.fn(() => {
     this.state = "recording"
+    mockRecorderStart(this.stream)
   })
 
   stop = vi.fn(() => {
@@ -359,6 +366,13 @@ const createDeferred = <T,>() => {
   return { promise, resolve, reject }
 }
 
+const trackedStream = () => {
+  const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }]
+  const stream = { getTracks: () => tracks } as unknown as MediaStream
+  const stopCounts = () => tracks.map(track => track.stop.mock.calls.length)
+  return { stream, stopCounts }
+}
+
 describe("SpeechPlaygroundPage audio source", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -366,7 +380,7 @@ describe("SpeechPlaygroundPage audio source", () => {
     storageValues.set("speechPlaygroundMode", "roundtrip")
     storageValues.set("speechPlaygroundHistory", [])
 
-    mockGetUserMedia.mockResolvedValue({
+    mockGetUserMedia.mockReset().mockResolvedValue({
       getTracks: () => [{ stop: mockTrackStop }]
     })
     mockEnumerateDevices.mockResolvedValue([
@@ -394,6 +408,7 @@ describe("SpeechPlaygroundPage audio source", () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
       value: originalMediaDevices
@@ -474,6 +489,123 @@ describe("SpeechPlaygroundPage audio source", () => {
     )
 
     expect(mockGetUserMedia).toHaveBeenCalledWith({ audio: true })
+  })
+
+  it("stops every track when microphone permission arrives after leaving Speech", async () => {
+    const permission = createDeferred<MediaStream>()
+    const abandoned = trackedStream()
+    mockGetUserMedia.mockReturnValueOnce(permission.promise)
+    const coordinator = getGlobalAudioCaptureSessionCoordinator()
+    const user = userEvent.setup()
+    const view = render(<SpeechPlaygroundPage />)
+
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+    expect(coordinator.getActiveOwner()).toBe("speech_playground")
+    view.unmount()
+    expect(coordinator.getActiveOwner()).toBeNull()
+
+    permission.resolve(abandoned.stream)
+    await permission.promise
+    expect.soft(abandoned.stopCounts()).toEqual([1, 1])
+    expect(mockRecorderStart).not.toHaveBeenCalled()
+    expect(transcribeAudioMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["grant", "deny"] as const)(
+    "keeps a new recording when an abandoned permission request settles with %s",
+    async (outcome) => {
+      const permission = createDeferred<MediaStream>()
+      const abandoned = trackedStream()
+      const current = trackedStream()
+      mockGetUserMedia
+        .mockReturnValueOnce(permission.promise)
+        .mockResolvedValueOnce(current.stream)
+      const notifyError = vi.spyOn(notification, "error").mockImplementation(() => {})
+      const coordinator = getGlobalAudioCaptureSessionCoordinator()
+      const user = userEvent.setup()
+      const oldView = render(<SpeechPlaygroundPage />)
+      await user.click(screen.getByRole("button", { name: /start dictation/i }))
+      oldView.unmount()
+      render(<SpeechPlaygroundPage />)
+
+      await user.click(screen.getByRole("button", { name: /start dictation/i }))
+      if (outcome === "grant") {
+        permission.resolve(abandoned.stream)
+        await permission.promise
+      } else {
+        const denied = new DOMException("Permission denied", "NotAllowedError")
+        permission.reject(denied)
+        await expect(permission.promise).rejects.toBe(denied)
+      }
+      expect(abandoned.stopCounts()).toEqual(
+        outcome === "grant" ? [1, 1] : [0, 0]
+      )
+      expect(mockRecorderStart.mock.calls).toEqual([[current.stream]])
+      expect(notifyError).not.toHaveBeenCalled()
+      expect(current.stopCounts()).toEqual([0, 0])
+      expect(coordinator.getActiveOwner()).toBe("speech_playground")
+      transcribeAudioMock.mockResolvedValue({ text: "new recording" })
+      await user.click(screen.getByRole("button", { name: /stop dictation/i }))
+      await waitFor(() => expect(coordinator.getActiveOwner()).toBeNull())
+      expect(current.stopCounts()).toEqual([1, 1])
+      expect(transcribeAudioMock).toHaveBeenCalledOnce()
+    }
+  )
+
+  it("releases a pending microphone when switching to Listen and lets the next request finish", async () => {
+    const firstPermission = createDeferred<MediaStream>()
+    const nextPermission = createDeferred<MediaStream>()
+    const first = trackedStream()
+    const next = trackedStream()
+    mockGetUserMedia
+      .mockReturnValueOnce(firstPermission.promise)
+      .mockReturnValueOnce(nextPermission.promise)
+    const coordinator = getGlobalAudioCaptureSessionCoordinator()
+    const user = userEvent.setup()
+    const view = render(<SpeechPlaygroundPage />)
+
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+    await user.click(screen.getByText("Listen", { exact: true }))
+    // The storage stub exposes the selected mode on the next render.
+    view.rerender(<SpeechPlaygroundPage />)
+    expect(screen.queryByRole("button", { name: /start dictation/i })).toBeNull()
+    expect(coordinator.getActiveOwner()).toBeNull()
+    await user.click(screen.getByText("Round-trip", { exact: true }))
+    view.rerender(<SpeechPlaygroundPage />)
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+
+    firstPermission.resolve(first.stream)
+    await firstPermission.promise
+    expect(first.stopCounts()).toEqual([1, 1])
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(2)
+    nextPermission.resolve(next.stream)
+    await screen.findByRole("button", { name: /stop dictation/i })
+    expect(mockRecorderStart.mock.calls).toEqual([[next.stream]])
+    expect(next.stopCounts()).toEqual([0, 0])
+    expect(coordinator.getActiveOwner()).toBe("speech_playground")
+    view.unmount()
+    expect(next.stopCounts()).toEqual([1, 1])
+  })
+
+  it("allows retry after the current permission request is denied", async () => {
+    const notifyError = vi.spyOn(notification, "error").mockImplementation(() => {})
+    const current = trackedStream()
+    mockGetUserMedia
+      .mockRejectedValueOnce(new DOMException("Permission denied", "NotAllowedError"))
+      .mockResolvedValueOnce(current.stream)
+    const coordinator = getGlobalAudioCaptureSessionCoordinator()
+    const user = userEvent.setup()
+    const view = render(<SpeechPlaygroundPage />)
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+    expect(notifyError).toHaveBeenCalledOnce()
+    expect(coordinator.getActiveOwner()).toBeNull()
+    await user.click(screen.getByRole("button", { name: /start dictation/i }))
+    expect(mockRecorderStart.mock.calls).toEqual([[current.stream]])
+    expect(coordinator.getActiveOwner()).toBe("speech_playground")
+    view.unmount()
+    expect(current.stopCounts()).toEqual([1, 1])
+    expect(coordinator.getActiveOwner()).toBeNull()
   })
 
   it("blocks recording start when another low-level capture owner is active", async () => {

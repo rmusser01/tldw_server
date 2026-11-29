@@ -268,6 +268,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const { devices: audioInputDevices } = useAudioSourceCatalog()
   const isLockedTtsRoute = lockedMode === "listen"
   const effectiveMode = lockedMode ?? mode
+  const recorderVisible = effectiveMode !== "listen"
   const effectiveHistoryFilter = isLockedTtsRoute ? "tts" : historyFilter
 
   React.useEffect(() => {
@@ -351,7 +352,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   } = useTranscriptionModelsCatalog({
     activeModel,
     defaultModel: sttModel,
-    enabled: effectiveMode !== "listen",
+    enabled: recorderVisible,
     warnLabel: "Speech Playground"
   })
   const [isRecording, setIsRecording] = React.useState(false)
@@ -364,7 +365,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const [recordingStream, setRecordingStream] = React.useState<MediaStream | null>(null)
   const recorderRef = React.useRef<MediaRecorder | null>(null)
   const recordingStreamRef = React.useRef<MediaStream | null>(null)
-  const startingRecordingRef = React.useRef(false)
+  const pendingRecordingStartRef = React.useRef<symbol | null>(null)
   const captureOwnerRef = React.useRef(false)
   const chunksRef = React.useRef<BlobPart[]>([])
   const startedAtRef = React.useRef<number | null>(null)
@@ -471,6 +472,16 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     resolvedAudioSource.sourceKind === "mic_device"
       ? resolvedAudioSource.deviceId ?? capturePlan.resolvedDeviceId
       : null
+
+  React.useLayoutEffect(() => {
+    if (!recorderVisible) return
+    return () => {
+      if (pendingRecordingStartRef.current) {
+        pendingRecordingStartRef.current = null
+        releaseCaptureOwner()
+      }
+    }
+  }, [recorderVisible, releaseCaptureOwner])
 
   React.useEffect(() => {
     return () => {
@@ -600,11 +611,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setIsTranscribing(true)
       return
     }
-    // Synchronous re-entry guard: a double-clicked record button must not run a
-    // second getUserMedia (and orphan the first stream) while a start is still
-    // in flight. Checked/set synchronously before the first await.
-    if (startingRecordingRef.current) return
-    startingRecordingRef.current = true
+    if (pendingRecordingStartRef.current) return
+    const request = Symbol()
+    pendingRecordingStartRef.current = request
     try {
       setRecordingError(null)
       reserveCaptureOwner()
@@ -613,6 +622,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           ? { deviceId: { exact: captureDeviceId } }
           : true
       })
+      // The browser permission prompt can outlive its recording controls.
+      if (pendingRecordingStartRef.current !== request) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
       // Assign the stream ref BEFORE constructing the recorder so a ctor throw
       // is caught below and stopRecordingStreamTracks() can stop its tracks.
       recordingStreamRef.current = stream
@@ -751,6 +765,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       recorder.start(useLongRunning ? 5000 : undefined)
       setIsRecording(true)
     } catch (e: unknown) {
+      if (pendingRecordingStartRef.current !== request) return
       const classified = classifyAudioError(e)
       const description =
         classified.recovery ||
@@ -771,7 +786,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setIsRecording(false)
       setIsTranscribing(false)
     } finally {
-      startingRecordingRef.current = false
+      if (pendingRecordingStartRef.current === request) {
+        pendingRecordingStartRef.current = null
+      }
     }
   }
 
@@ -2794,7 +2811,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         )}
 
         <div className={effectiveMode === "roundtrip" ? "grid gap-4 lg:grid-cols-2" : "space-y-4"}>
-          {effectiveMode !== "listen" && (
+          {recorderVisible && (
             <Card className="h-full">
               <Space orientation="vertical" className="w-full" size="middle">
                 <div className="flex flex-wrap items-center justify-between gap-3">
