@@ -29,6 +29,7 @@ Fix the three remaining list contracts from TASK-15723.405 in audit PR #3732. Ch
 ADR required: no. This restores the existing response contract at the frontend service boundary. Stages are reproducing the three remaining regressions, adapting those responses, and verifying current callers and compatibility. Audit finding TASK-15723.405 is tracked in https://github.com/rmusser01/tldw_server/pull/3732.
 On dev, three contract cases returned raw arrays and a rendered Plot tab could not display the saved plot title. Character and world-info tests already passed. All four failed cases passed after adapting relationships, plot lines, and plot holes. The service tests cover all five canonical lists, empty arrays, and older wrapped totals. The rendered views show both plot rows and the named relationship between graph nodes. Existing AI agent tests use real character/world-info readers.
 Verified 511/511 tests under the shared UI package Vitest configuration. All 33 focused cases also passed using the separate frontend extension configuration. A broad run with the latter runner produced inconsistent DOM Event errors in unrelated suites; the package-native run passed all 511 with zero skips. Five FastAPI integration cases passed, including actual character, relationship, world-info, plot and scene-link operations. Scoped TypeScript, ESLint and git patch checks passed. No Python source changed.
+Published for review in https://github.com/rmusser01/tldw_server/pull/3743.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
