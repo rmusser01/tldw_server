@@ -1061,6 +1061,34 @@ def test_no_nested_def_reads_a_released_slot_through_state() -> None:
     assert sorted(re.sub(r":\d+:", ":", hit) for hit in found) == KNOWN_LATE_SLOT_READS
 
 
+def unbudgeted_calls(tree: ast.AST, name: str, wrapper: str) -> list[int]:
+    """Lines of each call of ``name`` that is not a direct argument of a call of ``wrapper``."""
+    wrapped: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == wrapper:
+            wrapped |= {id(arg) for arg in node.args}
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name and id(node) not in wrapped
+    )
+
+
+def test_the_stream_executor_is_only_called_inside_the_preflight_budget() -> None:
+    """The one call must stay awaited through the budget guard, which keeps its first step inside the handler's wait."""
+    tree = ast.parse((APP_ROOT / "core/Chat/completion_execution.py").read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_execute_stream_response"]
+    assert len(calls) == 1  # the scan is not vacuous
+    assert unbudgeted_calls(tree, "_execute_stream_response", "_await_in_stream_preflight_budget") == []
+
+
+def test_a_stream_executor_call_outside_the_budget_guard_is_reported() -> None:
+    tree = ast.parse(
+        "async def h():\n    a = await guard(run(1))\n    b = create_task(run(2))\n    c = await guard(other(run(3)))\n"
+    )
+    assert unbudgeted_calls(tree, "run", "guard") == [3, 4]
+
+
 def test_a_late_slot_reader_is_only_ever_called() -> None:
     tree = ast.parse((APP_ROOT / "core/Chat/completion_execution.py").read_text(encoding="utf-8"))
     defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
