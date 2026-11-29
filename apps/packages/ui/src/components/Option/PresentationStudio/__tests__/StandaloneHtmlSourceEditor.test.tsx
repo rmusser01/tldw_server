@@ -633,22 +633,25 @@ describe("StandaloneHtmlSourceEditor", () => {
 })
 
 describe("StandaloneHtmlSourceEditor with pinned real Monaco 0.55.1", () => {
-  beforeEach(() => {
+  let actualMonaco: Record<string, any>
+
+  beforeEach(async () => {
     if (typeof document.queryCommandSupported !== "function") {
       Object.defineProperty(document, "queryCommandSupported", {
         configurable: true,
         value: () => false
       })
     }
-  })
+    // Each initialization order needs fresh Monaco services. Cold-loading the editor is fixture setup.
+    vi.resetModules()
+    actualMonaco = await vi.importActual<typeof actualMonaco>(
+      "../../../../../../../node_modules/.bun/monaco-editor@0.55.1/node_modules/monaco-editor/esm/vs/editor/editor.main.js"
+    )
+  }, 60_000)
 
   it.each(["control first", "standalone first"])(
     "keeps opener behavior and options editor-scoped when initialized %s",
     async (order) => {
-      vi.resetModules()
-      const actualMonaco = await vi.importActual<Record<string, any>>(
-        "../../../../../../../node_modules/.bun/monaco-editor@0.55.1/node_modules/monaco-editor/esm/vs/editor/editor.main.js"
-      )
       const { installStandaloneHtmlMonacoGuards } = await loadEditor()
       expect(typeof installStandaloneHtmlMonacoGuards).toBe("function")
       const standaloneRoot = document.createElement("div")

@@ -12,6 +12,7 @@ const MonacoEditor = React.lazy(() => import("@monaco-editor/react"))
 type StandaloneHtmlSourceEditorProps = {
   value: string
   draftSeed?: string | null
+  restoredValidationError?: string
   onAcceptedChange: (source: AcceptedStandaloneHtmlSource) => void
   onPreflightCandidate?: (source: string) => void
   onPendingChange?: (source: string | null) => void
@@ -126,6 +127,7 @@ export const StandaloneHtmlSourceEditor = React.forwardRef<
 >(({
   value,
   draftSeed = null,
+  restoredValidationError,
   onAcceptedChange,
   onPreflightCandidate,
   onPendingChange,
@@ -188,6 +190,15 @@ export const StandaloneHtmlSourceEditor = React.forwardRef<
     rollBackEditor()
   }, [readOnly, rollBackEditor])
 
+  const rejectCandidate = React.useCallback((message: string) => {
+    setReason(message)
+    rollBackEditor()
+  }, [rollBackEditor])
+
+  React.useLayoutEffect(() => {
+    if (restoredValidationError) rejectCandidate(restoredValidationError)
+  }, [rejectCandidate, restoredValidationError])
+
   const acceptCandidate = React.useCallback(
     (candidate: string) => {
       if (rollingBackRef.current) return
@@ -200,8 +211,7 @@ export const StandaloneHtmlSourceEditor = React.forwardRef<
       if (preflight.ok === false) {
         validationEpochRef.current += 1
         onPendingChange?.(null)
-        setReason(preflight.message)
-        rollBackEditor()
+        rejectCandidate(preflight.message)
         return
       }
       setDraftValue(candidate)
@@ -212,8 +222,7 @@ export const StandaloneHtmlSourceEditor = React.forwardRef<
         if (epoch !== validationEpochRef.current) return
         if (result.ok === false) {
           onPendingChange?.(null)
-          setReason(result.message)
-          rollBackEditor()
+          rejectCandidate(result.message)
           return
         }
         setReason(null)
@@ -221,7 +230,7 @@ export const StandaloneHtmlSourceEditor = React.forwardRef<
         onPendingChange?.(null)
       })
     },
-    [onAcceptedChange, onPendingChange, onPreflightCandidate, readOnly, rollBackEditor]
+    [onAcceptedChange, onPendingChange, onPreflightCandidate, readOnly, rejectCandidate, rollBackEditor]
   )
 
   const handleMount = React.useCallback<OnMount>(

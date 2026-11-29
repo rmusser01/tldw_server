@@ -47,6 +47,7 @@ type WorkspaceMessage =
   | "downloadFailed"
 
 type SaveStatus = "Saved" | "Saving" | "Not saved" | "Conflict"
+type SourceValidation = "idle" | "editing" | "resuming" | { error: string }
 type LoadStatus = "loading" | "ready" | "error"
 type RecoveryOperation = "read" | "write" | "cleanup"
 
@@ -209,7 +210,8 @@ export const StandaloneHtmlWorkspace: React.FC<{
   const [loadStatus, setLoadStatus] = React.useState<LoadStatus>("loading")
   const [title, setTitle] = React.useState("Standalone HTML presentation")
   const [accepted, setAccepted] = React.useState<AcceptedStandaloneHtmlSource | null>(null)
-  const [hasPendingCandidate, setHasPendingCandidate] = React.useState(false)
+  const [sourceValidation, setSourceValidation] = React.useState<SourceValidation>("idle")
+  const hasPendingCandidate = sourceValidation === "editing" || sourceValidation === "resuming"
   const [saveStatus, setSaveStatus] = React.useState<SaveStatus>("Saved")
   const [message, setMessage] = React.useState<WorkspaceMessage | null>(null)
   const [recoveryWarning, setRecoveryWarning] = React.useState<string | null>(null)
@@ -341,7 +343,7 @@ export const StandaloneHtmlWorkspace: React.FC<{
   const clearPendingCandidate = React.useCallback((resetLatest: boolean) => {
     if (pendingCandidateRef.current !== null) candidateEpochRef.current += 1
     pendingCandidateRef.current = null
-    setHasPendingCandidate(false)
+    setSourceValidation("idle")
     if (resetLatest) {
       latestPreflightCandidateRef.current = acceptedRef.current?.source ?? null
     }
@@ -768,17 +770,8 @@ export const StandaloneHtmlWorkspace: React.FC<{
     [clearRecoveryForScope, writeRecoveryFor]
   )
 
-  const handleAcceptedChange = React.useCallback(
+  const acceptValidatedEdit = React.useCallback(
     (next: AcceptedStandaloneHtmlSource) => {
-      const capabilities = slidesRef.current
-      if (
-        !isReadCapabilitySettled(capabilities.status) ||
-        !capabilities.canReadStandalone ||
-        !capabilities.canEditStandalone
-      ) {
-        return
-      }
-      revokeAuthorityRelease()
       clearPendingCandidate(false)
       publishAccepted(next)
       persistCurrentDraft(next)
@@ -790,9 +783,25 @@ export const StandaloneHtmlWorkspace: React.FC<{
             ? "Saved"
             : "Not saved"
       )
+    },
+    [clearPendingCandidate, persistCurrentDraft, publishAccepted]
+  )
+
+  const handleAcceptedChange = React.useCallback(
+    (next: AcceptedStandaloneHtmlSource) => {
+      const capabilities = slidesRef.current
+      if (
+        !isReadCapabilitySettled(capabilities.status) ||
+        !capabilities.canReadStandalone ||
+        !capabilities.canEditStandalone
+      ) {
+        return
+      }
+      revokeAuthorityRelease()
+      acceptValidatedEdit(next)
       setMessage(null)
     },
-    [clearPendingCandidate, persistCurrentDraft, publishAccepted, revokeAuthorityRelease]
+    [acceptValidatedEdit, revokeAuthorityRelease]
   )
 
   const handlePendingChange = React.useCallback(
@@ -815,7 +824,7 @@ export const StandaloneHtmlWorkspace: React.FC<{
         return
       }
       pendingCandidateRef.current = candidate
-      setHasPendingCandidate(true)
+      setSourceValidation("editing")
       setOutlineStatus("stale")
     },
     [clearPendingCandidate]
@@ -825,7 +834,7 @@ export const StandaloneHtmlWorkspace: React.FC<{
     (candidate: string, scope: PresentationPrincipalScope) => {
       pendingCandidateRef.current = candidate
       const pendingCandidateEpoch = ++candidateEpochRef.current
-      setHasPendingCandidate(true)
+      setSourceValidation("resuming")
       const epoch = operationEpochRef.current
       void validateStandaloneHtmlSource(candidate).then((result) => {
         if (
@@ -840,15 +849,13 @@ export const StandaloneHtmlWorkspace: React.FC<{
         }
         if (result.ok === false) {
           clearPendingCandidate(true)
+          setSourceValidation({ error: result.message })
           return
         }
-        publishAccepted(result)
-        persistCurrentDraft(result)
-        clearPendingCandidate(false)
-        setSaveStatus("Not saved")
+        acceptValidatedEdit(result)
       })
     },
-    [clearPendingCandidate, persistCurrentDraft, publishAccepted]
+    [acceptValidatedEdit, clearPendingCandidate]
   )
 
   const adoptSavedBase = React.useCallback(
@@ -1498,12 +1505,16 @@ export const StandaloneHtmlWorkspace: React.FC<{
     serverLoadFailed: t("standaloneHtml.serverLoadFailed", "The server version could not be loaded. Your draft is preserved."),
     downloadFailed: t("standaloneHtml.downloadFailed", "Download could not be prepared. Your draft is preserved."),
   }[message] : null
+  let visibleSaveStatus = saveStatus
+  if (sourceValidation === "resuming" && (saveStatus === "Saved" || saveStatus === "Not saved")) {
+    visibleSaveStatus = pendingCandidateRef.current === baseRef.current?.acceptedSource.source ? "Saved" : "Not saved"
+  }
   const translatedSaveStatus = {
     "Saved": t("standaloneHtml.statusSaved", "Saved"),
     "Saving": t("standaloneHtml.statusSaving", "Saving"),
     "Not saved": t("standaloneHtml.statusNotSaved", "Not saved"),
     "Conflict": t("standaloneHtml.statusConflict", "Conflict"),
-  }[saveStatus]
+  }[visibleSaveStatus]
 
   const renderWorkspaceShell = (content: React.ReactNode) => (
     <>
@@ -1804,6 +1815,7 @@ export const StandaloneHtmlWorkspace: React.FC<{
             ref={sourceEditorRef}
             value={accepted.source}
             draftSeed={hasPendingCandidate ? pendingCandidateRef.current : null}
+            restoredValidationError={typeof sourceValidation === "object" ? sourceValidation.error : undefined}
             onAcceptedChange={handleAcceptedChange}
             onPendingChange={handlePendingChange}
             onPreflightCandidate={(candidate) => {
