@@ -40,6 +40,7 @@ MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/core/Persona/live_stream_helpers.py",
     "tldw_Server_API/app/core/Persona/live_stream_state.py",
     "tldw_Server_API/app/core/Persona/live_stream_tools.py",
+    "tldw_Server_API/app/core/Persona/live_stream_turn.py",
     "tldw_Server_API/app/core/Persona/live_stream_voice.py",
     "tldw_Server_API/app/core/Sandbox/default_service.py",
     "tldw_Server_API/app/core/Watchlists/output_policy.py",

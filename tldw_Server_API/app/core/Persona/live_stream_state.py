@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from tldw_Server_API.app.core.Persona import live_stream_events as _events
 from tldw_Server_API.app.core.Persona import live_stream_tools as _tools
+from tldw_Server_API.app.core.Persona import live_stream_turn as _turn
 from tldw_Server_API.app.core.Persona import live_stream_voice as _voice
 
 
@@ -136,6 +137,9 @@ class PersonaLiveStream:
     _emit_denied_tool_step = _tools._emit_denied_tool_step
     _execute_persona_tool_step = _tools._execute_persona_tool_step
     _propose_plan = _tools._propose_plan
+    _commit_persona_live_turn = _turn._commit_persona_live_turn
+    _handle_persona_live_turn = _turn._handle_persona_live_turn
+    _start_persona_live_turn = _turn._start_persona_live_turn
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
