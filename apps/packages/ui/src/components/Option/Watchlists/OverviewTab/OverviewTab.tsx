@@ -44,6 +44,7 @@ import {
   getOverviewTabBadges,
   type WatchlistsOverviewData
 } from "@/services/watchlists-overview"
+import { describeNextRun } from "../shared/next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Alert as DesignSystemAlert } from "@/components/ui"
 import {
@@ -955,8 +956,8 @@ export const OverviewTab: React.FC = () => {
             >
               <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
               {data.jobs.nextRunAt
-                ? t("watchlists:overview.allClear.scheduled", "No problems found. Next run {{time}}.", {
-                    time: formatRelativeTime(data.jobs.nextRunAt, t)
+                ? t("watchlists:overview.allClear.scheduled", "No problems found. {{nextRun}}.", {
+                    nextRun: describeNextRun(data.jobs.nextRunAt, t)
                   })
                 : t("watchlists:overview.allClear.manual", "No problems found. No monitor is scheduled to run.")}
             </p>
@@ -980,9 +981,7 @@ export const OverviewTab: React.FC = () => {
                 total: data.jobs.total
               })}
               detail={data.jobs.nextRunAt
-                ? t("watchlists:overview.cards.jobs.nextRun", "Next run {{time}}", {
-                    time: formatRelativeTime(data.jobs.nextRunAt, t, { compact: true })
-                  })
+                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
                 : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
               onClick={handleOpenJobs}
             />

@@ -372,7 +372,7 @@ describe("SourcesTab advanced details disclosure", () => {
     render(<SourcesTab />)
 
     expect(await screen.findByTestId("source-compact-summary-101")).toHaveTextContent("1 group • 2 tags")
-    expect(screen.getByTestId("watchlists-sources-density-hint")).toBeInTheDocument()
+    expect(screen.getAllByText("Healthy")[0].closest("[data-ds-component='Badge']")).toHaveAttribute("data-ds-variant", "success")
 
     fireEvent.click(screen.getByTestId("watchlists-sources-advanced-toggle"))
 

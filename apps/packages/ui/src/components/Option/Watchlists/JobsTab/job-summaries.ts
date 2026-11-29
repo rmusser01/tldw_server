@@ -266,9 +266,7 @@ export const summarizeOutputLinkage = (
         t("watchlists:jobs.outputLinkage.templateDefault", "Template: default")
       )
 
-  const deliveryParts: string[] = [
-    toText(t("watchlists:jobs.outputLinkage.reportsTabOnly", "Reports (required)"))
-  ]
+  const deliveryParts: string[] = []
   if (contract.delivery.email.enabled) {
     deliveryParts.push(
       toText(t("watchlists:jobs.outputLinkage.email", "Deliver by email"))

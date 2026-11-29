@@ -811,16 +811,10 @@ export const RunsTab: React.FC = () => {
       failedCount: failedRuns.length,
       stalledCount: stalledEvents.length,
       newestFailedRunId: newestFailedRun?.id ?? null,
-      description: t(
-        "watchlists:runs.attention.description",
-        "{{failed}} failed run{{failedPlural}} and {{stalled}} stalled run{{stalledPlural}} need review.",
-        {
-          failed: failedRuns.length,
-          failedPlural: failedRuns.length === 1 ? "" : "s",
-          stalled: stalledEvents.length,
-          stalledPlural: stalledEvents.length === 1 ? "" : "s"
-        }
-      ),
+      description: [
+        failedRuns.length > 0 && t("watchlists:runs.attention.failed", "{{count}} failed.", { count: failedRuns.length }),
+        stalledEvents.length > 0 && t("watchlists:runs.attention.stalled", "{{count}} stalled.", { count: stalledEvents.length })
+      ].filter(Boolean).join(" "),
       hint: failedHint || fallbackHint
     }
   }, [runs, t])
@@ -1039,11 +1033,6 @@ export const RunsTab: React.FC = () => {
               />
             </>
           )}
-          {!showAdvancedFilters && (
-            <span className="text-xs text-text-subtle">
-              {t("watchlists:runs.metricsHint", "Showing core columns. Use advanced mode for run metrics.")}
-            </span>
-          )}
         </div>
         <div
           className="flex flex-wrap items-center justify-start gap-2 min-w-0 max-w-full"
@@ -1124,7 +1113,7 @@ export const RunsTab: React.FC = () => {
       {runsAttention && (
         <Alert
           variant="warning"
-          title={t("watchlists:runs.attention.title", "Reliability attention required")}
+          title={t("watchlists:runs.attention.title", "Some runs need attention")}
           action={runsAttention.newestFailedRunId != null
             ? {
                 label: t("watchlists:runs.attention.viewFailedRun", "View newest failed run"),

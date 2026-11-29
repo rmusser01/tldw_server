@@ -228,8 +228,8 @@
       "title": "Attention needed",
       "description": "Open the highest-risk surfaces directly from here.",
       "sources": "Feeds need review ({{count}})",
-      "runs": "Failed activity runs ({{count}})",
-      "outputs": "Reports with delivery issues ({{count}})",
+      "runs": "Runs need review ({{count}})",
+      "outputs": "Reports need review ({{count}})",
       "jobs": "Monitors need schedule fixes ({{count}})",
       "heading": "Needs attention"
     },
@@ -389,7 +389,7 @@
       "open": "Set up briefing",
       "progress": "Briefing setup steps",
       "steps": {
-        "sources": "Sources",
+        "sources": "Feeds",
         "cadence": "Cadence",
         "briefing": "Briefing",
         "delivery": "Delivery",
@@ -399,35 +399,35 @@
         "next": "Continue to {{step}}"
       },
       "source": {
-        "existing": "Use existing sources",
-        "new": "Add a new source",
-        "fallback": "Source {{id}}"
+        "existing": "Use existing feeds",
+        "new": "Add a new feed",
+        "fallback": "Feed {{id}}"
       },
       "sources": {
-        "help": "Choose existing sources or add one, then test the connection.",
+        "help": "Choose existing feeds or add one, then test the connection.",
         "urlsHelp": "One per line. Paste feed addresses, or a site's home page and test it to find its feed.",
         "nameOptional": "Optional"
       },
-      "sourcesLoading": "Loading sources...",
+      "sourcesLoading": "Loading feeds...",
       "sourcesError": "Failed to load feeds for the pipeline builder.",
       "sourceTest": {
-        "action": "Test source",
-        "ready": "Source is ready.",
-        "cancelled": "Source test cancelled.",
-        "failed": "Source test failed. {{message}}",
+        "action": "Test feed",
+        "ready": "Feed is ready.",
+        "cancelled": "Feed test cancelled.",
+        "failed": "Feed test failed. {{message}}",
         "summary": "{{ready}} ready, {{filtered}} filtered",
         "sample": "Sample items",
         "readyItem": "Ready",
         "filteredItem": "Filtered",
         "untitled": "Untitled item",
-        "empty": "The source is reachable but returned no updates. Check that the URL points to a feed or list page.",
-        "results": "Source test results",
+        "empty": "The feed is reachable but returned no updates. Check that the address points to a feed or a list page.",
+        "results": "Feed test results",
         "useFeed": "Use {{url}}"
       },
       "fields": {
-        "sources": "Sources",
-        "sourceName": "Source name",
-        "sourceUrl": "Source URL",
+        "sources": "Feeds",
+        "sourceName": "Feed name",
+        "sourceUrl": "Feed URL",
         "monitorName": "Monitor name",
         "schedule": "Schedule",
         "timezone": "Timezone",
@@ -483,7 +483,7 @@
       },
       "briefing": {
         "question": "What are you making?",
-        "help": "Choose the editorial shape. Every option stays grounded in your selected sources.",
+        "help": "Choose the editorial shape. Every option stays grounded in your selected feeds.",
         "advanced": "Advanced briefing settings"
       },
       "formats": {
@@ -521,7 +521,7 @@
       "receipt": {
         "labels": {
           "schedule": "Schedule",
-          "sources": "Sources",
+          "sources": "Feeds",
           "artifacts": "Artifacts",
           "format": "Format",
           "showName": "Show name",
@@ -533,9 +533,9 @@
           "manual": "Manual only",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} sources",
-        "sources_one": "{{count}} source",
-        "sources_other": "{{count}} sources",
+        "sources": "{{count}} feeds",
+        "sources_one": "{{count}} feed",
+        "sources_other": "{{count}} feeds",
         "artifacts": {
           "textReport": "text report",
           "showNotes": "text show notes",
@@ -578,7 +578,7 @@
         "audioTestRequired": "Generate a successful audio sample or full test before activation.",
         "progress": "Test progress",
         "stages": {
-          "collection": "Collect sources",
+          "collection": "Collect feeds",
           "selection": "Select updates",
           "text": "Create report",
           "audio": "Create audio",
@@ -619,9 +619,9 @@
         "failed": "Schedule could not be activated. Your draft is saved. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Choose at least one source before continuing.",
-        "sourceNameRequired": "Enter a source name.",
-        "sourceUrlInvalid": "Enter a valid HTTP or HTTPS source URL.",
+        "sourcesRequired": "Choose at least one feed before continuing.",
+        "sourceNameRequired": "Enter a feed name.",
+        "sourceUrlInvalid": "Enter a valid HTTP or HTTPS feed URL.",
         "monitorNameRequired": "Enter a monitor name.",
         "timezoneInvalid": "Enter a valid IANA timezone.",
         "intervalInvalid": "Enter a supported schedule interval.",
@@ -840,7 +840,7 @@
       "importFeeds": "Import feeds"
     },
     "allClear": {
-      "scheduled": "No problems found. Next run {{time}}.",
+      "scheduled": "No problems found. {{nextRun}}.",
       "manual": "No problems found. No monitor is scheduled to run."
     },
     "stats": {
@@ -1076,7 +1076,8 @@
       "item": "Item #{{id}}",
       "run": "Run #{{id}}",
       "job": "Monitor #{{id}}"
-    }
+    },
+    "emptyInboxNoRules": "Alerts appear here when an update matches one of your rules."
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1310,7 +1311,9 @@
     "unchangedChecks": "No new items in {{count}} checks",
     "nextCheck": "Next check {{time}}",
     "setUpBriefingCta": "Or set up a briefing in one go",
-    "selectAllAria": "Select all feeds on this page"
+    "selectAllAria": "Select all feeds on this page",
+    "showAdvancedDetails": "Show tags",
+    "hideAdvancedDetails": "Hide tags"
   },
   "groups": {
     "title": "Groups",
@@ -1363,9 +1366,8 @@
     "deleteConfirmDeliveryWarning": "This monitor has configured delivery settings (email, chatbook). Deleting it removes scheduled deliveries.",
     "runNow": "Run Now",
     "runNowDisabledHint": "Activate this monitor to run it manually",
-    "showAdvancedDetails": "Show advanced details",
-    "hideAdvancedDetails": "Hide advanced details",
-    "metricsHint": "Showing core columns. Use advanced mode for scope, filters, and run timing.",
+    "showAdvancedDetails": "Show all columns",
+    "hideAdvancedDetails": "Show fewer columns",
     "compactSummary": "{{scope}} • {{filters}} filters",
     "audioEnabledChip": "Audio on",
     "previewForMonitorAria": "Preview {{name}}",
@@ -1499,6 +1501,12 @@
         "action": "Action",
         "source": "Source"
       }
+    },
+    "outputLinkage": {
+      "label": "Output",
+      "reportsTabOnly": "Kept in Reports",
+      "templateDefault": "Standard layout",
+      "templateNamed": "Layout: {{name}}"
     }
   },
   "filters": {
@@ -1596,7 +1604,8 @@
     "tooFrequent": "Schedule is too frequent. Minimum interval is every {{minutes}} minutes.",
     "tooFrequentRemediation": "Increase schedule interval to meet the minimum cadence.",
     "helpSimple": "Use a preset above for most schedules. Turn on Advanced cron only if you need uncommon timing patterns.",
-    "helpAdvanced": "Cron format: minute hour day-of-month month day-of-week. Example: 0 9 * * MON runs every Monday at 09:00."
+    "helpAdvanced": "Cron format: minute hour day-of-month month day-of-week. Example: 0 9 * * MON runs every Monday at 09:00.",
+    "overdue": "Overdue, was due {{time}}"
   },
   "runs": {
     "title": "Activity",
@@ -1617,17 +1626,17 @@
     "openOutputsShort": "Reports",
     "filterByJob": "Filter by monitor",
     "filterByStatus": "Filter by status",
-    "showAdvancedFilters": "Show advanced filters",
-    "hideAdvancedFilters": "Hide advanced filters",
+    "showAdvancedFilters": "More filters",
+    "hideAdvancedFilters": "Fewer filters",
     "activeFilters": "Active filters",
     "activeFiltersJob": "Monitor: {{name}}",
     "activeFiltersStatus": "Status: {{status}}",
-    "metricsHint": "Showing core columns. Use advanced mode for run metrics.",
     "attention": {
-      "title": "Reliability attention required",
-      "description": "{{failed}} failed run{{failedPlural}} and {{stalled}} stalled run{{stalledPlural}} need review.",
+      "title": "Some runs need attention",
       "viewFailedRun": "View newest failed run",
-      "filterFailed": "Show failed runs"
+      "filterFailed": "Show failed runs",
+      "failed": "{{count}} failed.",
+      "stalled": "{{count}} stalled."
     },
     "autoRefreshing": "Auto-refreshing",
     "lastRefreshed": "Last refreshed {{time}}",
@@ -1816,7 +1825,8 @@
       "ingested": "Full text",
       "filtered": "Filtered out",
       "error": "Summary only",
-      "label": "Collected text"
+      "label": "Collected text",
+      "summary": "Summary"
     },
     "sort": {
       "label": "Sort",
@@ -1982,7 +1992,7 @@
       "format": "Format",
       "template": "Template",
       "includeEvidence": "Include evidence table",
-      "includeExcluded": "Include excluded trail",
+      "includeExcluded": "List what was left out",
       "includedUpdates": "Included updates",
       "readiness": "Report readiness",
       "queuedCount": "{{count}} queued update{{plural}}",
@@ -1993,9 +2003,9 @@
       "createError": "Failed to generate report.",
       "loadingQueue": "Loading queued updates",
       "emptyQueue": "No queued updates found for this run.",
-      "excludedTrail": "Excluded trail",
+      "excludedTrail": "Left out",
       "excludedCount": "{{count}} update{{plural}} not queued",
-      "noExcluded": "No excluded updates in this run.",
+      "noExcluded": "Nothing in this run was left out.",
       "ready": "Ready",
       "runLabel": "{{monitor}}, {{time}} (run #{{id}})",
       "notStarted": "not started",
@@ -2011,7 +2021,7 @@
       "ready": "Ready",
       "needsReview": "Needs review",
       "blocked": "Blocked",
-      "legacyLiveOnly": "Live provenance only"
+      "legacyLiveOnly": "No saved evidence"
     },
     "table": {
       "sourceCount": "{{count}} sources",
@@ -2059,13 +2069,12 @@
     "filterByJob": "Filter by monitor",
     "filterByRun": "Filter by run ID",
     "filterByDelivery": "Filter by delivery status",
-    "showAdvancedFilters": "Show advanced filters",
-    "hideAdvancedFilters": "Hide advanced filters",
+    "showAdvancedFilters": "More filters",
+    "hideAdvancedFilters": "Fewer filters",
     "activeFilters": "Active filters",
     "activeFiltersJob": "Monitor: {{name}}",
     "activeFiltersRun": "Run: #{{id}}",
     "activeFiltersDelivery": "Delivery: {{status}}",
-    "metricsHint": "Showing core columns. Use advanced mode for format/run details.",
     "deliveryIssuesBannerTitle": "Delivery issues detected in {{count}} report{{plural}}.",
     "deliveryIssuesBannerDescription": "Review failed or partial deliveries and open Activity to investigate monitor/run failures.",
     "deliveryIssuesShowFailed": "Show failed only",
@@ -2160,11 +2169,14 @@
     "downloadAria": "Download: {{title}}",
     "artifactMissing": "This artifact is no longer available",
     "artifactAuthError": "Artifact access was denied. Check your sign-in.",
-    "artifactAccessError": "Artifact access failed. Check your sign-in and server connection."
+    "artifactAccessError": "Artifact access failed. Check your sign-in and server connection.",
+    "untitled": "Report #{{id}}",
+    "totalItems_one": "{{total}} report",
+    "totalItems_other": "{{total}} reports"
   },
   "templates": {
     "title": "Templates",
-    "description": "Templates for generating briefing outputs.",
+    "description": "Templates set how briefings and reports look.",
     "fetchError": "Failed to load templates",
     "loadError": "Failed to load template",
     "saveError": "Failed to save template",

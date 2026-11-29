@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { fetchWatchlistsOverviewData } from "@/services/watchlists-overview"
+import { describeNextRun } from "./next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 
@@ -78,9 +79,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
   const outputsTotal = data?.outputs.total ?? 0
   const lastCheckedAt = runningRuns > 0
     ? t("watchlists:healthBar.runningNow", "running now")
-    : data?.jobs.nextRunAt
-      ? formatRelativeTime(data.jobs.nextRunAt, t)
-      : data?.fetchedAt
+    : data?.fetchedAt
         ? formatRelativeTime(data.fetchedAt, t)
         : null
   const unreadUpdates = data?.items.unread ?? 0
@@ -122,7 +121,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
   if (lastCheckedAt && hasOperationalData) {
     summaryParts.push(
       data?.jobs.nextRunAt
-        ? t("watchlists:healthBar.nextRun", "Next run {{time}}", { time: lastCheckedAt })
+        ? describeNextRun(data.jobs.nextRunAt, t)
         : t("watchlists:healthBar.lastChecked", "Checked {{time}}", { time: lastCheckedAt })
     )
   }

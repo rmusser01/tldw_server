@@ -179,8 +179,13 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
   return (
     <div className="rounded-lg border border-border p-3 space-y-3">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">
-          {t("watchlists:groups.title", "Groups")}
+        <div className="flex flex-wrap items-baseline gap-x-3 text-sm">
+          <span className="font-medium">{t("watchlists:groups.title", "Groups")}</span>
+          {!loading && treeData.length === 0 && (
+            <span className="text-xs text-text-muted">
+              {t("watchlists:groups.emptyHint", "Sort feeds into groups to filter them together.")}
+            </span>
+          )}
         </div>
         <Tooltip title={t("watchlists:groups.create", "Create Group")}>
           <Button
@@ -228,11 +233,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
 
       {loading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
-      ) : treeData.length === 0 ? (
-        <p className="m-0 text-xs text-text-muted">
-          {t("watchlists:groups.emptyHint", "Sort feeds into groups to filter them together.")}
-        </p>
-      ) : (
+      ) : treeData.length === 0 ? null : (
         <Tree
           treeData={treeData}
           selectedKeys={selectedGroupId ? [String(selectedGroupId)] : []}

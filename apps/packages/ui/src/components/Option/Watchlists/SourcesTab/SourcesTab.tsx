@@ -80,7 +80,8 @@ import {
   SOURCE_DELETE_UNDO_WINDOW_SECONDS,
   toSourceRestoreId
 } from "./source-undo"
-import { getSourceStatusVisual, type SourceStatusIconToken } from "./sourceStatus"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
+import { getSourceStatusVisual, type SourceStatusIconToken, type SourceStatusVisual } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -124,6 +125,15 @@ const persistDisclosureState = (key: string, value: boolean): void => {
   } catch {
     // Ignore storage persistence failures
   }
+}
+
+// The app stylesheet gives every antd Tag the same neutral colours; Badge keeps the meaning.
+const SOURCE_STATUS_BADGE: Record<SourceStatusVisual["color"], BadgeVariant> = {
+  green: "success",
+  blue: "info",
+  gold: "warning",
+  red: "danger",
+  default: "secondary"
 }
 
 const renderSourceStatusIcon = (iconToken: SourceStatusIconToken) => {
@@ -1316,16 +1326,16 @@ export const SourcesTab: React.FC = () => {
     const health = sourceHealthById?.[source.id]
     const deferUntil = health?.defer_until
     const consecutiveNotModified = health?.consec_not_modified ?? 0
-    const hasBackoff = typeof deferUntil === "string" && deferUntil.length > 0
+    const hasBackoff = typeof deferUntil === "string" && Date.parse(deferUntil) > Date.now()
 
     return (
       <div className="flex flex-wrap items-center gap-1">
-        <Tag color={statusVisual.color}>
+        <Badge variant={SOURCE_STATUS_BADGE[statusVisual.color]}>
           <span className="inline-flex items-center gap-1">
             {renderSourceStatusIcon(statusVisual.iconToken)}
             <span>{statusVisual.label}</span>
           </span>
-        </Tag>
+        </Badge>
         {consecutiveNotModified >= 5 && (
           <Tag>
             {t("watchlists:sources.unchangedChecks", "No new items in {{count}} checks", {
@@ -1512,14 +1522,15 @@ export const SourcesTab: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <Search
-            placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
-            value={sourcesSearch}
-            onChange={(e) => setSourcesSearch(e.target.value)}
-            onSearch={refreshSources}
-            allowClear
-            className="w-64"
-          />
+          <div className="w-64 max-w-full">
+            <Search
+              placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
+              value={sourcesSearch}
+              onChange={(e) => setSourcesSearch(e.target.value)}
+              onSearch={refreshSources}
+              allowClear
+            />
+          </div>
           <Select
             aria-label={t("watchlists:sources.filterByTag", "Filter by tag")}
             placeholder={t("watchlists:sources.filterByTag", "Filter by tag")}
@@ -1541,7 +1552,7 @@ export const SourcesTab: React.FC = () => {
               setSourcesPage(1)
             }}
             allowClear
-            className="w-32"
+            className="w-36"
             options={[
               { label: "RSS", value: "rss" },
               { label: "Site", value: "site" },
@@ -1589,15 +1600,6 @@ export const SourcesTab: React.FC = () => {
           </Button>
         </div>
       </div>
-
-      {!showAdvancedColumns && (
-        <div className="text-xs text-text-muted" data-testid="watchlists-sources-density-hint">
-          {t(
-            "watchlists:sources.metricsHint",
-            "Showing core columns. Use advanced mode for tag-level source details."
-          )}
-        </div>
-      )}
 
       {sourcesLoadError && (
         <Alert
@@ -1685,12 +1687,12 @@ export const SourcesTab: React.FC = () => {
             description={
               <div className="space-y-2">
                 <p className="text-text-muted">
-                  {t("watchlists:sources.emptyInitialTitle", "No watchlist sources yet")}
+                  {t("watchlists:sources.emptyInitialTitle", "No feeds yet")}
                 </p>
                 <p className="text-sm text-text-subtle">
                   {t(
                     "watchlists:sources.emptyInitialDescription",
-                    "Add a source or import OPML to start monitoring updates."
+                    "Add a feed, or import the feeds you already follow."
                   )}
                 </p>
               </div>

@@ -154,7 +154,8 @@ const PROGRESSIVE_PRIMARY_TABS = ["overview", "sources", "alerts", "items", "out
 const SECONDARY_IN_PRIMARY: Record<string, string> = {
   jobs: "sources",    // Monitors section inside Feeds tab
   runs: "items",      // Activity section inside Updates tab
-  templates: "outputs" // Templates section inside Reports tab
+  templates: "outputs", // Templates section inside Reports tab
+  settings: "overview" // Settings is a drawer here; a link to it opens the drawer over Overview
 }
 
 const readShowAllViews = (): boolean => {
@@ -1675,6 +1676,10 @@ const WatchlistsPage: React.FC = () => {
     ? SECONDARY_IN_PRIMARY[activeTab]
     : activeTab
 
+  useEffect(() => {
+    if (useProgressiveLayout && activeTab === "settings") setSettingsDrawerOpen(true)
+  }, [activeTab, useProgressiveLayout])
+
   const reducedIaSecondaryTabKeys = ["jobs", "runs", "templates"] as const
   const reducedIaSecondaryButtons = reducedIaSecondaryTabKeys.map((key) => ({
     key,
@@ -1909,7 +1914,7 @@ const WatchlistsPage: React.FC = () => {
       maxWidthClassName="max-w-[1920px]"
     >
       <PageShell className="min-w-0 w-full max-w-full overflow-x-hidden py-6" maxWidthClassName="max-w-[1920px]">
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h1 className="text-2xl font-semibold text-text">
           {t("watchlists:title", "Watchlists")}
         </h1>

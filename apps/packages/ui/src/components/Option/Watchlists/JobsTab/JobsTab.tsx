@@ -546,7 +546,7 @@ export const JobsTab: React.FC = () => {
     {
       title: t("watchlists:jobs.columns.actions", "Actions"),
       key: "actions",
-      width: 140,
+      width: 190,
       align: "center",
       render: (_, record) => {
         const runNowTooltip = record.active
@@ -831,11 +831,6 @@ export const JobsTab: React.FC = () => {
           </Button>
         </div>
       </div>
-      {!showAdvancedColumns && (
-        <div className="text-xs text-text-subtle">
-          {t("watchlists:jobs.metricsHint", "Showing core columns. Use advanced mode for scope, filters, and run timing.")}
-        </div>
-      )}
 
       {jobsLoadError && (
         <Alert

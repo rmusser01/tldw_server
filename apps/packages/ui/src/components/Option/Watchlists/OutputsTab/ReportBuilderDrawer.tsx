@@ -277,7 +277,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         data-layout={isConstrained ? "stacked" : "wide"}
       >
         <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3">
             <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
                 {t("watchlists:reports.builder.preset", "Report preset")}

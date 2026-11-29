@@ -1740,7 +1740,7 @@ async def run_watchlist_job(
             finished_at=_utcnow_iso(),
             stats_json=json.dumps(stats),
             error_msg=(
-                f"{source_errors} of {len(source_statuses)} sources had problems" if source_errors else None
+                f"{source_errors} of {len(source_statuses)} feeds had problems" if source_errors else None
             ),
         )
         collection_succeeded = True

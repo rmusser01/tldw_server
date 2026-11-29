@@ -2079,15 +2079,17 @@ export const ItemsTab: React.FC = () => {
             className="min-h-0 border-b border-border bg-surface/70 p-3 lg:col-span-2 xl:col-span-1 xl:overflow-y-auto xl:border-b-0 xl:border-r"
             aria-label={t("watchlists:items.feedFiltersRegionAria", "Feed filters")}
             data-testid="watchlists-items-left-pane">
-            <Button
-              block
-              className="xl:hidden"
-              aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((open) => !open)}
-              data-testid="watchlists-items-filters-toggle"
-            >
-              {t("watchlists:items.filtersToggle", "Feeds and filters: {{feed}}", { feed: selectedSourceName })}
-            </Button>
+            {/* antd sets display on buttons, so the wrapper does the hiding. */}
+            <div className="xl:hidden">
+              <Button
+                block
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((open) => !open)}
+                data-testid="watchlists-items-filters-toggle"
+              >
+                {t("watchlists:items.filtersToggle", "Feeds and filters: {{feed}}", { feed: selectedSourceName })}
+              </Button>
+            </div>
             <div className={`space-y-4 ${filtersOpen ? "mt-3" : "hidden"} xl:mt-0 xl:block`}>
               <div>
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-subtle">
@@ -2304,7 +2306,7 @@ export const ItemsTab: React.FC = () => {
                 options={[
                   { label: t("watchlists:items.filters.all", "All"), value: "all" },
                   { label: t("watchlists:items.filters.ingested", "Full text"), value: "ingested" },
-                  { label: t("watchlists:items.filters.error", "Summary only"), value: "error" },
+                  { label: t("watchlists:items.filters.summary", "Summary"), value: "error" },
                   { label: t("watchlists:items.filters.filtered", "Filtered out"), value: "filtered" }
                 ]}
               />
@@ -2313,6 +2315,7 @@ export const ItemsTab: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <Select<number>
                     data-testid="watchlists-items-queue-run-filter"
+                    aria-label={t("watchlists:items.queue.runPlaceholder", "Select run")}
                     placeholder={t("watchlists:items.queue.runPlaceholder", "Select run")}
                     value={queueRunFilter ?? undefined}
                     onChange={(value) =>
@@ -2363,6 +2366,7 @@ export const ItemsTab: React.FC = () => {
                   <Select
                     size="small"
                     allowClear
+                    aria-label={t("watchlists:items.savedViews.label", "Saved views")}
                     value={activePresetId ?? undefined}
                     placeholder={t("watchlists:items.savedViews.placeholder", "Select a saved view")}
                     options={viewPresetOptions}
@@ -2751,6 +2755,7 @@ export const ItemsTab: React.FC = () => {
                 </span>
                 <Select
                   size="small"
+                  aria-label={t("watchlists:items.pageSizeLabel", "Items per page")}
                   value={itemsPageSize}
                   options={pageSizeOptions}
                   onChange={(nextPageSize) => {
@@ -2797,13 +2802,14 @@ export const ItemsTab: React.FC = () => {
             ) : (
               <article className="space-y-5" data-testid="watchlists-item-reader">
                 <header className="space-y-3 border-b border-border pb-4">
-                  <Button
-                    size="small"
-                    className="lg:hidden"
-                    onClick={() => document.getElementById(itemRowId(selectedItem.id))?.scrollIntoView?.({ block: "nearest" })}
-                  >
-                    {t("watchlists:items.backToList", "Back to list")}
-                  </Button>
+                  <div className="lg:hidden">
+                    <Button
+                      size="small"
+                      onClick={() => document.getElementById(itemRowId(selectedItem.id))?.scrollIntoView?.({ block: "nearest" })}
+                    >
+                      {t("watchlists:items.backToList", "Back to list")}
+                    </Button>
+                  </div>
                   <h3 className="text-2xl font-semibold leading-tight text-text">
                     {selectedItem.title || t("watchlists:items.untitled", "Untitled item")}
                   </h3>

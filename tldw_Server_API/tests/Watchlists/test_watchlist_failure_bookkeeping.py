@@ -127,6 +127,7 @@ async def test_failed_source_preserves_good_content_and_recovers_without_duplica
     }
     # One good source is enough to brief, but the run is never reported as a success.
     assert first["status"] == run.status == ("partial" if include_success else "failed")  # nosec B101 - Pytest failure-state regression assertion.
+    assert "feeds had problems" in run.error_msg  # nosec B101 - Pytest failure-state regression assertion.
     if include_success:
         assert db.get_briefing_occurrence_for_run(run.id).artifact_status == "ready"  # nosec B101 - Pytest failure-state regression assertion.
     else:

@@ -243,6 +243,16 @@ describe("ItemsTab reading layout", () => {
     setNarrow(false)
   })
 
+  it("hides its narrow-screen controls from a wrapper, because antd buttons override display utilities", async () => {
+    render(<ItemsTab />)
+    const toggle = await screen.findByTestId("watchlists-items-filters-toggle")
+    expect(toggle).not.toHaveClass("xl:hidden")
+    expect(toggle.parentElement).toHaveClass("xl:hidden")
+    const back = await screen.findByText("Back to list", {}, { timeout: 5000 }).then((label) => label.closest("button")!)
+    expect(back).not.toHaveClass("lg:hidden")
+    expect(back.parentElement).toHaveClass("lg:hidden")
+  })
+
   it("keeps the selected update in view when moving with j and k", async () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
@@ -301,7 +311,7 @@ describe("ItemsTab reading layout", () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
 
-    fireEvent.click(screen.getByText("Summary only"))
+    fireEvent.click(screen.getByText("Summary"))
     await waitFor(() =>
       expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
         expect.objectContaining({ status: "error" }),

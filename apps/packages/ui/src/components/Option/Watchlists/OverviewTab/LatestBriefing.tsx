@@ -16,6 +16,7 @@ import {
   revokeWatchlistArtifactObjectUrl,
   type WatchlistArtifactErrorKind
 } from "@/services/watchlists-artifacts"
+import { describeNextRun, isOverdue } from "../shared/next-run"
 import { hasCurrentBriefingAudio } from "../shared/watchlists-announcements"
 
 type RetryOptions = { confirm_unknown_delivery_retry?: boolean }
@@ -781,9 +782,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </p>
                 {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
                   <p className="text-xs">
-                    {t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
-                      relative: relativeDate(effectiveNextRun, locale)
-                    })}
+                    {isOverdue(effectiveNextRun)
+                      ? describeNextRun(effectiveNextRun, t)
+                      : t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
+                          relative: relativeDate(effectiveNextRun, locale)
+                        })}
                   </p>
                 )}
                 {readerNextRun && (

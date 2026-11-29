@@ -41,7 +41,7 @@ describe("getSourceStatusVisual", () => {
     ["error:403", "Access denied (403)"],
     ["error:503", "Server error (503)"],
     ["error:400", "Error (400)"],
-    ["error:processing", "Could not process"],
+    ["error:processing", "Could not read articles"],
     ["error:extraction", "Could not read articles"],
     ["error", "Error"]
   ])("shows %s as an error in plain language", (status, label) => {

@@ -259,7 +259,7 @@ export const SettingsTab: React.FC = () => {
           <Skeleton active />
         </Card>
       ) : settings ? (
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="grid gap-6">
           {/* TTL Settings */}
           <Card
             title={
@@ -316,7 +316,6 @@ export const SettingsTab: React.FC = () => {
           {/* Claim Clusters */}
           <Card
             title={t("watchlists:settings.clusters.title", "Related topics")}
-            className="md:col-span-2"
           >
             <div className="space-y-3">
               <div className="text-sm text-text-muted">
@@ -340,6 +339,7 @@ export const SettingsTab: React.FC = () => {
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <Select
+                  aria-label={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
                   placeholder={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
                   value={selectedJobId ?? undefined}
                   onChange={(value) => setSelectedJobId(value ?? null)}

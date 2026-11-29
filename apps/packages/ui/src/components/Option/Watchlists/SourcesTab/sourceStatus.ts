@@ -34,7 +34,7 @@ const SOURCE_STATUS_MAP: Record<string, SourceStatusVisual> = {
 
 /** Plain-language labels for the detail after "error:" (an HTTP code or a pipeline stage). */
 const errorLabel = (detail: string): string => {
-  if (detail === "processing") return "Could not process"
+  if (detail === "processing") return "Could not read articles"
   if (detail === "extraction") return "Could not read articles"
   const code = Number(detail)
   if (code === 404 || code === 410) return `Not found (${code})`

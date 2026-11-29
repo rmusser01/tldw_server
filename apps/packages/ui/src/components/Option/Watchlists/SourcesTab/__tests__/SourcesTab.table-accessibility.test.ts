@@ -12,6 +12,10 @@ describe("Feeds table accessibility", () => {
     expect(source).toContain('aria-label={t("watchlists:sources.filterByType", "Filter by type")}')
   })
 
+  it("announces a next check only while it is still ahead", () => {
+    expect(source).toContain("Date.parse(deferUntil) > Date.now()")
+  })
+
   it("does not use antd horizontal scroll, whose hidden measure row holds focusable controls", () => {
     expect(source).not.toContain('scroll={{ x: "max-content" }}')
   })

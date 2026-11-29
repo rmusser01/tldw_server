@@ -466,7 +466,7 @@ export const AlertsTab: React.FC = () => {
 
         <div className="mt-4 grid gap-2">
           {rules.length === 0 && !rulesLoading ? (
-            <Empty description={t("watchlists:alerts.emptyRules", "No content alert rules yet.")} />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("watchlists:alerts.emptyRules", "No content alert rules yet.")} />
           ) : (
             rules.map((rule) => (
               <div
@@ -583,7 +583,12 @@ export const AlertsTab: React.FC = () => {
 
         <div className="mt-4 grid gap-3">
           {alerts.length === 0 && !alertsLoading ? (
-            <Empty description={t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")} />
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={rules.length === 0
+                ? t("watchlists:alerts.emptyInboxNoRules", "Alerts appear here when an update matches one of your rules.")
+                : t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")}
+            />
           ) : (
             alerts.map((alert) => {
               const sourceName = alert.evidence?.source_name || `Source ${alert.source_id}`
