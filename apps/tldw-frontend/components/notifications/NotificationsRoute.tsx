@@ -15,6 +15,7 @@ import {
 } from '@web/lib/api/notifications';
 import { formatRelativeTime } from '@web/lib/utils';
 import { classifyNotificationError } from '@/services/notification-lifecycle';
+import { notificationItemFromStream } from '@/services/notifications';
 import { isProtectedAlertError, NEW_SIGN_IN_KIND, NEW_SIGN_IN_PROTECTED_MESSAGE } from '@/services/sign-in-alert';
 
 const DEFAULT_SNOOZE_MINUTES = 15;
@@ -32,30 +33,25 @@ type FailedMutation = FailedMutationCommand & {
   generation: number;
 };
 
-function resolveRouteForLinkType(linkType: string | null | undefined): string | undefined {
+function notificationDestination(item: NotificationItem): string | undefined {
+  if (item.link_url) {
+    try {
+      const url = new URL(item.link_url, window.location.origin)
+      if (url.origin === window.location.origin && !url.pathname.startsWith('//')) {
+        return url.pathname + url.search + url.hash
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  const linkType = item.link_type
   if (!linkType) return undefined
   const lt = linkType.toLowerCase()
   if (lt.includes("reading")) return "/collections"
   if (lt.includes("note") || lt.includes("document")) return "/notes"
   if (lt.includes("watchlist") || lt.includes("job")) return "/watchlists"
   return undefined
-}
-
-function toNotificationFromStream(payload: unknown): NotificationItem | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const data = payload as Record<string, unknown>;
-  const rawId = Number(data.notification_id ?? data.event_id);
-  if (!Number.isFinite(rawId) || rawId <= 0) return null;
-  return {
-    id: rawId,
-    kind: String(data.kind ?? 'notification'),
-    title: String(data.title ?? 'Notification'),
-    message: String(data.message ?? ''),
-    severity: String(data.severity ?? 'info'),
-    created_at: String(data.created_at ?? new Date().toISOString()),
-    read_at: null,
-    dismissed_at: null,
-  };
 }
 
 export default function NotificationsPage() {
@@ -375,7 +371,7 @@ export default function NotificationsPage() {
     for (const { sequence, event } of pendingEvents) {
       handledEventSequenceRef.current = sequence;
       if (event.event === 'notification') {
-        const nextItem = toNotificationFromStream(event.payload);
+        const nextItem = notificationItemFromStream(event.payload);
         if (nextItem) applyIncomingNotification(nextItem);
       } else if (event.event === 'notifications_coalesced' || event.event === 'reset_required') {
         needsRefresh = true;
@@ -703,8 +699,9 @@ export default function NotificationsPage() {
           <div className="py-8 text-center text-sm text-muted-foreground">No notifications yet.</div>
         ) : hasNotifications ? (
           <ul className="space-y-3">
-            {scopedItems.map((item) => (
-              <li key={item.id} className="rounded border border-border/70 bg-card/80 p-3">
+            {scopedItems.map((item) => {
+              const destination = notificationDestination(item);
+              return <li key={item.id} className="rounded border border-border/70 bg-card/80 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">{item.title}</h2>
@@ -715,7 +712,7 @@ export default function NotificationsPage() {
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {(item.link_url || resolveRouteForLinkType(item.link_type)) && (
+                  {destination && (
                     <button
                       type="button"
                       className="rounded border border-primary/30 bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20"
@@ -728,17 +725,7 @@ export default function NotificationsPage() {
                           try { await handleMarkRead(item.id) } catch {}
                         }
                         if (actionGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
-                        if (item.link_url) {
-                          try {
-                            const url = new URL(item.link_url, window.location.origin)
-                            if (url.origin === window.location.origin) {
-                              void router.push(url.pathname + url.search + url.hash)
-                            }
-                          } catch {}
-                        } else {
-                          const route = resolveRouteForLinkType(item.link_type)
-                          if (route) void router.push(route)
-                        }
+                        void router.push(destination);
                       }}
                     >
                       View
@@ -773,8 +760,8 @@ export default function NotificationsPage() {
                     Dismiss
                   </button>
                 </div>
-              </li>
-            ))}
+              </li>;
+            })}
           </ul>
         ) : null}
 

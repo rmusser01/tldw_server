@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
@@ -144,6 +144,48 @@ describe('NotificationsPage', () => {
       expect(mocks.markNotificationsRead).toHaveBeenCalledWith([101]);
     });
     expect(screen.getByText('Unread: 1')).toBeInTheDocument();
+  });
+
+  describe.each(['live', 'fetched'] as const)('%s notification destinations', (delivery) => {
+    async function deliver(fields: Record<string, unknown>) {
+      const row = { id: 203, title: 'Reminder ready', message: 'Open the matching resource', ...fields };
+      mocks.listNotifications.mockImplementation(async ({ only_snoozed }) => {
+        const items = delivery === 'fetched' && !only_snoozed ? [row] : [];
+        return { items, total: items.length };
+      });
+      const view = render(<NotificationsPage />);
+      await waitFor(() => expect(mocks.listNotifications).toHaveBeenCalledTimes(2));
+      if (delivery === 'live') {
+        await screen.findByText('No notifications yet.');
+        mocks.lifecycle.events = [{
+          sequence: 1, event: { event: 'notification', payload: { ...row, notification_id: row.id } },
+        }];
+        view.rerender(<NotificationsPage />);
+      }
+      const title = await screen.findByRole('heading', { name: row.title });
+      return within(title.closest('li')!);
+    }
+
+    it.each([
+      ['note', undefined, '/notes'],
+      ['document', undefined, '/notes'],
+      ['watchlist', undefined, '/watchlists'],
+      ['note', '/notes?id=77#entry', '/notes?id=77#entry'],
+    ])('acknowledges %s with URL %s and opens %s before a refresh', async (type, url, expected) => {
+      const row = await deliver({ link_type: type, link_id: '77', link_url: url });
+      await userEvent.click(row.getByRole('button', { name: 'View' }));
+      expect(mocks.markNotificationsRead).toHaveBeenCalledWith([203]);
+      expect(mocks.push).toHaveBeenCalledWith(expected);
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([{}, { link_type: 'unknown' }, { link_url: 'https://other.example.test/notes' }])(
+      'omits View when there is no supported local destination', async (fields) => {
+        const row = await deliver(fields);
+        expect(row.queryByRole('button', { name: 'View' })).toBeNull();
+        expect(mocks.push).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('updates the inbox from provider-owned stream events without showing a duplicate toast', async () => {
