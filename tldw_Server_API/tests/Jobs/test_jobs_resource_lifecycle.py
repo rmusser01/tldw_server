@@ -1,5 +1,6 @@
 """Shared resource lifecycle behavior against the official Jobs backends."""
 
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -7,8 +8,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tldw_Server_API.app.core.Jobs import admin_operations
+from tldw_Server_API.app.core.Jobs import manager as manager_module
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding
+from tldw_Server_API.tests.Jobs._completion_characterization_support import (
+    completion_arguments,
+    record_completion_observers,
+)
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import (
     make_command,
     make_request,
@@ -26,7 +32,7 @@ def manager(request, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBS_QUARANTINE_THRESHOLD", "2")
     if request.param == "postgres":
         return JobManager(backend="postgres", db_url=request.getfixturevalue("jobs_pg_dsn"))
-    return JobManager(tmp_path / "resource-lifecycle.db")
+    return JobManager(tmp_path / "resource-lifecycle.db", backend="sqlite")
 
 
 class ResourceScenario:
@@ -148,6 +154,71 @@ def test_terminalization_releases_only_matching_head(resource_scenario, monkeypa
     assert not s.manager.complete_job(job["id"], **args)
     assert snapshot(s.manager) == before
     assert s.head()["active_job_uuid"] == successor["uuid"]
+
+
+@pytest.mark.parametrize("manager", ["sqlite"], indirect=True)
+def test_completion_head_release_failure_rolls_back_and_retries(
+    manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed slot release must not publish any part of completion."""
+    scenario = ResourceScenario(manager)
+    scenario.admit(key="original-request")
+    job = scenario.acquire()
+    args = completion_arguments(job)
+    before = snapshot(manager)
+    calls: list[str] = []
+    record_completion_observers(manager, monkeypatch, calls)
+    sql(
+        manager,
+        """
+        CREATE TRIGGER reject_release BEFORE UPDATE OF active_job_uuid ON job_resource_heads
+        WHEN OLD.active_job_uuid IS NOT NULL AND NEW.active_job_uuid IS NULL
+        BEGIN SELECT RAISE(ABORT, 'head release probe'); END
+    """,
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="head release probe"):
+        manager.complete_job(job["id"], **args)
+    assert snapshot(manager) == before
+    assert not calls
+
+    sql(manager, "DROP TRIGGER reject_release")
+    assert manager.complete_job(job["id"], **args)
+    completed = snapshot(manager)
+    assert completed["jobs"][0]["status"] == "completed"
+    assert completed["job_resource_heads"][0]["active_job_uuid"] is None
+    assert completed["job_counters"][0]["processing_count"] == 0
+    assert sum(event["event_type"] == "job.completed" for event in completed["job_events"]) == 1
+    assert completed["job_resource_request_receipts"] == before["job_resource_request_receipts"]
+    assert calls.count("event") == 1
+
+    successor = scenario.admit()
+    assert successor["resource_generation"] == job["resource_generation"] + 1
+    after = snapshot(manager)
+    calls.clear()
+    assert manager.complete_job(job["id"], **args)  # Same-token replay must not release the successor.
+    assert snapshot(manager) == after
+    assert not calls
+
+
+def test_completion_observer_error_leaves_slot_released(
+    resource_scenario: ResourceScenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The observer sees committed state on independent reads even when it raises."""
+    scenario = resource_scenario
+    scenario.admit(key="original-request")
+    job = scenario.acquire()
+    observed = []
+
+    def fail_observer(*args: object) -> None:
+        """Inspect externally visible authority before surfacing the observer error."""
+        observed.append((scenario.manager.get_job(job["id"])["status"], scenario.head()["active_job_uuid"]))
+        raise AssertionError("completion observer probe")
+
+    monkeypatch.setattr(manager_module, "observe_duration", fail_observer)
+    with pytest.raises(AssertionError, match="completion observer probe"):
+        scenario.manager.complete_job(job["id"], **completion_arguments(job))
+    assert observed == [("completed", None)]
+    assert scenario.admit()["resource_generation"] == job["resource_generation"] + 1
 
 
 def test_retry_and_release_keep_logical_generation(resource_scenario):
