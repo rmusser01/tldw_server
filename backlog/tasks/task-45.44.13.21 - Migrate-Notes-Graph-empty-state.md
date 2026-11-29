@@ -36,6 +36,7 @@ The verifier removed only NotesEditorEmptyState. Blocked findings went from 97 t
 Playwright exercised the real /notes Graph selector and packaged Chrome options route with an empty synthetic Notes API. Before and after captures passed in desktop WebUI at 1440x900, phone WebUI at 390x844, and packaged Chrome at 1440x900. The localized content fit in each viewport, the Create note button size matched, and keyboard focus showed a visible outline. No browser exceptions, console errors, or failed requests were recorded.
 The browser proof is retained locally in /private/tmp/tldw-tracker-1670-next-notes.Ob4NeC under web-before-fixed, web-after, chrome-before, and chrome-after. These deterministic checks exercise route rendering and focus with the same viewport and fixture on both revisions.
 The branch was fast-forwarded to dev aacdabc9b5. The apps and backlog trees were identical across the dev update.
+Pull request: https://github.com/rmusser01/tldw_server/pull/3700.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
