@@ -1,6 +1,8 @@
 import type { TFunction } from "i18next"
+import { isAccountLockedError } from "@/services/tldw/session-identity"
 
 export type AuthErrorKind =
+  | "accountLocked"
   | "invalidCredentials"
   | "forbidden"
   | "serverUnreachable"
@@ -36,6 +38,10 @@ const extractStatusFromError = (error: unknown): number | undefined => {
 const classifyAuthError = (error: unknown): ClassifiedError => {
   const raw = (error as any)?.message || ""
   const status = extractStatusFromError(error)
+
+  if (isAccountLockedError(error)) {
+    return { kind: "accountLocked", status, raw }
+  }
 
   const networkLike =
     typeof raw === "string" &&
@@ -89,6 +95,15 @@ export const mapMultiUserLoginErrorMessage = (
     surface === "onboarding"
       ? "settings:onboarding.errors"
       : "settings:tldw.login"
+
+  if (kind === "accountLocked") {
+    return t(
+      `${baseKey}.accountLocked`,
+      surface === "onboarding"
+        ? 'This account is locked. Open the link in the "Your account was locked" email, or send yourself a new magic link.'
+        : 'This account is locked. Open the link in the "Your account was locked" email, or choose Magic link and send a new one.'
+    )
+  }
 
   if (kind === "invalidCredentials") {
     return t(

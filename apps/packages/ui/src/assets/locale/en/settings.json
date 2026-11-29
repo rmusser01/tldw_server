@@ -2700,6 +2700,7 @@
     "headerShortcuts": "Show quick shortcuts in the header",
     "footerHelp": "Once connected, you can revisit these settings anytime from the extension menu.",
     "errors": {
+      "accountLocked": "This account is locked. Open the link in the \"Your account was locked\" email, or send yourself a new magic link.",
       "invalidCredentials": "Login failed. Check your username and password or confirm multi-user login is enabled on your tldw server.",
       "forbidden": "Forbidden. Check that your user account has permission to log in.",
       "serverUnreachable": "Couldn’t reach your tldw server. Check the server URL or open Health & diagnostics for more details.",
@@ -2827,6 +2828,7 @@
     "login": {
       "success": "Login successful!",
       "failed": "Login failed",
+      "accountLocked": "This account is locked. Open the link in the \"Your account was locked\" email, or choose Magic link and send a new one.",
       "invalidCredentials": "Login failed. Check your username/password or confirm multi-user auth is enabled on your tldw server.",
       "forbidden": "Forbidden. Check that this user has permission to log in.",
       "serverUnreachable": "Couldn’t reach your tldw server. Check the server URL or open Health & diagnostics for more details.",

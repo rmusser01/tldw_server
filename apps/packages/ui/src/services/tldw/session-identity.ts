@@ -69,3 +69,58 @@ export const clearSessionReplacedNotice = (): void => {
     // ignore
   }
 }
+
+/** Code from an ApiError, a bgRequest failure, or a raw `{detail:{code}}` error. */
+export const errorCode = (error: unknown): string | undefined => {
+  const e = error as {
+    errorCode?: unknown
+    details?: { detail?: { code?: unknown } }
+    detail?: { code?: unknown }
+  } | null
+  if (typeof e?.errorCode === "string") return e.errorCode
+  const code = e?.details?.detail?.code ?? e?.detail?.code
+  return typeof code === "string" ? code : undefined
+}
+
+// The "account locked" notice: a 423 account_locked ended this browser's
+// session, and the sign-in page says why. "mail-failed" (the unlock email
+// could not be sent) is never downgraded to "locked".
+export const ACCOUNT_LOCKED_CODE = "account_locked"
+export type AccountLockedNotice = "locked" | "mail-failed"
+export const ACCOUNT_LOCKED_MESSAGE =
+  'This account is locked, and every session was signed out. To unlock it, open the link in the "Your account was locked" email. If the link has expired or did not arrive, send a new one.'
+export const ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE =
+  "This account is locked, but the unlock email could not be sent. Send a new link to the account's email address."
+
+const ACCOUNT_LOCKED_KEY = "tldw:account-locked"
+
+export const isAccountLockedError = (error: unknown): boolean =>
+  (error as { status?: unknown } | null)?.status === 423 &&
+  errorCode(error) === ACCOUNT_LOCKED_CODE
+
+export const noteAccountLocked = (notice: AccountLockedNotice = "locked"): void => {
+  try {
+    if (notice === "mail-failed" || !localStorage.getItem(ACCOUNT_LOCKED_KEY)) {
+      localStorage.setItem(ACCOUNT_LOCKED_KEY, notice)
+    }
+  } catch {
+    // storage unavailable: the notice is best-effort
+  }
+}
+
+export const accountLockedNotice = (): AccountLockedNotice | null => {
+  try {
+    const notice = localStorage.getItem(ACCOUNT_LOCKED_KEY)
+    return notice === "locked" || notice === "mail-failed" ? notice : null
+  } catch {
+    return null
+  }
+}
+
+export const clearAccountLockedNotice = (): void => {
+  try {
+    localStorage.removeItem(ACCOUNT_LOCKED_KEY)
+  } catch {
+    // ignore
+  }
+}

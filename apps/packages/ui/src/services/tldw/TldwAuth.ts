@@ -1,5 +1,5 @@
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { clearSessionReplacedNotice, getInstallIdHeaders, noteSessionReplaced } from "@/services/tldw/session-identity"
+import { clearAccountLockedNotice, clearSessionReplacedNotice, getInstallIdHeaders, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { assertAuthConnectionAttempt, normalizeAuthServerUrl, type AuthConnectionAttempt } from "./auth-connection-target"
 import type { PathOrUrl } from "./openapi-guard"
 import type { TldwConfig } from "./TldwApiClient"
@@ -250,6 +250,7 @@ export class TldwAuthService {
     if (expected) assertAuthConnectionAttempt({ target: expected.target, signal: expected.signal }, expected.target)
     if (!hostedMode && tokens.expires_in) this.setupTokenRefresh(tokens.expires_in)
     clearSessionReplacedNotice()
+    clearAccountLockedNotice()
     emitSplashAfterLoginSuccess()
   }
 

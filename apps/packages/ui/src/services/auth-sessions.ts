@@ -1,5 +1,6 @@
 import { bgRequest } from "@/services/background-proxy"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
+import { errorCode } from "@/services/tldw/session-identity"
 
 export type AuthSession = {
   id: number
@@ -39,17 +40,7 @@ export const revokeOtherAuthSessions = async (): Promise<{ sessions_revoked: num
   return { sessions_revoked: res?.details?.sessions_revoked ?? 0 }
 }
 
-/** Code from an ApiError, a bgRequest failure, or a raw `{detail:{code}}` error. */
-export const errorCode = (error: unknown): string | undefined => {
-  const e = error as {
-    errorCode?: unknown
-    details?: { detail?: { code?: unknown } }
-    detail?: { code?: unknown }
-  } | null
-  if (typeof e?.errorCode === "string") return e.errorCode
-  const code = e?.details?.detail?.code ?? e?.detail?.code
-  return typeof code === "string" ? code : undefined
-}
+export { errorCode } from "@/services/tldw/session-identity"
 
 export const isInteractiveRequiredError = (error: unknown): boolean =>
   errorCode(error) === INTERACTIVE_REQUIRED_CODE
