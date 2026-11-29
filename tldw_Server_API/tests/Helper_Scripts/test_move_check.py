@@ -69,3 +69,48 @@ def test_seeded_variant_fails(repo, variant):
     out = _run(repo, dst)
     assert out.returncode == 1, out.stdout
     assert expect in out.stdout
+
+
+SPAN_SRC = '''from m import log
+
+
+def old(err):
+    log(err)
+    raise err
+'''
+SPAN_DST = '''from m import log
+
+
+async def new(err):
+    try:
+        log(err)
+        raise err
+    finally:
+        {final}
+'''
+
+
+def _run_span(repo: Path, dst_text: str) -> subprocess.CompletedProcess:
+    (repo / "src.py").write_text(SPAN_SRC)
+    subprocess.run(["git", "add", "src.py"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "span"],
+        cwd=repo,
+        check=True,
+    )
+    (repo / "dst.py").write_text(dst_text)
+    spec = repo / "spec.json"
+    spec.write_text(json.dumps([{"src": "src.py", "at": [5, 6], "dst": "dst.py", "fn": "new", "try_body": True}]))
+    return subprocess.run([sys.executable, str(SCRIPT), "HEAD", str(spec)], cwd=repo, capture_output=True, text=True)
+
+
+def test_try_body_passes_when_the_finally_only_deletes_the_parameter(repo):
+    out = _run_span(repo, SPAN_DST.format(final="del err"))
+    assert out.returncode == 0, out.stdout
+
+
+@pytest.mark.parametrize("final", ["log(err)", "del other", "del err\n        log(err)"], ids=["call", "not-a-parameter", "extra"])
+def test_try_body_fails_when_the_finally_does_anything_else(repo, final):
+    out = _run_span(repo, SPAN_DST.format(final=final))
+    assert out.returncode == 1, out.stdout
+    assert "TRYBODY" in out.stdout

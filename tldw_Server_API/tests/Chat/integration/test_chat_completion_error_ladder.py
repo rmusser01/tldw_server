@@ -5,14 +5,22 @@ the handler's use cases move (Tasks E-K). Each ``expected`` literal is what dev 
 written; never edit one to make a move pass. The LLM is stubbed at ``gateway._get_llm_registry``.
 """
 
+import ast
+import asyncio
+import gc
+import inspect
 import json
+import weakref
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
+from tldw_Server_API.app.api.v1.utils import chat_http_errors
+from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.chat_exceptions import ChatErrorCode, ChatModuleException
 from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
@@ -237,3 +245,99 @@ def test_an_unexpected_error_logs_its_conversation_id(
     (code, level, details), = [entry for entry in logged if entry[0] == ChatErrorCode.INT_UNEXPECTED_ERROR]
     assert level == "critical"
     assert details["conversation_id"] == cid
+
+
+# ---- the ladder as a function (TASK-13950.26 PR G): what it raises, and what its frames keep ----------
+
+def _state(*, stream=False, admission=None):
+    """A call state with just the slots the ladder reads."""
+    state = ChatCompletionCall()
+    state.request_data = SimpleNamespace(stream=stream)
+    state.history_admission = admission
+    state.native_stream_failure = None
+    state.audit_service = None
+    state.context = None
+    state.request_id = "req-1"
+    state.provider = _PROVIDER
+    state.model = "claude-x"
+    state.final_conversation_id = None
+    return state
+
+
+def _safe_error(private, state):
+    """Run the ladder on ``private`` and return the error it raised (its own frame is skipped by the walkers)."""
+    try:
+        asyncio.run(chat_completion_error_response(private, state))
+    except HTTPException as safe:
+        return safe
+    raise AssertionError("the ladder returned")
+
+
+def test_an_unmatched_exception_propagates_unchanged():
+    class Unmatched(Exception):
+        """No ladder clause and no member of the non-critical tuple names this."""
+
+    err = Unmatched("no clause")
+    with pytest.raises(Unmatched) as excinfo:
+        asyncio.run(chat_completion_error_response(err, ChatCompletionCall()))
+    assert excinfo.value is err
+
+
+def test_every_ladder_clause_catches_only_exception_subclasses():
+    tree = ast.parse(inspect.getsource(chat_http_errors))
+    ladder = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "chat_completion_error_response")
+    clauses = [h for t in ast.walk(ladder) if isinstance(t, ast.Try) for h in t.handlers]
+    assert len(clauses) == 8
+
+    def types(node):
+        found = eval(compile(ast.Expression(node), "<clause>", "eval"), vars(chat_http_errors))  # noqa: S307 (a type name)
+        return found if isinstance(found, tuple) else (found,)
+
+    caught = [t for h in clauses for t in types(h.type)]
+    assert caught and all(isinstance(t, type) and issubclass(t, Exception) for t in caught)
+
+
+def _held_private(safe, private):
+    """The frames of ``safe``'s traceback (outside this file) whose locals hold ``private``, and its chain links."""
+    hits = []
+    tb = safe.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_filename != __file__:
+            hits += [(frame.f_code.co_name, k) for k, v in frame.f_locals.items() if v is private]
+        tb = tb.tb_next
+    return hits, safe.__context__, safe.__cause__
+
+
+class _UnexpectedError(RuntimeError):
+    """A RuntimeError subclass, because a weak reference needs a Python-level class."""
+
+
+_PRIVATE = {
+    "provider_credential": lambda: ProviderCredentialTerminalError("provider_configuration_invalid"),
+    "model_not_available": lambda: ChatModelNotAvailableError("anthropic", "claude-x"),
+    "chat_module_exception": lambda: _chat(ChatErrorCode.VAL_INVALID_REQUEST),
+    "unexpected_runtime_error": lambda: _UnexpectedError("secret provider detail"),
+}
+
+
+@pytest.mark.parametrize("case", list(_PRIVATE))
+def test_a_safe_error_holds_no_private_exception_in_its_frames(case):
+    private = _PRIVATE[case]()
+    safe = _safe_error(private, _state())
+    assert _held_private(safe, private) == ([], None, None)
+
+
+@pytest.mark.parametrize("case", ["provider_credential", "unexpected_runtime_error"])
+def test_a_returned_error_response_frees_the_exception(case):
+    private = _PRIVATE[case]()
+    probe = weakref.ref(private)
+    gc.collect()
+    gc.disable()
+    try:
+        response = asyncio.run(chat_completion_error_response(private, _state(stream=True, admission={"id": "adm-1"})))
+        assert response.media_type == "text/event-stream"
+        del private  # the caller's own reference
+        assert probe() is None
+    finally:
+        gc.enable()
