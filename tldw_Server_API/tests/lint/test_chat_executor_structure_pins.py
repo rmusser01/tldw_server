@@ -1293,14 +1293,24 @@ def delegating_shell_violations(fn: ast.AST) -> list[str]:
     )
     if not surface_ok:
         out.append("execute_chat_completion gets no llm_surface argument")
-    if not any(
-        isinstance(call.func.value, ast.Name) and call.func.value.id == "state"
+    released = [
+        t
         for t in body
         if isinstance(t, ast.Try)
         for stmt in t.finalbody
         for call in _module_attribute_calls(stmt, "release")
-    ):
+        if isinstance(call.func.value, ast.Name) and call.func.value.id == "state"
+    ]
+    if not released:
         out.append("state.release() is not in a finally")
+    guarded = {id(n) for t in released for stmt in t.body for n in ast.walk(stmt)}
+    # Validation (first) runs before the credential runtime exists and binds no closure on the state, so it needs no release.
+    for name in SHELL_USE_CASES[1:]:
+        out.extend(
+            f"{name} (line {call.lineno}) is outside the try whose finally releases the state"
+            for call in _module_attribute_calls(fn, name)
+            if released and id(call) not in guarded
+        )
     return out
 
 
@@ -1339,6 +1349,7 @@ _GOOD_SHELL = (
         ("    state = C", "    surface = 'chat.completions'\n    state = C", "surface literal outside"),
         (", llm_surface='chat.completions'", "", "gets no llm_surface"),
         ("    finally:\n        state.release()\n", "    finally:\n        pass\n    state.release()\n", "state.release() is not in a finally"),
+        ("    finally:\n        state.release()\n", "    finally:\n        pass\n    try:\n        pass\n    finally:\n        state.release()\n", "execute_chat_completion (line 10) is outside the try"),
         ("    try:\n        await a.validate", "    try:\n" + "        pass\n" * 300 + "        await a.validate", "lines, over 300"),
     ],
 )
