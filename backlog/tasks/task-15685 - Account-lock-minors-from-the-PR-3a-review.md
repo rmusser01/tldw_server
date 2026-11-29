@@ -32,6 +32,7 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 - [x] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
 - [ ] #14 On PostgreSQL a password-reset token is redeemed at most once: two concurrent redemptions cannot both apply (today used_at is read before the identity-write guard and the update is unconditional)
 - [ ] #15 The serving catalog refuses a password_reset_tokens table whose timestamp columns are not timestamptz
+- [ ] #16 A failed session revoke during a lock, unlock or take-back leaves no working session: the operation fails closed, or a session row created before credentials_valid_after is refused when its token is used
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -51,6 +52,9 @@ get_authnz_migrations is at its function-size ceiling (443 of 443) after migrati
 (R4) ADR 104's take-back paragraph and the comment in clear_lock ('nothing that checks the lock after the fresh lock is written can be minted while it runs') over-claim in two cases: during the final wait, when the account is already unlocked, and after a compare-and-set lost to another unlock. A token minted then is older than the final credentials_valid_after, so nothing new leaks.
 (R5) test_a_take_back_cancelled_during_its_wait_stays_unlocked fails with DID NOT RAISE when the take-back's compare-and-set crosses a second boundary, and it patches the process-wide asyncio.sleep; make it deterministic (patch the wait helper's clock, or a module-local sleep).
 (O1) The follow-up plan's 'Changes during execution' first line still says 'a sign-in in that second is refused once'; the CHANGELOG has the exact wording (password, MFA or SSO; a magic-link sign-in gets tokens that are refused).
+2026-11-28, from the clean review of PR #3703: (R5) is fixed there, the cancelled take-back test now patches the wait helper itself. The new criterion above is that review's minor 3: _revoke_sessions logs and swallows a failed revoke, and nothing compares a session's creation time with credentials_valid_after (ADR 104 Known limits lists it).
+From the same review: the login logs 'Updated password hash' even when the rehash's compare-and-set matched no row; update_user_password_hash should return whether it wrote, and the log should say 'rehash skipped: the hash changed' otherwise. The login function is 6 lines from its size ceiling (448 of 454).
+From the same review, optional: magic-link verify could wait (up to one second) for the stored credentials_valid_after to begin before it mints, as clear_lock does, so a magic-link sign-in made in an unlock's second no longer returns tokens that are refused.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
