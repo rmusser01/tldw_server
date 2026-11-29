@@ -483,7 +483,7 @@
     "lockConfirmTitle": "Lock your account?",
     "lockConfirm1": "Every session of this account ends, including this one.",
     "lockConfirm2": "Its API keys stop working, including team and organisation keys it owns.",
-    "lockConfirm3": "Scheduled tasks and queued jobs are paused until you unlock, and running workflows are cancelled. A job that is already running finishes.",
+    "lockConfirm3": "While the account is locked, scheduled tasks are skipped and queued jobs wait. Running workflows are cancelled. A job that is already running finishes.",
     "lockConfirm4": "An unlock link goes to {addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.",
     "lockConfirm5": "To come back, open that link. It works once and expires; the sign-in page can send a new one.",
     "lockConfirm6": "API keys created in the 7 days before the lock stay suspended after you unlock, until you restore them here.",
