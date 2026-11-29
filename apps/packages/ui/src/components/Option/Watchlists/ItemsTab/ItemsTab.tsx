@@ -1018,11 +1018,8 @@ export const ItemsTab: React.FC = () => {
       message.success(
         t(
           "watchlists:items.queue.generated",
-          "Created report from {{count}} queued item{{plural}}.",
-          {
-            count: queuedItems.length,
-            plural: queuedItems.length === 1 ? "" : "s"
-          }
+          "Created report from {{count}} queued items.",
+          { count: queuedItems.length }
         )
       )
 
@@ -1098,9 +1095,7 @@ export const ItemsTab: React.FC = () => {
   const getBatchScopeLabel = useCallback(
     (scope: BatchReviewScope, count: number) => {
       if (scope === "selected") {
-        return t("watchlists:items.batch.scope.selected", "selected item{{plural}}", {
-          plural: count === 1 ? "" : "s"
-        })
+        return t("watchlists:items.batch.scope.selected", "selected updates", { count })
       }
       if (scope === "page") {
         return t("watchlists:items.batch.scope.page", "updates on this page")
@@ -1365,12 +1360,8 @@ export const ItemsTab: React.FC = () => {
       title,
       content: t(
         "watchlists:items.batch.confirmDescriptionScoped",
-        "Scope: {{scope}}. This will mark {{count}} update{{plural}} as reviewed.",
-        {
-          scope: scopeLabel,
-          count,
-          plural: count === 1 ? "" : "s"
-        }
+        "Scope: {{scope}}. This will mark {{count}} updates as read.",
+        { scope: scopeLabel, count }
       ),
       okText: t("watchlists:items.markReviewed", "Mark as reviewed"),
       cancelText: t("common:cancel", "Cancel"),

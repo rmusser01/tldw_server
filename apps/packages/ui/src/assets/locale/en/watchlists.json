@@ -1318,13 +1318,14 @@
       "testSourceErrorHintNetwork": "Check server connectivity, then run Test Feed again.",
       "testSourceErrorHintGeneric": "Review URL and feed type, then retry. If this persists, check server logs.",
       "testSourceSummary": "Test Summary",
-      "testSourceSummaryDescription": "{{total}} preview item{{plural}}, {{ingestable}} to collect, {{filtered}} left out by filters.",
+      "testSourceSummaryDescription": "{{count}} preview items, {{ingestable}} to collect, {{filtered}} left out by filters.",
       "type": "Type",
       "typeRequired": "Please select a type",
       "forumDisabledHelp": "Forum monitoring is coming soon. Use RSS Feed or Website for now.",
       "tags": "Tags",
       "tagsPlaceholder": "Add or select tags",
-      "tagsHelp": "Add tags to organize and filter your feeds"
+      "tagsHelp": "Add tags to organize and filter your feeds",
+      "testSourceSummaryDescription_one": "{{count}} preview item, {{ingestable}} to collect, {{filtered}} left out by filters."
     },
     "unchangedChecks": "No new items in {{count}} checks",
     "nextCheck": "Next check {{time}}",
@@ -1938,9 +1939,10 @@
       "runOption": "Run #{{id}}",
       "runRequired": "Select a run to generate a queued report.",
       "empty": "No queued items found for this run.",
-      "generated": "Created report from {{count}} queued item{{plural}}.",
+      "generated": "Created report from {{count}} queued items.",
       "generateError": "Failed to generate report from queued items.",
-      "generateReport": "Generate report from queue"
+      "generateReport": "Generate report from queue",
+      "generated_one": "Created report from {{count}} queued item."
     },
     "markReviewed": "Mark as read",
     "markUnreviewed": "Mark as unread",
@@ -1957,9 +1959,10 @@
       "markAllFiltered": "Mark all matching as read",
       "scopeSummary": "Selected: {{selected}} unread • This page: {{page}} unread • All filtered: {{allFiltered}} unread.",
       "scope": {
-        "selected": "selected item{{plural}}",
+        "selected": "selected updates",
         "page": "updates on this page",
-        "allFiltered": "all filtered updates"
+        "allFiltered": "all filtered updates",
+        "selected_one": "selected update"
       },
       "noSelected": "Select one or more unread updates.",
       "noPage": "All updates on this page are already read.",
@@ -1967,8 +1970,7 @@
       "confirmSelectedTitle": "Mark selected updates as read?",
       "confirmPageTitle": "Mark this page of updates as read?",
       "confirmAllFilteredTitle": "Mark all filtered updates as read?",
-      "confirmDescriptionScoped": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as read.",
-      "confirmDescription": "This will mark {{count}} update{{plural}} as read.",
+      "confirmDescriptionScoped": "Scope: {{scope}}. This will mark {{count}} updates as read.",
       "completedScoped": "Marked {{count}} {{scope}} as read.",
       "incompleteScoped": "Marked {{success}} {{scope}} as read; more matching updates may remain.",
       "partialScoped": "Marked {{success}} {{scope}} as read; {{failed}} failed.",
@@ -1982,8 +1984,6 @@
       "progressFailed": "Could not mark {{failed}} updates as read.",
       "retryFailed": "Retry {{count}} failed",
       "dismissProgress": "Dismiss",
-      "completed": "Marked {{count}} item{{plural}} as read.",
-      "partial": "Marked {{success}} item{{successPlural}} as read; {{failed}} failed.",
       "failed": "Failed to mark updates as read.",
       "progress": {
         "label": "Batch progress",
@@ -1991,7 +1991,8 @@
         "running": "Running {{scope}}...",
         "completed": "Completed {{success}} of {{total}}. {{failed}} failed.",
         "retryFailed": "Retry failed"
-      }
+      },
+      "confirmDescriptionScoped_one": "Scope: {{scope}}. This will mark {{count}} update as read."
     },
     "savedViews": {
       "label": "Saved views",

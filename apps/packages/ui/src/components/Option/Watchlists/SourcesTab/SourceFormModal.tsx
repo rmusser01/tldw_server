@@ -444,12 +444,11 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
             >
               {t(
                 "watchlists:sources.form.testSourceSummaryDescription",
-                "{{total}} preview item{{plural}}, {{ingestable}} ingestable, {{filtered}} filtered.",
+                "{{count}} preview items, {{ingestable}} to collect, {{filtered}} left out by filters.",
                 {
-                  total: Number(testResult.total || 0),
+                  count: Number(testResult.total || 0),
                   ingestable: Number(testResult.ingestable || 0),
-                  filtered: Number(testResult.filtered || 0),
-                  plural: Number(testResult.total || 0) === 1 ? "" : "s"
+                  filtered: Number(testResult.filtered || 0)
                 }
               )}
             </Alert>

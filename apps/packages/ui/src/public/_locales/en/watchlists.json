@@ -426,7 +426,7 @@
     "message": "Test Summary"
   },
   "sources_form_testSourceSummaryDescription": {
-    "message": "{{total}} preview item{{plural}}, {{ingestable}} to collect, {{filtered}} left out by filters."
+    "message": "{{count}} preview items, {{ingestable}} to collect, {{filtered}} left out by filters."
   },
   "sources_form_type": {
     "message": "Type"
@@ -1198,15 +1198,6 @@
   },
   "items_batch_confirmAllFilteredTitle": {
     "message": "Mark all filtered updates as read?"
-  },
-  "items_batch_confirmDescription": {
-    "message": "This will mark {{count}} update{{plural}} as read."
-  },
-  "items_batch_completed": {
-    "message": "Marked {{count}} item{{plural}} as read."
-  },
-  "items_batch_partial": {
-    "message": "Marked {{success}} item{{successPlural}} as read; {{failed}} failed."
   },
   "items_batch_failed": {
     "message": "Failed to mark updates as read."
@@ -3414,7 +3405,7 @@
     "message": "Selected: {{selected}} unread • This page: {{page}} unread • All filtered: {{allFiltered}} unread."
   },
   "items_batch_scope_selected": {
-    "message": "selected item{{plural}}"
+    "message": "selected updates"
   },
   "items_batch_scope_page": {
     "message": "updates on this page"
@@ -3423,7 +3414,7 @@
     "message": "all filtered updates"
   },
   "items_batch_confirmDescriptionScoped": {
-    "message": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as read."
+    "message": "Scope: {{scope}}. This will mark {{count}} updates as read."
   },
   "items_batch_completedScoped": {
     "message": "Marked {{count}} {{scope}} as read."
@@ -5238,7 +5229,7 @@
     "message": "No queued items found for this run."
   },
   "items_queue_generated": {
-    "message": "Created report from {{count}} queued item{{plural}}."
+    "message": "Created report from {{count}} queued items."
   },
   "items_queue_generateError": {
     "message": "Failed to generate report from queued items."
@@ -6130,5 +6121,17 @@
   },
   "items_stories_heading": {
     "message": "Same story in {{count}} feeds"
+  },
+  "items_batch_scope_selected_one": {
+    "message": "selected update"
+  },
+  "items_batch_confirmDescriptionScoped_one": {
+    "message": "Scope: {{scope}}. This will mark {{count}} update as read."
+  },
+  "sources_form_testSourceSummaryDescription_one": {
+    "message": "{{count}} preview item, {{ingestable}} to collect, {{filtered}} left out by filters."
+  },
+  "items_queue_generated_one": {
+    "message": "Created report from {{count}} queued item."
   }
 }

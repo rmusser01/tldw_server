@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "切换启用状态：{{name}}", "checkNow": "立即检查：{{name}}", "openWebsite": "打开来源网站：{{name}}", "openHealth": "打开来源状态：{{name}}", "edit": "编辑来源：{{name}}", "delete": "删除来源：{{name}}" },
-    "item": { "open": "打开更新：{{title}}", "select": "选择更新：{{title}}", "description": "{{state}}。来源：{{source}}。" },
-    "output": { "openNewTab": "在新标签页中打开 {{title}}", "chat": "讨论 {{title}}", "download": "下载 {{title}}", "close": "关闭预览：{{title}}" },
-    "health": { "show": "显示监视列表状态详情", "hide": "隐藏监视列表状态详情", "refresh": "刷新监视列表状态", "settings": "打开监视列表设置" },
-    "delivery": { "email": "启用后，将每份报告发送给已配置的收件人。", "chatbook": "启用后，将每份报告发布到 Chatbook。" },
-    "help": { "open": "打开监视列表帮助", "title": "监视列表帮助" }
-  },
-  "items": {
-    "queuedForBriefing": "已加入简报队列",
-    "includeInNextBriefing": "加入下一次简报",
-    "removeFromBriefingQueue": "从简报队列中移除",
-    "briefingAlreadyIncluded": "此条目已包含在简报输出中。",
-    "briefingIncluded": "已加入下一次简报队列。",
-    "briefingRemoved": "已从简报队列中移除。",
-    "briefingIncludeError": "无法将条目加入简报。",
-    "queuedTag": "已排队",
-    "queue": {
-      "runPlaceholder": "选择运行",
-      "runOption": "运行 #{{id}}",
-      "runRequired": "请选择一个运行以从队列生成报告。",
-      "empty": "此运行未找到排队条目。",
-      "generated": "已从 {{count}} 个排队条目{{plural}}创建报告。",
-      "generateError": "无法从排队条目生成报告。",
-      "generateReport": "从队列生成报告"
+    "source": {
+      "toggleActive": "切换启用状态：{{name}}",
+      "checkNow": "立即检查：{{name}}",
+      "openWebsite": "打开订阅源网站：{{name}}",
+      "openHealth": "打开订阅源状态：{{name}}",
+      "edit": "编辑订阅源：{{name}}",
+      "delete": "删除订阅源：{{name}}"
+    },
+    "item": {
+      "open": "打开更新：{{title}}",
+      "select": "选择更新：{{title}}",
+      "description": "{{state}}。来源：{{source}}。"
+    },
+    "output": {
+      "openNewTab": "在新标签页中打开 {{title}}",
+      "chat": "讨论 {{title}}",
+      "download": "下载 {{title}}",
+      "close": "关闭预览：{{title}}"
+    },
+    "health": {
+      "show": "显示监视列表状态详情",
+      "hide": "隐藏监视列表状态详情",
+      "refresh": "刷新监视列表状态",
+      "settings": "打开监视列表设置"
+    },
+    "delivery": {
+      "email": "启用后，将每份报告发送给已配置的收件人。",
+      "chatbook": "启用后，将每份报告发布到 Chatbook。"
+    },
+    "help": {
+      "open": "打开监视列表帮助",
+      "title": "监视列表帮助"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "从您的订阅源收集的更新"
+  },
+  "mobileNav": {
+    "sourcesDescription": "订阅源、分组、标签和导入"
   },
   "setupWizard": {
     "title": "创建监视列表",
     "containerTitle": "创建监视列表",
-    "containerHelp": "为其命名，然后选择来源、计划、格式和投递方式。在测试或激活之前不会保存任何内容。",
+    "containerHelp": "为其命名，然后选择订阅源、计划、格式和投递方式。在测试或激活之前不会保存任何内容。",
     "actions": {
-      "continue": "继续前往来源",
+      "continue": "继续前往订阅源",
       "createOnly": "创建但不设简报"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "从来源开始",
+        "label": "从订阅源开始",
         "description": "使用初始订阅源和可选监视器创建监视列表。"
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "从报告目标开始",
-        "description": "先定义简报目标，再连接来源和模板。"
+        "description": "先定义简报目标，再连接订阅源和模板。"
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "请先使用上方的监视列表设置操作创建项目容器，再添加订阅源、监视器或报告。"
+    },
+    "attention": {
+      "runs": "需要检查的运行（{{count}}）",
+      "outputs": "需要检查的报告（{{count}}）",
+      "heading": "需要关注"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "共 {{total}} 个示例项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个。"
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "设置简报",
       "open": "设置简报",
       "progress": "简报设置步骤",
       "steps": {
-        "sources": "来源",
+        "sources": "订阅源",
         "cadence": "频率",
         "briefing": "简报",
         "delivery": "投递",
@@ -99,35 +128,35 @@
         "next": "继续前往{{step}}"
       },
       "source": {
-        "existing": "使用现有来源",
-        "new": "添加新来源",
-        "fallback": "来源 {{id}}"
+        "existing": "使用现有订阅源",
+        "new": "添加新订阅源",
+        "fallback": "订阅源 {{id}}"
       },
       "sources": {
-        "help": "选择现有来源或添加一个新来源，然后测试连接。",
+        "help": "选择现有订阅源或添加一个，然后测试连接。",
         "urlsHelp": "每行一个。粘贴订阅源地址，或粘贴网站首页并测试以查找其订阅源。",
         "nameOptional": "可选"
       },
-      "sourcesLoading": "正在加载来源...",
+      "sourcesLoading": "正在加载订阅源...",
       "sourcesError": "无法为设置工具加载订阅源。",
       "sourceTest": {
-        "action": "测试来源",
-        "ready": "来源已就绪。",
-        "cancelled": "来源测试已取消。",
-        "failed": "来源测试失败。{{message}}",
+        "action": "测试订阅源",
+        "ready": "订阅源已就绪。",
+        "cancelled": "订阅源测试已取消。",
+        "failed": "订阅源测试失败。{{message}}",
         "summary": "已就绪 {{ready}} 个，已筛选 {{filtered}} 个",
         "sample": "示例项目",
         "readyItem": "已就绪",
         "filteredItem": "已筛选",
         "untitled": "无标题项目",
-        "empty": "可以访问该来源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。",
-        "results": "来源测试结果",
+        "empty": "可以访问该订阅源，但没有返回任何更新。请确认该网址指向订阅源或列表页面。",
+        "results": "订阅源测试结果",
         "useFeed": "使用 {{url}}"
       },
       "fields": {
-        "sources": "来源",
-        "sourceName": "来源名称",
-        "sourceUrl": "来源 URL",
+        "sources": "订阅源",
+        "sourceName": "订阅源名称",
+        "sourceUrl": "订阅源 URL",
         "monitorName": "监视器名称",
         "schedule": "计划",
         "timezone": "时区",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "您要制作什么？",
-        "help": "请选择编辑形式。每个选项都以您选择的来源为依据。",
+        "help": "请选择编辑形式。每个选项都以您选择的订阅源为依据。",
         "advanced": "高级简报设置"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "计划",
-          "sources": "来源",
+          "sources": "订阅源",
           "artifacts": "成果",
           "format": "格式",
           "showName": "节目名称",
@@ -233,9 +262,9 @@
           "manual": "仅手动",
           "scheduled": "{{date}}（{{timezone}}）"
         },
-        "sources": "{{count}} 个来源",
-        "sources_one": "{{count}} 个来源",
-        "sources_other": "{{count}} 个来源",
+        "sources": "{{count}} 个订阅源",
+        "sources_one": "{{count}} 个订阅源",
+        "sources_other": "{{count}} 个订阅源",
         "artifacts": {
           "textReport": "文本报告",
           "showNotes": "节目说明",
@@ -278,7 +307,7 @@
         "audioTestRequired": "激活前，请成功生成音频样本或完整测试。",
         "progress": "测试进度",
         "stages": {
-          "collection": "收集来源",
+          "collection": "收集订阅源",
           "selection": "选择更新",
           "text": "创建报告",
           "audio": "创建音频",
@@ -319,9 +348,9 @@
         "failed": "无法启用计划。草稿已保存。{{message}}"
       },
       "validation": {
-        "sourcesRequired": "请至少选择一个来源再继续。",
-        "sourceNameRequired": "请输入来源名称。",
-        "sourceUrlInvalid": "请输入有效的 HTTP 或 HTTPS 来源 URL。",
+        "sourcesRequired": "请至少选择一个订阅源再继续。",
+        "sourceNameRequired": "请输入订阅源名称。",
+        "sourceUrlInvalid": "请输入有效的 HTTP 或 HTTPS 订阅源 URL。",
         "monitorNameRequired": "请输入监视器名称。",
         "timezoneInvalid": "请输入有效的 IANA 时区。",
         "intervalInvalid": "请输入支持的计划间隔。",
@@ -338,6 +367,10 @@
       },
       "validationError": "请检查突出显示的字段再继续。"
     },
+    "failedRuns": {
+      "title": "最近失败的运行",
+      "viewRunAria": "查看运行：{{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "最新简报",
@@ -348,19 +381,19 @@
         "manual": "尚未生成简报。准备好后运行监控。"
       },
       "generatedAt": "生成于 {{date}}",
-      "untitled": "简报 {{runId}}",
-      "artifacts": "报告／音频",
+      "untitled": "运行 {{runId}}",
+      "artifacts": "成果状态",
       "audio": "音频",
       "audioFailed": "音频生成失败",
       "ready": "就绪",
       "saved": "已保存",
       "waiting": "等待中",
       "script": "音频脚本",
-      "stageWithStatus": "{{stage}}：{{status}}",
+      "stageWithStatus": "{{stage}}状态：{{status}}",
       "noUpdates": "未找到符合条件的更新。已保存状态{{noun}}。",
       "nextRun": "下次运行：{{date}}",
-      "nextRunRelative": "下次运行：{{relative}}",
-      "counts": "简报：已包含、未读、新增",
+      "nextRunRelative": "{{relative}}开始",
+      "counts": "简报统计",
       "count": {
         "included": "已包含 {{count}}",
         "unread": "未读 {{count}}",
@@ -376,9 +409,9 @@
         "sources_other": "{{count}} 个跟踪来源"
       },
       "delivery": {
-        "reports": "查看所有报告",
-        "retryAria": "重试 {{adapter}}: {{name}}",
-        "retryUnknownAria": "结果未知. 重试 {{adapter}}: {{name}}",
+        "reports": "报告",
+        "retryAria": "重试 {{adapter}} 投递：{{name}}",
+        "retryUnknownAria": "检查并重试 {{adapter}} 投递：{{name}}",
         "reviewRetry": "检查后重试",
         "unknownConfirmation": "提供商未确认通过 {{adapter}} 送达。重试可能会发送重复内容。请检查目标，仅在可以接受该风险时继续。 ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -396,13 +429,13 @@
         "reviewTitle": "检查 {{adapter}} 送达"
       },
       "playback": {
-        "region": "音频: {{name}}",
+        "region": "音频播放：{{name}}",
         "playAria": "播放 {{name}}",
         "pauseAria": "暂停 {{name}}",
         "resumeAria": "继续播放 {{name}}",
-        "seekAria": "音频: {{name}}",
+        "seekAria": "调整播放位置：{{name}}",
         "loading": "正在加载音频",
-        "error": "音频生成失败。请打开报告或重新生成音频。",
+        "error": "无法播放音频。请打开报告或重新生成音频。",
         "play": "播放",
         "pause": "暂停",
         "resume": "继续",
@@ -410,7 +443,7 @@
         "missing": "音频已不可用。"
       },
       "actions": {
-        "label": "最新简报",
+        "label": "最新简报操作",
         "openReport": "打开 {{report}}",
         "openReportAria": "打开{{report}}：{{name}}",
         "regenerateAudio": "重新生成音频",
@@ -418,9 +451,9 @@
         "retry": "重试",
         "retrySaveAria": "重试 已保存 报告: {{name}}",
         "retryTextAria": "重试 报告: {{name}}",
-        "retryStage": "重试: {{stage}}",
+        "retryStage": "重试：{{stage}}",
         "inspect": "检查运行",
-        "inspectAria": "检查运行 {{runId}}: {{name}}",
+        "inspectAria": "检查运行 {{runId}}：{{name}}",
         "viewReports": "查看所有报告",
         "testNow": "立即运行",
         "downloadAudio": "下载音频",
@@ -430,17 +463,17 @@
         "reviewScriptAria": "检查音频脚本：{{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}}失败。请检查运行{{runId}}。",
-        "delivered": "{{name}}：已送达。",
+        "blockingFailure": "{{name}}失败。请检查运行 {{runId}} 以进行恢复。",
+        "delivered": "{{name}}已送达。",
         "nextRunUpdated": "{{name}}：已更新下次运行时间。",
-        "partialAudioFailure": "{{name}}：节目说明已就绪，音频生成失败。",
-        "readyText": "{{name}}：报告已就绪。",
-        "readyWithAudio": "{{name}}：音频和节目说明已就绪。",
-        "stageProgress": "{{name}}：{{stage}}{{status}}。",
+        "partialAudioFailure": "{{name}}：节目说明已就绪，但音频生成失败。",
+        "readyText": "{{name}}已就绪，可以查看报告。",
+        "readyWithAudio": "{{name}}已就绪，可以收听音频并查看节目说明。",
+        "stageProgress": "{{name}}：{{stage}}的状态为{{status}}。",
         "testQueued": "运行已排队。进度将显示在最新简报中。"
       },
-      "retryError": "重试 失败. 检查运行.",
-      "regenerateError": "重新生成 音频: 失败.",
+      "retryError": "无法重试此简报阶段。请检查运行以了解详情。",
+      "regenerateError": "无法重新生成音频。请检查运行以了解详情。",
       "testError": "无法开始运行。",
       "status": {
         "ready": "就绪",
@@ -461,12 +494,12 @@
         "partial": "部分完成"
       },
       "stages": {
-        "renderText": "报告",
-        "persistText": "已保存 报告",
+        "renderText": "文本报告",
+        "persistText": "将报告保存到“报告”",
         "composeScript": "音频脚本",
-        "persistScript": "已保存音频脚本",
+        "persistScript": "保存音频脚本",
         "generateAudio": "音频",
-        "persistAudio": "已保存 音频"
+        "persistAudio": "保存音频"
       },
       "nouns": {
         "briefing": "简报",
@@ -485,14 +518,501 @@
         "generateAudio": "正在生成 音频",
         "persistAudio": "正在保存 音频"
       }
+    },
+    "firstBriefing": {
+      "help": "选择订阅源、计划和格式，即可获取您的第一份简报。"
+    },
+    "nextRunReaderTime": "您的当地时间 {{time}}",
+    "runNow": {
+      "confirmTitle": "运行并投递此简报？",
+      "confirmBody": "此次运行的结果还将发送到：",
+      "confirm": "运行并投递"
+    },
+    "firstRun": {
+      "other": "或者先添加订阅源，稍后再设置简报。",
+      "addFeed": "添加订阅源",
+      "importFeeds": "导入订阅源"
+    },
+    "allClear": {
+      "scheduled": "未发现问题。{{nextRun}}。",
+      "manual": "未发现问题。没有已安排运行的监视器。"
+    },
+    "stats": {
+      "feedProblems": "{{count}} 个有问题",
+      "monitorsActive": "已启用 {{active}} 个，共 {{total}} 个",
+      "unread": "{{count}} 条未读",
+      "running": "{{count}} 个运行中"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "订阅源可能需要身份验证。请检查凭据或访问规则。",
+      "rateLimit": "订阅源正在限制请求频率。请降低计划频率后重试。",
+      "timeout": "订阅源请求超时。请重试，或降低此订阅源的并发数。",
+      "dns": "无法解析订阅源主机。请检查订阅源 URL 和 DNS 是否可用。",
+      "network": "无法连接订阅源。请检查网络连接和端点是否可用。",
+      "unknown": "打开运行详情以查看日志，并调整订阅源或筛选器设置。"
+    },
+    "stalledHint": "打开“活动”查看日志，然后取消或重试。",
+    "runPartialTitle": "运行已结束，但有问题",
+    "runPartialDescription": "运行 #{{id}}：{{hint}}",
+    "runPartialGroupedTitle": "多次运行已结束，但有问题",
+    "runPartialGroupedDescription": "{{count}} 次运行中有订阅源出现问题。",
+    "runCompletedGroupedDescription_one": "{{count}} 次运行已成功完成。",
+    "runCompletedGroupedDescription_other": "{{count}} 次运行已成功完成。",
+    "runFailedGroupedDescription_one": "{{count}} 次运行失败。{{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} 次运行失败。{{hint}}",
+    "runStalledDescription_one": "{{count}} 次运行似乎已停滞。{{hint}}",
+    "runStalledDescription_other": "{{count}} 次运行似乎已停滞。{{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} 次运行中有订阅源出现问题。",
+    "runPartialGroupedDescription_other": "{{count}} 次运行中有订阅源出现问题。"
+  },
+  "errors": {
+    "next": {
+      "dns": "请确认订阅源主机可以正确解析，然后重试。"
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "添加订阅源",
+      "createMonitor": "添加监视器",
+      "openOverview": "打开概览",
+      "openAlerts": "打开提醒"
+    },
+    "keyHint": "在此页面按 . 可打开命令。",
+    "categories": {
+      "navigate": "导航",
+      "create": "创建",
+      "action": "操作"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "切换标签页",
+    "newEntity": "添加订阅源（在“监视器”中则添加监视器）"
+  },
+  "alerts": {
+    "rulesDescription": "当新更新匹配关键词、描述词、分类、实体或来源时收到通知。失败的运行和订阅源问题会显示在“活动”中。",
+    "form": {
+      "sourceTags": "订阅源标签"
+    },
+    "filters": {
+      "feed": "订阅源",
+      "allFeeds": "所有订阅源"
+    },
+    "emptyInboxNoRules": "当有更新匹配您的某条规则时，提醒会显示在这里。",
+    "totalItems_one": "{{total}} 条提醒",
+    "totalItems_other": "{{total}} 条提醒"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "让每个视图使用独立的标签页",
+    "feedsSummary_one": "{{count}} 个订阅源",
+    "feedsSummary_other": "{{count}} 个订阅源",
+    "monitorsActive_one": "{{count}} 个监视器已启用",
+    "monitorsActive_other": "{{count}} 个监视器已启用",
+    "articlesPending_one": "{{count}} 条更新待处理",
+    "articlesPending_other": "{{count}} 条更新待处理",
+    "attentionTooltip_one": "{{count}} 项需要关注",
+    "attentionTooltip_other": "{{count}} 项需要关注"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "删除所选订阅源？",
+    "bulkUpdated": "已更新 {{count}} 个订阅源",
+    "bulkDeleted": "已删除 {{count}} 个订阅源",
+    "seenInfo": "订阅源状态",
+    "seenInfoForSourceAria": "{{name}} 的订阅源状态",
+    "columns": {
+      "lastScraped": "上次检查"
+    },
+    "form": {
+      "testSourceError": "订阅源测试失败",
+      "testSourceSummaryDescription": "{{count}} 个预览项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个。",
+      "tagsHelp": "添加标签以整理和筛选您的订阅源",
+      "testSourceSummaryDescription_one": "{{count}} 个预览项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个。"
+    },
+    "unchangedChecks": "连续 {{count}} 次检查均无新条目",
+    "nextCheck": "下次检查：{{time}}",
+    "setUpBriefingCta": "或一次性完成简报设置",
+    "selectAllAria": "选择此页上的所有订阅源",
+    "showAdvancedDetails": "显示标签",
+    "hideAdvancedDetails": "隐藏标签",
+    "totalItems_one": "{{total}} 个订阅源",
+    "totalItems_other": "{{total}} 个订阅源",
+    "undoBulkDeleteTitle_one": "已删除 {{count}} 个订阅源",
+    "undoBulkDeleteTitle_other": "已删除 {{count}} 个订阅源",
+    "bulkUpdated_one": "已更新 {{count}} 个订阅源",
+    "bulkUpdated_other": "已更新 {{count}} 个订阅源",
+    "bulkDeleted_one": "已删除 {{count}} 个订阅源",
+    "bulkDeleted_other": "已删除 {{count}} 个订阅源",
+    "undoBulkMoveTitle_one": "已移动 {{count}} 个订阅源",
+    "undoBulkMoveTitle_other": "已移动 {{count}} 个订阅源",
+    "undoBulkToggleTitle_one": "已更新 {{count}} 个订阅源",
+    "undoBulkToggleTitle_other": "已更新 {{count}} 个订阅源",
+    "statusLabels": {
+      "healthy": "正常",
+      "unchanged": "无变化",
+      "running": "运行中",
+      "pending": "待处理",
+      "queued": "已排队",
+      "backoff": "等待重试",
+      "deferred": "已推迟",
+      "stale": "已过期",
+      "warning": "警告",
+      "error": "错误",
+      "failed": "失败",
+      "unreachable": "无法访问",
+      "forumsOff": "论坛功能已关闭",
+      "partial": "部分文章无法读取",
+      "skipped": "已跳过",
+      "unreadable": "无法读取文章",
+      "notFound": "未找到（{{code}}）",
+      "denied": "访问被拒绝（{{code}}）",
+      "tooManyRequests": "请求过多（{{code}}）",
+      "serverError": "服务器错误（{{code}}）",
+      "errorCode": "错误（{{code}}）",
+      "paused": "多次出错后已暂停",
+      "pausedReason": "已暂停：{{reason}}",
+      "inactive": "未启用",
+      "unknown": "未知"
+    },
+    "health": {
+      "lastSuccess": "上次成功检查",
+      "lastChecked": "上次检查",
+      "failedChecks": "连续检查失败次数",
+      "nextCheck": "下次检查",
+      "titleNamed": "订阅源状态：{{name}}",
+      "pausedHelp": "此订阅源连续 {{count}} 次检查失败，因此已暂停。请修正其地址，或恢复以重试。",
+      "pausedHelp_one": "此订阅源连续 {{count}} 次检查失败，因此已暂停。请修正其地址，或恢复以重试。"
+    },
+    "resume": "恢复订阅源",
+    "resumeAria": "恢复订阅源：{{name}}"
+  },
+  "groups": {
+    "all": "所有订阅源",
+    "namePlaceholder": "新闻订阅源",
+    "emptyHint": "将订阅源分组，以便一起筛选。"
+  },
+  "jobs": {
+    "showAdvancedDetails": "显示所有列",
+    "hideAdvancedDetails": "显示较少列",
+    "form": {
+      "previewSummary": "共 {{total}} 个示例项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个。"
+    },
+    "preview": {
+      "summary": "{{total}} 个示例项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个"
+    },
+    "outputLinkage": {
+      "label": "输出",
+      "reportsTabOnly": "保存在“报告”中",
+      "templateDefault": "标准版式",
+      "templateNamed": "版式：{{name}}"
+    },
+    "totalItems_one": "{{total}} 个监视器",
+    "totalItems_other": "{{total}} 个监视器"
+  },
+  "filters": {
+    "preview": {
+      "summary": "共 {{total}} 个示例项目：将收集 {{ingestable}} 个，筛选器排除 {{filtered}} 个。"
+    }
+  },
+  "schedule": {
+    "overdue": "已逾期，原定时间：{{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "更多筛选条件",
+    "hideAdvancedFilters": "较少筛选条件",
+    "attention": {
+      "title": "部分运行需要关注",
+      "failed": "{{count}} 次失败。",
+      "stalled": "{{count}} 次停滞。"
+    },
+    "statusLabels": {
+      "partial": "部分完成"
+    },
+    "progressAria": "运行收集进度：{{percent}}%",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} 次运行的状态已更改。",
+      "statusChangedMultiple_other": "{{count}} 次运行的状态已更改。"
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "已收集",
+        "sourceErrors": "有问题的订阅源"
+      },
+      "toggleReviewedAria": "标为已读或未读：{{title}}",
+      "reviewed": "已读",
+      "needsReview": "未读",
+      "remediationFallback": "打开日志并调整订阅源或监视器设置，然后重试。",
+      "openSources": "检查订阅源设置",
+      "commonCauses": {
+        "auth1": "订阅源需要身份验证或 API 密钥",
+        "rateLimit1": "监视器的运行计划对此订阅源来说过于频繁",
+        "rateLimit2": "订阅源按 IP 限制请求频率",
+        "timeout1": "订阅源响应缓慢或暂时不可用",
+        "network1": "订阅源主机无法访问或已变更"
+      },
+      "itemsColumns": {
+        "reviewed": "已读",
+        "created": "收集时间"
+      },
+      "reportsProduced": "此次运行生成的报告：{{count}} 份",
+      "reportsTitle": "报告和设置",
+      "remediationSources": "编辑或移除上方标出的订阅源，然后重试。已收集的更新会保留。",
+      "noLogsKept": "此次运行未保留日志。请在“统计”中查看每个订阅源的执行情况。",
+      "itemsStatusCollected": "已收集",
+      "itemsStatusFiltered": "被筛选器排除",
+      "itemsStatusSummaryOnly": "仅摘要",
+      "titleForMonitor": "{{monitor}}，运行 #{{id}}",
+      "titleForRun": "运行 #{{id}}",
+      "itemsTotal_one": "{{total}} 个条目",
+      "itemsTotal_other": "{{total}} 个条目"
+    },
+    "sources": {
+      "title": "此次运行中的订阅源",
+      "summary": "共 {{total}} 个订阅源，其中 {{working}} 个正常，收集了 {{items}} 条更新。",
+      "feed": "订阅源",
+      "result": "结果",
+      "collected": "已收集",
+      "actions": "操作",
+      "unknown": "未知订阅源",
+      "count": "{{ingested}} 条，共 {{found}} 条",
+      "edit": "编辑订阅源",
+      "editAria": "编辑订阅源：{{name}}"
+    },
+    "totalItems_one": "{{total}} 次运行",
+    "totalItems_other": "{{total}} 次运行"
+  },
+  "items": {
+    "sourcesError": "加载订阅源失败",
+    "unreadToday": "今日新增",
+    "today": "今日收集",
+    "reviewedOnly": "已读",
+    "queuedForBriefing": "已加入简报队列",
+    "sourceCatalogCapHint": "仅显示前 {{count}} 个订阅源。请使用“订阅源”中的筛选器缩小列表范围。",
+    "allFeedsHint": "浏览所有订阅源的条目",
+    "filters": {
+      "ingested": "全文",
+      "filtered": "已筛除",
+      "error": "仅摘要",
+      "label": "已收集的文本",
+      "summary": "摘要"
+    },
+    "unknownSource": "未知订阅源",
+    "reviewed": "已读",
+    "rowStatusReviewed": "已读",
+    "includeInNextBriefing": "加入下一次简报",
+    "removeFromBriefingQueue": "从简报队列中移除",
+    "briefingAlreadyIncluded": "此条目已包含在简报输出中。",
+    "briefingIncluded": "已加入下一次简报队列。",
+    "briefingRemoved": "已从简报队列中移除。",
+    "briefingIncludeError": "无法将条目加入简报。",
+    "queuedTag": "已排队",
+    "queue": {
+      "runPlaceholder": "选择运行",
+      "runOption": "运行 #{{id}}",
+      "runRequired": "请选择一个运行以从队列生成报告。",
+      "empty": "此运行未找到排队条目。",
+      "generated": "已从 {{count}} 个排队条目创建报告。",
+      "generateError": "无法从排队条目生成报告。",
+      "generateReport": "从队列生成报告",
+      "generated_one": "已从 {{count}} 个排队条目创建报告。"
+    },
+    "markReviewed": "标为已读",
+    "markUnreviewed": "标为未读",
+    "markedReviewed": "已标为已读",
+    "markedUnreviewed": "已标为未读",
+    "batch": {
+      "markSelected": "将所选标为已读",
+      "markPage": "将本页标为已读",
+      "markAllFiltered": "将所有匹配项标为已读",
+      "scope": {
+        "selected": "所选更新",
+        "page": "本页更新",
+        "allFiltered": "所有筛选出的更新",
+        "selected_one": "所选更新"
+      },
+      "noSelected": "请选择一条或多条未读更新。",
+      "noPage": "本页的更新均已读。",
+      "noFiltered": "没有匹配的未读更新。",
+      "confirmSelectedTitle": "将所选更新标为已读？",
+      "confirmPageTitle": "将本页更新标为已读？",
+      "confirmAllFilteredTitle": "将所有筛选出的更新标为已读？",
+      "confirmDescriptionScoped": "范围：{{scope}}。这将把 {{count}} 条更新标为已读。",
+      "completedScoped": "已将{{scope}}标为已读（共 {{count}} 条）。",
+      "incompleteScoped": "已将{{scope}}中的 {{success}} 条标为已读；可能还有其他匹配的更新。",
+      "partialScoped": "已将{{scope}}中的 {{success}} 条标为已读；{{failed}} 条失败。",
+      "failedScoped": "无法将{{scope}}标为已读。",
+      "progressLabel": "正在将更新标为已读",
+      "progressComplete": "完成：{{succeeded}} 条已标为已读，{{failed}} 条失败。",
+      "progressIncomplete": "{{succeeded}} 条已标为已读；可能还有其他匹配的更新。",
+      "progressPartial": "完成：{{succeeded}} 条已标为已读，{{failed}} 条失败。",
+      "progressFailed": "无法将 {{failed}} 条更新标为已读。",
+      "failed": "无法将更新标为已读。",
+      "confirmDescriptionScoped_one": "范围：{{scope}}。这将把 {{count}} 条更新标为已读。"
+    },
+    "savedViews": {
+      "saveDescription": "保存当前的订阅源、智能订阅源、状态和搜索筛选条件。",
+      "defaults": {
+        "needsReview": "全部未读"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "快捷键：j/k 导航，空格键标为已读或未读，o 打开原文，? 显示帮助。",
+      "toggleReviewed": "将所选更新标为已读或未读。",
+      "newFlow": "打开“添加订阅源”，开始添加新的订阅源。"
+    },
+    "filtersToggle": "订阅源和筛选器：{{feed}}",
+    "toolsToggle": "已保存的视图和批量操作",
+    "backToList": "返回列表",
+    "summaryOnly": {
+      "explain": "无法读取文章全文，因此这里显示的是订阅源提供的摘要。该网站可能阻止了自动读取。",
+      "retry": "重新检查 {{feed}}",
+      "retried": "已检查订阅源。如果能够读取，新的正文会显示出来。",
+      "retryError": "无法检查此订阅源。请稍后重试。"
+    },
+    "totalItems_one": "{{total}} 个条目",
+    "totalItems_other": "{{total}} 个条目",
+    "stories": {
+      "group": "按新闻事件分组",
+      "error": "无法按新闻事件分组。正在显示全部更新。",
+      "none": "本页没有被多个订阅源报道的新闻事件。",
+      "heading": "{{count}} 个订阅源报道了同一新闻事件"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "列出未纳入的内容",
+      "generate": "生成报告",
+      "created": "报告已生成。",
+      "excludedTrail": "未纳入",
+      "noExcluded": "此次运行的内容已全部纳入。",
+      "runLabel": "{{monitor}}，{{time}}（运行 #{{id}}）",
+      "notStarted": "未开始",
+      "templateDefault": "标准版式",
+      "openUpdates": "选择要包含的更新"
+    },
+    "readiness": {
+      "legacyLiveOnly": "无已保存的证据"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} 个来源",
+      "sourceCount_other": "{{count}} 个来源",
+      "alertCount_one": "{{count}} 条提醒",
+      "alertCount_other": "{{count}} 条提醒"
+    },
+    "evidence": {
+      "legacyTitle": "无已保存的证据",
+      "reviewed": "已读",
+      "needsReview": "未读",
+      "columns": {
+        "state": "阅读和排队状态"
+      }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} 份报告",
+    "showAdvancedFilters": "更多筛选条件",
+    "hideAdvancedFilters": "较少筛选条件",
     "openInNewTabAria": "在新标签页中打开: {{title}}",
     "chatAboutAria": "讨论此内容: {{title}}",
     "downloadAria": "下载: {{title}}",
     "artifactMissing": "已不可用.",
     "artifactAuthError": "访问被拒绝。请检查登录状态。",
-    "artifactAccessError": "访问失败. 请检查登录状态和服务器连接。"
+    "artifactAccessError": "访问失败. 请检查登录状态和服务器连接。",
+    "untitled": "报告 #{{id}}",
+    "totalItems_one": "{{total}} 份报告",
+    "totalItems_other": "{{total}} 份报告"
+  },
+  "templates": {
+    "description": "模板决定简报和报告的外观。",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "简报",
+        "description": "带编号的更新列表，附简短摘要。"
+      },
+      "cti_osint_report_markdown": {
+        "name": "威胁情报报告",
+        "description": "执行摘要、调查发现、提醒匹配和证据。"
+      },
+      "daily_md": {
+        "name": "简单列表",
+        "description": "仅包含带编号的标题。"
+      },
+      "grouped_briefing_markdown": {
+        "name": "分组简报",
+        "description": "将更新分组显示，并在可用时附上执行摘要。"
+      },
+      "mece_markdown": {
+        "name": "按标签分类的简报",
+        "description": "每条更新仅列出一次，归入其第一个标签。"
+      },
+      "news_briefing_markdown": {
+        "name": "新闻简报",
+        "description": "先列出变化内容，再列出时间线和所用来源。"
+      },
+      "newsletter_html": {
+        "name": "新闻通讯（HTML）",
+        "description": "每条更新一个版块，可直接通过电子邮件发送。"
+      },
+      "newsletter_markdown": {
+        "name": "新闻通讯（Markdown）",
+        "description": "每条更新一个版块，附全文链接。"
+      },
+      "reading_digest_suggestions": {
+        "name": "阅读摘要",
+        "description": "摘要条目，后附推荐阅读。"
+      }
+    }
+  },
+  "settings": {
+    "description": "报告的保留时长，以及您的简报关注的主题。",
+    "ttl": {
+      "title": "报告保留时长",
+      "defaultOutput": "报告",
+      "temporaryOutput": "临时报告和预览",
+      "note": "由管理员在服务器上设置。",
+      "keepForever": "直到您将其删除"
+    },
+    "clusters": {
+      "title": "相关主题",
+      "help": "主题会将您各订阅源中的相似陈述归为一组。为监视器开启某个主题，即可将其纳入该监视器的简报。",
+      "searchPlaceholder": "搜索主题",
+      "selectJob": "选择一个监视器以开启或关闭主题。",
+      "fetchError": "加载主题失败",
+      "updateError": "更新主题失败",
+      "empty": "暂无主题。监视器收集更新后，主题会显示在这里。",
+      "columns": {
+        "cluster": "主题",
+        "members": "陈述",
+        "subscribed": "已纳入"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | 监视列表",
+  "subViews": {
+    "collect": "订阅源和监视器",
+    "review": "更新和活动",
+    "reports": "报告和模板"
+  },
+  "containers": {
+    "delete": "删除监视列表",
+    "deleteTitle": "删除“{{name}}”？",
+    "deleteBody": "其监视器将停止运行，该监视列表也会从此列表中移除。订阅源、更新和报告会保留，删除后可立即撤销。",
+    "deleted": "已删除“{{name}}”",
+    "undoDelete": "撤销",
+    "deleteError": "无法删除监视列表",
+    "restoreError": "无法恢复监视列表",
+    "all": "所有监视列表",
+    "problems": "{{count}} 个问题",
+    "problems_one": "{{count}} 个问题",
+    "unread": "{{count}} 条未读",
+    "feedProblems": "有问题的订阅源：{{count}}",
+    "failingMonitors": "运行失败的监视器：{{count}}",
+    "noNextRun": "没有计划的运行"
+  },
+  "audioProvider": {
+    "title": "没有可用的语音提供商",
+    "action": "打开语音设置",
+    "description": "在此服务器配置好可用的语音提供商之前，音频生成会失败。文字简报不受影响。"
   }
 }

@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Växla aktiv status: {{name}}", "checkNow": "Kontrollera nu: {{name}}", "openWebsite": "Öppna källans webbplats: {{name}}", "openHealth": "Öppna källstatus: {{name}}", "edit": "Redigera källa: {{name}}", "delete": "Ta bort källa: {{name}}" },
-    "item": { "open": "Öppna uppdatering: {{title}}", "select": "Välj uppdatering: {{title}}", "description": "{{state}}. Källa: {{source}}." },
-    "output": { "openNewTab": "Öppna {{title}} i en ny flik", "chat": "Chatta om {{title}}", "download": "Hämta {{title}}", "close": "Stäng förhandsvisning: {{title}}" },
-    "health": { "show": "Visa statusdetaljer för bevakningslistor", "hide": "Dölj statusdetaljer för bevakningslistor", "refresh": "Uppdatera status för bevakningslistor", "settings": "Öppna inställningar för bevakningslistor" },
-    "delivery": { "email": "Skicka varje rapport till de konfigurerade mottagarna när funktionen är aktiverad.", "chatbook": "Publicera varje rapport i Chatbook när funktionen är aktiverad." },
-    "help": { "open": "Öppna hjälp för bevakningslistor", "title": "Hjälp för bevakningslistor" }
-  },
-  "items": {
-    "queuedForBriefing": "I kö för briefing",
-    "includeInNextBriefing": "Inkludera i nästa briefing",
-    "removeFromBriefingQueue": "Ta bort från briefingkön",
-    "briefingAlreadyIncluded": "Det här objektet ingår redan i briefing-utdata.",
-    "briefingIncluded": "Lades till i nästa briefingkö.",
-    "briefingRemoved": "Togs bort från briefingkön.",
-    "briefingIncludeError": "Kunde inte inkludera objektet i briefing.",
-    "queuedTag": "I kö",
-    "queue": {
-      "runPlaceholder": "Välj körning",
-      "runOption": "Körning #{{id}}",
-      "runRequired": "Välj en körning för att skapa en rapport från kön.",
-      "empty": "Inga köade objekt hittades för denna körning.",
-      "generated": "Skapade rapport från {{count}} köat objekt{{plural}}.",
-      "generateError": "Kunde inte skapa rapport från köade objekt.",
-      "generateReport": "Skapa rapport från kö"
+    "source": {
+      "toggleActive": "Växla aktiv status: {{name}}",
+      "checkNow": "Kontrollera nu: {{name}}",
+      "openWebsite": "Öppna flödets webbplats: {{name}}",
+      "openHealth": "Öppna flödesstatus: {{name}}",
+      "edit": "Redigera flöde: {{name}}",
+      "delete": "Ta bort flöde: {{name}}"
+    },
+    "item": {
+      "open": "Öppna uppdatering: {{title}}",
+      "select": "Välj uppdatering: {{title}}",
+      "description": "{{state}}. Källa: {{source}}."
+    },
+    "output": {
+      "openNewTab": "Öppna {{title}} i en ny flik",
+      "chat": "Chatta om {{title}}",
+      "download": "Hämta {{title}}",
+      "close": "Stäng förhandsvisning: {{title}}"
+    },
+    "health": {
+      "show": "Visa statusdetaljer för bevakningslistor",
+      "hide": "Dölj statusdetaljer för bevakningslistor",
+      "refresh": "Uppdatera status för bevakningslistor",
+      "settings": "Öppna inställningar för bevakningslistor"
+    },
+    "delivery": {
+      "email": "Skicka varje rapport till de konfigurerade mottagarna när funktionen är aktiverad.",
+      "chatbook": "Publicera varje rapport i Chatbook när funktionen är aktiverad."
+    },
+    "help": {
+      "open": "Öppna hjälp för bevakningslistor",
+      "title": "Hjälp för bevakningslistor"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Uppdateringar som samlats in från dina flöden"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Flöden, grupper, taggar och importer"
   },
   "setupWizard": {
     "title": "Skapa bevakningslista",
     "containerTitle": "Skapa bevakningslista",
-    "containerHelp": "Namnge den och välj sedan källor, schema, format och leverans. Inget sparas förrän du testar eller aktiverar.",
+    "containerHelp": "Namnge den och välj sedan flöden, schema, format och leverans. Inget sparas förrän du testar eller aktiverar.",
     "actions": {
-      "continue": "Fortsätt till Källor",
+      "continue": "Fortsätt till flöden",
       "createOnly": "Skapa utan briefing"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "Börja med källor",
+        "label": "Börja med flöden",
         "description": "Skapa en bevakningslista med inledande flöden och en valfri bevakare."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "Börja med rapportmål",
-        "description": "Definiera först briefingens mål och anslut sedan källor och mallar."
+        "description": "Definiera först briefingens mål och anslut sedan flöden och mallar."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Använd konfigurationen av bevakningslistan ovan för att skapa projektbehållaren innan du lägger till flöden, bevakare eller rapporter."
+    },
+    "attention": {
+      "runs": "Körningar att granska ({{count}})",
+      "outputs": "Rapporter att granska ({{count}})",
+      "heading": "Behöver åtgärdas"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "{{ingestable}} samlas in, {{filtered}} utelämnas av filter, av {{total}} exempelobjekt."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Konfigurera briefing",
       "open": "Konfigurera briefing",
       "progress": "Steg i briefingkonfigurationen",
       "steps": {
-        "sources": "Källor",
+        "sources": "Flöden",
         "cadence": "Frekvens",
         "briefing": "Briefing",
         "delivery": "Leverans",
@@ -99,35 +128,35 @@
         "next": "Fortsätt till {{step}}"
       },
       "source": {
-        "existing": "Använd befintliga källor",
-        "new": "Lägg till en ny källa",
-        "fallback": "Källa {{id}}"
+        "existing": "Använd befintliga flöden",
+        "new": "Lägg till ett nytt flöde",
+        "fallback": "Flöde {{id}}"
       },
       "sources": {
-        "help": "Välj befintliga källor eller lägg till en och testa sedan anslutningen.",
+        "help": "Välj befintliga flöden eller lägg till ett och testa sedan anslutningen.",
         "urlsHelp": "En per rad. Klistra in flödesadresser, eller en webbplats startsida och testa den för att hitta flödet.",
         "nameOptional": "Valfritt"
       },
-      "sourcesLoading": "Läser in källor...",
+      "sourcesLoading": "Läser in flöden...",
       "sourcesError": "Det gick inte att läsa in flöden för konfigurationen.",
       "sourceTest": {
-        "action": "Testa källa",
-        "ready": "Källan är klar.",
-        "cancelled": "Källtestet avbröts.",
-        "failed": "Källtestet misslyckades. {{message}}",
+        "action": "Testa flöde",
+        "ready": "Flödet är klart.",
+        "cancelled": "Flödestestet avbröts.",
+        "failed": "Flödestestet misslyckades. {{message}}",
         "summary": "{{ready}} klara, {{filtered}} filtrerade",
         "sample": "Exempelobjekt",
         "readyItem": "Klar",
         "filteredItem": "Filtrerad",
         "untitled": "Objekt utan titel",
-        "empty": "Källan kan nås men returnerade inga uppdateringar. Kontrollera att URL:en pekar på ett flöde eller en listsida.",
-        "results": "Resultat av källtest",
+        "empty": "Flödet kan nås men returnerade inga uppdateringar. Kontrollera att adressen pekar på ett flöde eller en listsida.",
+        "results": "Resultat av flödestest",
         "useFeed": "Använd {{url}}"
       },
       "fields": {
-        "sources": "Källor",
-        "sourceName": "Källans namn",
-        "sourceUrl": "Källans URL",
+        "sources": "Flöden",
+        "sourceName": "Flödets namn",
+        "sourceUrl": "Flödets URL",
         "monitorName": "Bevakarens namn",
         "schedule": "Schema",
         "timezone": "Tidszon",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "Vad skapar du?",
-        "help": "Välj redaktionell form. Alla alternativ bygger fortfarande på dina valda källor.",
+        "help": "Välj redaktionell form. Alla alternativ bygger på dina valda flöden.",
         "advanced": "Avancerade briefinginställningar"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "Schema",
-          "sources": "Källor",
+          "sources": "Flöden",
           "artifacts": "Artefakter",
           "format": "Format",
           "showName": "Programnamn",
@@ -233,9 +262,9 @@
           "manual": "Endast manuellt",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} källor",
-        "sources_one": "{{count}} källa",
-        "sources_other": "{{count}} källor",
+        "sources": "{{count}} flöden",
+        "sources_one": "{{count}} flöde",
+        "sources_other": "{{count}} flöden",
         "artifacts": {
           "textReport": "textrapport",
           "showNotes": "programanteckningar",
@@ -278,7 +307,7 @@
         "audioTestRequired": "Skapa ett lyckat ljudprov eller fullständigt test före aktivering.",
         "progress": "Testförlopp",
         "stages": {
-          "collection": "Samla källor",
+          "collection": "Hämta flöden",
           "selection": "Välj uppdateringar",
           "text": "Skapa rapport",
           "audio": "Skapa ljud",
@@ -319,9 +348,9 @@
         "failed": "Schemat kunde inte aktiveras. Utkastet har sparats. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Välj minst en källa innan du fortsätter.",
-        "sourceNameRequired": "Ange ett källnamn.",
-        "sourceUrlInvalid": "Ange en giltig HTTP- eller HTTPS-URL för källan.",
+        "sourcesRequired": "Välj minst ett flöde innan du fortsätter.",
+        "sourceNameRequired": "Ange ett flödesnamn.",
+        "sourceUrlInvalid": "Ange en giltig HTTP- eller HTTPS-URL för flödet.",
         "monitorNameRequired": "Ange ett namn på bevakaren.",
         "timezoneInvalid": "Ange en giltig IANA-tidszon.",
         "intervalInvalid": "Ange ett intervall som stöds.",
@@ -338,29 +367,33 @@
       },
       "validationError": "Granska de markerade fälten innan du fortsätter."
     },
+    "failedRuns": {
+      "title": "Senaste misslyckade körningar",
+      "viewRunAria": "Visa körning: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Senaste briefing",
         "episode": "Senaste avsnitt"
       },
       "empty": {
-        "scheduled": "briefing: {{date}}.",
-        "manual": "Ingen briefing har skapats ännu. Kör bevakningen när du är redo."
+        "scheduled": "Din första briefing är schemalagd till {{date}}.",
+        "manual": "Ingen briefing har skapats ännu. Kör bevakaren när du är redo."
       },
       "generatedAt": "Skapad {{date}}",
-      "untitled": "briefing {{runId}}",
-      "artifacts": "rapport / ljud",
-      "audio": "ljud",
-      "audioFailed": "ljud misslyckades",
+      "untitled": "Körning {{runId}}",
+      "artifacts": "Artefaktstatus",
+      "audio": "Ljud",
+      "audioFailed": "Ljudet misslyckades",
       "ready": "Klar",
       "saved": "Sparad",
       "waiting": "Väntar",
-      "script": "ljud rapport",
+      "script": "Ljudmanus",
       "stageWithStatus": "{{stage}}: {{status}}",
       "noUpdates": "Inga kvalificerande uppdateringar hittades. En status-{{noun}} sparades.",
       "nextRun": "Nästa körning: {{date}}",
-      "nextRunRelative": "Nästa körning: {{relative}}",
-      "counts": "briefing: Inkluderat, Oläst, Nytt",
+      "nextRunRelative": "Startar {{relative}}",
+      "counts": "Antal i briefingen",
       "count": {
         "included": "Inkluderat {{count}}",
         "unread": "Oläst {{count}}",
@@ -376,14 +409,14 @@
         "sources_other": "{{count}} spårade källor"
       },
       "delivery": {
-        "reports": "Visa alla rapporter",
-        "retryAria": "Försök igen {{adapter}}: {{name}}",
-        "retryUnknownAria": "Okänt resultat. Försök igen {{adapter}}: {{name}}",
+        "reports": "Rapporter",
+        "retryAria": "Försök leverera {{name}} via {{adapter}} igen",
+        "retryUnknownAria": "Granska och försök leverera {{name}} via {{adapter}} igen",
         "reviewRetry": "Granska och försök igen",
         "unknownConfirmation": "Leverantören bekräftade inte leverans via {{adapter}}. Ett nytt försök kan skicka en dubblett. Kontrollera målet och fortsätt bara om risken är acceptabel. ({{destination}})",
         "chatbookDestination": "Chatbook",
-        "confirmRetry": "Försök igen leverans",
-        "confirmRetryAria": "Försök igen {{adapter}} leverans",
+        "confirmRetry": "Försök leverera igen",
+        "confirmRetryAria": "Försök leverera igen: {{adapter}}",
         "recipientCount": "{{count}} mottagare",
         "recipientCount_zero": "{{count}} mottagare",
         "recipientCount_one": "{{count}} mottagare",
@@ -392,55 +425,55 @@
         "recipientCount_many": "{{count}} mottagare",
         "recipientCount_other": "{{count}} mottagare",
         "reviewAcknowledgement": "Jag har granskat målet och accepterar risken för dubbelleverans.",
-        "reviewSettings": "Granska inställningar",
-        "reviewTitle": "Granska {{adapter}} leverans"
+        "reviewSettings": "Granska leveransinställningar",
+        "reviewTitle": "Granska nytt leveransförsök via {{adapter}}"
       },
       "playback": {
-        "region": "ljud: {{name}}",
+        "region": "Ljuduppspelning för {{name}}",
         "playAria": "Spela upp {{name}}",
         "pauseAria": "Pausa {{name}}",
         "resumeAria": "Återuppta {{name}}",
-        "seekAria": "ljud: {{name}}",
+        "seekAria": "Uppspelningsposition för {{name}}",
         "loading": "Laddar ljud",
-        "error": "ljud misslyckades. Öppna rapport / Återskapa ljud.",
+        "error": "Ljudet kunde inte spelas upp. Öppna rapporten eller återskapa ljudet.",
         "play": "Spela",
         "pause": "Pausa",
         "resume": "Fortsätt",
-        "accessError": "ljud: Åtkomst misslyckades. Kontrollera din inloggning och serveranslutning.",
-        "missing": "ljud är inte längre tillgänglig."
+        "accessError": "Det gick inte att komma åt ljudet. Kontrollera din inloggning och serveranslutning.",
+        "missing": "Det här ljudet är inte längre tillgängligt."
       },
       "actions": {
-        "label": "Senaste briefing",
+        "label": "Åtgärder för senaste briefingen",
         "openReport": "Öppna {{report}}",
-        "openReportAria": "Öppna {{report}}: {{name}}",
+        "openReportAria": "Öppna {{report}} för {{name}}",
         "regenerateAudio": "Återskapa ljud",
-        "regenerateAudioAria": "Återskapa {{style}} {{noun}} ljud: {{name}}",
+        "regenerateAudioAria": "Återskapa ljud för {{name}} ({{noun}}, {{style}})",
         "retry": "Försök igen",
-        "retrySaveAria": "Försök igen sparad rapport: {{name}}",
-        "retryTextAria": "Försök igen rapport: {{name}}",
+        "retrySaveAria": "Försök spara rapporten igen: {{name}}",
+        "retryTextAria": "Försök skapa rapporten igen: {{name}}",
         "retryStage": "Försök igen: {{stage}}",
         "inspect": "Granska körning",
-        "inspectAria": "Granska körning {{runId}}: {{name}}",
+        "inspectAria": "Granska körning {{runId}} för {{name}}",
         "viewReports": "Visa alla rapporter",
         "testNow": "Kör nu",
         "downloadAudio": "Hämta ljud",
         "downloadAudioAria": "Hämta ljud: {{name}}",
-        "retryExactAria": "Försök igen {{stage}}: {{name}}",
-        "reviewScript": "Granska ljud rapport",
-        "reviewScriptAria": "Granska ljud rapport: {{name}}"
+        "retryExactAria": "Försök igen: {{stage}} ({{name}})",
+        "reviewScript": "Granska manus",
+        "reviewScriptAria": "Granska manus: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} misslyckades. Granska körning {{runId}}.",
-        "delivered": "{{name}}: levererad.",
-        "nextRunUpdated": "{{name}}: nästa körning.",
-        "partialAudioFailure": "{{name}}: programanteckningar klar, ljud misslyckades.",
-        "readyText": "{{name}}: rapport klar.",
-        "readyWithAudio": "{{name}}: Klar. ljud / programanteckningar.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "{{name}} misslyckades. Granska körning {{runId}} för att åtgärda felet.",
+        "delivered": "{{name}} levererades.",
+        "nextRunUpdated": "Nästa körning för {{name}} uppdaterades.",
+        "partialAudioFailure": "Programanteckningarna för {{name}} är klara, men ljudet misslyckades.",
+        "readyText": "{{name}} är klar. Rapporten är tillgänglig.",
+        "readyWithAudio": "{{name}} är klar. Ljud och programanteckningar är tillgängliga.",
+        "stageProgress": "{{name}}: {{stage}} – {{status}}.",
         "testQueued": "Körningen är köad. Förloppet visas i den senaste briefingen."
       },
-      "retryError": "Försök igen misslyckades. Granska körning.",
-      "regenerateError": "Återskapa ljud: misslyckades.",
+      "retryError": "Det gick inte att göra om det här steget i briefingen. Se körningen för mer information.",
+      "regenerateError": "Det gick inte att återskapa ljudet. Se körningen för mer information.",
       "testError": "Körningen kunde inte startas.",
       "status": {
         "ready": "Klar",
@@ -461,12 +494,12 @@
         "partial": "Delvis"
       },
       "stages": {
-        "renderText": "rapport",
-        "persistText": "Sparad rapport",
-        "composeScript": "ljud rapport",
-        "persistScript": "Sparad ljud rapport",
-        "generateAudio": "ljud",
-        "persistAudio": "Sparad ljud"
+        "renderText": "Textrapport",
+        "persistText": "Spara rapport i Rapporter",
+        "composeScript": "Ljudmanus",
+        "persistScript": "Spara ljudmanus",
+        "generateAudio": "Ljud",
+        "persistAudio": "Spara ljud"
       },
       "nouns": {
         "briefing": "briefing",
@@ -474,25 +507,512 @@
         "report": "rapport",
         "showNotes": "programanteckningar"
       },
-      "scriptAccessError": "ljud rapport: Åtkomst misslyckades. Kontrollera din inloggning och serveranslutning.",
-      "scriptLoading": "Läser in ljud rapport",
-      "scriptMissing": "ljud rapport är inte längre tillgänglig.",
+      "scriptAccessError": "Det gick inte att komma åt manuset. Kontrollera din inloggning och serveranslutning.",
+      "scriptLoading": "Läser in manus",
+      "scriptMissing": "Det här manuset är inte längre tillgängligt.",
       "recovery": {
-        "renderText": "Genererar rapport",
-        "persistText": "Sparar rapport",
-        "composeScript": "Utformar ljud rapport",
-        "persistScript": "Sparar ljud rapport",
-        "generateAudio": "Genererar ljud",
-        "persistAudio": "Sparar ljud"
+        "renderText": "skapa rapport",
+        "persistText": "spara rapport",
+        "composeScript": "skriv ljudmanus",
+        "persistScript": "spara ljudmanus",
+        "generateAudio": "skapa ljud",
+        "persistAudio": "spara ljud"
+      }
+    },
+    "firstBriefing": {
+      "help": "Välj flöden, ett schema och ett format för att få din första briefing."
+    },
+    "nextRunReaderTime": "{{time}} din tid",
+    "runNow": {
+      "confirmTitle": "Köra och leverera den här briefingen?",
+      "confirmBody": "Den här körningen skickas också till:",
+      "confirm": "Kör och leverera"
+    },
+    "firstRun": {
+      "other": "Eller börja med flöden och konfigurera briefingen senare.",
+      "addFeed": "Lägg till ett flöde",
+      "importFeeds": "Importera flöden"
+    },
+    "allClear": {
+      "scheduled": "Inga problem hittades. {{nextRun}}.",
+      "manual": "Inga problem hittades. Ingen bevakare är schemalagd."
+    },
+    "stats": {
+      "feedProblems": "{{count}} med problem",
+      "monitorsActive": "{{active}} av {{total}} aktiva",
+      "unread": "{{count}} olästa",
+      "running": "{{count}} körs"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "Flödet kan kräva autentisering. Kontrollera inloggningsuppgifter eller åtkomstregler.",
+      "rateLimit": "Flödet begränsar antalet förfrågningar. Kör mer sällan och försök igen.",
+      "timeout": "Förfrågan till flödet tog för lång tid. Försök igen eller minska antalet samtidiga förfrågningar för flödet.",
+      "dns": "Flödets värd kunde inte hittas. Kontrollera flödets URL och att DNS fungerar.",
+      "network": "Flödet kunde inte nås. Kontrollera anslutningen och att slutpunkten är tillgänglig.",
+      "unknown": "Öppna körningens detaljer för att granska loggar och justera flödes- eller filterinställningar."
+    },
+    "stalledHint": "Öppna Aktivitet för att granska loggar och avbryt sedan eller försök igen.",
+    "runPartialTitle": "Körningen slutfördes med problem",
+    "runPartialDescription": "Körning #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Körningar slutfördes med problem",
+    "runPartialGroupedDescription": "{{count}} körningar hade flöden med problem.",
+    "runCompletedGroupedDescription_one": "{{count}} körning slutfördes.",
+    "runCompletedGroupedDescription_other": "{{count}} körningar slutfördes.",
+    "runFailedGroupedDescription_one": "{{count}} körning misslyckades. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} körningar misslyckades. {{hint}}",
+    "runStalledDescription_one": "{{count}} körning verkar ha fastnat. {{hint}}",
+    "runStalledDescription_other": "{{count}} körningar verkar ha fastnat. {{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} körning hade flöden med problem.",
+    "runPartialGroupedDescription_other": "{{count}} körningar hade flöden med problem."
+  },
+  "errors": {
+    "next": {
+      "dns": "Kontrollera att flödets värd kan hittas och försök igen."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Lägg till flöde",
+      "createMonitor": "Lägg till bevakare",
+      "openOverview": "Öppna Översikt",
+      "openAlerts": "Öppna Aviseringar"
+    },
+    "keyHint": "Tryck på . på den här sidan för att öppna kommandon.",
+    "categories": {
+      "navigate": "Navigera",
+      "create": "Skapa",
+      "action": "Åtgärder"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Byt flik",
+    "newEntity": "Lägg till ett flöde (eller en bevakare, under Bevakare)"
+  },
+  "alerts": {
+    "rulesDescription": "Få en avisering när en ny uppdatering matchar ett nyckelord, en deskriptor, en klassificering, en entitet eller en källa. Misslyckade körningar och flödesproblem visas i Aktivitet.",
+    "form": {
+      "sourceTags": "Flödestaggar"
+    },
+    "filters": {
+      "feed": "Flöde",
+      "allFeeds": "Alla flöden"
+    },
+    "emptyInboxNoRules": "Aviseringar visas här när en uppdatering matchar någon av dina regler.",
+    "totalItems_one": "{{total}} avisering",
+    "totalItems_other": "{{total}} aviseringar"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "Ge varje vy en egen flik",
+    "feedsSummary_one": "{{count}} flöde",
+    "feedsSummary_other": "{{count}} flöden",
+    "monitorsActive_one": "{{count}} aktiv bevakare",
+    "monitorsActive_other": "{{count}} aktiva bevakare",
+    "articlesPending_one": "{{count}} väntande uppdatering",
+    "articlesPending_other": "{{count}} väntande uppdateringar",
+    "attentionTooltip_one": "{{count}} objekt behöver åtgärdas",
+    "attentionTooltip_other": "{{count}} objekt behöver åtgärdas"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "Ta bort valda flöden?",
+    "bulkUpdated": "{{count}} flöden uppdaterades",
+    "bulkDeleted": "{{count}} flöden togs bort",
+    "seenInfo": "Flödesstatus",
+    "seenInfoForSourceAria": "Flödesstatus för {{name}}",
+    "columns": {
+      "lastScraped": "Senast kontrollerad"
+    },
+    "form": {
+      "testSourceError": "Flödestestet misslyckades",
+      "testSourceSummaryDescription": "{{count}} objekt i förhandsvisningen, {{ingestable}} samlas in, {{filtered}} utelämnas av filter.",
+      "tagsHelp": "Lägg till taggar för att ordna och filtrera dina flöden",
+      "testSourceSummaryDescription_one": "{{count}} objekt i förhandsvisningen, {{ingestable}} samlas in, {{filtered}} utelämnas av filter."
+    },
+    "unchangedChecks": "Inga nya objekt på {{count}} kontroller",
+    "nextCheck": "Nästa kontroll {{time}}",
+    "setUpBriefingCta": "Eller konfigurera en briefing i ett svep",
+    "selectAllAria": "Markera alla flöden på den här sidan",
+    "showAdvancedDetails": "Visa taggar",
+    "hideAdvancedDetails": "Dölj taggar",
+    "totalItems_one": "{{total}} flöde",
+    "totalItems_other": "{{total}} flöden",
+    "undoBulkDeleteTitle_one": "{{count}} flöde togs bort",
+    "undoBulkDeleteTitle_other": "{{count}} flöden togs bort",
+    "bulkUpdated_one": "{{count}} flöde uppdaterades",
+    "bulkUpdated_other": "{{count}} flöden uppdaterades",
+    "bulkDeleted_one": "{{count}} flöde togs bort",
+    "bulkDeleted_other": "{{count}} flöden togs bort",
+    "undoBulkMoveTitle_one": "{{count}} flöde flyttades",
+    "undoBulkMoveTitle_other": "{{count}} flöden flyttades",
+    "undoBulkToggleTitle_one": "{{count}} flöde uppdaterades",
+    "undoBulkToggleTitle_other": "{{count}} flöden uppdaterades",
+    "statusLabels": {
+      "healthy": "Fungerar",
+      "unchanged": "Inga ändringar",
+      "running": "Körs",
+      "pending": "Väntar",
+      "queued": "I kö",
+      "backoff": "Väntar före nytt försök",
+      "deferred": "Uppskjuten",
+      "stale": "Inaktuell",
+      "warning": "Varning",
+      "error": "Fel",
+      "failed": "Misslyckades",
+      "unreachable": "Kan inte nås",
+      "forumsOff": "Forum är avstängda",
+      "partial": "Vissa artiklar kan inte läsas",
+      "skipped": "Överhoppad",
+      "unreadable": "Artiklar kunde inte läsas",
+      "notFound": "Hittades inte ({{code}})",
+      "denied": "Åtkomst nekad ({{code}})",
+      "tooManyRequests": "För många förfrågningar ({{code}})",
+      "serverError": "Serverfel ({{code}})",
+      "errorCode": "Fel ({{code}})",
+      "paused": "Pausat efter fel",
+      "pausedReason": "Pausat: {{reason}}",
+      "inactive": "Inaktivt",
+      "unknown": "Okänd"
+    },
+    "health": {
+      "lastSuccess": "Senaste lyckade kontroll",
+      "lastChecked": "Senast kontrollerad",
+      "failedChecks": "Misslyckade kontroller i rad",
+      "nextCheck": "Nästa kontroll",
+      "titleNamed": "Flödesstatus: {{name}}",
+      "pausedHelp": "{{count}} kontroller i rad misslyckades för det här flödet, så det pausades. Rätta adressen eller återuppta för att försöka igen.",
+      "pausedHelp_one": "{{count}} kontroll misslyckades för det här flödet, så det pausades. Rätta adressen eller återuppta för att försöka igen."
+    },
+    "resume": "Återuppta flöde",
+    "resumeAria": "Återuppta flöde: {{name}}"
+  },
+  "groups": {
+    "all": "Alla flöden",
+    "namePlaceholder": "Nyhetsflöden",
+    "emptyHint": "Sortera flöden i grupper för att filtrera dem tillsammans."
+  },
+  "jobs": {
+    "showAdvancedDetails": "Visa alla kolumner",
+    "hideAdvancedDetails": "Visa färre kolumner",
+    "form": {
+      "previewSummary": "{{ingestable}} samlas in, {{filtered}} utelämnas av filter, av {{total}} exempelobjekt."
+    },
+    "preview": {
+      "summary": "{{total}} exempelobjekt: {{ingestable}} samlas in, {{filtered}} utelämnas av filter"
+    },
+    "outputLinkage": {
+      "label": "Utdata",
+      "reportsTabOnly": "Sparas i Rapporter",
+      "templateDefault": "Standardlayout",
+      "templateNamed": "Layout: {{name}}"
+    },
+    "totalItems_one": "{{total}} bevakare",
+    "totalItems_other": "{{total}} bevakare"
+  },
+  "filters": {
+    "preview": {
+      "summary": "{{ingestable}} samlas in, {{filtered}} utelämnas av filter, av {{total}} exempelobjekt."
+    }
+  },
+  "schedule": {
+    "overdue": "Försenad, skulle ha körts {{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "Fler filter",
+    "hideAdvancedFilters": "Färre filter",
+    "attention": {
+      "title": "Vissa körningar behöver åtgärdas",
+      "failed": "{{count}} misslyckades.",
+      "stalled": "{{count}} har fastnat."
+    },
+    "statusLabels": {
+      "partial": "Delvis slutförd"
+    },
+    "progressAria": "Körningens insamling är {{percent}} procent klar",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} körning ändrade status.",
+      "statusChangedMultiple_other": "{{count}} körningar ändrade status."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Insamlade",
+        "sourceErrors": "Flöden med problem"
+      },
+      "toggleReviewedAria": "Markera som läst eller oläst: {{title}}",
+      "reviewed": "Läst",
+      "needsReview": "Oläst",
+      "remediationFallback": "Öppna loggarna, justera flödets eller bevakarens inställningar och försök igen.",
+      "openSources": "Granska flödesinställningar",
+      "commonCauses": {
+        "auth1": "Flödet kräver autentisering eller API-nyckel",
+        "rateLimit1": "Bevakarens schema är för tätt för det här flödet",
+        "rateLimit2": "Flödet begränsar förfrågningar per IP-adress",
+        "timeout1": "Flödet svarar långsamt eller är tillfälligt otillgängligt",
+        "network1": "Flödets värd kan inte nås eller har ändrats"
+      },
+      "itemsColumns": {
+        "reviewed": "Läst",
+        "created": "Insamlad"
+      },
+      "reportsProduced": "Rapporter skapade av den här körningen: {{count}}",
+      "reportsTitle": "Rapporter och inställningar",
+      "remediationSources": "Redigera eller ta bort flödena som markerats ovan och försök igen. Redan insamlade uppdateringar behålls.",
+      "noLogsKept": "Ingen logg sparades för den här körningen. Se Statistik för vad varje flöde gjorde.",
+      "itemsStatusCollected": "Insamlad",
+      "itemsStatusFiltered": "Utesluten av filter",
+      "itemsStatusSummaryOnly": "Endast sammanfattning",
+      "titleForMonitor": "{{monitor}}, körning #{{id}}",
+      "titleForRun": "Körning #{{id}}",
+      "itemsTotal_one": "{{total}} objekt",
+      "itemsTotal_other": "{{total}} objekt"
+    },
+    "sources": {
+      "title": "Flöden i den här körningen",
+      "summary": "{{items}} uppdateringar från {{working}} av {{total}} flöden.",
+      "feed": "Flöde",
+      "result": "Resultat",
+      "collected": "Insamlade",
+      "actions": "Åtgärder",
+      "unknown": "Okänt flöde",
+      "count": "{{ingested}} av {{found}}",
+      "edit": "Redigera flöde",
+      "editAria": "Redigera flöde: {{name}}"
+    },
+    "totalItems_one": "{{total}} körning",
+    "totalItems_other": "{{total}} körningar"
+  },
+  "items": {
+    "sourcesError": "Det gick inte att läsa in flöden",
+    "unreadToday": "Nytt i dag",
+    "today": "Insamlat i dag",
+    "reviewedOnly": "Lästa",
+    "queuedForBriefing": "I kö för briefing",
+    "sourceCatalogCapHint": "Visar de första {{count}} flödena. Använd filtren i Flöden för att begränsa listan.",
+    "allFeedsHint": "Bläddra bland objekt från alla flöden",
+    "filters": {
+      "ingested": "Fulltext",
+      "filtered": "Bortfiltrerad",
+      "error": "Endast sammanfattning",
+      "label": "Insamlad text",
+      "summary": "Sammanfattning"
+    },
+    "unknownSource": "Okänt flöde",
+    "reviewed": "Läst",
+    "rowStatusReviewed": "Läst",
+    "includeInNextBriefing": "Inkludera i nästa briefing",
+    "removeFromBriefingQueue": "Ta bort från briefingkön",
+    "briefingAlreadyIncluded": "Det här objektet ingår redan i briefing-utdata.",
+    "briefingIncluded": "Lades till i nästa briefingkö.",
+    "briefingRemoved": "Togs bort från briefingkön.",
+    "briefingIncludeError": "Kunde inte inkludera objektet i briefing.",
+    "queuedTag": "I kö",
+    "queue": {
+      "runPlaceholder": "Välj körning",
+      "runOption": "Körning #{{id}}",
+      "runRequired": "Välj en körning för att skapa en rapport från kön.",
+      "empty": "Inga köade objekt hittades för denna körning.",
+      "generated": "Skapade rapport från {{count}} objekt i kön.",
+      "generateError": "Kunde inte skapa rapport från köade objekt.",
+      "generateReport": "Skapa rapport från kö",
+      "generated_one": "Skapade rapport från {{count}} objekt i kön."
+    },
+    "markReviewed": "Markera som läst",
+    "markUnreviewed": "Markera som oläst",
+    "markedReviewed": "Markerad som läst",
+    "markedUnreviewed": "Markerad som oläst",
+    "batch": {
+      "markSelected": "Markera valda som lästa",
+      "markPage": "Markera sidan som läst",
+      "markAllFiltered": "Markera alla träffar som lästa",
+      "scope": {
+        "selected": "valda uppdateringar",
+        "page": "uppdateringar på den här sidan",
+        "allFiltered": "alla filtrerade uppdateringar",
+        "selected_one": "vald uppdatering"
+      },
+      "noSelected": "Välj en eller flera olästa uppdateringar.",
+      "noPage": "Alla uppdateringar på den här sidan är redan lästa.",
+      "noFiltered": "Inga olästa uppdateringar matchar.",
+      "confirmSelectedTitle": "Markera valda uppdateringar som lästa?",
+      "confirmPageTitle": "Markera uppdateringarna på den här sidan som lästa?",
+      "confirmAllFilteredTitle": "Markera alla filtrerade uppdateringar som lästa?",
+      "confirmDescriptionScoped": "Omfattning: {{scope}}. {{count}} uppdateringar markeras som lästa.",
+      "completedScoped": "Markerat som läst: {{scope}} ({{count}}).",
+      "incompleteScoped": "Markerat som läst: {{scope}} ({{success}}). Det kan finnas fler uppdateringar som matchar.",
+      "partialScoped": "Markerat som läst: {{scope}} ({{success}}); {{failed}} misslyckades.",
+      "failedScoped": "Det gick inte att markera som läst: {{scope}}.",
+      "progressLabel": "Markerar uppdateringar som lästa",
+      "progressComplete": "Klart: {{succeeded}} markerades som lästa, {{failed}} misslyckades.",
+      "progressIncomplete": "{{succeeded}} markerades som lästa; det kan finnas fler uppdateringar som matchar.",
+      "progressPartial": "Klart: {{succeeded}} markerades som lästa, {{failed}} misslyckades.",
+      "progressFailed": "Det gick inte att markera {{failed}} uppdateringar som lästa.",
+      "failed": "Det gick inte att markera uppdateringar som lästa.",
+      "confirmDescriptionScoped_one": "Omfattning: {{scope}}. {{count}} uppdatering markeras som läst."
+    },
+    "savedViews": {
+      "saveDescription": "Spara aktuella filter för flöde, smart flöde, status och sökning.",
+      "defaults": {
+        "needsReview": "Alla olästa"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Kortkommandon: j/k navigerar, blanksteg markerar som läst eller oläst, o öppnar originalet, ? visar hjälp.",
+      "toggleReviewed": "Markera den valda uppdateringen som läst eller oläst.",
+      "newFlow": "Skapa ett nytt flöde genom att öppna Lägg till flöde."
+    },
+    "filtersToggle": "Flöden och filter: {{feed}}",
+    "toolsToggle": "Sparade vyer och massåtgärder",
+    "backToList": "Tillbaka till listan",
+    "summaryOnly": {
+      "explain": "Hela artikeln kunde inte läsas, så det här är flödets sammanfattning. Webbplatsen kan blockera automatisk läsning.",
+      "retry": "Kontrollera {{feed}} igen",
+      "retried": "Flödet har kontrollerats. Ny text visas om den kunde läsas.",
+      "retryError": "Det gick inte att kontrollera flödet. Försök igen senare."
+    },
+    "totalItems_one": "{{total}} objekt",
+    "totalItems_other": "{{total}} objekt",
+    "stories": {
+      "group": "Gruppera efter nyhet",
+      "error": "Nyheterna kunde inte grupperas. Visar alla uppdateringar.",
+      "none": "Ingen nyhet på den här sidan finns i mer än ett flöde.",
+      "heading": "Samma nyhet i {{count}} flöden"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Lista det som utelämnades",
+      "generate": "Skapa rapport",
+      "created": "Rapporten skapades.",
+      "excludedTrail": "Utelämnat",
+      "noExcluded": "Inget i den här körningen utelämnades.",
+      "runLabel": "{{monitor}}, {{time}} (körning #{{id}})",
+      "notStarted": "inte startad",
+      "templateDefault": "Standardlayout",
+      "openUpdates": "Välj uppdateringar att ta med"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Inget sparat underlag"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} källa",
+      "sourceCount_other": "{{count}} källor",
+      "alertCount_one": "{{count}} avisering",
+      "alertCount_other": "{{count}} aviseringar"
+    },
+    "evidence": {
+      "legacyTitle": "Inget sparat underlag",
+      "reviewed": "Läst",
+      "needsReview": "Oläst",
+      "columns": {
+        "state": "Läst och köad"
       }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} rapporter",
+    "showAdvancedFilters": "Fler filter",
+    "hideAdvancedFilters": "Färre filter",
     "openInNewTabAria": "Öppna i ny flik: {{title}}",
     "chatAboutAria": "Chatta om detta: {{title}}",
     "downloadAria": "Hämta: {{title}}",
-    "artifactMissing": "är inte längre tillgänglig.",
+    "artifactMissing": "Den här artefakten är inte längre tillgänglig",
     "artifactAuthError": "Åtkomst nekades. Kontrollera din inloggning.",
-    "artifactAccessError": "Åtkomst misslyckades. Kontrollera din inloggning och serveranslutning."
+    "artifactAccessError": "Åtkomst misslyckades. Kontrollera din inloggning och serveranslutning.",
+    "untitled": "Rapport #{{id}}",
+    "totalItems_one": "{{total}} rapport",
+    "totalItems_other": "{{total}} rapporter"
+  },
+  "templates": {
+    "description": "Mallar styr hur briefingar och rapporter ser ut.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Briefing",
+        "description": "Numrerad lista över uppdateringar med korta sammanfattningar."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Hotrapport",
+        "description": "Ledningssammanfattning, resultat, aviseringsträffar och underlag."
+      },
+      "daily_md": {
+        "name": "Enkel lista",
+        "description": "Endast numrerade rubriker."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Grupperad briefing",
+        "description": "Uppdateringar samlade i grupper, med en ledningssammanfattning när det finns."
+      },
+      "mece_markdown": {
+        "name": "Briefing efter tagg",
+        "description": "Varje uppdatering listas en gång, under sin första tagg."
+      },
+      "news_briefing_markdown": {
+        "name": "Nyhetsbriefing",
+        "description": "Vad som har ändrats, sedan en tidslinje och de använda källorna."
+      },
+      "newsletter_html": {
+        "name": "Nyhetsbrev (HTML)",
+        "description": "Ett avsnitt per uppdatering, redo att skickas med e-post."
+      },
+      "newsletter_markdown": {
+        "name": "Nyhetsbrev (Markdown)",
+        "description": "Ett avsnitt per uppdatering, med länk till hela artikeln."
+      },
+      "reading_digest_suggestions": {
+        "name": "Läsöversikt",
+        "description": "Objekt i översikten, följda av lästips."
+      }
+    }
+  },
+  "settings": {
+    "description": "Hur länge rapporter sparas och vilka ämnen dina briefingar följer.",
+    "ttl": {
+      "title": "Hur länge rapporter sparas",
+      "defaultOutput": "Rapporter",
+      "temporaryOutput": "Tillfälliga rapporter och förhandsvisningar",
+      "note": "Ställs in på servern av en administratör.",
+      "keepForever": "Tills du tar bort dem"
+    },
+    "clusters": {
+      "title": "Relaterade ämnen",
+      "help": "Ett ämne samlar liknande påståenden från dina flöden. Slå på ett ämne för en bevakare om du vill ta med det i bevakarens briefingar.",
+      "searchPlaceholder": "Sök ämnen",
+      "selectJob": "Välj en bevakare för att slå på eller av ämnen.",
+      "fetchError": "Det gick inte att läsa in ämnen",
+      "updateError": "Det gick inte att uppdatera ämnet",
+      "empty": "Inga ämnen ännu. De visas när dina bevakare samlar in uppdateringar.",
+      "columns": {
+        "cluster": "Ämne",
+        "members": "Påståenden",
+        "subscribed": "Inkluderat"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Bevakningslistor",
+  "subViews": {
+    "collect": "Flöden och bevakare",
+    "review": "Uppdateringar och aktivitet",
+    "reports": "Rapporter och mallar"
+  },
+  "containers": {
+    "delete": "Ta bort bevakningslista",
+    "deleteTitle": "Ta bort {{name}}?",
+    "deleteBody": "Dess bevakare slutar köras och den försvinner från listan. Flöden, uppdateringar och rapporter behålls, och du kan ångra direkt efter borttagningen.",
+    "deleted": "{{name}} togs bort",
+    "undoDelete": "Ångra",
+    "deleteError": "Det gick inte att ta bort bevakningslistan",
+    "restoreError": "Det gick inte att återställa bevakningslistan",
+    "all": "Alla bevakningslistor",
+    "problems": "{{count}} problem",
+    "problems_one": "{{count}} problem",
+    "unread": "{{count}} olästa",
+    "feedProblems": "Flöden med problem: {{count}}",
+    "failingMonitors": "Bevakare med fel: {{count}}",
+    "noNextRun": "Ingen schemalagd körning"
+  },
+  "audioProvider": {
+    "title": "Ingen talsyntesleverantör är redo",
+    "action": "Öppna inställningar för talsyntes",
+    "description": "Ljud misslyckas tills servern har en fungerande talsyntesleverantör. Skriftliga briefingar påverkas inte."
   }
 }

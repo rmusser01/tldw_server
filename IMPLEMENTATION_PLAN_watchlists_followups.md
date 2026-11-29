@@ -28,13 +28,13 @@
 **Goal**: watchlists-demo-readiness and watchlist-ingest-notify pass against the live page.
 **Success Criteria**: specs drive current dialogs; no assertion weakened to pass.
 **Tests**: the specs.
-**Status**: Not Started
+**Status**: Complete
 
 ## Stage 6: Translations (15726)
 **Goal**: copy added or reworded since 75cdce7a29, plus this branch, in 17 languages.
 **Success Criteria**: placeholders and plurals match; contract test.
 **Tests**: locale contract.
-**Status**: Not Started
+**Status**: Complete
 
 ## Stage 7: Verify
 **Goal**: everything that references changed code, not just Watchlists: tests/Docs, tests/CI, shards, published docs, live walk.

@@ -1,30 +1,44 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Cambiar estado activo: {{name}}", "checkNow": "Comprobar ahora: {{name}}", "openWebsite": "Abrir sitio de la fuente: {{name}}", "openHealth": "Abrir estado de la fuente: {{name}}", "edit": "Editar fuente: {{name}}", "delete": "Eliminar fuente: {{name}}" },
-    "item": { "open": "Abrir actualización: {{title}}", "select": "Seleccionar actualización: {{title}}", "description": "{{state}}. Fuente: {{source}}." },
-    "output": { "openNewTab": "Abrir {{title}} en una pestaña nueva", "chat": "Conversar sobre {{title}}", "download": "Descargar {{title}}", "close": "Cerrar vista previa: {{title}}" },
-    "health": { "show": "Mostrar detalles de estado de las listas de seguimiento", "hide": "Ocultar detalles de estado de las listas de seguimiento", "refresh": "Actualizar estado de las listas de seguimiento", "settings": "Abrir ajustes de las listas de seguimiento" },
-    "delivery": { "email": "Enviar cada informe a los destinatarios configurados cuando esté activado.", "chatbook": "Publicar cada informe en Chatbook cuando esté activado." },
-    "help": { "open": "Abrir ayuda de listas de seguimiento", "title": "Ayuda de listas de seguimiento" }
-  },
-  "items": {
-    "queuedForBriefing": "En cola para informe",
-    "includeInNextBriefing": "Incluir en el próximo informe",
-    "removeFromBriefingQueue": "Quitar de la cola de informes",
-    "briefingAlreadyIncluded": "Este elemento ya está incluido en las salidas del informe.",
-    "briefingIncluded": "Se añadió a la cola del próximo informe.",
-    "briefingRemoved": "Se quitó de la cola de informes.",
-    "briefingIncludeError": "No se pudo incluir el elemento en el informe.",
-    "queuedTag": "En cola",
-    "queue": {
-      "runPlaceholder": "Seleccionar ejecución",
-      "runOption": "Ejecución #{{id}}",
-      "runRequired": "Selecciona una ejecución para generar un informe desde la cola.",
-      "empty": "No se encontraron elementos en cola para esta ejecución.",
-      "generated": "Se creó un informe con {{count}} elemento{{plural}} en cola.",
-      "generateError": "No se pudo generar un informe a partir de los elementos en cola.",
-      "generateReport": "Generar informe desde la cola"
+    "source": {
+      "toggleActive": "Cambiar estado activo: {{name}}",
+      "checkNow": "Comprobar ahora: {{name}}",
+      "openWebsite": "Abrir sitio de la fuente: {{name}}",
+      "openHealth": "Abrir estado de la fuente: {{name}}",
+      "edit": "Editar fuente: {{name}}",
+      "delete": "Eliminar fuente: {{name}}"
+    },
+    "item": {
+      "open": "Abrir actualización: {{title}}",
+      "select": "Seleccionar actualización: {{title}}",
+      "description": "{{state}}. Fuente: {{source}}."
+    },
+    "output": {
+      "openNewTab": "Abrir {{title}} en una pestaña nueva",
+      "chat": "Conversar sobre {{title}}",
+      "download": "Descargar {{title}}",
+      "close": "Cerrar vista previa: {{title}}"
+    },
+    "health": {
+      "show": "Mostrar detalles de estado de las listas de seguimiento",
+      "hide": "Ocultar detalles de estado de las listas de seguimiento",
+      "refresh": "Actualizar estado de las listas de seguimiento",
+      "settings": "Abrir ajustes de las listas de seguimiento"
+    },
+    "delivery": {
+      "email": "Enviar cada informe a los destinatarios configurados cuando esté activado.",
+      "chatbook": "Publicar cada informe en Chatbook cuando esté activado."
+    },
+    "help": {
+      "open": "Abrir ayuda de listas de seguimiento",
+      "title": "Ayuda de listas de seguimiento"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Actualizaciones recopiladas de tus fuentes"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Fuentes, grupos, etiquetas e importaciones"
   },
   "setupWizard": {
     "title": "Crear lista de seguimiento",
@@ -84,6 +98,21 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Usa la opción de configuración de arriba para crear la lista de seguimiento antes de añadir fuentes, monitores o informes."
+    },
+    "attention": {
+      "runs": "Ejecuciones por revisar ({{count}})",
+      "outputs": "Informes por revisar ({{count}})",
+      "heading": "Requiere atención"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "{{ingestable}} por recopilar y {{filtered}} excluidos por los filtros, de {{total}} elementos de muestra."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Configurar informe",
       "open": "Configurar informe",
@@ -234,8 +263,8 @@
           "scheduled": "{{date}} ({{timezone}})"
         },
         "sources": "{{count}} fuentes",
-        "sources_one": "{{count}} fuente",
         "sources_many": "{{count}} fuentes",
+        "sources_one": "{{count}} fuente",
         "sources_other": "{{count}} fuentes",
         "artifacts": {
           "textReport": "informe de texto",
@@ -258,12 +287,12 @@
         },
         "programWithSpeakers": "{{format}} {{speakers}}",
         "cast": "{{count}} participantes",
-        "cast_one": "{{count}} participante",
         "cast_many": "{{count}} participantes",
+        "cast_one": "{{count}} participante",
         "cast_other": "{{count}} participantes",
         "duration": "objetivo de {{count}} minutos",
-        "duration_one": "objetivo de {{count}} minuto",
         "duration_many": "objetivo de {{count}} minutos",
+        "duration_one": "objetivo de {{count}} minuto",
         "duration_other": "objetivo de {{count}} minutos",
         "destinations": {
           "email": "Correo: {{recipients}}",
@@ -341,6 +370,10 @@
       },
       "validationError": "Revisa los campos resaltados antes de continuar."
     },
+    "failedRuns": {
+      "title": "Ejecuciones fallidas recientes",
+      "viewRunAria": "Ver ejecución: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Último resumen",
@@ -351,19 +384,19 @@
         "manual": "Aún no se ha generado ningún informe. Ejecuta el monitor cuando quieras."
       },
       "generatedAt": "Generado {{date}}",
-      "untitled": "resumen {{runId}}",
-      "artifacts": "informe / audio",
-      "audio": "audio",
-      "audioFailed": "audio falló",
+      "untitled": "Ejecución {{runId}}",
+      "artifacts": "Estado de los artefactos",
+      "audio": "Audio",
+      "audioFailed": "Falló el audio",
       "ready": "Listo",
       "saved": "Guardado",
       "waiting": "En espera",
-      "script": "audio informe",
+      "script": "Guion de audio",
       "stageWithStatus": "{{stage}}: {{status}}",
       "noUpdates": "No se encontraron actualizaciones que cumplieran los criterios. Se guardó un {{noun}} de estado.",
       "nextRun": "Próxima ejecución: {{date}}",
-      "nextRunRelative": "Próxima ejecución: {{relative}}",
-      "counts": "resumen: Incluidos, Sin leer, Nuevos",
+      "nextRunRelative": "Empieza {{relative}}",
+      "counts": "Recuentos del resumen",
       "count": {
         "included": "Incluidos {{count}}",
         "unread": "Sin leer {{count}}",
@@ -379,9 +412,9 @@
         "sources_other": "{{count}} fuentes seguidas"
       },
       "delivery": {
-        "reports": "Ver todos los informes",
-        "retryAria": "Reintentar {{adapter}}: {{name}}",
-        "retryUnknownAria": "Resultado desconocido. Reintentar {{adapter}}: {{name}}",
+        "reports": "Informes",
+        "retryAria": "Reintentar entrega por {{adapter}} de {{name}}",
+        "retryUnknownAria": "Revisar y reintentar entrega por {{adapter}} de {{name}}",
         "reviewRetry": "Revisar y reintentar",
         "unknownConfirmation": "El proveedor no confirmó la entrega por {{adapter}}. Reintentar puede enviar un duplicado. Revisa el destino y continúa solo si aceptas ese riesgo. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -399,13 +432,13 @@
         "reviewTitle": "Revisar {{adapter}} entrega"
       },
       "playback": {
-        "region": "audio: {{name}}",
+        "region": "Reproducción de audio de {{name}}",
         "playAria": "Reproducir {{name}}",
         "pauseAria": "Pausar {{name}}",
         "resumeAria": "Reanudar {{name}}",
-        "seekAria": "audio: {{name}}",
+        "seekAria": "Buscar posición en {{name}}",
         "loading": "Cargando audio",
-        "error": "audio falló. Abrir informe / Regenerar audio.",
+        "error": "No se pudo reproducir el audio. Abre el informe o regenera el audio.",
         "play": "Reproducir",
         "pause": "Pausar",
         "resume": "Reanudar",
@@ -413,17 +446,17 @@
         "missing": "audio ya no está disponible."
       },
       "actions": {
-        "label": "Último resumen",
+        "label": "Acciones del último resumen",
         "openReport": "Abrir {{report}}",
-        "openReportAria": "Abrir {{report}}: {{name}}",
+        "openReportAria": "Abrir {{report}} de {{name}}",
         "regenerateAudio": "Regenerar audio",
-        "regenerateAudioAria": "Regenerar {{style}} {{noun}} audio: {{name}}",
+        "regenerateAudioAria": "Regenerar audio ({{noun}} {{style}}) de {{name}}",
         "retry": "Reintentar",
         "retrySaveAria": "Reintentar guardado informe: {{name}}",
         "retryTextAria": "Reintentar informe: {{name}}",
         "retryStage": "Reintentar: {{stage}}",
         "inspect": "Inspeccionar ejecución",
-        "inspectAria": "Inspeccionar ejecución {{runId}}: {{name}}",
+        "inspectAria": "Inspeccionar ejecución {{runId}} de {{name}}",
         "viewReports": "Ver todos los informes",
         "testNow": "Ejecutar ahora",
         "downloadAudio": "Descargar audio",
@@ -433,17 +466,17 @@
         "reviewScriptAria": "Revisar audio informe: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} falló. Inspeccionar ejecución {{runId}}.",
-        "delivered": "{{name}}: entregado.",
-        "nextRunUpdated": "{{name}}: próxima ejecución.",
-        "partialAudioFailure": "{{name}}: notas del programa listo, audio falló.",
-        "readyText": "{{name}}: informe listo.",
-        "readyWithAudio": "{{name}}: Listo. audio / notas del programa.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "{{name}} falló. Inspecciona la ejecución {{runId}} para recuperarlo.",
+        "delivered": "{{name}} se entregó.",
+        "nextRunUpdated": "Se actualizó la próxima ejecución de {{name}}.",
+        "partialAudioFailure": "Las notas del programa de {{name}} están listas, pero el audio falló.",
+        "readyText": "{{name}} está listo. El informe está disponible.",
+        "readyWithAudio": "{{name}} está listo. El audio y las notas del programa están disponibles.",
+        "stageProgress": "{{name}}: {{stage}} ({{status}}).",
         "testQueued": "Ejecución en cola. El progreso aparecerá en el último informe."
       },
-      "retryError": "Reintentar falló. Inspeccionar ejecución.",
-      "regenerateError": "Regenerar audio: falló.",
+      "retryError": "No se pudo reintentar esta etapa del resumen. Inspecciona la ejecución para ver los detalles.",
+      "regenerateError": "No se pudo regenerar el audio. Inspecciona la ejecución para ver los detalles.",
       "testError": "No se pudo iniciar la ejecución.",
       "status": {
         "ready": "Listo",
@@ -464,12 +497,12 @@
         "partial": "Parcial"
       },
       "stages": {
-        "renderText": "informe",
-        "persistText": "Guardado informe",
-        "composeScript": "audio informe",
-        "persistScript": "Guardado audio informe",
-        "generateAudio": "audio",
-        "persistAudio": "Guardado audio"
+        "renderText": "Informe de texto",
+        "persistText": "Guardar informe en Informes",
+        "composeScript": "Guion de audio",
+        "persistScript": "Guardar guion de audio",
+        "generateAudio": "Audio",
+        "persistAudio": "Guardar audio"
       },
       "nouns": {
         "briefing": "resumen",
@@ -488,14 +521,501 @@
         "generateAudio": "Generando audio",
         "persistAudio": "Guardando audio"
       }
+    },
+    "firstBriefing": {
+      "help": "Elige fuentes, horario y formato para recibir tu primer informe."
+    },
+    "nextRunReaderTime": "{{time}} en tu hora local",
+    "runNow": {
+      "confirmTitle": "¿Ejecutar y entregar este informe?",
+      "confirmBody": "Esta ejecución también se enviará a:",
+      "confirm": "Ejecutar y entregar"
+    },
+    "firstRun": {
+      "other": "O empieza con las fuentes y configura el informe más tarde.",
+      "addFeed": "Añadir una fuente",
+      "importFeeds": "Importar fuentes"
+    },
+    "allClear": {
+      "scheduled": "No se encontraron problemas. {{nextRun}}.",
+      "manual": "No se encontraron problemas. Ningún monitor tiene ejecuciones programadas."
+    },
+    "stats": {
+      "feedProblems": "{{count}} con problemas",
+      "monitorsActive": "{{active}} de {{total}} activos",
+      "unread": "{{count}} sin leer",
+      "running": "{{count}} en ejecución"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "La fuente puede requerir autenticación. Verifica las credenciales o las reglas de acceso.",
+      "rateLimit": "La fuente está limitando las solicitudes. Reduce la frecuencia de la programación y reinténtalo.",
+      "timeout": "La solicitud a la fuente agotó el tiempo de espera. Reinténtalo o reduce la concurrencia para esta fuente.",
+      "dns": "No se pudo resolver el host de la fuente. Verifica la URL de la fuente y la disponibilidad del DNS.",
+      "network": "No se pudo acceder a la fuente. Comprueba la conectividad y la disponibilidad del servidor.",
+      "unknown": "Abre los detalles de la ejecución para revisar los registros y ajustar la fuente o los filtros."
+    },
+    "stalledHint": "Abre Actividad para revisar los registros y luego cancela o reintenta.",
+    "runPartialTitle": "Ejecución finalizada con problemas",
+    "runPartialDescription": "Ejecución #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Ejecuciones finalizadas con problemas",
+    "runPartialGroupedDescription": "{{count}} ejecuciones tuvieron fuentes con problemas.",
+    "runCompletedGroupedDescription_one": "{{count}} ejecución se completó correctamente.",
+    "runCompletedGroupedDescription_other": "{{count}} ejecuciones se completaron correctamente.",
+    "runFailedGroupedDescription_one": "{{count}} ejecución falló. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} ejecuciones fallaron. {{hint}}",
+    "runStalledDescription_one": "{{count}} ejecución parece bloqueada. {{hint}}",
+    "runStalledDescription_other": "{{count}} ejecuciones parecen bloqueadas. {{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} ejecución tuvo fuentes con problemas.",
+    "runPartialGroupedDescription_other": "{{count}} ejecuciones tuvieron fuentes con problemas."
+  },
+  "errors": {
+    "next": {
+      "dns": "Verifica que el host de la fuente se resuelva correctamente y reinténtalo."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Añadir fuente",
+      "createMonitor": "Añadir monitor",
+      "openOverview": "Abrir Resumen",
+      "openAlerts": "Abrir Alertas"
+    },
+    "keyHint": "Pulsa . en esta página para abrir los comandos.",
+    "categories": {
+      "navigate": "Navegar",
+      "create": "Crear",
+      "action": "Acciones"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Cambiar de pestaña",
+    "newEntity": "Añadir una fuente (o un monitor, en Monitores)"
+  },
+  "alerts": {
+    "rulesDescription": "Recibe un aviso cuando una actualización nueva coincida con una palabra clave, un descriptor, una clasificación, una entidad o una fuente. Las ejecuciones fallidas y los problemas de las fuentes se muestran en Actividad.",
+    "form": {
+      "sourceTags": "Etiquetas de fuente"
+    },
+    "filters": {
+      "feed": "Fuente",
+      "allFeeds": "Todas las fuentes"
+    },
+    "emptyInboxNoRules": "Las alertas aparecen aquí cuando una actualización coincide con una de tus reglas.",
+    "totalItems_one": "{{total}} alerta",
+    "totalItems_other": "{{total}} alertas"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "Mostrar cada vista en su propia pestaña",
+    "feedsSummary_one": "{{count}} fuente",
+    "feedsSummary_other": "{{count}} fuentes",
+    "monitorsActive_one": "{{count}} monitor activo",
+    "monitorsActive_other": "{{count}} monitores activos",
+    "articlesPending_one": "{{count}} actualización pendiente",
+    "articlesPending_other": "{{count}} actualizaciones pendientes",
+    "attentionTooltip_one": "{{count}} elemento requiere atención",
+    "attentionTooltip_other": "{{count}} elementos requieren atención"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "¿Eliminar las fuentes seleccionadas?",
+    "bulkUpdated": "{{count}} fuentes actualizadas",
+    "bulkDeleted": "{{count}} fuentes eliminadas",
+    "seenInfo": "Estado de la fuente",
+    "seenInfoForSourceAria": "Estado de la fuente {{name}}",
+    "columns": {
+      "lastScraped": "Última comprobación"
+    },
+    "form": {
+      "testSourceError": "La prueba de la fuente falló",
+      "testSourceSummaryDescription": "{{count}} elementos de vista previa: {{ingestable}} por recopilar, {{filtered}} excluidos por los filtros.",
+      "tagsHelp": "Añade etiquetas para organizar y filtrar tus fuentes",
+      "testSourceSummaryDescription_one": "{{count}} elemento de vista previa: {{ingestable}} por recopilar, {{filtered}} excluidos por los filtros."
+    },
+    "unchangedChecks": "Sin elementos nuevos en {{count}} comprobaciones",
+    "nextCheck": "Próxima comprobación: {{time}}",
+    "setUpBriefingCta": "O configura un informe en un solo paso",
+    "selectAllAria": "Seleccionar todas las fuentes de esta página",
+    "showAdvancedDetails": "Mostrar etiquetas",
+    "hideAdvancedDetails": "Ocultar etiquetas",
+    "totalItems_one": "{{total}} fuente",
+    "totalItems_other": "{{total}} fuentes",
+    "undoBulkDeleteTitle_one": "{{count}} fuente eliminada",
+    "undoBulkDeleteTitle_other": "{{count}} fuentes eliminadas",
+    "bulkUpdated_one": "{{count}} fuente actualizada",
+    "bulkUpdated_other": "{{count}} fuentes actualizadas",
+    "bulkDeleted_one": "{{count}} fuente eliminada",
+    "bulkDeleted_other": "{{count}} fuentes eliminadas",
+    "undoBulkMoveTitle_one": "{{count}} fuente movida",
+    "undoBulkMoveTitle_other": "{{count}} fuentes movidas",
+    "undoBulkToggleTitle_one": "{{count}} fuente actualizada",
+    "undoBulkToggleTitle_other": "{{count}} fuentes actualizadas",
+    "statusLabels": {
+      "healthy": "En buen estado",
+      "unchanged": "Sin cambios",
+      "running": "En ejecución",
+      "pending": "Pendiente",
+      "queued": "En cola",
+      "backoff": "Reintento aplazado",
+      "deferred": "Aplazada",
+      "stale": "Desactualizada",
+      "warning": "Advertencia",
+      "error": "Error",
+      "failed": "Fallida",
+      "unreachable": "Inaccesible",
+      "forumsOff": "Foros desactivados",
+      "partial": "Algunos artículos ilegibles",
+      "skipped": "Omitida",
+      "unreadable": "No se pudieron leer los artículos",
+      "notFound": "No encontrada ({{code}})",
+      "denied": "Acceso denegado ({{code}})",
+      "tooManyRequests": "Demasiadas solicitudes ({{code}})",
+      "serverError": "Error del servidor ({{code}})",
+      "errorCode": "Error ({{code}})",
+      "paused": "En pausa por errores",
+      "pausedReason": "En pausa: {{reason}}",
+      "inactive": "Inactiva",
+      "unknown": "Desconocido"
+    },
+    "health": {
+      "lastSuccess": "Última comprobación correcta",
+      "lastChecked": "Última comprobación",
+      "failedChecks": "Comprobaciones fallidas seguidas",
+      "nextCheck": "Próxima comprobación",
+      "titleNamed": "Estado de la fuente: {{name}}",
+      "pausedHelp": "Esta fuente falló en {{count}} comprobaciones seguidas, así que se puso en pausa. Corrige su dirección o reanúdala para volver a intentarlo.",
+      "pausedHelp_one": "Esta fuente falló en {{count}} comprobación, así que se puso en pausa. Corrige su dirección o reanúdala para volver a intentarlo."
+    },
+    "resume": "Reanudar fuente",
+    "resumeAria": "Reanudar fuente: {{name}}"
+  },
+  "groups": {
+    "all": "Todas las fuentes",
+    "namePlaceholder": "Fuentes de noticias",
+    "emptyHint": "Organiza las fuentes en grupos para filtrarlas juntas."
+  },
+  "jobs": {
+    "showAdvancedDetails": "Mostrar todas las columnas",
+    "hideAdvancedDetails": "Mostrar menos columnas",
+    "form": {
+      "previewSummary": "{{ingestable}} por recopilar y {{filtered}} excluidos por los filtros, de {{total}} elementos de muestra."
+    },
+    "preview": {
+      "summary": "{{total}} elementos de muestra: {{ingestable}} por recopilar, {{filtered}} excluidos por los filtros"
+    },
+    "outputLinkage": {
+      "label": "Salida",
+      "reportsTabOnly": "Se guarda en Informes",
+      "templateDefault": "Diseño estándar",
+      "templateNamed": "Diseño: {{name}}"
+    },
+    "totalItems_one": "{{total}} monitor",
+    "totalItems_other": "{{total}} monitores"
+  },
+  "filters": {
+    "preview": {
+      "summary": "{{ingestable}} por recopilar y {{filtered}} excluidos por los filtros, de {{total}} elementos de muestra."
+    }
+  },
+  "schedule": {
+    "overdue": "Con retraso, debía ejecutarse {{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "Más filtros",
+    "hideAdvancedFilters": "Menos filtros",
+    "attention": {
+      "title": "Algunas ejecuciones requieren atención",
+      "failed": "Fallidas: {{count}}.",
+      "stalled": "Bloqueadas: {{count}}."
+    },
+    "statusLabels": {
+      "partial": "Completada en parte"
+    },
+    "progressAria": "Progreso de recopilación de la ejecución: {{percent}} por ciento",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} ejecución cambió de estado.",
+      "statusChangedMultiple_other": "{{count}} ejecuciones cambiaron de estado."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Recopilados",
+        "sourceErrors": "Fuentes con problemas"
+      },
+      "toggleReviewedAria": "Marcar como leído o sin leer: {{title}}",
+      "reviewed": "Leído",
+      "needsReview": "Sin leer",
+      "remediationFallback": "Abre los registros, ajusta la configuración de la fuente o del monitor y reinténtalo.",
+      "openSources": "Revisar configuración de la fuente",
+      "commonCauses": {
+        "auth1": "La fuente requiere autenticación o una clave de API",
+        "rateLimit1": "La programación del monitor es demasiado frecuente para esta fuente",
+        "rateLimit2": "La fuente limita las solicitudes por IP",
+        "timeout1": "La fuente responde con lentitud o no está disponible temporalmente",
+        "network1": "El host de la fuente es inaccesible o ha cambiado"
+      },
+      "itemsColumns": {
+        "reviewed": "Leído",
+        "created": "Recopilado"
+      },
+      "reportsProduced": "Informes generados por esta ejecución: {{count}}",
+      "reportsTitle": "Informes y configuración",
+      "remediationSources": "Edita o elimina las fuentes marcadas arriba y reinténtalo. Las actualizaciones ya recopiladas se conservan.",
+      "noLogsKept": "Esta ejecución no conservó ningún registro. Consulta en Estadísticas qué hizo cada fuente.",
+      "itemsStatusCollected": "Recopilado",
+      "itemsStatusFiltered": "Excluido por los filtros",
+      "itemsStatusSummaryOnly": "Solo resumen",
+      "titleForMonitor": "{{monitor}}, ejecución #{{id}}",
+      "titleForRun": "Ejecución #{{id}}",
+      "itemsTotal_one": "{{total}} elemento",
+      "itemsTotal_other": "{{total}} elementos"
+    },
+    "sources": {
+      "title": "Fuentes de esta ejecución",
+      "summary": "{{items}} actualizaciones de {{working}} de {{total}} fuentes.",
+      "feed": "Fuente",
+      "result": "Resultado",
+      "collected": "Recopilados",
+      "actions": "Acciones",
+      "unknown": "Fuente desconocida",
+      "count": "{{ingested}} de {{found}}",
+      "edit": "Editar fuente",
+      "editAria": "Editar fuente: {{name}}"
+    },
+    "totalItems_one": "{{total}} ejecución",
+    "totalItems_other": "{{total}} ejecuciones"
+  },
+  "items": {
+    "sourcesError": "No se pudieron cargar las fuentes",
+    "unreadToday": "Nuevos hoy",
+    "today": "Recopilados hoy",
+    "reviewedOnly": "Leídos",
+    "queuedForBriefing": "En cola para informe",
+    "sourceCatalogCapHint": "Se muestran las primeras {{count}} fuentes. Usa los filtros de Fuentes para acotar la lista.",
+    "allFeedsHint": "Explora los elementos de todas las fuentes",
+    "filters": {
+      "ingested": "Texto completo",
+      "filtered": "Excluidos por los filtros",
+      "error": "Solo resumen",
+      "label": "Texto recopilado",
+      "summary": "Resumen"
+    },
+    "unknownSource": "Fuente desconocida",
+    "reviewed": "Leído",
+    "rowStatusReviewed": "Leído",
+    "includeInNextBriefing": "Incluir en el próximo informe",
+    "removeFromBriefingQueue": "Quitar de la cola de informes",
+    "briefingAlreadyIncluded": "Este elemento ya está incluido en las salidas del informe.",
+    "briefingIncluded": "Se añadió a la cola del próximo informe.",
+    "briefingRemoved": "Se quitó de la cola de informes.",
+    "briefingIncludeError": "No se pudo incluir el elemento en el informe.",
+    "queuedTag": "En cola",
+    "queue": {
+      "runPlaceholder": "Seleccionar ejecución",
+      "runOption": "Ejecución #{{id}}",
+      "runRequired": "Selecciona una ejecución para generar un informe desde la cola.",
+      "empty": "No se encontraron elementos en cola para esta ejecución.",
+      "generated": "Se creó un informe con {{count}} elementos en cola.",
+      "generateError": "No se pudo generar un informe a partir de los elementos en cola.",
+      "generateReport": "Generar informe desde la cola",
+      "generated_one": "Se creó un informe con {{count}} elemento en cola."
+    },
+    "markReviewed": "Marcar como leído",
+    "markUnreviewed": "Marcar como no leído",
+    "markedReviewed": "Marcado como leído",
+    "markedUnreviewed": "Marcado como no leído",
+    "batch": {
+      "markSelected": "Marcar selección como leída",
+      "markPage": "Marcar página como leída",
+      "markAllFiltered": "Marcar todas las coincidencias como leídas",
+      "scope": {
+        "selected": "actualizaciones seleccionadas",
+        "page": "actualizaciones de esta página",
+        "allFiltered": "todas las actualizaciones filtradas",
+        "selected_one": "actualización seleccionada"
+      },
+      "noSelected": "Selecciona una o más actualizaciones sin leer.",
+      "noPage": "Todas las actualizaciones de esta página ya están leídas.",
+      "noFiltered": "No hay actualizaciones sin leer que coincidan.",
+      "confirmSelectedTitle": "¿Marcar las actualizaciones seleccionadas como leídas?",
+      "confirmPageTitle": "¿Marcar las actualizaciones de esta página como leídas?",
+      "confirmAllFilteredTitle": "¿Marcar todas las actualizaciones filtradas como leídas?",
+      "confirmDescriptionScoped": "Alcance: {{scope}}. Esta acción marcará {{count}} actualizaciones como leídas.",
+      "completedScoped": "Marcadas como leídas: {{count}} ({{scope}}).",
+      "incompleteScoped": "Marcadas como leídas: {{success}} ({{scope}}); puede que queden más actualizaciones coincidentes.",
+      "partialScoped": "Marcadas como leídas: {{success}} ({{scope}}); con error: {{failed}}.",
+      "failedScoped": "No se pudo marcar como leído: {{scope}}.",
+      "progressLabel": "Marcando actualizaciones como leídas",
+      "progressComplete": "Listo. Marcadas como leídas: {{succeeded}}; con error: {{failed}}.",
+      "progressIncomplete": "Marcadas como leídas: {{succeeded}}; puede que queden más actualizaciones coincidentes.",
+      "progressPartial": "Listo. Marcadas como leídas: {{succeeded}}; con error: {{failed}}.",
+      "progressFailed": "No se pudieron marcar {{failed}} actualizaciones como leídas.",
+      "failed": "No se pudieron marcar las actualizaciones como leídas.",
+      "confirmDescriptionScoped_one": "Alcance: {{scope}}. Esta acción marcará {{count}} actualización como leída."
+    },
+    "savedViews": {
+      "saveDescription": "Guarda los filtros actuales de fuente, fuente inteligente, estado y búsqueda.",
+      "defaults": {
+        "needsReview": "Todo lo no leído"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Atajos: j/k (navegar), espacio (leído o sin leer), o (abrir el original), ? (ayuda).",
+      "toggleReviewed": "Marcar la actualización seleccionada como leída o sin leer.",
+      "newFlow": "Crear una fuente nueva desde Añadir fuente."
+    },
+    "filtersToggle": "Fuentes y filtros: {{feed}}",
+    "toolsToggle": "Vistas guardadas y acciones en lote",
+    "backToList": "Volver a la lista",
+    "summaryOnly": {
+      "explain": "No se pudo leer el artículo completo, así que este es el resumen de la fuente. Es posible que el sitio bloquee la lectura automática.",
+      "retry": "Comprobar {{feed}} de nuevo",
+      "retried": "Fuente comprobada. Si se pudo leer, aparecerá el texto nuevo.",
+      "retryError": "No se pudo comprobar esta fuente. Inténtalo más tarde."
+    },
+    "totalItems_one": "{{total}} elemento",
+    "totalItems_other": "{{total}} elementos",
+    "stories": {
+      "group": "Agrupar por noticia",
+      "error": "No se pudieron agrupar las noticias. Se muestran todas las actualizaciones.",
+      "none": "Ninguna noticia de esta página aparece en más de una fuente.",
+      "heading": "Misma noticia en {{count}} fuentes"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Mostrar lo que se excluyó",
+      "generate": "Generar informe",
+      "created": "Informe generado.",
+      "excludedTrail": "Elementos excluidos",
+      "noExcluded": "No se excluyó nada en esta ejecución.",
+      "runLabel": "{{monitor}}, {{time}} (ejecución #{{id}})",
+      "notStarted": "sin iniciar",
+      "templateDefault": "Diseño estándar",
+      "openUpdates": "Elegir actualizaciones para incluir"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Sin evidencias guardadas"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} fuente",
+      "sourceCount_other": "{{count}} fuentes",
+      "alertCount_one": "{{count}} alerta",
+      "alertCount_other": "{{count}} alertas"
+    },
+    "evidence": {
+      "legacyTitle": "Sin evidencias guardadas",
+      "reviewed": "Leído",
+      "needsReview": "Sin leer",
+      "columns": {
+        "state": "Leído y en cola"
+      }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} informes",
+    "showAdvancedFilters": "Más filtros",
+    "hideAdvancedFilters": "Menos filtros",
     "openInNewTabAria": "Abrir en una pestaña nueva: {{title}}",
     "chatAboutAria": "Conversar sobre esto: {{title}}",
     "downloadAria": "Descargar: {{title}}",
     "artifactMissing": "ya no está disponible.",
     "artifactAuthError": "Acceso denegado. Comprueba tu inicio de sesión.",
-    "artifactAccessError": "Error de acceso. Comprueba tu inicio de sesión y la conexión con el servidor."
+    "artifactAccessError": "Error de acceso. Comprueba tu inicio de sesión y la conexión con el servidor.",
+    "untitled": "Informe #{{id}}",
+    "totalItems_one": "{{total}} informe",
+    "totalItems_other": "{{total}} informes"
+  },
+  "templates": {
+    "description": "Las plantillas definen el aspecto de los resúmenes y los informes.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Informe",
+        "description": "Lista numerada de actualizaciones con resúmenes breves."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Informe de inteligencia de amenazas",
+        "description": "Resumen ejecutivo, hallazgos, coincidencias de alertas y evidencias."
+      },
+      "daily_md": {
+        "name": "Lista simple",
+        "description": "Solo titulares numerados."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Informe agrupado",
+        "description": "Actualizaciones agrupadas, con un resumen ejecutivo cuando está disponible."
+      },
+      "mece_markdown": {
+        "name": "Informe por etiqueta",
+        "description": "Cada actualización una sola vez, bajo su primera etiqueta."
+      },
+      "news_briefing_markdown": {
+        "name": "Informe de noticias",
+        "description": "Qué ha cambiado, seguido de una cronología y las fuentes utilizadas."
+      },
+      "newsletter_html": {
+        "name": "Boletín (HTML)",
+        "description": "Una sección por actualización, lista para enviar por correo."
+      },
+      "newsletter_markdown": {
+        "name": "Boletín (Markdown)",
+        "description": "Una sección por actualización, con un enlace al artículo completo."
+      },
+      "reading_digest_suggestions": {
+        "name": "Selección de lecturas",
+        "description": "Elementos de la selección, seguidos de lecturas sugeridas."
+      }
+    }
+  },
+  "settings": {
+    "description": "Cuánto tiempo se conservan los informes y qué temas siguen.",
+    "ttl": {
+      "title": "Cuánto tiempo se conservan los informes",
+      "defaultOutput": "Informes",
+      "temporaryOutput": "Informes temporales y vistas previas",
+      "note": "Lo define un administrador en el servidor.",
+      "keepForever": "Hasta que los elimines"
+    },
+    "clusters": {
+      "title": "Temas relacionados",
+      "help": "Un tema agrupa afirmaciones similares encontradas en tus fuentes. Activa un tema para un monitor si quieres incluirlo en los informes de ese monitor.",
+      "searchPlaceholder": "Buscar temas",
+      "selectJob": "Elige un monitor para activar o desactivar temas.",
+      "fetchError": "No se pudieron cargar los temas",
+      "updateError": "No se pudo actualizar el tema",
+      "empty": "Aún no hay temas. Aparecen a medida que tus monitores recopilan actualizaciones.",
+      "columns": {
+        "cluster": "Tema",
+        "members": "Afirmaciones",
+        "subscribed": "Incluido"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Listas de seguimiento",
+  "subViews": {
+    "collect": "Fuentes y monitores",
+    "review": "Actualizaciones y actividad",
+    "reports": "Informes y plantillas"
+  },
+  "containers": {
+    "delete": "Eliminar lista de seguimiento",
+    "deleteTitle": "¿Eliminar {{name}}?",
+    "deleteBody": "Sus monitores dejarán de ejecutarse y desaparecerá de esta lista. Las fuentes, las actualizaciones y los informes se conservan, y puedes deshacer justo después de eliminar.",
+    "deleted": "Se eliminó {{name}}",
+    "undoDelete": "Deshacer",
+    "deleteError": "No se pudo eliminar la lista de seguimiento",
+    "restoreError": "No se pudo restaurar la lista de seguimiento",
+    "all": "Todas las listas de seguimiento",
+    "problems": "{{count}} problemas",
+    "problems_one": "{{count}} problema",
+    "unread": "{{count}} sin leer",
+    "feedProblems": "Fuentes con problemas: {{count}}",
+    "failingMonitors": "Monitores con fallos: {{count}}",
+    "noNextRun": "Sin ejecución programada"
+  },
+  "audioProvider": {
+    "title": "No hay ningún proveedor de voz listo",
+    "action": "Abrir configuración de voz",
+    "description": "El audio fallará hasta que este servidor tenga un proveedor de voz que funcione. Los informes escritos no se ven afectados."
   }
 }
