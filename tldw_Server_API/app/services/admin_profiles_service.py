@@ -39,7 +39,6 @@ from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMIS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
@@ -905,8 +904,6 @@ async def bulk_update_user_profiles(
     updated_count = 0
     skipped_count = 0
     failed_count = 0
-    # authorize_own_email_change asks no password in single-user mode, so that mode keeps its behaviour.
-    own_email_authorized = is_single_user_mode()
 
     for user_id in target_ids:
         try:
@@ -934,6 +931,7 @@ async def bulk_update_user_profiles(
                 catalog_map=catalog_map,
             )
 
+            # own_email_authorized stays False: this route never authorizes a change of the caller's own email.
             if payload.dry_run:
                 result = await update_service.apply_updates(
                     user_id=int(user_id),
@@ -947,7 +945,6 @@ async def bulk_update_user_profiles(
                         active_org_id=principal.active_org_id,
                         active_team_id=principal.active_team_id,
                     ),
-                    own_email_authorized=own_email_authorized,
                 )
             else:
                 async with db_pool.transaction(
@@ -978,7 +975,6 @@ async def bulk_update_user_profiles(
                             active_org_id=principal.active_org_id,
                             active_team_id=principal.active_team_id,
                         ),
-                        own_email_authorized=own_email_authorized,
                     )
 
             profile_version = await profile_service.get_profile_version(user_id=int(user_id))

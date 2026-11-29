@@ -547,7 +547,7 @@ The owner signs in (`login(client, route, OWNER_PASSWORD)`) before the blocker s
 
 ## Known limits after this PR
 
-- A virtual-key or impersonation JWT minted in the same second as a take-back's `credentials_valid_after`, by a request that passed its lock check before the take-back's fresh lock, survives it (whole-second `iat`). TASK-<NEW>.
+- A virtual-key or impersonation JWT (it has no session row) is valid when a request that passed its lock check before the lock was written (for a take-back, before its fresh lock) mints it after the unlock or take-back returned, or mints it after `credentials_valid_after`'s second began when the take-back's compare-and-set commits only then. TASK-15685.
 - The sign-in check uses each worker's clock in whole seconds: skew can let a straddling sign-in through by the skew, or refuse one that began just after an unlock (it signs in again).
 - An SSO callback whose link write lands after the take-back's link sweep keeps that link; it gets no session.
 - Administrator routes still change other users' emails and passwords without the identity-write guard, so such a write in flight when a take-back starts can land after it.
@@ -579,3 +579,4 @@ The owner signs in (`login(client, route, OWNER_PASSWORD)`) before the blocker s
 - Task 1: the pin that migration 110 is registered last was loosened to "110 is registered", so later migrations do not break it.
 - Task 6 Step 2 was replaced: no new Backlog task. TASK-15685 took the open token and SSO link races and a pin on the SSO callback's read time as criteria, with criterion 1 checked.
 - The fix wave after the whole-branch review: the unlock's wait moved out of the take-back's guarded block and reads the clock again after each sleep; the serving catalog requires the reset table's unique `token_hash`; a test pins that the SSO callback takes its sign-in time before it reads the account.
+- The bulk service passes nothing for `own_email_authorized` instead of `is_single_user_mode()`: the single-user principal holds only the `admin` role and `identity.email` is `editable_by: [user]`, so that mode's entry is skipped as `forbidden` before the argument is read.
