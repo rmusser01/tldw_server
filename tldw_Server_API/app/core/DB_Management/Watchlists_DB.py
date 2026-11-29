@@ -714,7 +714,7 @@ class WatchlistsDatabase:
         """Label feeds that were switched off for repeated errors before ``paused`` existed."""
         self.backend.execute(
             "UPDATE sources SET status = REPLACE(status, 'error', 'paused') "
-            "WHERE active = 0 AND consec_errors >= 10 AND status LIKE 'error%'",
+            "WHERE active = 0 AND consec_errors >= 10 AND SUBSTR(status, 1, 5) = 'error'",
             (),
         )
 
@@ -1910,6 +1910,59 @@ class WatchlistsDatabase:
             tags = [tag.get("name") for tag in tag_rows if tag.get("name")]
             out.append(SourceRow(tags=tags, **row))  # type: ignore[arg-type]
         return out, total
+
+    def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Unread items, feed and monitor health and next run for each Watchlist."""
+        ids = [int(watchlist_id) for watchlist_id in watchlist_ids]
+        summaries: dict[int, dict[str, Any]] = {
+            watchlist_id: {
+                "unread": 0,
+                "feeds": 0,
+                "feed_problems": 0,
+                "monitors": 0,
+                "failing_monitors": 0,
+                "next_run_at": None,
+            }
+            for watchlist_id in ids
+        }
+        if not ids:
+            return summaries
+        placeholders = ",".join("?" for _ in ids)
+        params = tuple([self.user_id, *ids])
+        for sql in (
+            """
+            SELECT sj.watchlist_id, COUNT(*) AS unread
+            FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+            WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
+            GROUP BY sj.watchlist_id
+            """,
+            # Paused feeds are inactive but still need the user; other inactive feeds do not.
+            """
+            SELECT ws.watchlist_id, COUNT(*) AS feeds,
+                   SUM(CASE WHEN SUBSTR(s.status, 1, 6) = 'paused'
+                             OR (s.active = 1 AND (SUBSTR(s.status, 1, 5) = 'error'
+                                                   OR SUBSTR(s.status, 1, 7) = 'partial'))
+                            THEN 1 ELSE 0 END) AS feed_problems
+            FROM watchlist_sources ws JOIN sources s ON s.id = ws.source_id
+            WHERE s.user_id = ? AND ws.watchlist_id IN ({placeholders})
+            GROUP BY ws.watchlist_id
+            """,
+            """
+            SELECT sj.watchlist_id, COUNT(*) AS monitors,
+                   SUM(CASE WHEN sj.active = 1 AND r.status = 'failed' THEN 1 ELSE 0 END) AS failing_monitors,
+                   MIN(CASE WHEN sj.active = 1 THEN sj.next_run_at END) AS next_run_at
+            FROM scrape_jobs sj
+            LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
+            WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders})
+            GROUP BY sj.watchlist_id
+            """,
+        ):
+            for row in self.backend.execute(sql.format(placeholders=placeholders), params).rows:  # nosec B608
+                values = dict(row)
+                summaries[int(values.pop("watchlist_id"))].update(
+                    {key: value if key == "next_run_at" else int(value or 0) for key, value in values.items()}
+                )
+        return summaries
 
     def list_source_watchlist_ids(self, source_id: int, *, include_deleted: bool = False) -> list[int]:
         self.get_source(source_id)

@@ -6094,5 +6094,41 @@
   },
   "audioProvider_description": {
     "message": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
+  },
+  "containers_all": {
+    "message": "All watchlists"
+  },
+  "containers_problems": {
+    "message": "{{count}} problems"
+  },
+  "containers_problems_one": {
+    "message": "{{count}} problem"
+  },
+  "containers_unread": {
+    "message": "{{count}} unread"
+  },
+  "containers_feedProblems": {
+    "message": "Feeds with problems: {{count}}"
+  },
+  "containers_failingMonitors": {
+    "message": "Failing monitors: {{count}}"
+  },
+  "containers_noNextRun": {
+    "message": "No scheduled run"
+  },
+  "sources_health_pausedHelp_one": {
+    "message": "This feed failed {{count}} check, so it was paused. Fix its address, or resume to try again."
+  },
+  "items_stories_group": {
+    "message": "Group by story"
+  },
+  "items_stories_error": {
+    "message": "Stories could not be grouped. Showing every update."
+  },
+  "items_stories_none": {
+    "message": "No story on this page is in more than one feed."
+  },
+  "items_stories_heading": {
+    "message": "Same story in {{count}} feeds"
   }
 }

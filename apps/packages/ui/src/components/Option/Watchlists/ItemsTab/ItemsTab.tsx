@@ -36,6 +36,7 @@ import {
   deleteWatchlistItemView,
   checkWatchlistSourcesNow,
   fetchScrapedItemSmartCounts,
+  fetchItemStories,
   fetchScrapedItems,
   fetchWatchlistItemViews,
   fetchWatchlistRuns,
@@ -59,6 +60,8 @@ import type {
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { openExternalUrl } from "@/utils/safe-external-url"
 import {
+  ITEMS_GROUP_STORIES_STORAGE_KEY,
+  arrangeByStory,
   buildServerItemViewCreatePayload,
   buildDefaultItemsViewPresets,
   DEFAULT_ITEMS_SORT_MODE,
@@ -94,6 +97,7 @@ import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
+import { keepPreviousData } from "@tanstack/react-query"
 import { useNavigate } from "react-router-dom"
 import { setSetting } from "@/services/settings"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
@@ -121,6 +125,7 @@ const SHORTCUTS_HINT_DISMISSED_STORAGE_KEY = "watchlists:items:shortcuts-hint-di
 const EMPTY_SOURCES: WatchlistSource[] = []
 const EMPTY_RUNS: WatchlistRun[] = []
 const EMPTY_ITEMS: ScrapedItem[] = []
+const EMPTY_STORIES: number[][] = []
 const EMPTY_SMART_COUNTS: Record<SmartFeedFilter, number> = {
   all: 0,
   today: 0,
@@ -370,6 +375,9 @@ export const ItemsTab: React.FC = () => {
       typeof window !== "undefined" ? window.localStorage : undefined
     )
   )
+  const [groupStories, setGroupStories] = useState(
+    () => typeof window !== "undefined" && window.localStorage.getItem(ITEMS_GROUP_STORIES_STORAGE_KEY) === "1"
+  )
   const [updatingItemId, setUpdatingItemId] = useState<number | null>(null)
   const [queueGenerating, setQueueGenerating] = useState(false)
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>([])
@@ -605,7 +613,17 @@ export const ItemsTab: React.FC = () => {
   )
   const hasCollapsedSources = visibleSources.length < orderedSources.length
 
-  const sortedItems = items
+  const storyItemIdsParam = items.map((item) => item.id)
+  const storiesQuery = useWatchlistsQuery(
+    "item-stories",
+    storyItemIdsParam,
+    ({ signal }) => fetchItemStories(storyItemIdsParam, signal),
+    // Keep the old grouping while the page changes, so the list does not jump.
+    { enabled: groupStories && storyItemIdsParam.length > 1, placeholderData: keepPreviousData }
+  )
+  const stories = groupStories ? storiesQuery.data : undefined
+  const arranged = useMemo(() => arrangeByStory(items, stories ?? EMPTY_STORIES), [items, stories])
+  const sortedItems = arranged.items
 
   const selectedItem = useMemo(
     () => sortedItems.find((item) => item.id === selectedItemId) || null,
@@ -2296,6 +2314,26 @@ export const ItemsTab: React.FC = () => {
                   data-testid="watchlists-items-sort-select"
                 />
               </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Checkbox
+                  checked={groupStories}
+                  onChange={(event) => {
+                    setGroupStories(event.target.checked)
+                    window.localStorage.setItem(ITEMS_GROUP_STORIES_STORAGE_KEY, event.target.checked ? "1" : "0")
+                  }}
+                >
+                  {t("watchlists:items.stories.group", "Group by story")}
+                </Checkbox>
+                {groupStories && storiesQuery.isError ? (
+                  <span className="text-xs text-text-muted" role="status">
+                    {t("watchlists:items.stories.error", "Stories could not be grouped. Showing every update.")}
+                  </span>
+                ) : groupStories && stories && arranged.feedsByFirstItem.size === 0 ? (
+                  <span className="text-xs text-text-muted" role="status">
+                    {t("watchlists:items.stories.none", "No story on this page is in more than one feed.")}
+                  </span>
+                ) : null}
+              </div>
 
               <Segmented<ReaderStatusFilter>
                 block
@@ -2632,13 +2670,21 @@ export const ItemsTab: React.FC = () => {
                     }
                   )
                   const rowDescriptionId = `watchlists-item-row-description-${item.id}`
+                  const storyFeeds = arranged.feedsByFirstItem.get(item.id)
 
                   return (
+                    <React.Fragment key={item.id}>
+                    {storyFeeds !== undefined && (
+                      <p className="m-0 px-3 pt-2 text-xs font-semibold text-text-muted">
+                        {t("watchlists:items.stories.heading", "Same story in {{count}} feeds", { count: storyFeeds })}
+                      </p>
+                    )}
                     <div
-                      key={item.id}
                       id={itemRowId(item.id)}
                       data-testid={`watchlists-item-row-${item.id}`}
                       className={`flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition ${
+                        arranged.storyItemIds.has(item.id) ? "border-s-2 border-s-border ps-4 " : ""
+                      }${
                         selected
                           ? "border-primary bg-primary/15"
                           : "border-transparent hover:border-border hover:bg-surface-hover"
@@ -2743,6 +2789,7 @@ export const ItemsTab: React.FC = () => {
                       </div>
                       </button>
                     </div>
+                    </React.Fragment>
                   )
                 })
               )}

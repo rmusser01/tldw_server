@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
 import type { WatchlistSource } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { isOverdue } from "../shared/next-run"
 import { SOURCE_STATUS_BADGE, getSourceStatusVisual, isSourcePaused } from "./sourceStatus"
 
 interface SourceHealthSummaryProps {
@@ -19,7 +20,7 @@ export const SourceHealthSummary: React.FC<SourceHealthSummaryProps> = ({ source
   const errors = source.consec_errors ?? 0
   const when = (value: string | null | undefined) =>
     value ? formatRelativeTime(value, t) : t("watchlists:sources.never", "Never")
-  const waiting = source.active && source.defer_until && Date.parse(source.defer_until) > Date.now()
+  const waiting = source.active && source.defer_until && !isOverdue(source.defer_until)
 
   const facts: Array<[string, string]> = [
     [t("watchlists:sources.health.lastSuccess", "Last successful check"), when(source.last_success_at)],

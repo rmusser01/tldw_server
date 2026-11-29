@@ -1377,7 +1377,8 @@
       "failedChecks": "Failed checks in a row",
       "nextCheck": "Next check",
       "titleNamed": "Feed health: {{name}}",
-      "pausedHelp": "This feed failed {{count}} checks in a row, so it was paused. Fix its address, or resume to try again."
+      "pausedHelp": "This feed failed {{count}} checks in a row, so it was paused. Fix its address, or resume to try again.",
+      "pausedHelp_one": "This feed failed {{count}} check, so it was paused. Fix its address, or resume to try again."
     },
     "resume": "Resume feed",
     "resumeAria": "Resume feed: {{name}}"
@@ -2055,7 +2056,13 @@
       "retryError": "Could not check this feed. Try again later."
     },
     "totalItems_one": "{{total}} item",
-    "totalItems_other": "{{total}} items"
+    "totalItems_other": "{{total}} items",
+    "stories": {
+      "group": "Group by story",
+      "error": "Stories could not be grouped. Showing every update.",
+      "none": "No story on this page is in more than one feed.",
+      "heading": "Same story in {{count}} feeds"
+    }
   },
   "reports": {
     "builder": {
@@ -2462,7 +2469,14 @@
     "deleted": "Deleted {{name}}",
     "undoDelete": "Undo",
     "deleteError": "Could not delete the Watchlist",
-    "restoreError": "Could not restore the Watchlist"
+    "restoreError": "Could not restore the Watchlist",
+    "all": "All watchlists",
+    "problems": "{{count}} problems",
+    "problems_one": "{{count}} problem",
+    "unread": "{{count}} unread",
+    "feedProblems": "Feeds with problems: {{count}}",
+    "failingMonitors": "Failing monitors: {{count}}",
+    "noNextRun": "No scheduled run"
   },
   "audioProvider": {
     "title": "No speech provider is ready",

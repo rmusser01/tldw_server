@@ -31,7 +31,7 @@ Existing unscoped data is associated with a default `Imported Watchlist`. New so
 ## Endpoints
 
 Watchlists:
-- `GET /`
+- `GET /` (`include_summary=true` adds unread, feed and monitor health and next run to each Watchlist)
 - `POST /`
 - `GET /{watchlist_id}`
 - `PATCH /{watchlist_id}`
@@ -82,6 +82,7 @@ Runs:
 Items:
 - `GET /items`
 - `GET /items/smart-counts`
+- `GET /items/stories?item_ids=<id>&item_ids=<id>` (up to 200 ids)
 - `POST /items/batch-update` (batch triage flags)
 - `GET /items/{item_id}`
 - `PATCH /items/{item_id}` (flagging)
@@ -453,6 +454,8 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 - `include_alert_summary=true` to attach compact alert context to each returned item.
 
 `GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
+
+`GET /items/stories` groups the given items that report the same story. Two items are linked when they come from different feeds within three days and share a claim cluster, or have the same or a near-identical headline. Items in no story are left out. Claim clusters only exist for items saved to the Media DB with claims extracted and clusters built.
 
 When `include_alert_summary=true`, each item may include:
 - `total`, `unread`, `read`, and `dismissed` alert counts.

@@ -16,13 +16,13 @@
 **Goal**: unread and problems per list; "All watchlists" summary view.
 **Success Criteria**: one request; URL and last-used behaviour unchanged.
 **Tests**: DB counts (SQLite, Postgres), endpoint, switcher, page.
-**Status**: Not Started
+**Status**: Complete
 
 ## Stage 4: Story grouping (15724)
 **Goal**: group a page of updates by shared claim cluster or near-identical headline across feeds.
 **Success Criteria**: off by default, remembered; keyboard and batch actions unchanged.
 **Tests**: grouping function, endpoint, reader list.
-**Status**: Not Started
+**Status**: Complete
 
 ## Stage 5: E2E specs (15725)
 **Goal**: watchlists-demo-readiness and watchlist-ingest-notify pass against the live page.

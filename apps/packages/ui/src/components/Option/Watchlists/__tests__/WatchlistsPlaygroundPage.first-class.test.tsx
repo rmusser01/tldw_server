@@ -363,7 +363,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
   it("loads Watchlists, selects the first container, and shows project metadata", async () => {
     const view = render(<WatchlistsPlaygroundPage />)
 
-    await waitFor(() => expect(mocks.fetchWatchlistsMock).toHaveBeenCalledWith({ page: 1, size: 100 }, expect.any(AbortSignal)))
+    await waitFor(() => expect(mocks.fetchWatchlistsMock).toHaveBeenCalledWith({ page: 1, size: 100, include_summary: true }, expect.any(AbortSignal)))
     await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(container.id))
     view.rerender(<WatchlistsPlaygroundPage />)
 
@@ -392,6 +392,41 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     expect(screen.getByText("Overview: watchlist health at a glance")).toBeInTheDocument()
     expect(within(screen.getByTestId("watchlists-help-panel")).queryByTestId("watchlists-create-container")).not.toBeInTheDocument()
+  })
+
+  it("shows every Watchlist on All watchlists and opens the chosen one", async () => {
+    const other = { ...container, id: container.id + 1, name: "Morning News" }
+    mocks.fetchWatchlistsMock.mockResolvedValue({ items: [container, other], total: 2, has_more: false })
+    mocks.state.activeTab = "all"
+    mocks.state.selectedWatchlistId = container.id
+    render(<WatchlistsPlaygroundPage />)
+
+    const all = await screen.findByTestId("watchlists-all")
+    expect(within(all).getByRole("heading", { name: "Morning News" })).toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-tab-sources")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Edit Watchlist" })).not.toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-container-selector")).toHaveValue("all")
+
+    fireEvent.click(within(all).getByRole("button", { name: "Morning News" }))
+    expect(mocks.state.setSelectedWatchlistId).toHaveBeenLastCalledWith(other.id)
+    expect(mocks.state.setActiveTab).toHaveBeenLastCalledWith("overview")
+  })
+
+  it("leaves All watchlists when the selector picks one, and returns to it", async () => {
+    const other = { ...container, id: container.id + 1, name: "Morning News" }
+    mocks.fetchWatchlistsMock.mockResolvedValue({ items: [container, other], total: 2, has_more: false })
+    mocks.state.activeTab = "all"
+    mocks.state.selectedWatchlistId = container.id
+    const view = render(<WatchlistsPlaygroundPage />)
+
+    fireEvent.change(await screen.findByTestId("watchlists-container-selector"), { target: { value: String(other.id) } })
+    expect(mocks.state.setSelectedWatchlistId).toHaveBeenLastCalledWith(other.id)
+    expect(mocks.state.setActiveTab).toHaveBeenLastCalledWith("overview")
+
+    mocks.state.activeTab = "sources"
+    view.rerender(<WatchlistsPlaygroundPage />)
+    fireEvent.change(screen.getByTestId("watchlists-container-selector"), { target: { value: "all" } })
+    expect(mocks.state.setActiveTab).toHaveBeenLastCalledWith("all")
   })
 
   it("names the browser tab after the Watchlist", async () => {

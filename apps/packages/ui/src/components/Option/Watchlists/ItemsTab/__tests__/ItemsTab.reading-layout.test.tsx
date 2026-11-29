@@ -17,7 +17,8 @@ const serviceMocks = vi.hoisted(() => ({
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
   updateScrapedItem: vi.fn(),
-  checkWatchlistSourcesNow: vi.fn()
+  checkWatchlistSourcesNow: vi.fn(),
+  fetchItemStories: vi.fn()
 }))
 
 const uiMocks = vi.hoisted(() => ({
@@ -64,7 +65,8 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
   updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args),
-  checkWatchlistSourcesNow: (...args: unknown[]) => serviceMocks.checkWatchlistSourcesNow(...args)
+  checkWatchlistSourcesNow: (...args: unknown[]) => serviceMocks.checkWatchlistSourcesNow(...args),
+  fetchItemStories: (...args: unknown[]) => serviceMocks.fetchItemStories(...args)
 }))
 
 describe("ItemsTab reading layout", () => {
@@ -326,5 +328,45 @@ describe("ItemsTab reading layout", () => {
     const feed = await screen.findByTestId("watchlists-items-source-row-1")
     expect(feed).toHaveTextContent("bbc.example")
     expect(feed).not.toHaveTextContent("rss.xml")
+  })
+
+  const rowOrder = () =>
+    screen.getAllByTestId(/^watchlists-item-row-\d+$/).map((row) => row.getAttribute("data-testid")?.split("-").pop())
+
+  it("groups updates by story when asked, remembers it, and moves through them in that order", async () => {
+    serviceMocks.fetchItemStories.mockResolvedValue([[101, 103]])
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    expect(serviceMocks.fetchItemStories).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by story" }))
+
+    expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    expect(serviceMocks.fetchItemStories).toHaveBeenCalledWith([101, 102, 103], expect.any(AbortSignal))
+    expect(rowOrder()).toEqual(["101", "103", "102"])
+
+    fireEvent.keyDown(document, { key: "j" })
+    await waitFor(() =>
+      expect(within(screen.getByTestId("watchlists-item-row-103")).getByRole("button")).toHaveAttribute("aria-pressed", "true")
+    )
+
+    view.unmount()
+    render(<ItemsTab />)
+    expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Group by story" })).toBeChecked()
+  })
+
+  it("keeps the list when stories cannot be loaded, and says when there are none", async () => {
+    window.localStorage.setItem("watchlists:items:group-stories", "1")
+    serviceMocks.fetchItemStories.mockRejectedValueOnce(new Error("offline"))
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    expect(await screen.findByText("Stories could not be grouped. Showing every update.")).toBeInTheDocument()
+    expect(rowOrder()).toEqual(["101", "102", "103"])
+    view.unmount()
+
+    serviceMocks.fetchItemStories.mockResolvedValue([])
+    render(<ItemsTab />)
+    expect(await screen.findByText("No story on this page is in more than one feed.")).toBeInTheDocument()
   })
 })

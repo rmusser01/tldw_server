@@ -12,6 +12,16 @@ export type WatchlistDomain = "cti_osint" | "news" | "general"
 export type WatchlistStatus = "active" | "paused" | "archived"
 export type WatchlistPriority = "low" | "medium" | "high" | "critical"
 
+/** Counts for one Watchlist; present when the list was requested with include_summary. */
+export interface WatchlistSummary {
+  unread: number
+  feeds: number
+  feed_problems: number
+  monitors: number
+  failing_monitors: number
+  next_run_at: string | null
+}
+
 export interface WatchlistContainer {
   id: number
   name: string
@@ -26,6 +36,7 @@ export interface WatchlistContainer {
   restore_expires_at?: string | null
   created_at: string
   updated_at?: string | null
+  summary?: WatchlistSummary | null
 }
 
 export interface WatchlistCreate {
@@ -1285,6 +1296,7 @@ export interface SourceSeenResetResponse {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type WatchlistTab =
+  | "all"
   | "overview"
   | "sources"
   | "jobs"

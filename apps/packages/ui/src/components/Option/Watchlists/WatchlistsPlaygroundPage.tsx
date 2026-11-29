@@ -99,10 +99,12 @@ import {
   writeLastWatchlistId
 } from "./watchlist-selection"
 import { restoreFocusToElement } from "./shared/focus-management"
+import { AllWatchlists } from "./shared/AllWatchlists"
 import { WatchlistSubViews } from "./shared/WatchlistSubViews"
+import { WatchlistSwitcher, type WatchlistChoice } from "./shared/WatchlistSwitcher"
 
 const RUN_NOTIFICATIONS_POLL_MS = 15_000
-const WATCHLISTS_PAGE = { page: 1, size: 100 }
+const WATCHLISTS_PAGE = { page: 1, size: 100, include_summary: true }
 const EMPTY_WATCHLISTS: WatchlistContainer[] = []
 const RUN_NOTIFICATIONS_PAGE_SIZE = 25
 const RUN_NOTIFICATIONS_REDUCED_PAGE_SIZE = 10
@@ -1773,15 +1775,16 @@ const WatchlistsPage: React.FC = () => {
     ],
     [overviewBadges.outputs, overviewBadges.runs, overviewBadges.sources, t]
   )
-  const watchlistOptions = React.useMemo(
-    () =>
-      (Array.isArray(watchlists) ? watchlists : []).map((watchlist) => ({
-        value: watchlist.id,
-        label: watchlist.name
-      })),
-    [watchlists]
-  )
-  const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null)
+  const showingAll = activeTab === "all" && watchlists.length > 0
+  const selectWatchlist = (choice: WatchlistChoice) => {
+    if (choice === "all") {
+      setActiveTab("all")
+      return
+    }
+    setSelectedWatchlistId(choice)
+    if (activeTab === "all") setActiveTab("overview")
+  }
+  const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null) && !showingAll
   const renderWatchlistContainerShell = (): React.ReactNode => {
     if (watchlistsLoading && (!Array.isArray(watchlists) || watchlists.length === 0)) {
       return (
@@ -1865,21 +1868,19 @@ const WatchlistsPage: React.FC = () => {
         aria-label={t("watchlists:containers.shellAria", "Selected Watchlist")}
       >
         {/* The selector shows the name; the heading keeps it in the page outline. */}
-        <h2 className="sr-only">{selectedWatchlist.name}</h2>
-        <Select
-          aria-label={t("watchlists:containers.selectorLabel", "Watchlist")}
-          className="min-w-64 max-w-full sm:w-80"
-          value={selectedWatchlistId ?? undefined}
-          onChange={(value) => setSelectedWatchlistId(Number(value))}
-          options={watchlistOptions}
-          data-testid="watchlists-container-selector"
+        {!showingAll && <h2 className="sr-only">{selectedWatchlist.name}</h2>}
+        <WatchlistSwitcher
+          watchlists={watchlists}
+          value={showingAll ? "all" : selectedWatchlistId}
+          onSelect={selectWatchlist}
+          onOpen={() => void containersQuery.refetch()}
         />
-        {details.length > 0 && (
+        {!showingAll && details.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {details.map((detail) => <Tag key={detail} className="m-0">{detail}</Tag>)}
           </div>
         )}
-        {summary && <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>}
+        {!showingAll && summary && <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>}
       </section>
     )
   }
@@ -1929,16 +1930,18 @@ const WatchlistsPage: React.FC = () => {
               >
                 {t("watchlists:containers.create", "Create Watchlist")}
               </Button>
-              <Tooltip title={t("watchlists:containers.editTitle", "Edit Watchlist")}>
-                <Button
-                  type="text"
-                  className="min-h-11 min-w-11"
-                  icon={<Pencil className="h-4 w-4" aria-hidden />}
-                  aria-label={t("watchlists:containers.editTitle", "Edit Watchlist")}
-                  data-testid="watchlists-edit-container"
-                  onClick={openEditWatchlistForm}
-                />
-              </Tooltip>
+              {!showingAll && (
+                <Tooltip title={t("watchlists:containers.editTitle", "Edit Watchlist")}>
+                  <Button
+                    type="text"
+                    className="min-h-11 min-w-11"
+                    icon={<Pencil className="h-4 w-4" aria-hidden />}
+                    aria-label={t("watchlists:containers.editTitle", "Edit Watchlist")}
+                    data-testid="watchlists-edit-container"
+                    onClick={openEditWatchlistForm}
+                  />
+                </Tooltip>
+              )}
               <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
                 <Button
                   type="text"
@@ -1969,6 +1972,16 @@ const WatchlistsPage: React.FC = () => {
         <div data-testid="watchlists-outcome-first-region">
           {renderWatchlistContainerShell()}
         </div>
+
+        {showingAll && (
+          <AllWatchlists
+            watchlists={watchlists}
+            onOpen={(watchlistId, tab) => {
+              setSelectedWatchlistId(watchlistId)
+              setActiveTab(tab)
+            }}
+          />
+        )}
 
         {watchlistViewsAvailable && activeTab !== "overview" && (
           <WatchlistsHealthBar onNavigate={navigateToTab} />
