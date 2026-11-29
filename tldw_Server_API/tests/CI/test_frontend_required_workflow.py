@@ -108,7 +108,7 @@ def test_frontend_required_fails_closed_on_unit_shard_outcomes() -> None:
 
     assert "needs.changes.result == 'success'" in unit_job["if"]
     assert "needs.changes.outputs.tldw_frontend_changed == 'true'" in unit_job["if"]
-    # The license verdict comes from the wait that is now the first step of `changes` (TASK-15735).
+    # The license verdict comes from the wait that is now a step of `changes` (TASK-15735).
     assert "needs.changes.outputs.license_passed == 'true'" in unit_job["if"]
     assert final_job["needs"] == ["changes", "frontend-unit-tests"]
 

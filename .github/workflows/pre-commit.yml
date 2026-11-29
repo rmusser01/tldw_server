@@ -13,15 +13,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The license wait (license-first) is the first step of this job, not a job of its own. The
-  # account's hosted runners are shared and often all busy, so every job that starts after
-  # another waits in the queue again: the separate await_license job took seconds of runner time
-  # but cost this workflow one whole extra queue wait (TASK-15735). Every later step runs only
-  # once the wait has passed. The admission job went with it: it ran only on workflow_run, which
-  # this workflow no longer triggers on (6dc0d9d14e).
+  # The license wait (license-first) is a step of this job, right after the checkout it is read
+  # from, not a job of its own. The account's hosted runners are shared and often all busy, so
+  # every job that starts after another waits in the queue again: the separate await_license job
+  # took seconds of runner time but cost this workflow one whole extra queue wait (TASK-15735).
+  # Every later step runs only once the wait has passed.
+  # The admission job went too: it ran only on workflow_run, which this workflow no longer
+  # triggers on (6dc0d9d14e).
   run-pre-commit:
     runs-on: ubuntu-latest
-    # 10 minutes for pre-commit, as before, plus the license wait's own 20.
+    # The license wait's own 20 minutes plus the 10 this job had before. The hooks keep their
+    # 10-minute cap on their own step, so a hung hook still stops at 10.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -60,6 +62,7 @@ jobs:
           pip install pre-commit pytest
       - name: Run pre-commit
         if: steps.license.outputs.license_passed == 'true'
+        timeout-minutes: 10
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"

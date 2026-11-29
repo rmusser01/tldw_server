@@ -21,7 +21,9 @@ inputs:
       'true' to wait for the audit's commit status on the pull request head. 'false' when
       license-first ordering does not apply to the run (LICENSE_FIRST_CI_ENABLED is not 'true',
       or the run is not a pull_request run): the gate then passes at once, as the old
-      await_license job did by being skipped. Any other value fails closed.
+      await_license job did (on a pull request with the variable off it ran and passed at once;
+      on any other event it was skipped, which the gates read as a pass). Any other value fails
+      closed.
     required: true
 
 outputs:

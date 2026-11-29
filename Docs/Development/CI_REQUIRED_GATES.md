@@ -98,13 +98,14 @@ and check current behaviour rather than assuming.
   that workflow. Before TASK-13502 only `backend-required` reported this; the other five were skipped and read as
   passed (seen on #3188, where `container-build-check` showed as satisfied with nothing built).
 - Where the license wait runs: in `backend-required`, `frontend-required`, `security-required`, `e2e-required`,
-  `coverage-required` and `pre-commit` it is the first step of the first job (`changes`, or `run-pre-commit`), and
-  every later step and job checks its `license_passed` output (TASK-15735). Hosted runners are shared across the
-  account and often all busy, so each job that starts after another waits in the queue again: the separate
-  `await_license` job took about 3 seconds of runner time but cost each of those workflows one whole extra queue
-  wait. `container-build-check`, `E2E Critical` and the other pull-request workflows still wait in an
-  `await_license` job (`license-first-await.yml`). Both forms run one composite action,
-  `.github/actions/license-first-gate`.
+  `coverage-required` and `pre-commit` it is the second step of the first job (`changes`, or `run-pre-commit`),
+  right after the checkout it is read from, and every later step and job checks its `license_passed` output
+  (TASK-15735). If that job ends before the wait reports, the gate's refusal says change detection did not finish
+  rather than blaming the licence. Hosted runners are shared across the account and often all busy, so each job
+  that starts after another waits in the queue again: the separate `await_license` job took about 3 seconds of
+  runner time but cost each of those workflows one whole extra queue wait. `container-build-check`, `E2E Critical`
+  and the other pull-request workflows still wait in an `await_license` job (`license-first-await.yml`). Both forms
+  run one composite action, `.github/actions/license-first-gate`.
 
 Examples:
 

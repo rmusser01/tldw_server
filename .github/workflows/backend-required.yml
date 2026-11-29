@@ -20,12 +20,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The license wait (license-first) is the first step of this job, not a job of its own. The
-  # account's hosted runners are shared and often all busy, so every job that starts after
-  # another waits in the queue again: the separate await_license job took seconds of runner time
-  # but cost this workflow one whole extra queue wait (TASK-15735). Every later step of this job
-  # runs only once the wait has passed, and every job after it reads its verdict from
-  # needs.changes.outputs.license_passed.
+  # The license wait (license-first) is a step of this job, right after the checkout it is read
+  # from, not a job of its own. The account's hosted runners are shared and often all busy, so
+  # every job that starts after another waits in the queue again: the separate await_license job
+  # took seconds of runner time but cost this workflow one whole extra queue wait (TASK-15735).
+  # Every later step of this job runs only once the wait has passed, and every job after it
+  # reads its verdict from needs.changes.outputs.license_passed.
   changes:
     name: Detect Gate Changes
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
@@ -773,12 +773,21 @@ jobs:
           --health-timeout 3s
           --health-retries 8
     steps:
+      # `changes` runs the license wait, so a `changes` that ended before the wait reported (a
+      # failed checkout, a lost runner, a wait that crashed or timed out) leaves no verdict: that
+      # is reported as change detection not finishing, not as a licence failure.
       - name: Require the license audit to have passed
         if: >-
           github.event_name == 'pull_request' &&
           needs.changes.outputs.license_passed != 'true'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
         run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change detection (the 'changes' job, which runs the license wait) ended as '${CHANGES_RESULT}' before the wait reported a verdict, so the gates were not run. Re-run the workflow."
+          else
+            echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
+          fi
           exit 1
 
       # Stays directly after the license refusal and before every other step:

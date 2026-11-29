@@ -329,7 +329,7 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     unit_job = jobs["frontend-unit-tests"]
     steps = unit_job["steps"]
 
-    # License-first: the wait is the first step of `changes` (TASK-15735), whose verdict this reads.
+    # License-first: the wait is a step of `changes` (TASK-15735), whose verdict this reads.
     assert unit_job["needs"] == ["changes"]
     assert "needs.changes.outputs.license_passed == 'true'" in unit_job["if"]
     assert unit_job["timeout-minutes"] == 60

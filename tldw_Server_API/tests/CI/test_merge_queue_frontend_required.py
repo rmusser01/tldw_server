@@ -84,7 +84,7 @@ def test_gate_job_is_not_skipped_when_change_detection_did_not_succeed():
 
     The gate runs whenever `changes` was started, so it always has a result to judge, and also
     when the license wait did not pass, so that case goes red too (TASK-13502). The wait is the
-    first step of `changes` (TASK-15735), which therefore runs on every run and has no condition.
+    second step of `changes` (TASK-15735), which therefore runs on every run and has no condition.
     """
     jobs = _jobs()
     assert "if" not in jobs["changes"]

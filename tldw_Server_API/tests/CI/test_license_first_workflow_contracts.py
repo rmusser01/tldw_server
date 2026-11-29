@@ -538,7 +538,12 @@ def _assert_exact_queue_kick(name: str, data: dict[str, Any]) -> None:
 
 def _assert_fails_when_change_detection_did_not_succeed(name: str, job: dict[str, Any]) -> None:
     """TASK-13462: a skipped required job counts as satisfied, so these gates run and fail instead."""
-    guards = [step for step in job["steps"][:2] if "CHANGES_RESULT" in step.get("env", {})]
+    # The license refusal also reads CHANGES_RESULT where `changes` runs the wait (TASK-15735), to
+    # say which of the two it is; it is pinned by _assert_in_job_refusal, not counted here.
+    guards = [
+        step for step in job["steps"][:2]
+        if "CHANGES_RESULT" in step.get("env", {}) and step.get("name") != "Require the license audit to have passed"
+    ]
     assert len(guards) == 1, name
     guard = guards[0]
     assert guard["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}, name
@@ -610,6 +615,33 @@ def _assert_in_job_license_wait(name: str, job: dict[str, Any]) -> None:
         assert "continue-on-error" not in step, (name, step.get("name"))
     if name != "pre-commit.yml":
         assert job["outputs"]["license_passed"] == "${{ steps.license.outputs.license_passed }}", name
+
+
+def _assert_in_job_refusal(name: str, job_name: str, job: dict[str, Any]) -> None:
+    """The required gate's first step refuses a wait that did not pass, and says which way it failed.
+
+    `changes` runs the wait, so a `changes` that ended before the wait reported (a failed checkout,
+    a lost runner, a crashed or timed-out wait) leaves no verdict. That is reported as change
+    detection not finishing, even with LICENSE_FIRST_CI_ENABLED unset; only a `changes` that
+    succeeded with a negative verdict is called a licence failure. Both fail the gate.
+    """
+    refusal = job["steps"][0]
+    assert refusal["name"] == "Require the license audit to have passed", (name, job_name)
+    assert _normalized(refusal["if"]) == _normalized(IN_JOB_LICENSE_REFUSAL), (name, job_name)
+    assert refusal["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}, (name, job_name)
+    assert re.search(r"(?m)^\s*exit 1\s*$", refusal["run"]), (name, job_name)
+    for changes_result in ("success", "failure", "cancelled", "skipped", ""):
+        done = subprocess.run(  # nosec B603 B607 - the workflow's own refusal script
+            ["bash", "-e", "-c", refusal["run"]],
+            env={**os.environ, "CHANGES_RESULT": changes_result},
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert done.returncode == 1 and done.stdout.startswith("::error::"), (name, job_name, changes_result)
+        if changes_result == "success":
+            assert "License audit did not pass for this PR head" in done.stdout, (name, job_name)
+        else:
+            assert f"ended as '{changes_result}' before the wait reported a verdict" in done.stdout, (name, job_name)
+            assert "licence policy" not in done.stdout, (name, job_name, changes_result)
 
 
 def _admission_job(data: dict[str, Any]) -> dict[str, Any]:
@@ -959,12 +991,19 @@ def test_in_job_license_wait_gates_every_later_job() -> None:
                 continue
             assert first in _needs(job), (name, job_name)
             if (name, job_name) in LICENSE_RED_GATES:
-                refusal = job["steps"][0]
-                assert refusal["name"] == "Require the license audit to have passed", (name, job_name)
-                assert _normalized(refusal["if"]) == _normalized(IN_JOB_LICENSE_REFUSAL), (name, job_name)
-                assert re.search(r"(?m)^\s*exit 1\s*$", refusal["run"]), (name, job_name)
+                _assert_in_job_refusal(name, job_name, job)
             else:
                 assert _normalized(LICENSE_PASSED_JOB) in _top_level_conjuncts(job["if"]), (name, job_name)
+
+
+def test_pre_commit_keeps_its_ten_minute_budget_for_the_hooks() -> None:
+    """The job holds the license wait's 20 minutes plus the 10 it had before (TASK-15735); the hooks
+    keep their own 10-minute cap, so a hung hook still stops at 10 rather than at the job's 30."""
+    job = _load_ordinary_workflows()["pre-commit.yml"][0]["jobs"]["run-pre-commit"]
+    assert job["timeout-minutes"] == 30
+    timeouts = {step.get("name") or step.get("uses"): step.get("timeout-minutes") for step in job["steps"]}
+    assert timeouts["Wait for the license audit on this PR head"] == 20
+    assert timeouts["Run pre-commit"] == 10
 
 
 def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> None:
@@ -1086,9 +1125,7 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                 if job_name == IN_JOB_LICENSE_WORKFLOWS[name]:
                     _assert_in_job_license_wait(name, job)
                 elif (name, job_name) in LICENSE_RED_GATES:
-                    refusal = job["steps"][0]
-                    assert _normalized(refusal["if"]) == _normalized(IN_JOB_LICENSE_REFUSAL), (name, job_name)
-                    assert re.search(r"(?m)^\s*exit 1\s*$", refusal["run"]), (name, job_name)
+                    _assert_in_job_refusal(name, job_name, job)
                     _assert_fails_when_change_detection_did_not_succeed(name, job)
                 else:
                     assert _normalized(LICENSE_PASSED_JOB) in _top_level_conjuncts(condition), (name, job_name)

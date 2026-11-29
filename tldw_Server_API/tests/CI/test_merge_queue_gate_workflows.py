@@ -6,6 +6,7 @@ Spec: Docs/superpowers/specs/2026-10-04-merge-queue-design.md. `frontend-require
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -36,7 +37,7 @@ GATES = {
 }
 # The gates with a `changes` job. container-build-check routes by target branch.
 CHANGE_GATED = tuple(name for name in GATES if name != "container-build-check.yml")
-# The gates whose license wait is the first step of `changes` rather than an await_license job
+# The gates whose license wait is a step of `changes` rather than an await_license job
 # (TASK-15735). frontend-required.yml does the same; its own test file covers it.
 IN_JOB_LICENSE = ("backend-required.yml", "security-required.yml", "coverage-required.yml", "e2e-required.yml")
 
@@ -373,13 +374,38 @@ def _rows(reachable_only: bool = True) -> list[Row]:
     return rows
 
 
+@functools.cache
+def _refusal_reason(script: str, changes_result: str) -> str:
+    """Run a license refusal that judges CHANGES_RESULT: `license` or `changes`, by what it reports.
+
+    Where the wait is a step of `changes` (TASK-15735), a `changes` that ended before the wait
+    reported leaves no verdict, and the refusal says change detection did not finish instead of
+    blaming the licence. Either way it fails the gate.
+    """
+    done = subprocess.run(  # the workflow's own script, in a scratch shell
+        ["bash", "-e", "-c", script],
+        env={**os.environ, "CHANGES_RESULT": changes_result},
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert done.returncode == 1 and done.stdout.startswith("::error::"), done
+    if "License audit did not pass" in done.stdout:
+        assert changes_result == "success", done.stdout
+        return "license"
+    assert f"ended as '{changes_result}' before the wait reported a verdict" in done.stdout, done.stdout
+    assert "licence policy" not in done.stdout, done.stdout
+    return "changes"
+
+
 def _outcome(job: dict, row: Row) -> str:
     """What the gate job does for a row: `skipped`, red by `license`, red by `changes`, or `proceeds`."""
     if not _evaluate(job["if"], row.values, row.cancelled):
         return "skipped"
     for step in job["steps"]:  # a step without a status function runs only while none has failed
         if step.get("name") == LICENSE_STEP and _evaluate(step["if"], row.values):
-            return "license"
+            if "CHANGES_RESULT" not in step.get("env", {}):
+                return "license"
+            assert step["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}
+            return _refusal_reason(step["run"], row.values["needs.changes.result"])
         if step.get("name") == CHANGES_STEP and _evaluate(step["if"], row.values):
             return "changes"
         if step.get("name") == "Reject cancelled coverage execution" and _evaluate(
@@ -414,7 +440,9 @@ class GateRow(NamedTuple):
     as its `license_passed` output: 'true' when the audit passed or ordering does not apply (a
     dispatch, or LICENSE_FIRST_CI_ENABLED off), 'false' when it did not. A `changes` that ended
     otherwise than in success carries 'true' (the wait passed, then detection failed) or nothing
-    (it ended before the wait reported: a failed checkout, a crashed or timed-out wait).
+    (it ended before the wait reported: a failed checkout, a lost runner, a crashed or timed-out
+    wait). On a pull request the gate's refusal fails it whenever there is no 'true', and says
+    which: a licence failure when `changes` succeeded, change detection not finishing otherwise.
     """
 
     event: str
@@ -466,7 +494,9 @@ def _expected_in_job_outcome(name: str, row: GateRow) -> str:
     if row.cancelled and name != "coverage-required.yml":
         return "skipped"  # a cancelled run stays cancelled
     if row.license_negative:
-        return "license"  # a wait that was cancelled, failed or negative is red (TASK-13502)
+        # Red either way (TASK-13502). A negative verdict is a licence failure; no verdict because
+        # `changes` ended first is reported as change detection not finishing.
+        return "license" if row.changes == "success" else "changes"
     if row.cancelled and row.changes == "success":
         return "cancelled"
     return "proceeds" if row.changes == "success" else "changes"
@@ -525,8 +555,7 @@ def test_gate_that_sees_admission_is_red_if_changes_was_skipped_when_it_should_h
     if name in IN_JOB_LICENSE:
         assert "changes" in gate["needs"]
         assert not {"admission", "await_license"} & set(gate["needs"])
-        rows = [r for r in _in_job_rows(reachable_only=False)
-                if r.changes == "skipped" and not r.cancelled and not r.license_negative]
+        rows = [r for r in _in_job_rows(reachable_only=False) if r.changes == "skipped" and not r.cancelled]
         assert rows
         for row in rows:
             assert _outcome(gate, row) == "changes", row
@@ -585,25 +614,31 @@ def test_every_gate_turns_a_license_wait_that_did_not_pass_red(name):
     gate = _gate(name)
     refusal = gate["steps"][0]
     assert refusal["name"] == LICENSE_STEP
-    assert refusal["run"] == (
-        'echo "::error::License audit did not pass for this PR head, so the gates were not run. '
-        'Fix the licence policy failure and re-run."\nexit 1\n'
-    )
     if name in IN_JOB_LICENSE:
         assert not {"admission", "await_license"} & set(gate["needs"])
         assert " ".join(refusal["if"].split()) == (
             "github.event_name == 'pull_request' && needs.changes.outputs.license_passed != 'true'"
         )
-        # A negative verdict, and a `changes` that ended before its wait reported one.
-        for changes, passed in [("success", "false"), ("failure", ""), ("cancelled", ""), ("skipped", "")]:
+        assert refusal["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}
+        # A negative verdict is a licence failure; a `changes` that ended before its wait reported
+        # one (a failed checkout, a lost runner, a crashed wait) is change detection not finishing.
+        for changes, passed, reason in [
+            ("success", "false", "license"), ("failure", "", "changes"),
+            ("cancelled", "", "changes"), ("skipped", "", "changes"),
+        ]:
             row = GateRow("pull_request", changes, passed, False, relevant=False)
             assert _evaluate(gate["if"], row.values), (changes, passed)
             assert _evaluate(refusal["if"], row.values), (changes, passed)
+            assert _outcome(gate, row) == reason, (changes, passed)
         for row in (GateRow("pull_request", "success", "true", False),
                     GateRow("workflow_dispatch", "success", "true", False),
                     GateRow("workflow_dispatch", "failure", "", False)):
             assert not _evaluate(refusal["if"], row.values), row
         return
+    assert refusal["run"] == (
+        'echo "::error::License audit did not pass for this PR head, so the gates were not run. '
+        'Fix the licence policy failure and re-run."\nexit 1\n'
+    )
     assert "await_license" in gate["needs"]
     assert "admission" in gate["needs"]
     assert refusal["if"] == (
