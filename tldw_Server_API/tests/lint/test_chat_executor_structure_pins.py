@@ -933,14 +933,114 @@ def unreleased_closure_stores(fn: ast.AST, released: frozenset[str]) -> list[str
     return sorted(closure_stores(fn) - released - CAPTURE_FREE_STORES)
 
 
+# every slot a closure is stored in, wherever the code lives; a move between the handler and a use-case module keeps this set
+CLOSURE_STORES_AT_BASE = frozenset(
+    {
+        "_active_provider_uses_openai_oauth",
+        "_await_in_stream_preflight_budget",
+        "_execute_stream_response",
+        "_get_moderation_with_guardian",
+        "_is_auth_401_error",
+        "_mark_provider_used",
+        "_on_stream_full_reply_for_persona_telemetry",
+        "_record_openai_oauth_retry",
+        "completion_save_message",
+        "llm_call_func",
+        "provider_auth_is_resolved",
+        "provider_requires_api_key",
+        "rebuild_call_params_for_provider",
+    }
+)
+
+
+def use_case_closure_stores(app_root: Path, modules: Iterable[str]) -> set[str]:
+    """Closure stores of every function (nested ones included) in the listed use-case modules."""
+    out: set[str] = set()
+    for module in modules:
+        tree = ast.parse((app_root / module).read_text(encoding="utf-8"))
+        for fn in _functions(tree):
+            out |= closure_stores(fn)
+    return out
+
+
 def test_release_drops_every_closure_the_handler_stores_on_state() -> None:
     from tldw_Server_API.app.core.Chat import call_state
 
     released = frozenset(call_state.CHAT_COMPLETION_CLOSURE_SLOTS)
     fn = _handler(APP_ROOT / "api/v1/endpoints/chat.py", "create_chat_completion")
-    assert closure_stores(fn)  # the scan is not vacuous
+    in_handler = closure_stores(fn)
+    in_use_cases = use_case_closure_stores(APP_ROOT, HANDLER_USE_CASE_MODULES["api/v1/endpoints/chat.py"])
+    assert in_handler | in_use_cases  # the scan is not vacuous
+    assert in_handler | in_use_cases == CLOSURE_STORES_AT_BASE  # a moved closure is still seen
+    assert sorted((in_handler | in_use_cases) - released - CAPTURE_FREE_STORES) == []
     assert unreleased_closure_stores(fn, released) == []
     assert released <= set(call_state.ChatCompletionCall.__slots__)
+
+
+# TASK-13950.26 PR I (D19): release() deletes the closure slots, so a nested def that runs late (a worker thread after a
+# cancel) must read the closure through a frame local bound while the slot was set, never through `state.<slot>`.
+def late_slot_reads(fn: ast.AST, slots: frozenset[str]) -> list[tuple[str, int]]:
+    """``(slot, line)`` for each ``state.<slot>`` load inside a def or lambda nested in ``fn``."""
+    out: list[tuple[str, int]] = []
+
+    def visit(node: ast.AST, nested: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = nested or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            if (
+                nested
+                and isinstance(child, ast.Attribute)
+                and isinstance(child.ctx, ast.Load)
+                and isinstance(child.value, ast.Name)
+                and child.value.id == "state"
+                and child.attr in slots
+            ):
+                out.append((child.attr, child.lineno))
+            visit(child, inner)
+
+    visit(fn, False)
+    return out
+
+
+def chat_late_slot_reads(app_root: Path, modules: Iterable[str]) -> list[str]:
+    from tldw_Server_API.app.core.Chat import call_state
+
+    slots = frozenset(call_state.CHAT_COMPLETION_CLOSURE_SLOTS)
+    out: list[str] = []
+    handler = _handler(app_root / "api/v1/endpoints/chat.py", "create_chat_completion")
+    out += [f"chat.py:{line}: {slot}" for slot, line in late_slot_reads(handler, slots)]
+    for module in modules:
+        tree = ast.parse((app_root / module).read_text(encoding="utf-8"))
+        for fn in _functions(tree):
+            out += [f"{module}:{line}: {fn.name} reads state.{slot}" for slot, line in late_slot_reads(fn, slots)]
+    return sorted(out)
+
+
+# Reads that already exist in the handler's execution spans; PR J moves them and clears this list (listed, not changed, in PR I).
+KNOWN_LATE_SLOT_READS = ["chat.py: completion_save_message", "chat.py: completion_save_message", "chat.py: llm_call_func"]
+
+
+def test_no_nested_def_reads_a_released_slot_through_state() -> None:
+    found = chat_late_slot_reads(APP_ROOT, HANDLER_USE_CASE_MODULES["api/v1/endpoints/chat.py"])
+    assert sorted(re.sub(r":\d+:", ":", hit) for hit in found) == KNOWN_LATE_SLOT_READS
+
+
+def test_a_nested_state_slot_read_is_reported_and_a_store_or_outer_read_is_not(tmp_path: Path) -> None:
+    src = (
+        "async def h(state):\n    state.cb = 1\n    x = state.cb\n    async def inner():\n        return state.cb\n"
+        "    f = lambda: state.cb\n    state.cb = inner\n    state.other = 2\n    def g():\n        return state.other\n"
+    )
+    path = tmp_path / "h.py"
+    path.write_text(src)
+    assert late_slot_reads(_handler(path, "h"), frozenset({"cb"})) == [("cb", 5), ("cb", 6)]
+
+
+def test_an_unlisted_closure_store_in_a_use_case_module_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core/uc.py").write_text(
+        "async def prepare(state, deps):\n    async def inner():\n        return state\n    state.new_cb = inner\n"
+        "    state.plain = 3\n"
+    )
+    assert use_case_closure_stores(tmp_path, ["core/uc.py"]) == {"new_cb"}
 
 
 def test_an_unlisted_closure_store_is_reported(tmp_path: Path) -> None:
