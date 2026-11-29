@@ -471,6 +471,7 @@ def test_every_cs_attribute_a_chat_module_reads_exists_on_chat_service() -> None
 HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
     "api/v1/endpoints/character_chat_sessions.py": ("core/LLM_Calls/routing/auto_select.py",),
     "api/v1/endpoints/chat.py": (
+        "api/v1/utils/chat_http_errors.py",
         "core/Chat/completion_admission.py",
         "core/Chat/completion_execution.py",
         "core/Chat/completion_preparation.py",

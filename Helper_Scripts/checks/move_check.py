@@ -78,6 +78,11 @@ for it in items:
         old = span(base, *it["at"]) if old_fn is None else body(old_fn)
         h, t = it.get("skip", [0, 0])
         new = body(head)[h: len(body(head)) - t]
+        if it.get("try_body"):
+            ps = {a.arg for a in [*head.args.posonlyargs, *head.args.args, *head.args.kwonlyargs]}
+            w = new[0] if len(new) == 1 else None
+            if isinstance(w, ast.Try) and not w.handlers and not w.orelse and w.finalbody and all(isinstance(d, ast.Delete) and all(isinstance(x, ast.Name) and x.id in ps for x in d.targets) for d in w.finalbody): new = w.body
+            else: errs.append("TRYBODY the destination body is not one Try with no handlers whose finally only deletes parameters")
         if old_fn is not None:
             pre = it.get("prepend", [])
             got = [a.arg for a in head.args.args[: len(pre)]]

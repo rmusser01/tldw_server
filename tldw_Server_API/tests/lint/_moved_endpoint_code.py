@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/api/v1/utils/pagination.py",
     "tldw_Server_API/app/api/v1/utils/chatops",
+    "tldw_Server_API/app/api/v1/utils/chat_http_errors.py",
     "tldw_Server_API/app/api/v1/utils/chat_import_transport.py",
     "tldw_Server_API/app/api/v1/utils/in_memory_limits.py",
     "tldw_Server_API/app/api/v1/utils/kanban.py",
