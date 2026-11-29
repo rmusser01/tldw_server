@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.Persona import live_stream_events as _events
+from tldw_Server_API.app.core.Persona import live_stream_voice as _voice
 
 
 class PersonaSocket(Protocol):
@@ -108,6 +109,21 @@ class PersonaLiveStream:
     _cancel_persona_live_processing_notice = _events._cancel_persona_live_processing_notice
     _mark_persona_live_processing_progress = _events._mark_persona_live_processing_progress
     _schedule_persona_live_processing_notice = _events._schedule_persona_live_processing_notice
+    _mark_live_control_stream_connected = _voice._mark_live_control_stream_connected
+    _record_turn = _voice._record_turn
+    _emit_persona_live_tts_for_assistant_text = _voice._emit_persona_live_tts_for_assistant_text
+    _cleanup_persona_live_stt_state = _voice._cleanup_persona_live_stt_state
+    _clear_persona_live_commit_state = _voice._clear_persona_live_commit_state
+    _reset_persona_live_active_turn = _voice._reset_persona_live_active_turn
+    _clear_persona_live_wake_state = _voice._clear_persona_live_wake_state
+    _get_active_persona_live_wake_state = _voice._get_active_persona_live_wake_state
+    _get_saved_wake_phrases_for_session = _voice._get_saved_wake_phrases_for_session
+    _prepare_persona_live_voice = _voice._prepare_persona_live_voice
+    _current_persona_live_transcript = _voice._current_persona_live_transcript
+    _resolve_persona_live_event_persona_id = _voice._resolve_persona_live_event_persona_id
+    _upsert_persona_live_session_summary_safe = _voice._upsert_persona_live_session_summary_safe
+    _record_persona_live_voice_event_safe = _voice._record_persona_live_voice_event_safe
+    _ensure_persona_live_manual_mode_notice = _voice._ensure_persona_live_manual_mode_notice
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
