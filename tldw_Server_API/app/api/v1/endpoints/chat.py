@@ -136,14 +136,9 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
 )
-from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
-    PersonaExemplarSelectorConfig,
-    select_character_exemplars,
-)
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
-    ChatBadRequestError,
     ChatConfigurationError,
     ProviderCredentialTerminalError,
     SanitizedProviderStreamError,
@@ -164,12 +159,10 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
     estimate_tokens_from_json,
     execute_streaming_call,
-    inject_research_context_into_prompt,
     perform_chat_api_call,
     queue_is_active,
-    resolve_moderation_chat_type,
     resolve_provider_and_model,
-    resolve_provider_api_key,
+    resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     trusted_local_chat_signal_kind,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import (
@@ -184,7 +177,6 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
     native_stream_persistence,
-    save_workspace_chat_model_selection,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -306,13 +298,10 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
-    record_byok_missing_credentials,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCredentialRuntime,
-    configured_provider_model_from_snapshot,
-    mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import (
@@ -504,11 +493,11 @@ import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
 import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry as _persona_exemplar_telemetry
 import tldw_Server_API.app.core.Chat.chat_metrics as _chat_metrics
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.completion_admission as _completion_admission
+import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
@@ -516,7 +505,6 @@ import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
 import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 import tldw_Server_API.app.core.config as __config
@@ -2787,6 +2775,13 @@ async def _save_message_turn_to_db(
         return None
 
 
+def _active_message_sync_service(current_user: Any, scope: Any) -> Any:
+    """Look ``character_messages._active_message_sync_service`` up at call time (tests patch it there; core must not import the api layer)."""
+    from tldw_Server_API.app.api.v1.endpoints import character_messages as _character_messages
+
+    return _character_messages._active_message_sync_service(current_user, scope)
+
+
 _THIS_MODULE = sys.modules[__name__]
 
 
@@ -2823,6 +2818,17 @@ class _ChatCompletionDeps:
             "_chat_macro_error_payload",
             "_create_chat_macro_run_payload",
             "ChatCompletionSystemMessageParam",
+            "ALLOW_AUTOSWITCH_TO_OPENAI",
+            "DEFAULT_SAVE_TO_DB",
+            "_build_context_and_messages_compat",
+            "_validate_explicit_model_availability",
+            "resolve_provider_api_key",
+            "_process_content_for_db_sync",
+            "_save_message_turn_to_db",
+            "_resolve_effective_persona_budget_tokens",
+            "_provider_credential_http_exception_for_code",
+            "_any_cloud_provider_has_key",
+            "_active_message_sync_service",
         }
     )
 
@@ -3090,617 +3096,9 @@ async def create_chat_completion(
                 return early
 
             try:
-                # In TEST_MODE or when explicitly enabled via config/env, allow
-                # auto-switching from 'local-llm' to 'openai' if an OpenAI key
-                # is present. This is primarily to satisfy integration tests that
-                # expect config-driven defaults.
-                state._test_mode_flag = _testing.is_test_mode()
-                _autoswitch_enabled = ALLOW_AUTOSWITCH_TO_OPENAI or state._test_mode_flag
-                if (
-                    _autoswitch_enabled
-                    and state.provider == "local-llm"
-                    and getattr(state.request_data, "api_provider", None) in (None, "")
-                ):
-                    openai_key, _openai_debug = resolve_provider_api_key(
-                        "openai",
-                        prefer_module_keys_in_tests=True,
-                    )
-                    if openai_key:
-                        state.provider = "openai"
-
-                state.target_api_provider = state.provider  # Already determined (possibly adjusted above)
-                state.credential_handle = await state.credential_runtime.resolve(
-                    state.target_api_provider,
-                    model=state.model,
-                )
-                state.credential_handles = {
-                    state.target_api_provider.strip().lower(): state.credential_handle,
-                }
-                state.active_credential = {
-                    "provider": state.target_api_provider.strip().lower(),
-                    "handle": state.credential_handle,
-                }
-                state.provider_api_key = state.credential_handle.api_key
-                state.app_config_override = state.credential_handle.app_config
-
-                async def _mark_provider_used(name: str) -> bool:
-                    normalized_name = name.strip().lower()
-                    handle = state.credential_handles.get(normalized_name)
-                    if handle is None:
-                        handle = await state.credential_runtime.resolve(name, model=state.model)
-                        state.credential_handles[normalized_name] = handle
-                    state.active_credential.update(provider=normalized_name, handle=handle)
-                    return await mark_provider_credential_used(
-                        state.credential_runtime,
-                        handle,
-                    )
-                state._mark_provider_used = _mark_provider_used
-
-                # Centralized provider capabilities
-                try:
-                    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved as _imported_provider_auth_is_resolved
-                    from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key as _imported_provider_requires_api_key
-                    state.provider_auth_is_resolved = _imported_provider_auth_is_resolved
-                    state.provider_requires_api_key = _imported_provider_requires_api_key
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-
-                    def _fallback_provider_requires_api_key(_provider: str) -> bool:
-                        return True
-                    state.provider_requires_api_key = _fallback_provider_requires_api_key
-
-                    def _fallback_provider_auth_is_resolved(
-                        _provider: str,
-                        *,
-                        api_key,
-                        app_config,
-                        credentials_resolved,
-                    ) -> bool:
-                        del _provider, app_config, credentials_resolved
-                        return isinstance(api_key, str) and bool(api_key.strip())
-                    state.provider_auth_is_resolved = _fallback_provider_auth_is_resolved
-
-                # Allow explicit mock forcing in tests even if provider key is absent
-                _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
-                if (
-                    state.provider_requires_api_key(state.target_api_provider)
-                    and not state.provider_auth_is_resolved(
-                        state.target_api_provider,
-                        api_key=state.provider_api_key,
-                        app_config=state.app_config_override,
-                        credentials_resolved=True,
-                    )
-                    and not _force_mock
-                ):
-                    record_byok_missing_credentials(state.target_api_provider, operation="chat")
-
-                    # Distinguish "no LLM providers configured at all" (fresh install) from
-                    # "this specific provider's key is missing" (user picked a provider that
-                    # lacks credentials).  The former gets a dedicated error code so the
-                    # frontend can show onboarding-style guidance.
-                    if not state.explicit_provider_requested and not _any_cloud_provider_has_key():
-                        logger.error(
-                            "No LLM provider API keys are configured on this server. "
-                            "At least one provider key (e.g. OPENAI_API_KEY) must be set."
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail={
-                                "error": "no_provider_configured",
-                                "message": (
-                                    "No LLM provider is configured. "
-                                    "Contact your administrator or check the provider configuration."
-                                ),
-                                "docs_url": "/docs#section/LLM-Providers",
-                                "admin_url": "/admin/providers",
-                            },
-                        )
-
-                    logger.error(f"API key for provider '{state.target_api_provider}' is missing or not configured.")
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail={
-                            "error_code": "missing_provider_credentials",
-                            "message": f"Provider '{state.target_api_provider}' requires an API key. Please configure credentials.",
-                        },
-                    )
-                if state.strict_model_selection and state.explicit_model_requested:
-                    availability_error = await asyncio.to_thread(
-                        _validate_explicit_model_availability, state.target_api_provider, state.model,
-                        api_key=state.provider_api_key, app_config=state.app_config_override,
-                        credentials_resolved=True,
-                        endpoint_provenance=_derive_endpoint_provenance(
-                            state.credential_handle, request_override=_request_has_endpoint_override(state.request_data),
-                        ),
-                    )
-                    if availability_error:
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=availability_error,
-                        )
-                # Avoid external calls for deterministic invalid-key sentinels in tests.
-                if state._test_mode_flag and state.provider_api_key and state.provider_requires_api_key(state.target_api_provider):
-                    invalid_patterns = ("invalid-", "test-invalid-", "bad-key-", "dummy-invalid-")
-                    if any(str(state.provider_api_key).lower().startswith(p) for p in invalid_patterns):
-                        raise _provider_credential_http_exception_for_code("provider_authentication_failed")
-
-                if state.native_history_selection is None:
-                    await asyncio.to_thread(
-                        save_workspace_chat_model_selection,
-                        chat_db=state.chat_db,
-                        conversation_id=state.final_conversation_id,
-                        owner_client_id=state.user_id,
-                        provider=state.target_api_provider,
-                        model=state.model,
-                        save_to_db=state.request_data.save_to_db,
-                        explicit_provider_requested=state.explicit_provider_requested,
-                        explicit_model_requested=state.explicit_model_requested,
-                    )
-
-                # --- Character/Conversation Context, History, and Current Turn ---
-                state.continuation_runtime: dict[str, Any] = {}
-                if state.native_history_selection is not None:
-                    from tldw_Server_API.app.api.v1.endpoints.character_messages import _active_message_sync_service
-                    from tldw_Server_API.app.core.Chat.persistence_service import (
-                        native_history_owner_key,
-                        prepare_native_history_message,
-                    )
-                    history_scope = state.conversation_scope
-                    _verify_conversation_ownership(state.chat_db, state.final_conversation_id, state.current_user, history_scope)
-                    # A server-settled turn stays refused for a Sync v2 owner. This request saves the
-                    # reply itself, so no client retry would publish it if its Sync capture were lost.
-                    # Client-managed turns (POST /chats/{id}/messages) are supported.
-                    # See Docs/Design/2026-10-04-d7-sync-v2-native-history.md.
-                    if _active_message_sync_service(state.current_user, history_scope) is not None:
-                        raise HTTPException(409, detail={"code": "sync_owner_unsupported", "status": "unsupported_history_capability"})
-                    history_owner = native_history_owner_key(state.request, state.current_user.id)
-                    if state.native_history_selection.owner_key != history_owner:
-                        raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
-                    from tldw_Server_API.app.core.Chat.history_context import require_history_skill_absence
-                    if state.user_base_dir is None:
-                        raise HTTPException(409, detail={"status": "unsupported_history_capability",
-                            "code": "unsupported_history_context_skills_unresolved"})
-                    try:
-                        registry_may_be_visible = await asyncio.to_thread(state.chat_db.history_skills_may_be_visible)
-                        await asyncio.to_thread(require_history_skill_absence, state.user_base_dir,
-                            registry_may_be_visible=registry_may_be_visible)
-                    except HistorySelectionError as exc:
-                        raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": exc.code}) from exc
-                    state.continuation_runtime.update(history_owner_key=history_owner, history_owner_client_id=str(state.current_user.id),
-                        history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), state.final_conversation_id,
-                            _process_content_for_db_sync) for message in state.request_data.messages if message.role != "system"])
-
-                (
-                    state.character_card_for_context,
-                    state.character_db_id_for_context,
-                    state.final_conversation_id,
-                    conversation_created_this_turn,
-                    llm_payload_messages,
-                    state.should_persist,
-                ) = await _build_context_and_messages_compat(
-                    chat_db=state.chat_db,
-                    request_data=state.request_data,
-                    loop=state.current_loop,
-                    metrics=state.metrics,
-                    default_save_to_db=DEFAULT_SAVE_TO_DB,
-                    final_conversation_id=state.final_conversation_id,
-                    save_message_fn=_save_message_turn_to_db,
-                    runtime_state=state.continuation_runtime,
-                )
-                state.completion_save_message = _save_message_turn_to_db
-                state.history_admission = state.continuation_runtime.get("tldw_history_admission_v1")
-                state.existing_input_selection = state.continuation_runtime.get("tldw_history_server_existing_input_v1")
-                if state.request_data.tldw_history_server_existing_input_v1 is not None and state.existing_input_selection is None:
-                    raise HTTPException(409, detail={"code": "unsupported_history_existing_input"})
-                if state.history_admission is not None or state.existing_input_selection is not None:
-                    from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_history_message
-                    reference = ({key: state.history_admission[key] for key in ("version", "owner_key", "conversation_id",
-                        "input_message_id", "input_message_revision", "selection_digest")}
-                        if state.history_admission is not None else None)
-                    continue_prefix = state.continuation_runtime.get("history_continue_prefix")
-                    async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
-                        if payload.get("role") == "system":
-                            return None
-                        if continue_prefix is not None and payload.get("role") == "assistant":
-                            # Continue saves the original reply plus its continuation as one sibling reply.
-                            from tldw_Server_API.app.core.Chat.history_continuation import merge_continued_reply
-                            payload = merge_continued_reply(payload, continue_prefix)
-                        prepared = await prepare_native_history_message(payload, cid, _process_content_for_db_sync, max_assistant_text_length=MAX_TEXT_LENGTH)
-                        prepared["extra_metadata"].update(assistant_generation_extra(payload))
-                        prepared["id"] = str(uuid.uuid4())
-                        prepared["parent_message_id"] = (reference["input_message_id"] if reference is not None
-                            else state.existing_input_selection["messages"][-1]["id"])
-                        settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
-                        proof = reference if reference is not None else state.existing_input_selection
-                        try:
-                            options = {"require_unanswered": True} if reference is None else {}
-                            return await asyncio.to_thread(settle, cid, proof, prepared,
-                                owner_client_id=str(state.current_user.id), owner_key=history_owner, **options)
-                        except HistorySelectionError as exc:
-                            raise HTTPException(409, detail={"code": exc.code}) from exc
-                    state.completion_save_message = _completion_save_message_with_continuation
-                    if state.history_admission is not None:
-                        await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=state.chat_db,
-                            conversation_id=state.final_conversation_id, owner_client_id=state.user_id, provider=state.target_api_provider,
-                            model=state.model, save_to_db=state.request_data.save_to_db, explicit_provider_requested=state.explicit_provider_requested,
-                            explicit_model_requested=state.explicit_model_requested)
-                state.continuation_meta = (
-                    state.continuation_runtime.get("tldw_continuation")
-                    if isinstance(state.continuation_runtime.get("tldw_continuation"), dict)
-                    else None
-                )
-                state.assistant_parent_message_id = (
-                    str(state.continuation_runtime.get("assistant_parent_message_id"))
-                    if state.continuation_runtime.get("assistant_parent_message_id")
-                    else None
-                )
-                state.assistant_context = (
-                    state.continuation_runtime.get("assistant_context")
-                    if isinstance(state.continuation_runtime.get("assistant_context"), dict)
-                    else None
-                )
-                try:
-                    state.output_moderation_chat_type = resolve_moderation_chat_type(
-                        request_data=state.request_data,
-                        assistant_context=state.assistant_context,
-                    )
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug("resolve_moderation_chat_type failed; defaulting to None: {}", exc)
-                    state.output_moderation_chat_type = None
-
-                # --- Prompt Templating (system + content transforms) ---
-                state.final_system_message, state.templated_llm_payload = _chat_service.apply_prompt_templating(
-                    request_data=state.request_data,
-                    character_card=state.character_card_for_context or {},
-                    llm_payload_messages=llm_payload_messages,
-                )
-
-                # Persona exemplar augmentation (character chat path)
-                persona_strategy = _resolve_persona_strategy(
-                    getattr(state.request_data, "persona_exemplar_strategy", None)
-                )
-                if state.persona_debug_requested:
-                    state.persona_debug_meta = {
-                        "debug_id": uuid.uuid4().hex,
-                        "enabled": True,
-                        "strategy": persona_strategy,
-                        "selection": {
-                            "selected_count": 0,
-                            "selected_exemplar_ids": [],
-                            "budget_tokens_used": 0,
-                            "coverage": {
-                                "openers": 0,
-                                "emphasis": 0,
-                                "enders": 0,
-                                "catchphrases_used": 0,
-                            },
-                        },
-                        "applied": False,
-                        "reason": "not_run",
-                    }
-
-                persona_assistant_id = (
-                    str(state.assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(state.assistant_context, dict)
-                    else ""
-                )
-                is_persona_backed_chat = (
-                    isinstance(state.assistant_context, dict)
-                    and state.assistant_context.get("assistant_kind") == "persona"
-                    and bool(persona_assistant_id)
-                )
-                state.telemetry_assistant_kind = (
-                    str(state.assistant_context.get("assistant_kind") or "").strip()
-                    if isinstance(state.assistant_context, dict)
-                    else ""
-                )
-                telemetry_assistant_id_from_context = (
-                    str(state.assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(state.assistant_context, dict)
-                    else ""
-                )
-                if is_persona_backed_chat:
-                    state.telemetry_assistant_id = persona_assistant_id
-                elif telemetry_assistant_id_from_context:
-                    state.telemetry_assistant_id = telemetry_assistant_id_from_context
-                elif state.telemetry_assistant_kind != "persona" and state.character_db_id_for_context is not None:
-                    state.telemetry_assistant_id = str(state.character_db_id_for_context)
-                else:
-                    state.telemetry_assistant_id = ""
-                state.should_record_persona_telemetry = (
-                    is_persona_backed_chat or state.character_db_id_for_context is not None
-                )
-
-                if persona_strategy != "off" and is_persona_backed_chat:
-                    persona_exemplars = await asyncio.to_thread(
-                        state.chat_db.list_persona_exemplars,
-                        user_id=str(state.user_id),
-                        persona_id=persona_assistant_id,
-                        include_disabled=False,
-                        include_deleted=False,
-                        limit=50,
-                        offset=0,
-                    )
-                    runtime_guidance = _assemble_persona_runtime_guidance(
-                        system_message=state.final_system_message,
-                        assistant_context=state.assistant_context,
-                        exemplars=persona_exemplars,
-                        current_turn_text=_extract_latest_user_turn_text(state.templated_llm_payload),
-                    )
-                    state.final_system_message = runtime_guidance["system_message"]
-                    state.persona_selected_exemplars = list(runtime_guidance["selected_exemplars"])
-
-                    if state.persona_debug_meta is not None:
-                        state.persona_debug_meta["source"] = "persona_profile"
-                        state.persona_debug_meta["applied"] = bool(runtime_guidance["applied"])
-                        state.persona_debug_meta["reason"] = (
-                            "selected"
-                            if runtime_guidance["applied"]
-                            else ("no_exemplars_selected" if persona_exemplars else "no_enabled_exemplars")
-                        )
-                        state.persona_debug_meta["selection"] = {
-                            "selected_count": len(runtime_guidance["selected_exemplars"]),
-                            "selected_exemplar_ids": [
-                                str(item.get("id"))
-                                for item in runtime_guidance["selected_exemplars"]
-                                if item.get("id")
-                            ],
-                            "budget_tokens_used": sum(int(section[2]) for section in runtime_guidance["sections"]),
-                            "coverage": {
-                                "boundary": sum(
-                                    1
-                                    for item in runtime_guidance["selected_exemplars"]
-                                    if str(item.get("kind") or "") == "boundary"
-                                ),
-                                "style_like": sum(
-                                    1
-                                    for item in runtime_guidance["selected_exemplars"]
-                                    if str(item.get("kind") or "") != "boundary"
-                                ),
-                            },
-                        }
-                        state.persona_debug_meta["assembly_sections"] = [
-                            str(name) for name, _, _ in runtime_guidance["sections"]
-                        ]
-                        state.persona_debug_meta["rejected_exemplars"] = [
-                            {
-                                "id": str(item.get("id") or ""),
-                                "reason": str(item.get("reason") or ""),
-                            }
-                            for item in runtime_guidance["rejected_exemplars"]
-                        ]
-                elif persona_strategy != "off" and state.character_db_id_for_context is not None and state.native_history_selection is None:
-                    user_turn_text = _extract_latest_user_turn_text(getattr(state.request_data, "messages", []))
-                    if user_turn_text:
-                        budget_override = getattr(state.request_data, "persona_exemplar_budget_tokens", None)
-                        budget_tokens, state.persona_budget_auto_adjusted, state.persona_budget_adjustment_reason = (
-                            _resolve_effective_persona_budget_tokens(
-                                budget_override=budget_override,
-                                user_id=state.user_id,
-                                character_id=state.character_db_id_for_context,
-                            )
-                        )
-                        state.persona_budget_tokens_used = int(budget_tokens)
-                        if state.persona_budget_auto_adjusted:
-                            logger.info(
-                                "Persona budget auto-adjust applied user_id={} character_id={} base={} adjusted={} reason={}",
-                                str(state.user_id or "unknown"),
-                                state.character_db_id_for_context,
-                                int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET),
-                                int(budget_tokens),
-                                state.persona_budget_adjustment_reason or "unspecified",
-                            )
-                        selector_config = PersonaExemplarSelectorConfig(
-                            budget_tokens=max(1, budget_tokens),
-                            max_exemplar_tokens=120,
-                            mmr_lambda=0.7,
-                        )
-                        embedding_callback = None
-                        if persona_strategy in {"hybrid", "embeddings"}:
-
-                            def _embedding_callback(turn_text: str, candidates: list[dict[str, Any]]) -> dict[str, float]:
-                                return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
-                                    turn_text,
-                                    candidates,
-                                    user_id=state.user_id,
-                                    character_id=state.character_db_id_for_context,
-                                )
-
-                            embedding_callback = _embedding_callback
-
-                        selected_result = select_character_exemplars(
-                            db=state.chat_db,
-                            character_id=state.character_db_id_for_context,
-                            user_turn=user_turn_text,
-                            config=selector_config,
-                            embedding_score_fn=embedding_callback,
-                        )
-                        state.persona_selected_exemplars = list(selected_result.selected)
-                        persona_guidance_block = _format_persona_exemplar_guidance(selected_result.selected)
-                        if persona_guidance_block:
-                            if state.final_system_message and state.final_system_message.strip():
-                                state.final_system_message = f"{state.final_system_message.rstrip()}\n\n{persona_guidance_block}"
-                            else:
-                                state.final_system_message = persona_guidance_block
-
-                        if state.persona_debug_meta is not None:
-                            state.persona_debug_meta["applied"] = bool(persona_guidance_block)
-                            state.persona_debug_meta["reason"] = "selected" if persona_guidance_block else "no_exemplars_selected"
-                            state.persona_debug_meta["selection"] = {
-                                "selected_count": len(selected_result.selected),
-                                "selected_exemplar_ids": [
-                                    str(item.get("id")) for item in selected_result.selected if item.get("id")
-                                ],
-                                "budget_tokens_used": selected_result.budget_tokens_used,
-                                "coverage": selected_result.coverage,
-                            }
-                            state.persona_debug_meta["budget_tokens"] = selector_config.budget_tokens
-                            state.persona_debug_meta["budget_auto_adjusted"] = bool(state.persona_budget_auto_adjusted)
-                            if state.persona_budget_adjustment_reason:
-                                state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
-                    elif state.persona_debug_meta is not None:
-                        state.persona_debug_meta["reason"] = "no_user_turn_text"
-                elif state.persona_debug_meta is not None:
-                    if persona_strategy == "off":
-                        state.persona_debug_meta["reason"] = "disabled_by_strategy"
-                    elif state.character_db_id_for_context is None:
-                        state.persona_debug_meta["reason"] = "character_context_unavailable"
-
-                if state.persona_debug_meta is not None and "budget_tokens" not in state.persona_debug_meta:
-                    state.persona_debug_meta["budget_tokens"] = int(state.persona_budget_tokens_used)
-                    state.persona_debug_meta["budget_auto_adjusted"] = bool(state.persona_budget_auto_adjusted)
-                    if state.persona_budget_adjustment_reason:
-                        state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
-
-                if state.native_history_selection is None and state.user_base_dir is not None and state.current_user and getattr(state.current_user, "id", None) is not None:
-                    state.final_system_message = await _context_integration.build_system_message_with_skills_async(
-                        state.final_system_message,
-                        state.current_user.id,
-                        state.user_base_dir,
-                        db=state.chat_db,
-                    )
-
-                state.system_message_id: str | None = None
-                if state.should_persist and state.final_conversation_id:
-                    state.system_message_id = await _persist_system_message_if_needed(
-                        db=state.chat_db,
-                        conversation_id=state.final_conversation_id,
-                        system_message=state.final_system_message,
-                        save_message_fn=state.completion_save_message,
-                        loop=state.current_loop,
-                    )
-
-                def _resolve_llamacpp_grammar_record(target_provider: str) -> dict[str, Any] | None:
-                    """Resolve the saved llama.cpp grammar record for the active provider."""
-                    if target_provider != "llama.cpp" or getattr(state.request_data, "grammar_mode", None) != "library":
-                        return None
-                    grammar_id = str(getattr(state.request_data, "grammar_id", "") or "").strip()
-                    if not grammar_id:
-                        raise ChatBadRequestError(
-                            provider=target_provider,
-                            message="grammar_id is required when grammar_mode is 'library'",
-                        )
-                    grammar_record = state.chat_db.get_chat_grammar(grammar_id)
-                    if not isinstance(grammar_record, dict):
-                        raise ChatBadRequestError(
-                            provider=target_provider,
-                            message="Saved grammar could not be resolved",
-                        )
-                    return grammar_record
-
-                llamacpp_grammar_record = _resolve_llamacpp_grammar_record(state.target_api_provider)
-
-                llm_final_system_message, llm_templated_payload = inject_research_context_into_prompt(
-                    final_system_message=state.final_system_message,
-                    templated_llm_payload=state.templated_llm_payload,
-                    research_context=getattr(state.request_data, "research_context", None),
-                )
-
-                # --- LLM Call ---
-                state.cleaned_args = _chat_service.build_call_params_from_request(
-                    request_data=state.request_data,
-                    target_api_provider=state.target_api_provider,
-                    provider_api_key=state.provider_api_key,
-                    templated_llm_payload=llm_templated_payload,
-                    final_system_message=llm_final_system_message,
-                    app_config=state.app_config_override,
-                    grammar_record=llamacpp_grammar_record,
-                    resolved_model=state.model,
-                )
-                state.cleaned_args["request"] = state.request
-                state.cleaned_args["model"] = state.cleaned_args.get("model") or state.model
-                state.cleaned_args["credentials_resolved"] = state.credential_handle.credentials_resolved
-                state.cleaned_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = state.credential_handle
-                state.cleaned_args["_endpoint_provenance"] = _derive_endpoint_provenance(
-                    state.credential_handle,
-                    request_override=_request_has_endpoint_override(state.request_data),
-                )
-
-                async def rebuild_call_params_for_provider(
-                    target_provider: str,
-                    *,
-                    force_oauth_refresh: bool = False,
-                ) -> tuple[dict[str, Any], str | None]:
-                    normalized_provider = target_provider.strip().lower()
-                    raw_model_str = (state.raw_model_input or "").strip()
-                    raw_prefix = None
-                    if raw_model_str and "/" in raw_model_str:
-                        raw_prefix = raw_model_str.split("/", 1)[0].strip().lower()
-                    use_target_default = (
-                        target_provider != state.initial_provider
-                        and (
-                            not raw_model_str
-                            or raw_prefix is None
-                            or raw_prefix != normalized_provider
-                        )
-                    )
-                    resolution_model = None if use_target_default else state.model
-                    refreshed_handle = await state.credential_runtime.resolve(
-                        target_provider,
-                        model=resolution_model,
-                        force_refresh=force_oauth_refresh,
-                    )
-                    actual_model = resolution_model
-                    if use_target_default or not actual_model:
-                        actual_model = configured_provider_model_from_snapshot(
-                            normalized_provider,
-                            refreshed_handle.app_config,
-                        )
-                        if use_target_default and not actual_model:
-                            raise ChatConfigurationError(
-                                "Fallback provider has no configured default model.",
-                                provider=normalized_provider,
-                            )
-                    if actual_model and actual_model != resolution_model:
-                        refreshed_handle = await state.credential_runtime.resolve(
-                            target_provider,
-                            model=actual_model,
-                        )
-                    state.credential_handles[normalized_provider] = refreshed_handle
-                    state.active_credential.update(provider=normalized_provider, handle=refreshed_handle)
-                    provider_api_key_new = refreshed_handle.api_key
-                    if state.provider_requires_api_key(target_provider) and not state.provider_auth_is_resolved(
-                        target_provider,
-                        api_key=provider_api_key_new,
-                        app_config=refreshed_handle.app_config,
-                        credentials_resolved=True,
-                    ):
-                        logger.error(
-                            f"API key for provider '{target_provider}' is missing or not configured (fallback)."
-                        )
-                        record_byok_missing_credentials(target_provider, operation="chat")
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail={
-                                "error_code": "missing_provider_credentials",
-                                "message": f"Provider '{target_provider}' requires an API key. Please configure credentials.",
-                            },
-                        )
-
-                    refreshed_args = _chat_service.build_call_params_from_request(
-                        request_data=state.request_data,
-                        target_api_provider=target_provider,
-                        provider_api_key=provider_api_key_new,
-                        templated_llm_payload=llm_templated_payload,
-                        final_system_message=llm_final_system_message,
-                        app_config=refreshed_handle.app_config,
-                        grammar_record=_resolve_llamacpp_grammar_record(target_provider),
-                        resolved_model=actual_model,
-                    )
-                    refreshed_args["request"] = state.request
-                    refreshed_args["credentials_resolved"] = refreshed_handle.credentials_resolved
-                    refreshed_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = refreshed_handle
-                    refreshed_args["_endpoint_provenance"] = _derive_endpoint_provenance(
-                        refreshed_handle,
-                        request_override=_request_has_endpoint_override(state.request_data),
-                    )
-                    refreshed_model = refreshed_args.get("model")
-
-                    refreshed_args["api_endpoint"] = target_provider
-                    state.cleaned_args = refreshed_args
-                    state.model = refreshed_model or state.model
-                    state.selected_provider = target_provider
-                    return refreshed_args, refreshed_model
-                state.rebuild_call_params_for_provider = rebuild_call_params_for_provider
+                await _completion_preparation.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)
+                _mark_provider_used = state._mark_provider_used
+                rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
 
                 # Use provider manager for health checks and failover
                 state.provider_manager = _provider_manager.get_provider_manager()
