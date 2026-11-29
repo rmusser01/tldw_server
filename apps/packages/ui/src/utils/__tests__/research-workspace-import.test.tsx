@@ -1,4 +1,11 @@
 import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient";
+import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
+import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import {
+  cancelRuntimeAuthBootstrapRecovery,
+  recoverRuntimeAuthBootstrap,
+  setRuntimeAuthBootstrapRecovery,
+} from "@/services/tldw/runtime-bootstrap-recovery"
 import type { WorkspaceNote } from "@/types/workspace"
 import type { ResearchWorkspacePrefill } from "../research-workspace-prefill"
 import type { BgRequestInit } from "@/services/background-proxy"
@@ -35,6 +42,7 @@ type CanonicalNote = Omit<WorkspaceNote, "isDirty"> & {
   id: string | number;
   conversation_id?: string | null;
 };
+type StorageWatcher = (change: { newValue?: unknown }) => void
 
 // Match the router context supplied by the WebUI and extension shells.
 const render = (ui: React.ReactNode, options?: RenderOptions) =>
@@ -49,7 +57,13 @@ const mocks = vi.hoisted(() => ({
   answerState: {} as Record<string, unknown>,
   navigate: vi.fn(),
   multiUser: false,
+  cookieSession: false,
+  configAvailable: true,
+  initialize: vi.fn(),
+  resolveScope: vi.fn(),
+  useMilestoneScope: vi.fn(),
   values: new Map<string, unknown>(),
+  storageWatchers: new Map<string, Set<StorageWatcher>>(),
   upload: vi.fn(),
   details: vi.fn(),
   request: vi.fn(),
@@ -57,29 +71,42 @@ const mocks = vi.hoisted(() => ({
   sourceNoteIds: new Set<string>(),
   persistent: true,
   writeError: false,
+  failCompletedCheckpoint: false,
   readGate: null as Promise<void> | null,
 }));
-vi.mock("@/services/chat-surface-scope", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/services/chat-surface-scope")>()),
-  buildChatSurfaceScopeKeyFromConfig: (
-    config: TldwConfig,
-    options?: { userId?: string | number | null },
-  ) =>
-    config.serverUrl +
-    (config.authMode === "multi-user"
-      ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}`
-      : ""),
-}));
-vi.mock("@/utils/media-navigation-scope", () => ({
-  deriveScopedUserId: () => "user:single",
-}))
+vi.mock("@/services/chat-surface-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/chat-surface-scope")>()
+  return {
+    ...actual,
+    buildChatSurfaceScopeKeyFromConfig: (
+      config: TldwConfig,
+      options?: { userId?: string | number | null },
+    ) => config.authSource === "cookie-session"
+      ? actual.buildChatSurfaceScopeKeyFromConfig(config, options)
+      : config.serverUrl + (config.authMode === "multi-user" ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}` : ""),
+  }
+})
+vi.mock("@/utils/media-navigation-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/media-navigation-scope")>()
+  return {
+    ...actual,
+    deriveScopedUserId: (config: Parameters<typeof actual.deriveScopedUserId>[0]) =>
+      mocks.cookieSession ? actual.deriveScopedUserId(config) : "user:single",
+  }
+})
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getConfig: async () => ({
-      serverUrl: mocks.owner,
-      authMode: mocks.multiUser ? "multi-user" : "single-user",
-      accessToken: mocks.multiUser ? "synthetic-user-a" : undefined,
-    }),
+    getConfig: async () => {
+      if (!mocks.configAvailable) await mocks.initialize()
+      if (!mocks.configAvailable) return null
+      return {
+        serverUrl: mocks.owner,
+        authMode: mocks.multiUser ? "multi-user" : "single-user",
+        authSource: mocks.cookieSession ? "cookie-session" : "manual",
+        accessToken: mocks.multiUser ? "synthetic-user-a" : undefined,
+      }
+    },
+    initialize: mocks.initialize,
     uploadMedia: (...args: unknown[]) => mocks.upload(...args),
     getMediaDetails: (...args: unknown[]) => mocks.details(...args),
   },
@@ -95,13 +122,7 @@ vi.mock("@/services/service-prompts", () => ({
     scopeInvalidatedSignal: new AbortController().signal,
     release: () => {},
   }),
-  resolveServicePromptScope: async () => ({
-    config: {
-      serverUrl: mocks.owner,
-      authMode: mocks.multiUser ? "multi-user" : "single-user",
-    },
-    userId: mocks.multiUser ? "user-a" : null,
-  }),
+  resolveServicePromptScope: mocks.resolveScope,
 }))
 vi.mock("@/services/tldw/TldwAuth", () => ({
   tldwAuth: {
@@ -122,11 +143,27 @@ vi.mock("@/utils/safe-storage", () => ({
       return structuredClone(mocks.values.get(key));
     },
     getAll: async () => Object.fromEntries(mocks.values),
+    watch: (watchers: Record<string, StorageWatcher>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        const listeners = mocks.storageWatchers.get(key) ?? new Set()
+        listeners.add(listener)
+        mocks.storageWatchers.set(key, listeners)
+      }
+    },
+    unwatch: (watchers: Record<string, StorageWatcher>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        mocks.storageWatchers.get(key)?.delete(listener)
+      }
+    },
     remove: async (key: string) => {
       mocks.values.delete(key);
     },
     set: async (key: string, value: unknown) => {
       if (mocks.writeError) throw new Error("storage full");
+      if (mocks.failCompletedCheckpoint &&
+        value && typeof value === "object" && "completed" in value && value.completed) {
+        throw new Error("Final checkpoint could not be written")
+      }
       mocks.values.set(key, structuredClone(value));
     },
   }),
@@ -141,7 +178,7 @@ vi.mock("@/components/Option/KnowledgeQA/KnowledgeQAProvider", () => ({
   useKnowledgeQA: () => mocks.answerState,
 }))
 vi.mock("@/hooks/useHomeMilestoneScope", () => ({
-  useHomeMilestoneScope: () => mocks.owner,
+  useHomeMilestoneScope: mocks.useMilestoneScope,
 }))
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({ open: vi.fn(), error: vi.fn() }),
@@ -223,7 +260,22 @@ const payload = () =>
       { id: "7", content: "Native excerpt", metadata: { source_type: "pdf" } },
     ],
   });
-afterEach(() => vi.unstubAllGlobals());
+const setQuickstartCookie = () => {
+  mocks.cookieSession = true
+  mocks.owner = window.location.origin
+  const config: TldwConfig = {
+    serverUrl: mocks.owner,
+    authMode: "single-user",
+    authSource: "cookie-session",
+  }
+  return buildChatSurfaceScopeKeyFromConfig(config)
+}
+
+afterEach(() => {
+  cancelRuntimeAuthBootstrapRecovery()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 beforeEach(() => {
   const tails = new Map<string, Promise<unknown>>();
   vi.stubGlobal(
@@ -247,6 +299,20 @@ beforeEach(() => {
   mocks.navigate.mockReset();
   mocks.persistent = true;
   mocks.multiUser = false;
+  mocks.cookieSession = false;
+  mocks.configAvailable = true
+  mocks.initialize.mockReset().mockResolvedValue(undefined)
+  mocks.storageWatchers.clear()
+  mocks.useMilestoneScope.mockReset().mockImplementation(() => mocks.owner)
+  mocks.resolveScope.mockReset().mockImplementation(async () => ({
+    scopeKey: mocks.multiUser ? `${mocks.owner}:user-a` : mocks.owner,
+    config: {
+      serverUrl: mocks.owner,
+      authMode: mocks.multiUser ? "multi-user" : "single-user",
+      authSource: mocks.cookieSession ? "cookie-session" : "manual",
+    },
+    userId: mocks.multiUser ? "user-a" : null,
+  }))
   mocks.owner = "alice";
   mocks.values.clear();
   mocks.upload.mockReset();
@@ -265,6 +331,7 @@ beforeEach(() => {
         "First excerpt\nSecond excerpt\nComplete note ending outside retrieved chunks.",
     }));
   mocks.writeError = false
+  mocks.failCompletedCheckpoint = false
   mocks.readGate = null
   localStorage.clear()
   useWorkspaceStore.setState({
@@ -289,6 +356,69 @@ const selectUnrelatedFolder = (sourceId: string) => {
   return folder.id
 }
 describe("mounted Knowledge research import", () => {
+  it.each([true, false])("opens an empty cookie-session workspace without an import error (verified=%s)", async (verified) => {
+    setQuickstartCookie()
+    mocks.configAvailable = verified
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
+
+    await act(async () => {})
+    expect(view.result.current).toMatchObject({ attached: 0, pending: 0, failed: 0, error: null })
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
+
+  it.each(["answer", "review"])("stores the %s handoff for the verified cookie session owner", async (sender) => {
+    const owner = setQuickstartCookie()
+    const { useHomeMilestoneScope } = await vi.importActual<typeof import("@/hooks/useHomeMilestoneScope")>(
+      "@/hooks/useHomeMilestoneScope",
+    )
+    mocks.useMilestoneScope.mockImplementation(useHomeMilestoneScope)
+    mocks.answerState = {
+      isAuthorityCurrent: () => true,
+      settings: { ...DEFAULT_RAG_SETTINGS },
+      answer: "An answer with local evidence.",
+      citations: [],
+      query: "What is supported?",
+      currentThreadId: "verified-thread",
+      messages: [],
+      results: [{ id: "7", content: "Evidence", metadata: { source_type: "pdf" } }],
+      scrollToSource: vi.fn(),
+    }
+    const caller = render(sender === "answer" ? <AnswerPanel /> : (
+      <MediaKnowledgeActions
+        items={[{ id: 7, title: "Stored source", type: "pdf" }]}
+        navigate={mocks.navigate}
+      />
+    ))
+    const button = screen.getByRole("button", {
+      name: sender === "answer" ? "Continue in Research Workspace" : "Research with this source",
+    })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("/research-workspace"))
+    expect(await consumeResearchWorkspacePrefill(owner)).toMatchObject({ ownerScope: owner })
+    expect(await consumeResearchWorkspacePrefill("alice:stale-local-user")).toBeNull()
+    caller.unmount()
+  })
+
+  it("keeps a failed final checkpoint retryable if session verification then fails", async () => {
+    const owner = setQuickstartCookie()
+    const handoff = payload()
+    await queueResearchWorkspacePrefill(handoff, owner)
+    mocks.failCompletedCheckpoint = true
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
+    await waitFor(() => expect(view.result.current.error).toContain("could not be saved"))
+    expect((await consumeResearchWorkspacePrefill(owner))?.completed).not.toBe(true)
+
+    mocks.configAvailable = false
+    await act(async () => { await view.result.current.retry() })
+
+    expect(view.result.current.error).toContain("could not be saved")
+    expect((await consumeResearchWorkspacePrefill(owner))?.id).toBe(handoff.id)
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
+
   it.each([false, true, "folder"])(
     "selects a note-only snapshot through actual workspace readiness polling unless selection changes (%s)",
     async (manuallySelected) => {
@@ -744,9 +874,64 @@ describe("mounted Knowledge research import", () => {
     expect(await consumeResearchWorkspacePrefill("alice")).toBeNull()
     reopened.unmount()
   })
-  it("includes the verified principal when matching credential-free request scopes", async () => {
-    mocks.multiUser = true
-    await queueResearchWorkspacePrefill(payload(), "alice:user-a")
+  it("imports a saved quickstart handoff when runtime auth can retry after backoff", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+    mocks.configAvailable = false
+    const recover = vi.fn().mockResolvedValueOnce(undefined).mockImplementation(async () => {
+      mocks.configAvailable = true
+      cancelRuntimeAuthBootstrapRecovery()
+    })
+    setRuntimeAuthBootstrapRecovery(recover)
+    mocks.initialize.mockImplementation(recoverRuntimeAuthBootstrap)
+    mocks.upload
+      .mockResolvedValueOnce({ media_id: 101 })
+      .mockResolvedValueOnce({ media_id: 102 })
+
+    const view = renderHook(() =>
+      useResearchWorkspacePrefill("workspace-a", true),
+    )
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(view.result.current.error).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) listener({})
+      await vi.advanceTimersByTimeAsync(4_899)
+    })
+    expect(recover).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(view.result.current.attached).toBe(3)
+    expect(view.result.current.error).toBeNull()
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+  })
+  it("imports a saved handoff when verified cookie config is published in the current tab", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    mocks.configAvailable = false
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(view.result.current.attached).toBe(0)
+    expect(view.result.current.error).toBeNull()
+
+    mocks.configAvailable = true
+    await act(async () => {
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) {
+        listener({ newValue: { authMode: "single-user", authSource: "cookie-session" } })
+      }
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(view.result.current.attached).toBe(3)
+  })
+  it.each([false, true])("imports a verified principal's handoff with a credential-free request scope (cookie=%s)", async (cookieSession) => {
+    mocks.multiUser = !cookieSession
+    const owner = cookieSession ? setQuickstartCookie() : "alice:user-a"
+    await queueResearchWorkspacePrefill(payload(), owner)
     mocks.upload
       .mockResolvedValueOnce({ media_id: 101 })
       .mockResolvedValueOnce({ media_id: 102 })
@@ -2431,7 +2616,13 @@ it.each([
   await waitFor(() => expect(view.result.current.error).not.toBeNull())
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.importing).toBe(false))
-  expect(view.result.current.error).not.toBeNull()
+  const previousError = view.result.current.error
+  expect(previousError).not.toBeNull()
+  mocks.configAvailable = false
+  await act(async () => { await view.result.current.retry() })
+  expect(view.result.current.error).toBe(previousError)
+  expect(writes).toHaveLength(2)
+  mocks.configAvailable = true
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.error).toBeNull())
   expect(writes).toHaveLength(3)

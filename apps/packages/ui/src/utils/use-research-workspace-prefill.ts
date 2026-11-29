@@ -22,6 +22,9 @@ import {
 import { isWorkspaceSourceSelectable } from "@/store/workspace-source-status"
 import { WORKSPACE_STORAGE_KEY } from "@/store/workspace-events"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import { getRuntimeAuthBootstrapRetryDelayMs } from "@/services/tldw/runtime-bootstrap-recovery"
+import { createSafeStorage } from "@/utils/safe-storage"
 import { resolveServicePromptScope } from "@/services/service-prompts"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
@@ -42,6 +45,7 @@ const emptyStatus = {
   importing: false,
   error: null as string | null,
 }
+const cookieConfigStorage = createSafeStorage({ area: "local" })
 
 /** Retain the handoff and successful snapshot IDs until every source can attach. */
 export function useResearchWorkspacePrefill(
@@ -59,6 +63,8 @@ export function useResearchWorkspacePrefill(
   useEffect(() => {
     if (!workspaceId || !hydrated) return
     let active = true
+    let ownerRetry: number | undefined
+    let waitingForOwner = false
     let stopSelection = () => {}
     const controller = new AbortController()
     const isCurrent = () =>
@@ -76,11 +82,47 @@ export function useResearchWorkspacePrefill(
       setStatus(emptyStatus)
       setAttempt((value) => value + 1)
     })
-    setStatus(emptyStatus)
-    const run = async () => {
+    const retainedForWorkspace = retained.current?.workspaceId === workspaceId
+    if (!retainedForWorkspace) setStatus(emptyStatus)
+
+    const scheduleOwnerCheck = (delayMs: number) => {
+      window.clearTimeout(ownerRetry)
+      ownerRetry = window.setTimeout(() => {
+        if (!waitingForOwner || !isCurrent()) return
+        waitingForOwner = false
+        void tldwClient.initialize().catch(() => undefined).then(() => {
+          if (isCurrent()) void run(false)
+        })
+      }, delayMs)
+    }
+    const configWatchers = {
+      [COOKIE_SESSION_CONFIG_KEY]: ({ newValue }: { newValue?: unknown }) => {
+        if (newValue != null && waitingForOwner && isCurrent()) scheduleOwnerCheck(0)
+      },
+    }
+    const run = async (allowOwnerRetry = true) => {
       try {
-        const owner = await getResearchWorkspaceOwner()
+        const owner = await getResearchWorkspaceOwner().catch(() => {
+          if (!isCurrent()) return null
+          // A saved handoff is invisible until the owner can be verified.
+          waitingForOwner = true
+          if (retainedForWorkspace)
+            setStatus((previous) => ({
+              ...previous,
+              importing: false,
+              error: previous.error ?? (
+                retained.current?.completed
+                  ? null
+                  : "Could not verify your session. Retry unfinished imports."
+              ),
+            }))
+          const delay = getRuntimeAuthBootstrapRetryDelayMs()
+          if (allowOwnerRetry && delay !== null) scheduleOwnerCheck(delay)
+          return null
+        })
+        if (!owner) return
         assertCurrent()
+        if (retainedForWorkspace) setStatus(emptyStatus)
         const cached = retained.current
         const payload =
           cached?.ownerScope === owner && !cached.completed
@@ -654,9 +696,12 @@ export function useResearchWorkspacePrefill(
           }))
       }
     }
+    cookieConfigStorage.watch(configWatchers)
     void run()
     return () => {
       active = false
+      window.clearTimeout(ownerRetry)
+      cookieConfigStorage.unwatch(configWatchers)
       controller.abort()
       stopSelection()
       stop()

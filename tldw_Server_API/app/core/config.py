@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     resolve_single_user_api_key,
     resolve_single_user_fixed_id,
 )
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.config_sections.precedence import resolve
 from tldw_Server_API.app.core.config_sections.rag import (
@@ -40,6 +41,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     resolve_default_llm_provider,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
+from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
     custom_openai_config_option_names,
@@ -421,6 +423,12 @@ def get_config_value(
         refresh_config_cache()
     parser = _load_config_parser()
     return parser.get(section, key, fallback=default)
+
+
+def chat_queued_execution_enabled(config_parser: ConfigParserLike | None = None) -> bool:
+    """Return whether chat expects a request queue, honoring the environment override."""
+    parser = _load_config_parser() if config_parser is None else config_parser
+    return load_chat_queued_execution(parser)
 
 
 ACTUAL_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
