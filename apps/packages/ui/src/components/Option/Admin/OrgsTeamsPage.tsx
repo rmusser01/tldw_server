@@ -606,6 +606,9 @@ const TeamsTable = ({ orgId, config, onGuardError, onReadError, expandedTeamIds,
 
 // ── Main Page ──
 
+const ORG_PAGE_SIZE = 20
+type DirectoryView = { q: string; page: number; legacyEnd?: number }
+
 const OrgsTeamsPage: React.FC = () => {
   const { config, authorityLoading } = useCanonicalConnectionConfig()
   const { t } = useTranslation("settings")
@@ -620,7 +623,8 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
   const [orgs, setOrgs] = useState<Org[]>([])
   const [orgsLoading, setOrgsLoading] = useState(false)
   const [searchText, setSearchText] = useState("")
-  const [orgsTotal, setOrgsTotal] = useState<number | null>(null)
+  const [directory, setDirectory] = useState<DirectoryView>({ q: "", page: 1 })
+  const [orgsTotal, setOrgsTotal] = useState(0)
 
   const [createOrgModalOpen, setCreateOrgModalOpen] = useState(false)
   const [createOrgForm] = Form.useForm()
@@ -628,7 +632,6 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const captureScope = useAdminRequestScope(config)
   const orgsRequest = useRef(0)
-  const directorySearch = useRef<string | undefined>(undefined)
   const directoryCheck = useRef<Promise<void> | null>(null)
   const directoryRefresh = useRef<HTMLButtonElement>(null)
   const guardRetry = useRef<HTMLButtonElement>(null)
@@ -645,24 +648,35 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const { runMutation, mutating } = useAdminMutation(captureScope, markAdminGuardFromError)
 
-  const loadOrgs = useCallback(async (search?: string, retryGuard = false) => {
+  const loadOrgs = useCallback(async (retryGuard = false) => {
     const scope = captureScope()
     if (!scope) return
     const request = ++orgsRequest.current
     const current = () => !scope.abortSignal.aborted && request === orgsRequest.current
-    directorySearch.current = search
     setOrgsLoading(true)
     setOrgsError(null)
     try {
-      const params: { search?: string; limit?: number; offset?: number } = { limit: 100 }
-      if (search) params.search = search
-      const result = await tldwClient.listOrgs(params, scope)
+      const offset = (directory.page - 1) * ORG_PAGE_SIZE
+      const result = await tldwClient.listOrgs({ q: directory.q || undefined, limit: ORG_PAGE_SIZE, offset }, scope)
       if (!current()) return
-      setOrgs(Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.organizations ?? [])
-      setOrgsTotal(typeof result?.total === "number" ? result.total : null)
+      const rows = extractRows(result, "items", "data", "organizations")
+      // Older servers may return a complete array or one offset page without a total.
+      let total = pageTotal(result, rows, ORG_PAGE_SIZE, offset)
+      if (typeof result?.total !== "number") {
+        if (rows.length > ORG_PAGE_SIZE) total = rows.length
+        else if (rows.length === ORG_PAGE_SIZE && directory.legacyEnd != null) total = directory.legacyEnd
+      }
+      setOrgs(rows)
+      setOrgsTotal(total)
       if (retryGuard) {
         returnFocus.current = document.activeElement === guardRetry.current
         setAdminGuard(null)
+      }
+      if (offset > 0 && rows.length === 0 && total <= offset) {
+        setDirectory({
+          q: directory.q, page: Math.max(1, Math.ceil(total / ORG_PAGE_SIZE)),
+          legacyEnd: typeof result?.total === "number" ? undefined : total
+        })
       }
     } catch (error) {
       if (!current()) return
@@ -672,7 +686,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     } finally {
       if (current()) setOrgsLoading(false)
     }
-  }, [captureScope, markAdminGuardFromError])
+  }, [captureScope, directory, markAdminGuardFromError])
 
   const onReadError = useCallback((error: unknown) => {
     if (deriveAdminGuardFromError(error) !== "forbidden") {
@@ -681,7 +695,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     }
     // A roster can be forbidden while its directory remains accessible.
     if (!directoryCheck.current) {
-      directoryCheck.current = loadOrgs(directorySearch.current).finally(() => { directoryCheck.current = null })
+      directoryCheck.current = loadOrgs().finally(() => { directoryCheck.current = null })
     }
   }, [loadOrgs, markAdminGuardFromError])
 
@@ -693,7 +707,16 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     }
   }, [adminGuard])
 
-  const handleSearch = () => { void loadOrgs(searchText || undefined) }
+  const showDirectory = (view: DirectoryView) => {
+    orgsRequest.current++
+    if (view.q !== directory.q) {
+      expandedOrgs.current = []
+      expandedTeams.current.clear()
+      setOrgsTotal(0)
+    }
+    if (view.q !== directory.q || view.page !== directory.page) setOrgs([])
+    setDirectory(view)
+  }
 
   const handleCreateOrg = () => runMutation(t("settings:adminOrgs.createOrgFailed", "Failed to create organization"), async (scope) => {
     const values = await createOrgForm.validateFields()
@@ -705,7 +728,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     message.success(t("settings:adminOrgs.orgCreated", "Organization created"))
     setCreateOrgModalOpen(false)
     createOrgForm.resetFields()
-    await loadOrgs()
+    setDirectory(current => ({ q: current.q, page: current.page }))
   })
 
   const orgColumns = [
@@ -744,7 +767,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
       <Alert variant="error" title={t("settings:adminOrgs.forbiddenTitle", "Access Denied")}>
         <Space orientation="vertical">
           <span>{t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}</span>
-          <Button autoFocus ref={guardRetry} loading={orgsLoading} onClick={() => void loadOrgs(directorySearch.current, true)}>
+          <Button autoFocus ref={guardRetry} loading={orgsLoading} onClick={() => void loadOrgs(true)}>
             {t("common:retry", "Retry")}
           </Button>
         </Space>
@@ -766,7 +789,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
       </div>
 
       {orgsError && <Alert variant="error" title={t("settings:adminOrgs.orgsUnavailable", "Organizations unavailable")}>
-        <span>{orgsError}</span><Button onClick={() => void loadOrgs(searchText || undefined)}>{t("common:retry", "Retry")}</Button>
+        <span>{orgsError}</span><Button onClick={() => void loadOrgs()}>{t("common:retry", "Retry")}</Button>
       </Alert>}
       <Card
         title={t("settings:adminOrgs.orgsCardTitle", "Organizations")}
@@ -776,12 +799,15 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
               placeholder={t("settings:adminOrgs.searchOrgs", "Search orgs...")}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              onSearch={handleSearch}
+              onSearch={value => showDirectory({ q: value.trim(), page: 1 })}
               style={{ width: 220 }}
               size="small"
               allowClear
             />
-            <Button ref={directoryRefresh} size="small" icon={<ReloadOutlined />} onClick={() => void loadOrgs(searchText || undefined)}>
+            <Button ref={directoryRefresh} size="small" icon={<ReloadOutlined />} onClick={() => {
+              if (directory.legacyEnd != null) showDirectory({ q: directory.q, page: directory.page })
+              else void loadOrgs()
+            }}>
               {t("common:refresh", "Refresh")}
             </Button>
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOrgModalOpen(true)}>
@@ -790,32 +816,17 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
           </Space>
         }
       >
-        {/* Bounded snapshot disclosure (oversight-page pattern): the orgs list
-            stays at limit:100 until full server pagination lands; say so when
-            the server holds more instead of implying completeness. */}
-        {(orgsTotal != null && orgsTotal > orgs.length) || orgs.length >= 100 ? (
-          <span
-            style={{
-              display: "inline-block",
-              marginBottom: 8,
-              color: "var(--color-text-secondary, #888)",
-              fontSize: "0.85rem"
-            }}
-          >
-            {orgsTotal != null && orgsTotal > orgs.length
-              ? t("settings:adminOrgs.showingOf", "Showing {{shown}} of {{total}}", {
-                  shown: orgs.length,
-                  total: orgsTotal
-                })
-              : t("settings:adminOrgs.showingFirst100", "Showing first 100")}
-          </span>
-        ) : null}
         <Table
+          key={directory.q}
           dataSource={orgs}
           columns={orgColumns}
           rowKey="id"
           loading={orgsLoading}
-          pagination={orgs.length > 20 ? { pageSize: 20 } : false}
+          pagination={{
+            current: directory.page, pageSize: ORG_PAGE_SIZE, total: orgsTotal,
+            hideOnSinglePage: true, showSizeChanger: false,
+            onChange: page => showDirectory({ ...directory, page })
+          }}
           size="small"
           expandable={{
             defaultExpandedRowKeys: expandedOrgs.current,

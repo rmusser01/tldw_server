@@ -517,11 +517,13 @@ export const adminMethods = {
   },
 
   async listOrgs(params?: {
+    q?: string;
     search?: string;
     limit?: number;
     offset?: number;
   }, options?: { configSnapshot?: TldwConfig; abortSignal?: AbortSignal }): Promise<any> {
-    const query = buildQuery(params as Record<string, any>);
+    const { search, q = search, ...pagination } = params ?? {};
+    const query = buildQuery({ ...pagination, q });
     return await bgRequest<any>({
       path: `/api/v1/admin/orgs${query}`,
       method: "GET",
