@@ -477,6 +477,7 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
         "core/Chat/completion_preparation.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
+    "api/v1/endpoints/persona.py": (),
     "api/v1/endpoints/watchlists.py": ("core/Watchlists/output_policy.py",),
 }
 # endpoint -> {name: reason} for a patched name that is deliberately not injected
@@ -485,6 +486,7 @@ NOT_INJECTED: dict[str, dict[str, str]] = {
         "logger": "patched only for `_schedule_audit_background_task`, which stays: `tests/Chat/unit/test_chat_endpoint_helpers.py:120,141`",
         "sys": "patched for the handler's `finally`, which stays: `test_chat_endpoint_simplified.py:3440`",
     },
+    "api/v1/endpoints/persona.py": {},
 }
 DEPS_PROXIES: dict[str, str] = {
     "api/v1/endpoints/chat.py": "_ChatCompletionDeps",
@@ -575,6 +577,23 @@ def test_every_listed_use_case_module_exists_and_not_injected_names_are_patched(
     assert all((APP_ROOT / m).is_file() for mods in HANDLER_USE_CASE_MODULES.values() for m in mods)
     for endpoint, names in NOT_INJECTED.items():
         assert set(names) <= endpoint_patched_names(endpoint), f"{endpoint}: a NOT_INJECTED name is no longer patched"
+
+
+def test_core_persona_stream_modules_import_no_websocket_or_api() -> None:
+    """D9: ``core/Persona/live_stream_*.py`` imports no fastapi, starlette or ``tldw_Server_API.app.api`` module.
+
+    Vacuous until Task M adds the first such module; it then guards every one that follows. An AST check, so a
+    module that imports fastapi only transitively through the api package is caught by the ``app.api`` rule.
+    """
+    banned = ("fastapi", "starlette", "tldw_Server_API.app.api")
+    found = []
+    for path in sorted((APP_ROOT / "core/Persona").glob("live_stream_*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            found += [f"{path.name}:{node.lineno}: {n}" for n in names if any(n == b or n.startswith(b + ".") for b in banned)]
+    assert found == []
 
 
 def _literal_strings(node: ast.AST | None, consts: Mapping[str, ast.AST]) -> list[str]:
