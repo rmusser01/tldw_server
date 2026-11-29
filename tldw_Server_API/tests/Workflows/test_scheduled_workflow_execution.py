@@ -270,9 +270,8 @@ async def test_workflow_run_skips_a_blocked_owner(owned_db, monkeypatch) -> None
     assert owned_db.list_runs(tenant_id="default", user_id="7") == []
 
 
-async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
-    db = WatchlistsDatabase.for_user(7)
+def _audio_occurrence(db):
+    """A finished watchlist run of user 7 with an audio briefing occurrence: (job, run, occurrence)."""
     job = db.create_job(
         name="blocked owner job", description=None, scope_json=json.dumps({}), schedule_expr=None,
         schedule_timezone="UTC", active=True, max_concurrency=1, per_host_delay_ms=0,
@@ -283,6 +282,13 @@ async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monk
         run_id=int(run.id), occurrence_key="blocked-audio",
         contract_json=json.dumps({"audio": {"enabled": True}, "delivery": {}}),
     )
+    return job, run, occurrence
+
+
+async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    job, run, occurrence = _audio_occurrence(db)
     claimed = db.claim_briefing_attempt(occurrence_id=int(occurrence.id), artifact_version=1, adapter="audio")
     attempt_id = int(db.transition_briefing_attempt(int(claimed.id), expected_states={"intent"}, state="queued").id)
     metadata = {
@@ -290,7 +296,10 @@ async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monk
         "briefing_attempt_id": attempt_id, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
     }
     _blocked_seven(monkeypatch)
-    payload = {"user_id": "7", "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata}
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
     assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
     attempt = db.get_briefing_attempt(attempt_id)
     stage = briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id)))[
@@ -301,10 +310,13 @@ async def test_skipped_audio_briefing_workflow_closes_its_attempt(owned_db, monk
 
 async def test_skipped_audio_workflow_with_a_missing_attempt_row_still_skips(owned_db, monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    job, run, occurrence = _audio_occurrence(db)  # the occurrence exists; attempt 999 does not
+    stages = briefing_delivery._read_stages(occurrence)
     _blocked_seven(monkeypatch)
     metadata = {
-        "source": "watchlist_audio_briefing", "briefing_occurrence_id": 999,
-        "briefing_attempt_id": 999, "watchlist_job_id": 1, "watchlist_run_id": 1,
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": int(occurrence.id),
+        "briefing_attempt_id": 999, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
     }
     payload = {
         "user_id": "7", "tenant_id": "default", "mode": "sync",
@@ -312,3 +324,4 @@ async def test_skipped_audio_workflow_with_a_missing_attempt_row_still_skips(own
     }
     assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
     assert owned_db.list_runs(tenant_id="default", user_id="7") == []
+    assert briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id))) == stages  # nothing written

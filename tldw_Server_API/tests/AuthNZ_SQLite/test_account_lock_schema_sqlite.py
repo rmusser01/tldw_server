@@ -820,8 +820,11 @@ async def test_single_user_mode_reads_nothing(lock_db, monkeypatch) -> None:
     assert not calls
 
 
-def _hung_reader(release: threading.Event, then):
+def _hung_reader(release: threading.Event, then, entered: threading.Event | None = None):
+    """A reader that sets ``entered`` when called, then hangs until ``release``."""
     def _read(*args, **kwargs):
+        if entered is not None:
+            entered.set()
         release.wait(10)
         return then(*args, **kwargs)
 
@@ -865,11 +868,13 @@ async def test_a_caller_off_the_loop_warns_once_when_its_wait_on_the_first_read_
 async def test_a_late_first_read_applies_when_it_finishes(lock_db, monkeypatch) -> None:
     await lock_user(lock_db.user_id)
     first_release, second_release, now = threading.Event(), threading.Event(), _fake_clock(monkeypatch)
+    entered = threading.Event()
     real = users_repo.read_blocked_user_ids_sync
-    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, real))
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, real, entered))
     assert blocked_owner_keys() is None
     [first] = _refresh_threads()
     try:
+        assert entered.wait(5)  # the first thread holds the first reader before the second replaces it
         now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
         monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(second_release, real))
         assert blocked_owner_keys() == ()  # past the deadline: a second refresh starts, and hangs too
@@ -884,12 +889,14 @@ async def test_a_late_first_read_applies_when_it_finishes(lock_db, monkeypatch) 
 
 async def test_a_refresh_after_a_hung_one_applies(lock_db, monkeypatch) -> None:
     await lock_user(lock_db.user_id)
-    release, now = threading.Event(), _fake_clock(monkeypatch)
+    release, entered, now = threading.Event(), threading.Event(), _fake_clock(monkeypatch)
     real = users_repo.read_blocked_user_ids_sync
-    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, lambda *_a, **_k: frozenset()))
+    hung_reader = _hung_reader(release, lambda *_a, **_k: frozenset(), entered)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", hung_reader)
     assert blocked_owner_keys() is None
     [hung] = _refresh_threads()
     try:
+        assert entered.wait(5)  # the hung thread holds the hung reader before the real one replaces it
         now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
         monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", real)
         assert blocked_owner_keys() == ()  # past the deadline: the hung refresh is abandoned and a second one starts
@@ -903,12 +910,14 @@ async def test_a_refresh_after_a_hung_one_applies(lock_db, monkeypatch) -> None:
 
 async def test_a_forked_child_starts_its_own_refresh(lock_db, monkeypatch) -> None:
     await lock_user(lock_db.user_id)
-    release = threading.Event()
+    release, entered = threading.Event(), threading.Event()
     real = users_repo.read_blocked_user_ids_sync
-    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(release, lambda *_a, **_k: frozenset()))
+    hung_reader = _hung_reader(release, lambda *_a, **_k: frozenset(), entered)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", hung_reader)
     assert blocked_owner_keys() is None  # a refresh is now running in a thread the "child" will not have
     [parent] = _refresh_threads()
     try:
+        assert entered.wait(5)  # the parent's thread holds the hung reader before the real one replaces it
         blocked_owners._after_fork_in_child()
         monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", real)
         blocked_owner_keys()  # the parent's mark is gone, so this starts the child's own refresh
@@ -923,13 +932,15 @@ async def test_a_forked_child_starts_its_own_refresh(lock_db, monkeypatch) -> No
 @pytest.mark.parametrize("drop", ["reset", "_after_fork_in_child"])
 async def test_a_refresh_started_before_a_reset_never_stores(lock_db, monkeypatch, drop) -> None:
     await lock_user(lock_db.user_id)
-    first_release, second_release = threading.Event(), threading.Event()
+    first_release, second_release, entered = threading.Event(), threading.Event(), threading.Event()
     _fake_clock(monkeypatch)
     real = users_repo.read_blocked_user_ids_sync
-    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, lambda *_a, **_k: frozenset()))
+    first_reader = _hung_reader(first_release, lambda *_a, **_k: frozenset(), entered)
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", first_reader)
     assert blocked_owner_keys() is None
     [first] = _refresh_threads()
     try:
+        assert entered.wait(5)  # the first thread holds the first reader before the second replaces it
         getattr(blocked_owners, drop)()
         monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(second_release, real))
         assert blocked_owner_keys() is None  # the first read after the reset starts, and hangs
