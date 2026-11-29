@@ -28,6 +28,7 @@ Finish the nested member-panel lifecycle and legacy pagination boundaries in TAS
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 On unchanged dev 0cb8fe10f7 the active request guards from eb0c8c9e52 passed on both rosters. The nested paging from 54d6cd40ab reached entry 101 with limit 20 and offsets 0 through 100 and returned to page one without prefetch. The mounted probes found six failures on dev and on pushed PR #3740 at 4e6488a65d: both panels retained a late ordinary error on reopening, closed 403s affected the directory, and both exactly-20 legacy collections hid all pagination after an empty next page. All nine permanent regression cases failed on the outer-directory parent 93bec56f8d. The nested fix passed 459 shared Admin/client tests across 60 files, with all 57 directly related tests repeated on the final source, plus all 18 independent mounted controls. Scoped TypeScript and git diff checks passed. ESLint reported the same nine pre-existing explicit-any warnings and zero errors on the parent and fix. Bandit cannot parse these TypeScript files. The mounted controls use the real admin domain methods with synthetic transport responses; no live role changes were performed.
+Published with the directory and member-list recovery in https://github.com/rmusser01/tldw_server/pull/3740 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
