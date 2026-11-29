@@ -1,0 +1,68 @@
+---
+id: TASK-15721
+title: Audit backend API implementations at 6fb5d1cb and reconcile findings
+status: Done
+created_date: 2026-11-27 21:46
+labels:
+- backend-audit
+- coverage
+priority: high
+documentation:
+- backlog/docs/backend-api-audit-6fb5d1cb-manifest.md
+- backlog/docs/backend-api-audit-6fb5d1cb-coverage.md
+- backlog/docs/backend-api-audit-6fb5d1cb-shared-behavior.md
+updated_date: 2026-11-29 18:57
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Track the requested module-by-module audit of committed backend production sources at 6fb5d1cbf21f46f78d6bb77609f7bef3f47091b2. This checkout also contains unrelated pending changes. Line references and evidence use the Git object. Keep the exact inventory, examined files, task IDs, exclusions, open leads and resume location in Backlog.md.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 A reproducible, feature-grouped manifest covers routes, dependencies, schemas, core and DB implementations, migrations, services, workers and first-party entry-point dependencies.
+- [x] #2 Each implementation review batch records its exact paths, callers and tests, findings, limitations and next file.
+- [x] #3 Shared behavior and actual workload costs are checked across modules, with intentional differences recorded.
+- [x] #4 Every verified actionable issue maps to a specific new or existing task and final per-module counts reconcile to the manifest.
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Pin the source and inventory tracked implementation files.
+2. Trace features in batches and record an explicit coverage ledger.
+3. Compare repeated behavior with shared helpers and verify cost/compatibility.
+4. Reconcile the ledger, task IDs, priority and outstanding work.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Baseline search found design-only [audit record 12023](https://github.com/rmusser01/tldw_server/blob/6fb5d1cbf21f46f78d6bb77609f7bef3f47091b2/backlog/tasks/task-12023%20-%20Design-comprehensive-repository-audit-with-parallel-agents.md) and planning-only [audit record 12024](https://github.com/rmusser01/tldw_server/blob/6fb5d1cbf21f46f78d6bb77609f7bef3f47091b2/backlog/tasks/task-12024%20-%20Create-comprehensive-repository-audit-implementation-plan.md). Their scopes concern a different, repository-wide process. This task tracks execution of the backend API audit.
+Baseline batch. DOC-1 (backlog/docs/backend-api-audit-6fb5d1cb-manifest.md) enumerates 2,839 tracked sources across 14 feature groups, with a pinned repository path per ID and a reproducible SHA-256 digest. Evidence comes from an isolated git archive of the commit. Counts exclude tests, model data, third-party/browser assets, and build-only examples. Static searches cover route groups, API utilities, core Utils, dependencies and database abstractions. Only paths recorded in the coverage ledger earn implementation-review credit. Detailed open batches and finding IDs follow. Next global path in manifest order: Dockerfiles/ACP/Dockerfile.
+First implementation checkpoint is recorded in the coverage ledger. It contains per-feature counts, exact manifest-ID ranges for the Jobs/storage, media/retrieval, content and registry/utility batches, and the first open path. The initial 427 unique paths include 89 declaration-only files. Additional caller fragments and 2,694 compiled Python sources serve as evidence without receiving automatic full-file credit. Initial links include TASK-15721.1001, .1006, .2001 and .3001. The feature ledger is the source of truth for later checkpoints.
+Checkpoint 2. DOC-2 records 760 unique reviewed manifest entries, including 89 bodyless declaration modules and 113 verified import-only facades. The next unreviewed file in repository order in this checkpoint is ID 1, Dockerfiles/ACP/Dockerfile. The ledger lists exact per-feature ranges and confirmed IDs. DOC-3 inventories 727 directly imported helpers or interface types across API utilities/dependencies, core Utils and DB abstractions, with matched callers and contract differences. Static checks identified 2,700 HTTP/WebSocket decorator declarations and 609 cross-file duplicate-body groups for follow-up. Using the pinned FastAPI 0.136.3, 239 router-contract and API-utility tests passed. An initial run with locally installed 0.142.2 failed 12 tests on opaque included routes. It was excluded as a baseline defect. Three real literal-route dispatch failures were confirmed with 0.136.3, and MCP runtime-vs-registry order was verified correct. Backlog checks include open and completed work plus post-baseline fixes on separate local refs. Only Backlog records are modified.
+Final implementation and filing batches are reconciled in DOC-2. DOC-3 distinguishes local measurements from code-derived costs and identifies checks still needed for exploratory leads. The source review covers every manifest ID.
+
+This review examined the backend at the pinned commit. The pull request carries its findings onto a newer dev branch. Recheck a finding against the current implementation before scheduling a fix. The audit moved from local number 12028 to TASK-15721 because dev already assigned the earlier number to an RPG task. Each finding keeps its original child suffix.
+
+The records follow [ADR-059](../../Docs/ADR/059-backlog-py-task-editor-cutover.md) for editing and [ADR-084](../../Docs/ADR/084-backlog-task-ids-unique-checked-on-every-pr.md) for ID uniqueness. This records-only change requires no new architecture decision.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Audited 2,839 of 2,839 files at 6fb5d1cbf21f46f78d6bb77609f7bef3f47091b2 across all 14 feature groups. 2,512 verified observations map to 2,470 audit child tasks and 5 pre-existing Backlog tasks. DOC-1 is the reproducible manifest, DOC-2 links coverage and ID dispositions, and DOC-3 records shared behavior, workload measurements, test boundaries and uncertain leads. All audit child tasks have verified IDs, To Do status, priority and regression criteria. The pinned router and utility selection passed 239 tests. Targeted module checks and results are in DOC-3. Bandit examined the Backlog-only scope and found no Python lines. PostgreSQL and hosted provider execution were outside the evidence used.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->
