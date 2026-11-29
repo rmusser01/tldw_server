@@ -1,7 +1,8 @@
 """Code moved out of ``api/v1/endpoints`` that the endpoint-scoped guards must keep scanning.
 
-Five guards scope themselves to the endpoints tree: the bearer-parsing ratchet, the auth-deps
-import boundary, the two AuthNZ call-site guardrails and the raw-SQL ratchet. When a task moves
+Seven guards scope themselves to the endpoints tree: the bearer-parsing ratchet, the auth-deps
+import boundary, the two AuthNZ call-site guardrails, the raw-SQL ratchet, the claim-first
+single-user-mode guardrail and the privilege-catalog scope sync. When a task moves
 endpoint code elsewhere, it appends the destination here so the move never leaves that code
 unguarded (TASK-13950.20 ruling 9). Entries are exact files, or a directory standing for its
 ``*.py`` files; a whole shared package is not listed because it holds code the guards were

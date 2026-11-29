@@ -360,7 +360,7 @@ IMPORT_FIRST_MODULES = (
 def test_each_chat_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
     """Import ``module`` first, then ``chat_service``; a module that binds ``cs`` must bind ``chat_service`` itself.
 
-    Trivial until PR E: no destination binds ``cs`` yet, so only the clean first import is checked.
+    A module that never binds ``cs`` only has to import cleanly first.
     """
     assert importlib.util.find_spec(module) is not None
     r = subprocess.run(  # noqa: S603  # nosec B603  # sys.executable and a fixed script
@@ -581,6 +581,27 @@ def test_handler_use_case_code_reads_no_endpoint_patched_name_bare() -> None:
     assert handler_use_case_violations(APP_ROOT, HANDLER_USE_CASE_MODULES, NOT_INJECTED) == []
 
 
+def persona_glob_mismatch(app_root: Path, listed: Iterable[str]) -> list[str]:
+    """Files the ``live_stream_*.py`` glob finds that are not listed (``+``), and listed names it does not find (``-``)."""
+    globbed = {p.relative_to(app_root).as_posix() for p in (app_root / "core/Persona").glob("live_stream_*.py")}
+    return [f"+{m}" for m in sorted(globbed - set(listed))] + [f"-{m}" for m in sorted(set(listed) - globbed)]
+
+
+def test_the_listed_persona_modules_are_exactly_the_live_stream_glob() -> None:
+    """A new ``live_stream_*.py`` must be listed, or the attribute, patched-name and closure pins never see it."""
+    listed = HANDLER_USE_CASE_MODULES["api/v1/endpoints/persona.py"]
+    assert listed, "no persona module is listed"
+    assert persona_glob_mismatch(APP_ROOT, listed) == []
+
+
+def test_an_unlisted_or_missing_live_stream_module_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "core/Persona").mkdir(parents=True)
+    for name in ("live_stream_a.py", "live_stream_new.py"):
+        (tmp_path / "core/Persona" / name).write_text("")
+    listed = ("core/Persona/live_stream_a.py", "core/Persona/live_stream_gone.py")
+    assert persona_glob_mismatch(tmp_path, listed) == ["+core/Persona/live_stream_new.py", "-core/Persona/live_stream_gone.py"]
+
+
 def test_every_listed_use_case_module_exists_and_not_injected_names_are_patched() -> None:
     assert all((APP_ROOT / m).is_file() for mods in HANDLER_USE_CASE_MODULES.values() for m in mods)
     for endpoint, names in NOT_INJECTED.items():
@@ -654,15 +675,12 @@ def test_banned_persona_stream_imports_passes_a_clean_source() -> None:
 def test_core_persona_stream_modules_import_no_websocket_or_api() -> None:
     """D9: ``core/Persona/live_stream_*.py`` imports no fastapi, starlette or ``tldw_Server_API.app.api`` module.
 
-    Vacuous until Task M adds the first such module; it then guards every one that follows. Direct imports only:
+    Guards every module of the persona live stream (the test counts them). Direct imports only:
     a module that reaches fastapi through another core module is not caught here.
     """
-    assert (APP_ROOT / "core/Persona").is_dir()
-    found = [
-        f"{path.name}:{hit}"
-        for path in sorted((APP_ROOT / "core/Persona").glob("live_stream_*.py"))
-        for hit in banned_persona_stream_imports(path.read_text(encoding="utf-8"))
-    ]
+    paths = sorted((APP_ROOT / "core/Persona").glob("live_stream_*.py"))
+    assert paths, "the glob matches no live_stream module, so nothing was scanned"
+    found = [f"{path.name}:{hit}" for path in paths for hit in banned_persona_stream_imports(path.read_text(encoding="utf-8"))]
     assert found == []
 
 
@@ -693,21 +711,21 @@ def _find_class(tree: ast.Module, name: str) -> ast.ClassDef | None:
     return next((n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == name), None)
 
 
-def proxy_names(app_root: Path, endpoint: str, proxies: Mapping[str, str]) -> set[str] | None:
-    """The ``NAMES`` literal of the endpoint's deps proxy, or None while the proxy does not exist."""
+def proxy_names(app_root: Path, endpoint: str, proxies: Mapping[str, str]) -> set[str]:
+    """The ``NAMES`` literal of the endpoint's deps proxy; a missing or renamed proxy or ``NAMES`` raises ``LookupError``."""
     path = app_root / endpoint
     cls = _find_class(ast.parse(path.read_text(encoding="utf-8")), proxies[endpoint]) if path.is_file() else None
     if cls is None:
-        return None
+        raise LookupError(f"{endpoint}: deps proxy class {proxies[endpoint]} not found")
     for n in cls.body:
         target = n.target if isinstance(n, ast.AnnAssign) else n.targets[0] if isinstance(n, ast.Assign) else None
         if isinstance(target, ast.Name) and target.id == "NAMES":
             return set(_literal_strings(n.value, {}))
-    return None
+    raise LookupError(f"{endpoint}: {proxies[endpoint]} has no NAMES")
 
 
-def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str] | None:
-    """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); None until it exists.
+def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str]:
+    """Declared fields of the class behind ``state`` (``ChatCompletionCall``) or ``st`` (``PersonaLiveStream``); a missing class raises ``LookupError``.
 
     Method names are not fields: ``state_methods`` lists them, and a method may be read or called, never stored.
     """
@@ -734,18 +752,18 @@ def state_slots(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...
                     else:
                         slots.add(t.id)
         return slots
-    return None
+    raise LookupError(f"{alias}: state class {cls_name} not found")
 
 
 def state_methods(app_root: Path, alias: str, modules: Mapping[str, tuple[str, ...]]) -> set[str]:
-    """Method names of the class behind ``state`` or ``st`` (empty until it exists)."""
+    """Method names of the class behind ``state`` or ``st``; a missing class raises ``LookupError``."""
     endpoint, cls_name = STATE_CLASS[alias]
     paths = [app_root / CALL_STATE] if alias == "state" else [app_root / m for m in modules.get(endpoint, ())]
     for path in paths:
         cls = _find_class(ast.parse(path.read_text(encoding="utf-8")), cls_name) if path.is_file() else None
         if cls is not None:
             return {n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    return set()
+    raise LookupError(f"{alias}: state class {cls_name} not found")
 
 
 def _scope_attribute_reads(scope: ast.AST) -> list[tuple[str, str, int, bool]]:
@@ -786,25 +804,25 @@ def attribute_violations(
             )
             if fn is not None:
                 scopes.append((endpoint, fn))
-        names = proxy_names(app_root, endpoint, proxies) if endpoint in proxies else None
+        names = proxy_names(app_root, endpoint, proxies) if endpoint in proxies else None  # an endpoint with no proxy has no deps reads
         for where, scope in scopes:
             for kind, attr, line, is_store in _scope_attribute_reads(scope):
                 if kind == "deps":
                     # a persona module's `st.deps.x` reads the persona proxy; a chat module's `deps.x` the chat proxy
-                    if names is not None and attr not in names:
+                    if names is not None and attr not in names:  # None only for an endpoint with no proxy
                         out.append(f"{where}:{line}: deps.{attr} is not in {proxies[endpoint]}.NAMES")
                     continue
                 own = STATE_CLASS[kind][0]
                 if own != endpoint:
                     continue
                 slots = state_slots(app_root, kind, modules)
-                if slots is not None and attr not in slots and not (not is_store and attr in state_methods(app_root, kind, modules)):
+                if attr not in slots and not (not is_store and attr in state_methods(app_root, kind, modules)):
                     out.append(f"{where}:{line}: {kind}.{attr} is not a {STATE_CLASS[kind][1]} field")
     return out
 
 
 def undeclared_attribute_reads(app_root: Path) -> list[str]:
-    """``deps.x`` / ``st.deps.x`` outside the proxy's ``NAMES``; ``state.x`` / ``st.x`` outside the state class; vacuous until they exist."""
+    """``deps.x`` / ``st.deps.x`` outside the proxy's ``NAMES``; ``state.x`` / ``st.x`` outside the state class; a missing proxy or class raises."""
     return attribute_violations(app_root, HANDLER_USE_CASE_MODULES, DEPS_PROXIES, HANDLER_FUNCTIONS)
 
 
@@ -873,10 +891,25 @@ def test_an_undeclared_deps_state_or_st_read_is_reported(tmp_path: Path) -> None
     assert len(got) == 8, got  # the declared reads (deps.route_model, state.known/local_slot/release(), st.ws/kind/run, bare st.run) pass
 
 
-def test_the_attribute_check_is_vacuous_until_the_proxy_and_class_exist(tmp_path: Path) -> None:
+def test_a_missing_or_renamed_proxy_or_state_class_fails_the_attribute_check(tmp_path: Path) -> None:
     (tmp_path / "core").mkdir()
     (tmp_path / "core" / "m.py").write_text("def f(deps, state, st):\n    return deps.x, state.y, st.z, st.deps.w\n")
-    assert attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/m.py",)}, DEPS_PROXIES, {}) == []
+    with pytest.raises(LookupError, match="deps proxy class _ChatCompletionDeps not found"):
+        attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/m.py",)}, DEPS_PROXIES, {})
+    _mini_tree(tmp_path)
+    ep = tmp_path / "api/v1/endpoints/chat.py"
+    ep.write_text(ep.read_text().replace("_ChatCompletionDeps", "_RenamedDeps"))
+    with pytest.raises(LookupError, match="deps proxy class _ChatCompletionDeps not found"):
+        attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/uc_chat.py",)}, DEPS_PROXIES, {})
+    ep.write_text(ep.read_text().replace("_RenamedDeps", "_ChatCompletionDeps"))
+    state = tmp_path / "core/Chat/call_state.py"
+    state.write_text(state.read_text().replace("ChatCompletionCall", "RenamedCall"))
+    with pytest.raises(LookupError, match="state class ChatCompletionCall not found"):
+        attribute_violations(tmp_path, {"api/v1/endpoints/chat.py": ("core/uc_chat.py",)}, DEPS_PROXIES, {})
+    persona = tmp_path / "core/uc_persona.py"
+    persona.write_text(persona.read_text().replace("PersonaLiveStream", "RenamedStream"))
+    with pytest.raises(LookupError, match="state class PersonaLiveStream not found"):
+        attribute_violations(tmp_path, {"api/v1/endpoints/persona.py": ("core/uc_persona.py",)}, DEPS_PROXIES, {})
 
 
 # TASK-13950.26 PR C: the watchlists outputs purge runs through core, not the DB handle.
@@ -1006,9 +1039,27 @@ def _handler(path: Path, name: str) -> ast.AST:
     return next(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
 
 
+def use_case_reflection_calls(app_root: Path, endpoint: str, modules: Mapping[str, tuple[str, ...]]) -> list[str]:
+    """``module:line name()`` for each ``locals()``/``vars()``/``dir()`` call in the modules listed for ``endpoint``."""
+    out: list[str] = []
+    for module in modules[endpoint]:
+        tree = ast.parse((app_root / module).read_text(encoding="utf-8"))
+        out += [f"{module}:{line} {name}()" for name, line in reflection_calls(tree)]
+    return out
+
+
 @pytest.mark.parametrize("file,name", sorted(HANDLER_FILES.items()))
 def test_the_handlers_look_up_no_local_by_name(file: str, name: str) -> None:
-    assert reflection_calls(_handler(APP_ROOT / "api/v1/endpoints" / file, name)) == []
+    endpoint = f"api/v1/endpoints/{file}"
+    assert reflection_calls(_handler(APP_ROOT / endpoint, name)) == []
+    assert HANDLER_USE_CASE_MODULES[endpoint], "no use-case module is listed, so none was scanned"
+    assert use_case_reflection_calls(APP_ROOT, endpoint, HANDLER_USE_CASE_MODULES) == []
+
+
+def test_a_locals_lookup_in_a_use_case_module_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core/uc.py").write_text("def f():\n    return locals().get('x')\n")
+    assert use_case_reflection_calls(tmp_path, "e.py", {"e.py": ("core/uc.py",)}) == ["core/uc.py:2 locals()"]
 
 
 def test_a_locals_lookup_is_reported_except_the_prologue(tmp_path: Path) -> None:
@@ -1312,7 +1363,7 @@ def deps_proxy_violations(app_root: Path, proxies: Mapping[str, str]) -> list[st
 
 def test_endpoint_deps_read_the_module_at_call_time() -> None:
     assert deps_proxy_violations(APP_ROOT, DEPS_PROXIES) == []
-    # not vacuous: the chat proxy exists once PR H lands
+    # not vacuous: the chat proxy exists
     assert (APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8").count("class _ChatCompletionDeps") == 1
 
 
@@ -1846,3 +1897,219 @@ def test_a_dropped_import_behind_a_deps_name_is_reported_by_name(tmp_path: Path)
     assert unbound_proxy_names(tmp_path, proxies) == ["api/v1/endpoints/persona.py: helper_b"]
     ep.write_text(good.replace("def _local(): ...\n", ""))
     assert unbound_proxy_names(tmp_path, proxies) == ["api/v1/endpoints/persona.py: _local"]
+
+
+# ---- TASK-13950.26 close-out: the persona per-call-operation source guards (moved from tests/Persona, which no gate runs) --
+# They read source text only: no fixture, no database. The PostgreSQL tests stay in
+# tests/Persona/test_persona_postgres_per_call_operations.py.
+
+_ENDPOINT = "api/v1/endpoints/persona.py"
+_STATE_PREFIX = re.compile(r"\bst\.(?:deps\.)?")
+
+
+def _bare(text: str) -> str:
+    """The name without the per-call state's ``st.`` / ``st.deps.`` prefix (the rewrite put the handle there)."""
+    return _STATE_PREFIX.sub("", text)
+
+
+def _persona_sources() -> dict[str, str]:
+    """The endpoint and every ``core/Persona/live_stream_*.py``: the code that holds the session's handle."""
+    paths = [APP_ROOT / _ENDPOINT, *sorted((APP_ROOT / "core/Persona").glob("live_stream_*.py"))]
+    return {p.relative_to(APP_ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
+
+
+# Off-loop uses of a persona session's handle, and the wrapper each must use: the WebSocket owns
+# every call, and the two helpers its turns call join an HTTP request's operation when there is one.
+_OWNED = ("persona_scope_db", "chacha_operation(independent=True)(")
+_HANDLE_SITES = {
+    "core/Persona/live_conversation.py": ("profile_store", "chacha_operation()("),
+    "core/Persona/exemplar_runtime.py": ("persona_scope_db", "chacha_operation()("),
+}
+
+
+def wrapper_violations(sources: dict[str, str]) -> tuple[list[str], int]:
+    """``(unwrapped to_thread calls on the handle, wrapped count)``; a file not in ``_HANDLE_SITES`` uses ``_OWNED``."""
+    unwrapped, wrapped = [], 0
+    for rel, text in sources.items():
+        handle, wrapper = _HANDLE_SITES.get(rel, _OWNED)
+        for node in ast.walk(ast.parse(text)):
+            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "asyncio.to_thread" and node.args):
+                continue
+            if handle not in _bare(ast.unparse(node)):
+                continue
+            callable_text = _bare(ast.unparse(node.args[0]))
+            if callable_text.startswith(wrapper):
+                wrapped += 1
+            else:
+                unwrapped.append(f"{rel}:{node.lineno} {callable_text}")
+    return unwrapped, wrapped
+
+
+def test_every_off_loop_persona_handle_call_runs_in_its_own_operation():
+    sources = {rel: (APP_ROOT / rel).read_text(encoding="utf-8") for rel in _HANDLE_SITES} | _persona_sources()
+    unwrapped, wrapped = wrapper_violations(sources)
+    assert unwrapped == [], f"wrap these in the file's chacha_operation(...)(callable): {unwrapped}"
+    assert wrapped == 24  # persona.py's 19 original calls + 3 admission/transcript calls, and the helpers' 2
+
+
+# Calls that receive the session's handle but own their ChaCha work themselves, or end the session.
+_SELF_OWNING = {
+    "asyncio.to_thread",
+    "resolve_persona_exemplar_runtime_context",
+    "live_conversation.complete_persona_turn",
+    "handle_skill_tool_call",
+    "persona_scope_db.close_all_connections",
+    "persona_scope_db.close_connection",
+}
+# The session's analytics helpers close over the handle; they are async, so every call is awaited.
+_HANDLE_HELPERS = {
+    "_resolve_persona_live_event_persona_id",
+    "_upsert_persona_live_session_summary_safe",
+    "_record_persona_live_voice_event_safe",
+}
+
+
+def event_loop_violations(sources: dict[str, str]) -> tuple[list[str], list[str], int]:
+    """``(handle calls on the loop, unawaited helper calls, handle calls examined)``."""
+    on_loop, unawaited, examined = [], [], 0
+    for rel, text in sources.items():
+        tree = ast.parse(text)
+        awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            target = node.func
+            if _bare(ast.unparse(target)) in _HANDLE_HELPERS and id(node) not in awaited:
+                unawaited.append(f"{rel}:{node.lineno} {ast.unparse(target)}")
+            per_call = isinstance(target, ast.Call) and ast.unparse(target.func).startswith("chacha_operation(")
+            callee = target.args[0] if per_call else target
+            passes_handle = "persona_scope_db" in {
+                _bare(ast.unparse(v)) for v in [*node.args, *(k.value for k in node.keywords)]
+            }
+            calls_handle = isinstance(callee, ast.Attribute) and _bare(ast.unparse(callee.value)) == "persona_scope_db"
+            if passes_handle or calls_handle:
+                examined += 1
+                if _bare(ast.unparse(callee)) not in _SELF_OWNING:
+                    on_loop.append(f"{rel}:{node.lineno} {ast.unparse(target)}")
+    return on_loop, unawaited, examined
+
+
+def test_no_persona_handle_call_runs_on_the_event_loop():
+    """On the loop, a call's checkout would stall the whole server for pool_timeout when the pool is full."""
+    on_loop, unawaited, examined = event_loop_violations(_persona_sources())
+    assert (
+        on_loop == []
+    ), f"run these as await asyncio.to_thread(chacha_operation(independent=True)(fn), ...): {on_loop}"
+    assert unawaited == [], f"await these: {unawaited}"
+    # Counted at 0ea4687079 with this logic on the base source: every call that passes or calls the handle.
+    assert examined == 23, "the guard no longer sees the handle calls it was written for"
+
+
+# The session's writes. Each must finish once queued, even if the session's task is cancelled meanwhile.
+_WRITES = {
+    "persona_scope_db.upsert_persona_live_voice_session_summary",
+    "record_persona_live_voice_event",
+    "_persist_persona_session_preferences",
+}
+
+
+def shield_violations(sources: dict[str, str]) -> tuple[list[str], int]:
+    """``(queued writes not under run_quiescent_operation, shielded count)``."""
+    unshielded, shielded = [], 0
+    for rel, text in sources.items():
+        tree = ast.parse(text)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "asyncio.to_thread" and node.args):
+                continue
+            wrapped = node.args[0]
+            inner = _bare(ast.unparse(wrapped.args[0])) if isinstance(wrapped, ast.Call) and wrapped.args else ""
+            if inner not in _WRITES:
+                continue
+            parent = parents.get(node)
+            if isinstance(parent, ast.Call) and ast.unparse(parent.func) == "run_quiescent_operation":
+                shielded += 1
+            else:
+                unshielded.append(f"{rel}:{node.lineno} {inner}")
+    return unshielded, shielded
+
+
+def test_every_persona_write_is_shielded_once_queued():
+    """A cancel that lands while a write's executor job is still queued would drop the write."""
+    assert shield_violations(_persona_sources()) == ([], 4), "wrap these as run_quiescent_operation(asyncio.to_thread(...))"
+
+
+_PERSONA_GOOD = """
+async def f(st, x):
+    await asyncio.to_thread(chacha_operation(independent=True)(get_persona_profile), st.persona_scope_db, x)
+    await st._record_persona_live_voice_event_safe(x)
+    await run_quiescent_operation(asyncio.to_thread(chacha_operation(independent=True)(
+        st.persona_scope_db.upsert_persona_live_voice_session_summary), x))
+    st._emit = st._emit
+    _emit = st._emit
+"""
+# name -> (source, expected (on-loop, unwrapped, unshielded, unawaited) counts)
+_PERSONA_MUTATIONS = {
+    "handle-called-on-the-loop": ("async def g(st, x):\n    st.persona_scope_db.get_persona_profile(x)\n", (1, 0, 0, 0)),
+    "unwrapped-to-thread": (
+        "async def g(st, x):\n    await asyncio.to_thread(st.persona_scope_db.get_persona_profile, x)\n",
+        (0, 1, 0, 0),
+    ),
+    "unshielded-write": (
+        "async def g(st, x):\n    await asyncio.to_thread(chacha_operation(independent=True)("
+        "st.persona_scope_db.upsert_persona_live_voice_session_summary), x)\n",
+        (0, 0, 1, 0),
+    ),
+    "unawaited-helper": ("async def g(st, x):\n    st._record_persona_live_voice_event_safe(x)\n", (0, 0, 0, 1)),
+}
+
+
+def test_the_source_guards_accept_the_state_prefixed_form():
+    sources = {_ENDPOINT: _PERSONA_GOOD}
+    assert wrapper_violations(sources) == ([], 2)
+    assert event_loop_violations(sources) == ([], [], 1)
+    assert shield_violations(sources) == ([], 1)
+
+
+@pytest.mark.parametrize("filename", [_ENDPOINT, "core/Persona/live_stream_events.py"])
+@pytest.mark.parametrize("name", sorted(_PERSONA_MUTATIONS))
+def test_the_source_guards_report_each_seeded_mutation(name, filename):
+    text, expected = _PERSONA_MUTATIONS[name]
+    sources = {filename: _PERSONA_GOOD + "\n" + text}
+    on_loop, unawaited, _ = event_loop_violations(sources)
+    unwrapped, _ = wrapper_violations(sources)
+    unshielded, _ = shield_violations(sources)
+    assert (len(on_loop), len(unwrapped), len(unshielded), len(unawaited)) == expected
+    assert all(filename in v for v in [*on_loop, *unwrapped, *unshielded, *unawaited])
+
+
+# ---- TASK-13950.26 close-out: the error ladder catches only Exception subclasses (moved from tests/Chat/integration) ----
+LADDER = "chat_completion_error_response"
+
+
+def ladder_clause_types(source: str, namespace: Mapping[str, object]) -> tuple[int, list[object]]:
+    """``(handler clauses of the ladder, every caught type that is not an Exception subclass)``."""
+    tree = ast.parse(source)
+    ladder = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == LADDER)
+    clauses = [h for t in ast.walk(ladder) if isinstance(t, ast.Try) for h in t.handlers]
+    caught: list[object] = []
+    for h in clauses:
+        found = eval(compile(ast.Expression(h.type), "<clause>", "eval"), dict(namespace))  # noqa: S307  # nosec B307  # a type name from our own source
+        caught += found if isinstance(found, tuple) else [found]
+    return len(clauses), [t for t in caught if not (isinstance(t, type) and issubclass(t, Exception))]
+
+
+def test_every_ladder_clause_catches_only_exception_subclasses() -> None:
+    import inspect
+
+    from tldw_Server_API.app.api.v1.utils import chat_http_errors
+
+    count, bad = ladder_clause_types(inspect.getsource(chat_http_errors), vars(chat_http_errors))
+    assert count == 8
+    assert bad == []
+
+
+def test_a_ladder_clause_catching_a_base_exception_is_reported() -> None:
+    src = f"async def {LADDER}(e):\n    try:\n        pass\n    except KeyboardInterrupt:\n        pass\n    except (ValueError, OSError):\n        pass\n"
+    count, bad = ladder_clause_types(src, {"KeyboardInterrupt": KeyboardInterrupt, "ValueError": ValueError, "OSError": OSError})
+    assert (count, bad) == (2, [KeyboardInterrupt])
