@@ -43,17 +43,16 @@ from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, M
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Moderation.review_service import (
     capture_moderation_review_item,
     is_moderation_review_capture_enabled,
 )
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
 from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import require_workspace_for_chat_creation
-
 
 _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,

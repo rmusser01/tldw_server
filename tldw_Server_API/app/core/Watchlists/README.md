@@ -12,7 +12,7 @@ Security egress policy.
 - Templates and reports: `template_store.py`, `template_composer_ast.py`,
   `template_composer_roundtrip.py`, and `report_evidence.py`.
 - Alerts and outputs: `alert_rules.py`, `content_alerts.py`,
-  `output_enrichment_handler.py`, and `audio_artifact_projection.py`.
+  `output_enrichment_handler.py`, `output_policy.py` (expired-output purge and the TTS-brief default), and `audio_artifact_projection.py`.
 - Interop: `opml.py`, `websub.py`, and `audio_briefing_workflow.py`.
 - API endpoints and schemas: `app/api/v1/endpoints/watchlists.py`,
   `app/api/v1/endpoints/watchlist_alert_rules.py`, and

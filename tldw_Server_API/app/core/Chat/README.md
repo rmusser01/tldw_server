@@ -62,7 +62,8 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 
 ## Request Lifecycle
 ```
-FastAPI endpoint (app/api/v1/endpoints/chat.py)
+FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases in
+ core/Chat/completion_admission.py, completion_preparation.py and completion_execution.py)
       │
       ├─► `chat_helpers.validate_request_payload`
       │       (size, multimedia, schema)
