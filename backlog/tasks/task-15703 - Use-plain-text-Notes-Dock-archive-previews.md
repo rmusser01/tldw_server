@@ -10,6 +10,7 @@ references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/superpowers/plans/2026-10-03-notes-chat-ux-remediation-plan.md
 - Docs/ADR/065-independent-notes-knowledge-provenance.md
+- https://github.com/rmusser01/tldw_server/pull/3724
 ---
 
 ## Description
