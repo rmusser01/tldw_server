@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ViewMediaPage, { MEDIA_STALE_CHECK_INTERVAL_MS } from '../ViewMediaPage'
+import { mediaSearchPageFixture } from './mediaSearchPageFixture'
 import { useMediaNavigationState } from '../hooks/useMediaNavigationState'
 import { useConnectionStore } from '@/store/connection'
 import type { MediaResultItem } from '@/components/Media/types'
@@ -58,7 +59,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => mocks.queryClient,
   useQuery: () => ({
-    data: mocks.queryData,
+    data: mediaSearchPageFixture(mocks.queryData),
     refetch: mocks.refetch,
     isLoading: false,
     isFetching: false
@@ -407,7 +408,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     mocks.queryData = []
     mocks.detailById = {}
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -559,7 +560,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
       }
       return originalRequest(request)
     })
-    mocks.refetch.mockImplementation(async () => ({ data: mocks.queryData }))
+    mocks.refetch.mockImplementation(async () => ({ data: mediaSearchPageFixture(mocks.queryData) }))
     renderMediaPage('/media?id=1')
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('1'))
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected item' }))
@@ -894,7 +895,7 @@ describe('ViewMediaPage Stage 1 trash undo flow', () => {
       }
     }
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -1027,7 +1028,7 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
       }
     }
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()

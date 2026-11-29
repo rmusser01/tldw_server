@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import axe from 'axe-core'
 import ViewMediaPage from '../ViewMediaPage'
+import { mediaSearchPageFixture } from './mediaSearchPageFixture'
 
 const mocks = vi.hoisted(() => ({
   queryClient: { removeQueries: vi.fn() },
@@ -38,7 +39,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
-    data: mocks.queryData,
+    data: mediaSearchPageFixture(mocks.queryData),
     refetch: mocks.refetch,
     isLoading: false,
     isFetching: false
@@ -245,7 +246,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
     mocks.queryData = []
     mocks.detailSequencesById = {}
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -502,7 +503,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
       if (applyStaleRefetch) {
         mocks.queryData = [secondItem]
       }
-      return { data: mocks.queryData }
+      return { data: mediaSearchPageFixture(mocks.queryData) }
     })
 
     renderMediaPage()
@@ -567,7 +568,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
       if (applyStaleRefetch) {
         mocks.queryData = []
       }
-      return { data: mocks.queryData }
+      return { data: mediaSearchPageFixture(mocks.queryData) }
     })
 
     renderMediaPage()
