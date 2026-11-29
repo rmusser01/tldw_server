@@ -38,6 +38,7 @@ The remote dev merge of PR #3453 reserved the earlier task ID. The merge queue w
 The initial regression run reproduced the missing fallback. Independent review identified two race paths. Added failing tests before handling a still-unknown merge state and an enrollment change while a ref update lands.
 On final dev b5d13949ab, the six merge queue suites passed 514 tests with one Bash-version skip. The broader CI sweep on d4b8d058d8 passed 1,383 with six environment-gated skips and flagged a fixture assertion. Moving that assertion into the regression test brought its quality finding count back to the existing baseline. The quality gate passed on rerun and the final action module passed all 221 tests.
 Bandit reported no findings in the production script. The test file retained the existing subprocess-import Bandit finding with pytest assertions excluded, and its Ruff diagnostics matched dev. Python compilation and repository checks passed. The queue tests exercised a simulated GitHub API and the local Git conflict reproduction.
+Pull request: https://github.com/rmusser01/tldw_server/pull/3722.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
