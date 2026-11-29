@@ -33,7 +33,6 @@
   "tldw_Server_API.app.api.v1.endpoints.notes:import_notes": {"lines": 410, "params": 7, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch": {"lines": 430, "params": 2, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch._process_one": {"lines": 407, "params": 1, "reason": null},
-  "tldw_Server_API.app.api.v1.endpoints.persona:persona_stream": {"lines": 1206, "params": 2, "reason": "call-state prologue for the use-case split (TASK-13950.26 PR N); the entry goes in PR R"},
   "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization:_validate_strategy_config": {"lines": 370, "params": 2, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.rag_unified:get_capabilities": {"lines": 356, "params": 1, "reason": null},
   "tldw_Server_API.app.api.v1.endpoints.sandbox:start_run": {"lines": 393, "params": 5, "reason": null},

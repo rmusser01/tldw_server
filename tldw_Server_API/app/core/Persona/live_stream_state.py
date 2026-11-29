@@ -9,13 +9,23 @@ whereas a plain ``AttributeError`` would be taken for a missing attribute.
 
 from __future__ import annotations
 
+import asyncio
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any, Protocol
 
+from tldw_Server_API.app.core.Persona import live_stream_dispatch as _dispatch
 from tldw_Server_API.app.core.Persona import live_stream_events as _events
 from tldw_Server_API.app.core.Persona import live_stream_tools as _tools
 from tldw_Server_API.app.core.Persona import live_stream_turn as _turn
 from tldw_Server_API.app.core.Persona import live_stream_voice as _voice
+from tldw_Server_API.app.core.Persona.live_stream_helpers import (
+    _get_persona_session_scopes,
+    _get_persona_tts_chunk_size_bytes,
+    _get_persona_tts_max_chunks,
+    _get_persona_tts_max_in_flight_chunks,
+    _get_persona_tts_max_total_bytes,
+)
 
 
 class PersonaSocket(Protocol):
@@ -140,6 +150,17 @@ class PersonaLiveStream:
     _commit_persona_live_turn = _turn._commit_persona_live_turn
     _handle_persona_live_turn = _turn._handle_persona_live_turn
     _start_persona_live_turn = _turn._start_persona_live_turn
+    _on_user_message = _dispatch._on_user_message
+    _on_voice_prepare_or_stop = _dispatch._on_voice_prepare_or_stop
+    _on_voice_config = _dispatch._on_voice_config
+    _on_wake_activation = _dispatch._on_wake_activation
+    _on_wake_deactivation = _dispatch._on_wake_deactivation
+    _on_voice_commit = _dispatch._on_voice_commit
+    _on_audio_chunk = _dispatch._on_audio_chunk
+    _on_confirm_plan = _dispatch._on_confirm_plan
+    _on_retry_tool_call = _dispatch._on_retry_tool_call
+    _on_cancel = _dispatch._on_cancel
+    _on_other_frame = _dispatch._on_other_frame
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
@@ -153,3 +174,25 @@ class PersonaLiveStream:
         if name in type(self).__slots__:
             raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+def read_persona_stream_limits(st: PersonaLiveStream) -> None:
+    st.allow_export, st.allow_delete = st.deps._get_persona_rbac_flags()
+    st.session_scopes = _get_persona_session_scopes(
+        allow_export=st.allow_export,
+        allow_delete=st.allow_delete,
+    )
+    st.allowed_audio_formats = st.deps._get_persona_allowed_audio_formats()
+    st.audio_chunk_max_bytes = st.deps._get_persona_audio_chunk_max_bytes()
+    st.audio_chunks_per_minute = st.deps._get_persona_audio_chunks_per_minute()
+    st.tts_chunk_size_bytes = _get_persona_tts_chunk_size_bytes()
+    st.tts_max_chunks = _get_persona_tts_max_chunks()
+    st.tts_max_total_bytes = _get_persona_tts_max_total_bytes()
+    st.tts_max_in_flight_chunks = _get_persona_tts_max_in_flight_chunks()
+    st.audio_rate_windows: dict[str, deque[float]] = defaultdict(deque)
+    st.transcript_seq_by_session: dict[str, int] = defaultdict(int)
+    st.voice_transcript_buffer_by_session: dict[str, str] = defaultdict(str)
+    st.tts_seq_by_session: dict[str, int] = defaultdict(int)
+    st.tts_in_flight_by_session: dict[str, int] = defaultdict(int)
+    st.tts_audio_send_lock = asyncio.Lock()
+    st.persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]] = {}
