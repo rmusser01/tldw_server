@@ -3698,7 +3698,7 @@ class JobManager:
         fair_share_exempt: bool = False,
         canonical_delivery_id: str | None = None,
         resource_request: ResourceAdmissionRequest | None = None,
-    ) -> CreateJobCommand | AdmissionResult:
+    ) -> tuple[CreateJobCommand, BadRequestError | None] | AdmissionResult:
         """Apply the shared creation-only preparation, after resource lookup."""
         domain, queue, job_type = command.domain, command.queue, command.job_type
         payload, owner_user_id = command.payload, command.owner_user_id
@@ -3728,6 +3728,7 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
+        replay_only_error = None
         # Fair-share scheduling: enforce per-user concurrency limits and adjust priority
         if owner_user_id and _fair_share_enabled():
             try:
@@ -3736,10 +3737,14 @@ class JobManager:
                 if not fair_share_exempt and not scheduler.can_submit(owner_user_id, active_count):
                     if resource_request is not None:
                         return AdmissionResult.rejected(AdmissionRejectionReason.FAIR_SHARE_LIMIT)
-                    raise BadRequestError(
+                    error = BadRequestError(
                         f"User {owner_user_id} has reached the maximum concurrent job limit "
                         f"({scheduler.max_per_user})"
                     )
+                    if not idempotency_key or slides_generation:
+                        raise error
+                    # The adapter may only return the locked, exact owner's already-admitted row.
+                    replay_only_error = error
                 fair_priority = scheduler.calculate_priority(owner_user_id, active_count)
                 fair_priority_mapped = self._map_fair_share_score_to_priority(fair_priority)
                 priority = min(priority, fair_priority_mapped)
@@ -3861,7 +3866,7 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
-        return replace(command, payload=payload, priority=priority)
+        return replace(command, payload=payload, priority=priority), replay_only_error
 
     def admit_resource_job(self, command: CreateJobCommand, *, request: ResourceAdmissionRequest) -> ResourceAdmission:
         """Atomically replay, reuse, conflict or admit a registered resource Job.
@@ -3877,6 +3882,7 @@ class JobManager:
                 if prepared.outcome is OperationOutcome.ADMISSION_REJECTED:
                     return prepared
                 raise RuntimeError("unexpected resource preparation replay")
+            prepared, _ = prepared
             if not prepared.trace_id:
                 prepared = replace(prepared, trace_id=str(_uuid.uuid4()))
             return prepared
@@ -4121,6 +4127,7 @@ class JobManager:
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
+        prepared, replay_only_error = prepared
         payload, priority = prepared.payload, prepared.priority
         conn = self._connect()
         try:
@@ -4225,6 +4232,7 @@ class JobManager:
                     submits_per_minute_quota=submits_per_minute_quota,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     advisory_xact_lock_key=advisory_xact_lock_key,
+                    replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
                 )
                 if result.outcome not in {
@@ -4319,6 +4327,7 @@ class JobManager:
                             max_queued_quota=max_queued_quota,
                             submits_per_minute_quota=submits_per_minute_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
+                            replay_only_error=replay_only_error,
                             begin_immediate=(
                                 slides_generation or owner_scope_admission is not None or cancellable_upload
                             ),

@@ -1514,6 +1514,55 @@ def _ensure_pg_job_attachments_schema(cur: Any) -> None:
     cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments(job_id)")
 
 
+def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:
+    """Install both replay scopes and retire the previous global key in the caller's transaction."""
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_owner
+        ON jobs(domain, queue, job_type, idempotency_key, owner_user_id)
+        WHERE owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_system
+        ON jobs(domain, queue, job_type, idempotency_key)
+        WHERE owner_user_id IS NULL AND idempotency_key IS NOT NULL;
+
+        DO $verify$
+        DECLARE
+            expected RECORD;
+            scope_columns TEXT[] := ARRAY['domain','queue','job_type','idempotency_key'];
+        BEGIN
+            FOR expected IN
+                SELECT * FROM (VALUES
+                    ('idx_jobs_idempotent_owner', scope_columns || ARRAY['owner_user_id'],
+                     'owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_system', scope_columns,
+                     'owner_user_id IS NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_unique', scope_columns, NULL)
+                ) AS specs(name, columns, predicate)
+            LOOP
+                IF expected.name = 'idx_jobs_idempotent_unique' AND to_regclass(expected.name) IS NULL THEN
+                    CONTINUE;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_index i
+                    WHERE i.indexrelid = to_regclass(expected.name)
+                      AND i.indrelid = 'jobs'::regclass
+                      AND i.indisvalid AND i.indisready AND i.indisunique AND i.indimmediate
+                      AND i.indnatts = cardinality(expected.columns)
+                      AND ARRAY(
+                          SELECT pg_get_indexdef(i.indexrelid, n, TRUE)
+                          FROM generate_series(1, i.indnkeyatts) n ORDER BY n
+                      ) = expected.columns
+                      AND pg_get_expr(i.indpred, i.indrelid, TRUE) IS NOT DISTINCT FROM expected.predicate
+                ) THEN
+                    RAISE EXCEPTION 'Unexpected Jobs idempotency index definition: %', expected.name;
+                END IF;
+            END LOOP;
+        END $verify$;
+
+        DROP INDEX IF EXISTS idx_jobs_idempotent_unique;
+    """)
+
+
 def ensure_jobs_tables_pg(db_url: str) -> str:
     """Ensure the jobs table exists in the given PostgreSQL database.
 
@@ -1569,6 +1618,7 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         try:
             with psycopg.connect(_dsn) as required_conn, required_conn.cursor() as required_cur:
                 _configure_pg_archive_migration_session(required_cur)
+                _ensure_pg_job_idempotency_indexes(required_cur)
                 _ensure_pg_execution_control_columns(required_cur)
                 from .operations.postgres.resource import ensure_resource_schema
 
@@ -1680,10 +1730,6 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                     # Ready vs scheduled scans
                     k.execute(
                         "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at)"
-                    )
-                    # Composite unique for idempotency (NULLs are allowed and do not conflict)
-                    k.execute(
-                        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_idempotent_unique ON jobs(domain, queue, job_type, idempotency_key)"
                     )
                     # Optional partial index to speed common hot-path queries
                     with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
