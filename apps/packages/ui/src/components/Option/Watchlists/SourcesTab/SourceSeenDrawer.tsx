@@ -15,13 +15,16 @@ import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
 import { clearSourceSeen, getSourceSeenStats } from "@/services/watchlists"
 import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import type { WatchlistSource } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { SourceHealthSummary } from "./SourceHealthSummary"
 
 interface SourceSeenDrawerProps {
   open: boolean
   onClose: () => void
   sourceId: number | null
-  sourceName?: string
+  source?: WatchlistSource
+  onResume?: (source: WatchlistSource) => void
   isAdmin?: boolean
 }
 
@@ -29,7 +32,8 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   open,
   onClose,
   sourceId,
-  sourceName,
+  source,
+  onResume,
   isAdmin
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
@@ -94,9 +98,9 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
     return { color: "orange", label: t("watchlists:sources.seen.activeBackoff", "Active ({{n}})", { n: consec }) }
   }
 
-  const title = sourceName
-    ? t("watchlists:sources.seen.titleNamed", "Seen / Dedup — {{name}}", { name: sourceName })
-    : t("watchlists:sources.seen.title", "Seen / Dedup")
+  const title = source
+    ? t("watchlists:sources.health.titleNamed", "Feed health: {{name}}", { name: source.name })
+    : t("watchlists:sources.seenInfo", "Feed health")
 
   return (
     <Drawer
@@ -106,6 +110,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
       open={open}
       styles={{ wrapper: { width: 520 } }}
     >
+      {source && onResume && <SourceHealthSummary source={source} onResume={onResume} />}
       {loading ? (
         <div className="flex items-center justify-center py-12">
           <Spin size="large" />

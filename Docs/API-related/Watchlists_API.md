@@ -484,6 +484,8 @@ A finished run is `succeeded`, `partial`, `failed` or `cancelled` (see `Docs/ADR
 
 `stats.source_statuses` lists every source with its `status`, `error`, `items_found` and `items_ingested`. `error:backoff` is a source waiting to retry after errors; `deferred` is a source waiting because its feed is unchanged or asked for a delay.
 
+A source that cannot be reached 10 times in a row is paused (see `Docs/ADR/116-watchlists-feed-auto-pause.md`): `active` is false and `status` is `paused` or `paused:<code>`. Runs list paused sources in scope; a run with only paused sources is `failed`. Setting `active` to true on an inactive source clears its errors and wait. Sources report `last_success_at`, `consec_errors`, `consec_not_modified` and `defer_until`.
+
 ### Testing a web page as a feed
 
 When `POST /sources/test` or `POST /sources/{source_id}/test` is given a web page that links to feeds, `diagnostics.suggested_feed_urls` lists them so a client can offer the right address.

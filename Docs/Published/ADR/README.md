@@ -135,5 +135,6 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-111](111-merge-queue-batching.md) | Proposed | The dev merge queue tests up to MERGE_QUEUE_BATCH_MAX armed PRs on one candidate and lands them with one never-forced fast-forward made by a GitHub App token (amends ADR-063's no-App-key rule); a red batch sends its members one at a time. |
 | [ADR-113](113-revocable-recipient-share-library.md) | Accepted | Ordinary workspace and Chatbook imports create recipient library links that follow the owner's token lifetime. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
+| [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.

@@ -698,7 +698,9 @@ def _list_watchlist_job_ids(db: WatchlistsDatabase, watchlist_id: int) -> list[i
     return job_ids
 
 
-def _source_response_from_row(db: WatchlistsDatabase, row: Any) -> Source:
+def _source_response_from_row(
+    db: WatchlistsDatabase, row: Any, *, group_ids: list[int] | None = None
+) -> Source:
     settings = None
     try:
         settings = json.loads(row.settings_json) if getattr(row, "settings_json", None) else None
@@ -711,10 +713,14 @@ def _source_response_from_row(db: WatchlistsDatabase, row: Any) -> Source:
         source_type=row.source_type,  # type: ignore[assignment]
         active=bool(row.active),
         tags=list(getattr(row, "tags", []) or []),
-        group_ids=_get_group_ids(db, row.id),
+        group_ids=_get_group_ids(db, row.id) if group_ids is None else group_ids,
         watchlist_ids=_get_source_watchlist_ids(db, row.id),
         settings=settings,
         last_scraped_at=row.last_scraped_at,
+        last_success_at=row.last_success_at,
+        consec_errors=int(row.consec_errors or 0),
+        consec_not_modified=int(row.consec_not_modified or 0),
+        defer_until=row.defer_until,
         status=row.status,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -2093,25 +2099,9 @@ async def list_sources(
         groups_map = target_db.get_source_group_ids_batch(source_ids) if source_ids else {}
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         groups_map = {}
-    items: list[Source] = []
-    for r in rows:
-        items.append(
-            Source(
-                id=r.id,
-                name=r.name,
-                url=r.url,
-                source_type=r.source_type,  # type: ignore[assignment]
-                active=bool(r.active),
-                tags=r.tags,
-                group_ids=groups_map.get(int(r.id), []),
-                watchlist_ids=_get_source_watchlist_ids(target_db, int(r.id)),
-                settings=(json.loads(r.settings_json) if r.settings_json else None),
-                last_scraped_at=r.last_scraped_at,
-                status=r.status,
-                created_at=r.created_at,
-                updated_at=r.updated_at,
-            )
-        )
+    items = [
+        _source_response_from_row(target_db, r, group_ids=groups_map.get(int(r.id), [])) for r in rows
+    ]
     return SourcesListResponse(
         items=items,
         total=total,

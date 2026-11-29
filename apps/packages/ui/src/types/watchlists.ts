@@ -59,6 +59,10 @@ export interface WatchlistSource {
   watchlist_ids?: number[]
   settings?: Record<string, unknown> | null
   last_scraped_at?: string | null
+  last_success_at?: string | null
+  consec_errors?: number
+  consec_not_modified?: number
+  defer_until?: string | null
   status?: string | null
   created_at: string
   updated_at?: string | null

@@ -2170,7 +2170,7 @@ export const ItemsTab: React.FC = () => {
                   ) : (
                     visibleSources.map((source) => {
                       const selected = selectedSourceId === source.id
-                      const sourceVisual = getSourceStatusVisual(source.status, source.active)
+                      const sourceVisual = getSourceStatusVisual(source.status, source.active, t)
                       return (
                         <button
                           key={source.id}

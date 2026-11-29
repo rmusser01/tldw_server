@@ -274,7 +274,14 @@ class Source(BaseModel):
     watchlist_ids: list[int] = Field(default_factory=list)
     settings: dict[str, Any] | None = None
     last_scraped_at: str | None = None
-    status: str | None = None
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    consec_not_modified: int = Field(default=0, description="Checks in a row that found nothing new.")
+    defer_until: str | None = Field(default=None, description="The feed is not checked before this time.")
+    status: str | None = Field(
+        default=None,
+        description="Result of the last check. `paused` or `paused:<code>` marks a feed switched off after repeated failures.",
+    )
     created_at: str
     updated_at: str
 

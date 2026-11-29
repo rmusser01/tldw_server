@@ -5986,5 +5986,113 @@
   },
   "sources_undoBulkToggleTitle_other": {
     "message": "Updated {{count}} feeds"
+  },
+  "sources_statusLabels_healthy": {
+    "message": "Healthy"
+  },
+  "sources_statusLabels_unchanged": {
+    "message": "No changes"
+  },
+  "sources_statusLabels_running": {
+    "message": "Running"
+  },
+  "sources_statusLabels_pending": {
+    "message": "Pending"
+  },
+  "sources_statusLabels_queued": {
+    "message": "Queued"
+  },
+  "sources_statusLabels_backoff": {
+    "message": "Backoff"
+  },
+  "sources_statusLabels_deferred": {
+    "message": "Deferred"
+  },
+  "sources_statusLabels_stale": {
+    "message": "Stale"
+  },
+  "sources_statusLabels_warning": {
+    "message": "Warning"
+  },
+  "sources_statusLabels_error": {
+    "message": "Error"
+  },
+  "sources_statusLabels_failed": {
+    "message": "Failed"
+  },
+  "sources_statusLabels_unreachable": {
+    "message": "Unreachable"
+  },
+  "sources_statusLabels_forumsOff": {
+    "message": "Forums turned off"
+  },
+  "sources_statusLabels_partial": {
+    "message": "Some articles unreadable"
+  },
+  "sources_statusLabels_skipped": {
+    "message": "Skipped"
+  },
+  "sources_statusLabels_unreadable": {
+    "message": "Could not read articles"
+  },
+  "sources_statusLabels_notFound": {
+    "message": "Not found ({{code}})"
+  },
+  "sources_statusLabels_denied": {
+    "message": "Access denied ({{code}})"
+  },
+  "sources_statusLabels_tooManyRequests": {
+    "message": "Too many requests ({{code}})"
+  },
+  "sources_statusLabels_serverError": {
+    "message": "Server error ({{code}})"
+  },
+  "sources_statusLabels_errorCode": {
+    "message": "Error ({{code}})"
+  },
+  "sources_statusLabels_paused": {
+    "message": "Paused after errors"
+  },
+  "sources_statusLabels_pausedReason": {
+    "message": "Paused: {{reason}}"
+  },
+  "sources_statusLabels_inactive": {
+    "message": "Inactive"
+  },
+  "sources_statusLabels_unknown": {
+    "message": "Unknown"
+  },
+  "sources_health_lastSuccess": {
+    "message": "Last successful check"
+  },
+  "sources_health_lastChecked": {
+    "message": "Last checked"
+  },
+  "sources_health_failedChecks": {
+    "message": "Failed checks in a row"
+  },
+  "sources_health_nextCheck": {
+    "message": "Next check"
+  },
+  "sources_health_titleNamed": {
+    "message": "Feed health: {{name}}"
+  },
+  "sources_health_pausedHelp": {
+    "message": "This feed failed {{count}} checks in a row, so it was paused. Fix its address, or resume to try again."
+  },
+  "sources_resume": {
+    "message": "Resume feed"
+  },
+  "sources_resumeAria": {
+    "message": "Resume feed: {{name}}"
+  },
+  "audioProvider_title": {
+    "message": "No speech provider is ready"
+  },
+  "audioProvider_action": {
+    "message": "Open speech settings"
+  },
+  "audioProvider_description": {
+    "message": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
   }
 }

@@ -1343,7 +1343,44 @@
     "undoBulkMoveTitle_one": "Moved {{count}} feed",
     "undoBulkMoveTitle_other": "Moved {{count}} feeds",
     "undoBulkToggleTitle_one": "Updated {{count}} feed",
-    "undoBulkToggleTitle_other": "Updated {{count}} feeds"
+    "undoBulkToggleTitle_other": "Updated {{count}} feeds",
+    "statusLabels": {
+      "healthy": "Healthy",
+      "unchanged": "No changes",
+      "running": "Running",
+      "pending": "Pending",
+      "queued": "Queued",
+      "backoff": "Backoff",
+      "deferred": "Deferred",
+      "stale": "Stale",
+      "warning": "Warning",
+      "error": "Error",
+      "failed": "Failed",
+      "unreachable": "Unreachable",
+      "forumsOff": "Forums turned off",
+      "partial": "Some articles unreadable",
+      "skipped": "Skipped",
+      "unreadable": "Could not read articles",
+      "notFound": "Not found ({{code}})",
+      "denied": "Access denied ({{code}})",
+      "tooManyRequests": "Too many requests ({{code}})",
+      "serverError": "Server error ({{code}})",
+      "errorCode": "Error ({{code}})",
+      "paused": "Paused after errors",
+      "pausedReason": "Paused: {{reason}}",
+      "inactive": "Inactive",
+      "unknown": "Unknown"
+    },
+    "health": {
+      "lastSuccess": "Last successful check",
+      "lastChecked": "Last checked",
+      "failedChecks": "Failed checks in a row",
+      "nextCheck": "Next check",
+      "titleNamed": "Feed health: {{name}}",
+      "pausedHelp": "This feed failed {{count}} checks in a row, so it was paused. Fix its address, or resume to try again."
+    },
+    "resume": "Resume feed",
+    "resumeAria": "Resume feed: {{name}}"
   },
   "groups": {
     "title": "Groups",
@@ -2426,5 +2463,10 @@
     "undoDelete": "Undo",
     "deleteError": "Could not delete the Watchlist",
     "restoreError": "Could not restore the Watchlist"
+  },
+  "audioProvider": {
+    "title": "No speech provider is ready",
+    "action": "Open speech settings",
+    "description": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
   }
 }
