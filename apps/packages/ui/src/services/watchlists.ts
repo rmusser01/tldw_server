@@ -118,9 +118,10 @@ export const fetchWatchlists = async (
   })
 }
 
-export const getWatchlist = async (watchlistId: number): Promise<WatchlistContainer> => {
+export const getWatchlist = async (watchlistId: number, signal?: AbortSignal): Promise<WatchlistContainer> => {
   return bgRequest<WatchlistContainer>({
     path: `/api/v1/watchlists/${watchlistId}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
