@@ -258,7 +258,7 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
 async def _clear_once(
     users: AuthnzUsersRepo, user_id: int, lock_value: Any, since: datetime, *, take_back: str | None
 ) -> datetime | None:
-    """Steps 3-8 against one stored lock value; None when another request changed that lock first."""
+    """Steps 3-7 against one stored lock value; None when another request changed that lock first."""
     now = datetime.now(timezone.utc)
     keys = AuthnzApiKeysRepo(db_pool=users.db_pool)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 3.
@@ -267,28 +267,38 @@ async def _clear_once(
         await _take_address_back(users, user_id, take_back, since)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 6. a key made meanwhile
 
-    # 7. Every token minted up to the lock second is older than valid_after.
+    # 7. valid_after is the second after both the lock's second and this clear's: every token minted up to the lock,
+    #    and every sign-in that read the account before this clear (even one whose read beat a lock stamped in the
+    #    previous second), is older than it.
     lock_time = parse_iso_utc(lock_value) or now
-    valid_after = max(_whole_second(datetime.now(timezone.utc)), _whole_second(lock_time) + timedelta(seconds=1))
+    valid_after = max(_whole_second(datetime.now(timezone.utc)), _whole_second(lock_time)) + timedelta(seconds=1)
     if not await users.clear_security_lock(user_id, locked_at=lock_value, valid_after=valid_after):
         return None
-
-    # 8. Return once valid_after has begun, so the caller's new tokens are not older than it.
-    wait = (valid_after - datetime.now(timezone.utc)).total_seconds()
-    await asyncio.sleep(min(1.0, max(0.0, wait)))
     logger.info("Account security lock cleared for user {} (take-back: {})", user_id, take_back is not None)
     return valid_after
+
+
+async def _wait_until_begun(valid_after: datetime) -> None:
+    """Step 8: return once ``valid_after`` has begun, so the caller's new tokens are not older than it.
+
+    A sleep can wake early (an event loop with a coarse clock), so the clock is read again after each one. It
+    gives up after a second: a lock stamped by a worker whose clock runs fast must not hold the unlock longer.
+    """
+    until = min(valid_after, datetime.now(timezone.utc) + timedelta(seconds=1))
+    while (now := datetime.now(timezone.utc)) < until:
+        await asyncio.sleep((until - now).total_seconds())
 
 
 async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime | None:
     """Unlock the account; with ``take_back`` (its recent previous address) also take it back.
 
-    Returns the ``credentials_valid_after`` it set, once that second has begun. Returns None when it did
-    nothing to unlock: not locked and no take-back, another request cleared the same lock first, or a
-    take-back that lost its compare-and-set on every attempt (it leaves the account locked). Raises
-    ``TakeBackUnavailableError`` when the address cannot be restored: before any write when another account
-    holds it, otherwise from step 5 with the account left locked. Any other error of a take-back step
-    propagates, also with the account left locked.
+    Returns the ``credentials_valid_after`` it set, once that second has begun (it waits a second at most).
+    Returns None when it did nothing to unlock: not locked and no take-back, another request cleared the same
+    lock first, or a take-back that lost its compare-and-set on every attempt (it leaves the account locked).
+    Raises ``TakeBackUnavailableError`` when the address cannot be restored: before any write when another
+    account holds it, otherwise from step 5 with the account left locked. Any other error of a take-back step
+    propagates, also with the account left locked. An error or cancellation while it waits for that second
+    propagates with the account unlocked, as the completed unlock or take-back left it.
     """
     user_id = int(user_id)
     users = await AuthnzUsersRepo.from_pool()
@@ -312,12 +322,14 @@ async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime 
         valid_after = await _clear_once(users, user_id, user["security_locked_at"], since, take_back=None)
         if valid_after is None:
             logger.info("Unlock of user {} did nothing: another request cleared the lock first", user_id)
+            return None
+        await _wait_until_begun(valid_after)
         return valid_after
 
-    # 2. A take-back writes a fresh lock first, so nothing can mint a credential while it runs. When its
-    #    compare-and-set loses (another unlock or take-back changed the lock meanwhile, and may have let a
-    #    credential through), it locks again and redoes steps 3-7. It unlocks only by winning its own
-    #    compare-and-set; after the last attempt, or when a step raises, it leaves the account locked.
+    # 2. A take-back writes a fresh lock first, so nothing that checks the lock after it can mint a credential
+    #    while it runs. When its compare-and-set loses (another unlock or take-back changed the lock meanwhile,
+    #    and may have let a credential through), it locks again and redoes steps 3-7. It unlocks only by winning
+    #    its own compare-and-set; after the last attempt, or when a step raises, it leaves the account locked.
     valid_after = None
     try:
         for attempt in range(1, _TAKE_BACK_ATTEMPTS + 1):
@@ -325,15 +337,19 @@ async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime 
             lock_value = ((await users.get_user_by_id(user_id)) or {}).get("security_locked_at")
             valid_after = await _clear_once(users, user_id, lock_value, since, take_back=take_back)
             if valid_after is not None:
-                return valid_after
+                break
             logger.info("Take-back of user {} lost its compare-and-set (attempt {})", user_id, attempt)
+    finally:
+        if valid_after is None:  # another unlock may have cleared this attempt's lock before the step failed
+            await users.force_security_lock(user_id, now=datetime.now(timezone.utc))
+    if valid_after is None:
         logger.warning(
             "Take-back of user {} gave up after {} attempts; the account stays locked", user_id, _TAKE_BACK_ATTEMPTS
         )
         return None
-    finally:
-        if valid_after is None:  # another unlock may have cleared this attempt's lock before the step failed
-            await users.force_security_lock(user_id, now=datetime.now(timezone.utc))
+    # 8. Outside the guarded block: the take-back is complete, so nothing here may lock the account again.
+    await _wait_until_begun(valid_after)
+    return valid_after
 
 
 def _same_address(left: Any, right: Any) -> bool:

@@ -14,11 +14,20 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
+    lock_user,
+    lockable,
+    unlock_token_from,
+    unlock_user,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
+    test_a_take_back_cancelled_during_its_wait_stays_unlocked,
+    test_capped_insert_refuses_a_credential_checked_before_a_take_back,
+    test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second,
     test_clear_lock_on_an_unlocked_account_does_nothing,
     test_clear_lock_suspends_only_keys_created_in_the_last_seven_days,
     test_email_change_back_to_your_own_previous_address_is_allowed,
@@ -27,9 +36,12 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_email_in_use_check_ignores_letter_case,
     test_plain_unlock_racing_a_take_back_of_a_locked_account_does_not_win,
     test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing,
+    test_plain_unlock_valid_after_is_after_the_unlocks_own_second,
     test_previous_address_lookup_refuses_an_ambiguous_match,
     test_recently_released_address_is_refused_in_any_letter_case,
     test_set_lock_is_first_writer_wins,
+    test_sign_in_rehash_keeps_a_password_a_take_back_voided,
+    test_sign_in_rehash_writes_while_the_hash_is_unchanged,
     test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped,
     test_take_back_is_refused_and_the_lock_kept_when_another_user_holds_the_address,
     test_take_back_is_refused_and_the_lock_kept_when_the_address_is_taken_while_it_runs,
@@ -40,6 +52,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_that_never_wins_its_compare_and_set_gives_up_with_the_account_locked,
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
     test_two_unlocks_of_one_lock_only_one_wins,
+    test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
 )
 
@@ -79,6 +92,9 @@ async def lock_db(isolated_test_environment):
 
     return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, db_name=db_name)
 
+FORGOT, RESET = "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password"
+NEW_PASSWORD = "N3w-Str0ng-Pass!2026"
+TAKEN_BACK_PASSWORD = "Taken-Back-Pass-2026!"
 _LOCK_COLUMNS = (("users", "security_locked_at"), ("users", "credentials_valid_after"), ("api_keys", "suspended_at"))
 
 
@@ -471,3 +487,222 @@ async def test_list_users_carries_the_lock_pg(lock_db) -> None:
     assert total == 2
     assert by_id[lock_db.user_id]["security_locked_at"] is not None
     assert by_id[other_id]["security_locked_at"] is None
+
+
+async def _app_owner(username: str, email: str) -> int:
+    """A verified user with OWNER_PASSWORD on the app's pool, core tables ensured. Run with client.portal.call."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
+    pool = await get_db_pool()
+    assert await ensure_authnz_core_tables_pg(pool)
+    return await create_authnz_test_user(
+        pool, username=username, email=email, password_hash=hash_password(OWNER_PASSWORD), is_verified=True
+    )
+
+
+async def _reset_token_used_at(user_id: int):
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    return await (await get_db_pool()).fetchval(
+        "SELECT used_at FROM password_reset_tokens WHERE user_id = $1", user_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_reset_token_table_is_created_by_the_startup_ensure_pg(isolated_test_environment) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    _client, db_name = isolated_test_environment
+    pool = await get_db_pool()
+    assert await ensure_authnz_core_tables_pg(pool)
+    pg = get_pg_env()  # an install from before TASK-15678; the pool's write guard refuses DDL
+    conn = await asyncpg.connect(host=pg.host, port=int(pg.port), user=pg.user, password=pg.password, database=db_name)
+    try:
+        await conn.execute("DROP TABLE IF EXISTS password_reset_tokens")
+    finally:
+        await conn.close()
+    assert await ensure_authnz_core_tables_pg(pool)
+    rows = await pool.fetch(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'password_reset_tokens'"
+    )
+    tz = "timestamp with time zone"
+    assert {r["column_name"]: r["data_type"] for r in rows} == {
+        "id": "integer",
+        "user_id": "integer",
+        "token_hash": "text",
+        "expires_at": tz,
+        "used_at": tz,
+        "ip_address": "text",
+        "created_at": tz,
+    }
+
+
+@pytest.mark.asyncio
+async def test_forgot_and_reset_password_work_on_postgres_pg(isolated_test_environment, lockable) -> None:
+    client, _db_name = isolated_test_environment
+    user_id = client.portal.call(_app_owner, "reset-pg", "reset-pg@example.com")
+    forgot = client.post(FORGOT, json={"email": "reset-pg@example.com"})
+    assert forgot.json() == {"message": "If the email exists, a reset link has been sent"}
+    token = unlock_token_from(lockable, "reset-pg@example.com")
+    reset = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    assert reset.json() == {"message": "Password has been reset successfully"}
+    assert login(client, "reset-pg", NEW_PASSWORD)["access_token"]
+    assert client.portal.call(_reset_token_used_at, user_id) is not None
+
+
+# --- reset-password's inline revoke and the guard-before-credential order (TASK-15681) ------------------
+
+
+async def _stored_reset_token(user_id: int, email: str) -> str:
+    """A reset token and its row, as forgot-password stores them (run with client.portal.call)."""
+    from datetime import datetime
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+    from tldw_Server_API.app.services.auth_service import store_password_reset_token
+
+    jwt_service = get_jwt_service()
+    token = jwt_service.create_password_reset_token(user_id=user_id, email=email, expires_in_hours=1)
+    async with (await get_db_pool()).transaction() as conn:
+        await store_password_reset_token(
+            conn,
+            user_id=user_id,
+            token_hash=jwt_service.hash_password_reset_token(token),
+            expires_at=datetime.utcnow() + timedelta(hours=1),
+            ip_address="127.0.0.1",
+        )
+    return token
+
+
+async def _stored_identity(user_id: int) -> tuple[str, str]:
+    """The user's email and password hash, read on the app's pool (run with client.portal.call)."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    row = await (await get_db_pool()).fetchrow("SELECT email, password_hash FROM users WHERE id = $1", user_id)
+    return row["email"], row["password_hash"]
+
+
+def _verifies(password: str, password_hash: str) -> bool:
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+
+    return PasswordService().verify_password(password, password_hash)[0]
+
+
+async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int) -> None:
+    """Return once the identity-write guard's ``FOR NO KEY UPDATE`` waits on a lock ``blocker_pid`` holds.
+
+    ``watcher`` is in autocommit: inside one transaction PostgreSQL keeps its first ``pg_stat_activity``
+    snapshot. Only the guard's statement counts: a poller's advisory lock, or DDL on ``users`` waiting on the
+    blocker's table lock, would end the wait before the request reached the guard.
+    """
+    for _ in range(200):  # 10 s
+        if await watcher.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) "
+            "AND query LIKE '%FOR NO KEY UPDATE%')",
+            blocker_pid,
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the request never waited on the users row")
+
+
+@pytest.mark.asyncio
+async def test_reset_password_revokes_inside_the_request_so_a_failed_revoke_rolls_it_back_pg(
+    isolated_test_environment, monkeypatch
+) -> None:
+    """Deferred until after the commit, as on SQLite, the revoke would fail with the new password and the spent
+    token already stored. (A count of sessions cannot tell: TestClient returns after the after-commit hooks.)"""
+    from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+    from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
+
+    client, _db_name = isolated_test_environment
+    user_id = client.portal.call(_app_owner, "reset-owner", "reset-owner@example.com")
+    token = client.portal.call(_stored_reset_token, user_id, "reset-owner@example.com")
+
+    async def _revoke_fails(self, *args, **kwargs):
+        raise DatabaseError("revoke failed (test)")
+
+    monkeypatch.setattr(TokenBlacklist, "revoke_all_user_tokens", _revoke_fails)
+    response = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    assert response.status_code == 500 and response.json() == {"detail": "Failed to reset password"}
+    assert client.portal.call(_reset_token_used_at, user_id) is None
+    assert _verifies(OWNER_PASSWORD, client.portal.call(_stored_identity, user_id)[1])
+
+
+@pytest.mark.parametrize("route", ["change-password", "reset-password", "email-change"])
+@pytest.mark.asyncio
+async def test_identity_write_reads_the_credential_only_after_the_lock_guard_pg(
+    isolated_test_environment, route
+) -> None:
+    """Another connection holds an uncommitted change to the user's row, as a take-back in flight does. The
+    request waits on the guard's FOR NO KEY UPDATE, reads its credential once the change commits, and refuses.
+    Had it read the credential before the guard, it would have checked the old one and written."""
+    from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    client, db_name = isolated_test_environment
+    email = f"{route}@example.com"
+    user_id = client.portal.call(_app_owner, route, email)
+    if route == "reset-password":
+        token = client.portal.call(_stored_reset_token, user_id, email)
+        change_sql, change_value = "UPDATE users SET email = $1 WHERE id = $2", "restored@example.com"
+
+        def send():
+            return client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+
+    else:
+        headers = bearer(login(client, route, OWNER_PASSWORD))
+        change_sql = "UPDATE users SET password_hash = $1 WHERE id = $2"
+        change_value = hash_password(TAKEN_BACK_PASSWORD)
+        if route == "change-password":
+
+            def send(password: str = OWNER_PASSWORD):
+                body = {"current_password": password, "new_password": NEW_PASSWORD}
+                return client.post("/api/v1/users/change-password", json=body, headers=headers)
+
+        else:
+
+            def send(password: str = OWNER_PASSWORD):
+                updates = [{"key": "identity.email", "value": "third@example.com"}]
+                body = {"updates": updates, "current_password": password}
+                return client.patch("/api/v1/users/me/profile", json=body, headers=headers)
+
+        # The first bearer request creates the users database, whose DDL on users would wait on the blocker's
+        # table lock before the guard runs. A refused attempt does that now and changes nothing.
+        warm_up = send("Wrong-Pass-2026!")
+        assert warm_up.status_code == {"change-password": 401, "email-change": 403}[route], warm_up.text
+
+    pg = get_pg_env()
+    dsn = {"host": pg.host, "port": int(pg.port), "user": pg.user, "password": pg.password, "database": db_name}
+    blocker, watcher = await asyncpg.connect(**dsn), await asyncpg.connect(**dsn)
+    request = None
+    try:
+        tx = blocker.transaction()
+        await tx.start()
+        await blocker.execute(change_sql, change_value, user_id)
+        request = asyncio.create_task(asyncio.to_thread(send))
+        await _until_blocked_by(watcher, blocker.get_server_pid())
+        await tx.commit()
+    finally:
+        await blocker.close()  # rolls back an open transaction, which releases a waiting request
+        await watcher.close()
+        if request is not None:  # never leave the request's thread using the client during teardown
+            await asyncio.wait({request}, timeout=30)
+    response = request.result()
+
+    stored_email, stored_hash = client.portal.call(_stored_identity, user_id)
+    if route == "change-password":
+        assert (response.status_code, response.json()) == (401, {"detail": "Current password is incorrect"})
+        assert _verifies(TAKEN_BACK_PASSWORD, stored_hash)
+    elif route == "email-change":
+        assert (response.status_code, response.json().get("error_code")) == (403, "current_password_invalid")
+        assert stored_email == email
+    else:
+        assert (response.status_code, response.json()) == (400, {"detail": "Invalid or expired reset token"})
+        assert _verifies(OWNER_PASSWORD, stored_hash)

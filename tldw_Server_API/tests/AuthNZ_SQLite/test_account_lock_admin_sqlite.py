@@ -129,6 +129,35 @@ async def test_admin_changing_another_users_email_is_unchanged(admin_client) -> 
     assert (await _row(ctx.alice_id))["email"] == "alice2@example.com"
 
 
+BULK = "/api/v1/admin/users/profile/bulk"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "preview"])
+async def test_admin_changing_their_own_email_in_bulk_is_skipped(admin_client, dry_run) -> None:
+    ctx = admin_client
+    body = {
+        "user_ids": [ctx.bob_id],
+        "dry_run": dry_run,
+        "updates": [{"key": "identity.email", "value": "new-admin@example.com"}],
+    }
+    result = ctx.client.post(BULK, json=body, headers=_admin_headers(ctx)).json()["results"][0]
+    assert result["applied"] == []
+    assert result["skipped"] == [{"key": "identity.email", "message": "current_password_required"}]
+    assert (await _row(ctx.bob_id))["email"] == "bob@example.com"
+
+
+async def test_admin_bulk_email_change_of_another_user_still_applies(admin_client) -> None:
+    ctx = admin_client
+    body = {
+        "user_ids": [ctx.alice_id],
+        "dry_run": False,
+        "updates": [{"key": "identity.email", "value": "alice3@example.com"}],
+    }
+    result = ctx.client.post(BULK, json=body, headers=_admin_headers(ctx)).json()["results"][0]
+    assert result["applied"] == ["identity.email"]
+    assert (await _row(ctx.alice_id))["email"] == "alice3@example.com"
+
+
 @pytest.mark.real_audit
 async def test_reset_admin_password_cli_clears_a_lock(real_audit_service, admin_client, capsys) -> None:
     ctx = admin_client
