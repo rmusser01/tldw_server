@@ -693,9 +693,9 @@ async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
 
 
 # --- the blocked-owner cache (TASK-15701) -------------------------------------------------
-# The first five tests run on PostgreSQL too (test_account_lock_postgres.py imports them). The other seven stay
-# SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline and the fork, none of
-# which depends on the backend. No test sleeps or polls: they replace the clock and join threads.
+# The first five tests run on PostgreSQL too (test_account_lock_postgres.py imports them). The others stay
+# SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline, the fork, a reset and an
+# invalidation, none of which depends on the backend. No test sleeps or polls: they replace the clock and join threads.
 
 
 def _down(*_args, **_kwargs):
@@ -889,6 +889,56 @@ async def test_a_forked_child_starts_its_own_refresh(lock_db, monkeypatch) -> No
         release.set()
         parent.join(5)
     assert blocked_owner_keys() == (str(lock_db.user_id),)  # the parent's refresh, released late, stored nothing
+
+
+@pytest.mark.parametrize("drop", ["reset", "_after_fork_in_child"])
+async def test_a_refresh_started_before_a_reset_never_stores(lock_db, monkeypatch, drop) -> None:
+    await lock_user(lock_db.user_id)
+    first_release, second_release = threading.Event(), threading.Event()
+    _fake_clock(monkeypatch)
+    real = users_repo.read_blocked_user_ids_sync
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, lambda *_a, **_k: frozenset()))
+    assert blocked_owner_keys() is None
+    [first] = _refresh_threads()
+    try:
+        getattr(blocked_owners, drop)()
+        monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(second_release, real))
+        assert blocked_owner_keys() is None  # the first read after the reset starts, and hangs
+        first_release.set()
+        first.join(5)
+        assert blocked_owner_keys() is None  # the earlier refresh's late frozenset() was dropped: still pending
+    finally:
+        first_release.set()
+        second_release.set()
+        _join_refreshes()
+    assert blocked_owner_keys() == (str(lock_db.user_id),)
+
+
+async def test_an_invalidation_during_a_refresh_makes_the_next_call_read_again(lock_db, monkeypatch) -> None:
+    has_read, release, reads = threading.Event(), threading.Event(), []
+    _fake_clock(monkeypatch)
+    real = users_repo.read_blocked_user_ids_sync
+
+    def _held_after_reading(*args, **kwargs):
+        ids = real(*args, **kwargs)
+        reads.append(ids)
+        has_read.set()
+        release.wait(10)
+        return ids
+
+    monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _held_after_reading)
+    try:
+        assert blocked_owner_keys() is None
+        assert has_read.wait(5)  # the refresh has read the set from before the lock
+        assert await set_lock(lock_db.user_id) is not None  # set_lock invalidates while that refresh is held
+        release.set()
+        _join_refreshes()
+        assert blocked_owner_keys() == ()  # the pre-lock set is stored but stale: this call starts a second read
+    finally:
+        release.set()
+        _join_refreshes()
+    assert blocked_owner_keys() == (str(lock_db.user_id),)
+    assert len(reads) == 2
 
 
 # --- the audit write (SQLite only: tests/AuthNZ/conftest.py stubs audit for PostgreSQL tests) ------
