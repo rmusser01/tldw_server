@@ -169,7 +169,7 @@ Fields that can be swept accept a single value or list; validators normalize to 
 
 Notes:
 - Presets are stored in `pipeline_presets` table and keyed by `name`.
-- Ephemeral collections are tracked in `ephemeral_collections` with `ttl_seconds`.
+- Per-user SQLite files record lifetimes in `ephemeral_collections`. Shared PostgreSQL stores use `owned_ephemeral_collections`, keyed by owner and physical collection name. Historical entries qualify for cleanup when their completed run proves ownership.
 - Set `rag_pipeline.ephemeral_ttl_seconds` and `rag_pipeline.cleanup_collections` in the run spec to control immediate or deferred cleanup.
 
 ## Runner Flow
