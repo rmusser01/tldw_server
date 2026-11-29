@@ -58,7 +58,8 @@ test.describe("Hosted placeholder routes", () => {
         authedPage.getByRole("heading", { name: route.title })
       ).toBeVisible({ timeout: 15_000 })
 
-      await expect(authedPage.getByText(route.path, { exact: true })).toHaveCount(2)
+      // Requested and planned routes are the same path, so it shows once (#2897).
+      await expect(authedPage.getByText(route.path, { exact: true })).toHaveCount(1)
 
       const primaryLink = authedPage.getByTestId("route-placeholder-primary")
       await expect(primaryLink).toHaveText(
