@@ -384,3 +384,28 @@ def test_a_failed_sweep_does_not_undo_a_cancel(tmp_path, monkeypatch):
     acks = db.get_events(run_id, types=["cancel_acknowledged"])
     assert [a["payload_json"]["reason"] for a in acks] == ["cancelled_by_user"]
     assert any(run_id in m and "OperationalError" in m for m in messages)
+
+
+def test_cancel_terminates_the_subprocess_of_a_running_step(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-cancel-subprocess"
+    _create_owned_run(db, run_id, [_log("a")])
+    db.update_run_status(run_id, status="running")
+    step_run_id = f"{run_id}:a"
+    db.create_step_run(step_run_id=step_run_id, tenant_id="default", run_id=run_id, step_id="a", name="a",
+                       step_type="process")
+    db.update_step_subprocess(step_run_id=step_run_id, pid=4242, workdir=str(tmp_path))
+    terminated = []
+
+    def _terminate(task, grace_ms=5000):
+        terminated.append(task.pid)
+        return True, True
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Workflows.subprocess_utils.terminate_process", _terminate)
+
+    assert WorkflowEngine(db).cancel(run_id) == "applied"
+
+    assert terminated == [4242]  # found although the cancel's sweep has completed the step row
+    kills = [e["payload_json"] for e in db.get_events(run_id, types=["step_cancelled"])]
+    assert kills == [{"step_run_id": step_run_id, "forced_kill": True}]
+    assert [r["status"] for r in db.list_step_runs(run_id=run_id)] == ["cancelled"]

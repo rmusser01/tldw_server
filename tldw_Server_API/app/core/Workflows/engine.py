@@ -1713,6 +1713,13 @@ class WorkflowEngine:
             cancel_requested = bool(self.db.is_cancel_requested(run_id))
         if current_status == "cancelled" or cancel_requested:
             return "already_applied"
+        # Read the recorded subprocesses before the transition: its sweep completes the step rows they are found by
+        rows: list[dict[str, Any]] = []
+        try:
+            rows = self.db.find_running_subprocesses_for_run(run_id)
+        except _WF_NONCRITICAL_EXCEPTIONS as e:
+            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                logger.debug(f"WorkflowEngine: cancel subprocess lookup failed for run_id={run_id}: {e}")
         result, _ = self._control_transition(
             run_id,
             target_status="cancelled",
@@ -1728,7 +1735,6 @@ class WorkflowEngine:
         # Attempt to terminate any recorded subprocesses for this run
         try:
             from pathlib import Path
-            rows = self.db.find_running_subprocesses_for_run(run_id)
             for r in rows:
                 task = __import__("types").SimpleNamespace()
                 task.pid = r.get("pid")
