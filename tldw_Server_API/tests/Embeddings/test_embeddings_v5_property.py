@@ -56,7 +56,7 @@ def mock_embedding_creation():
         "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async",
         new=AsyncMock(side_effect=fake_embeddings),
     ), patch(
-        "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.batching_create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.engine_execution.submit_texts",
         new=AsyncMock(side_effect=fake_embeddings),
     ), patch(
         "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",

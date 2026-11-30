@@ -14,9 +14,10 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import EmbeddingsAdapterUnavailableError, EmbeddingsProvider, EmbeddingsUpstreamError
 from .embeddings_http import post_embeddings_json
+from .engine_embeddings_adapters import EngineEmbeddingsMixin
 
 
-class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
+class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     name = "huggingface-embeddings"
 
     def capabilities(self) -> dict[str, Any]:
@@ -153,8 +154,7 @@ class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
         texts = request["input"]
         base_url = request.get("base_url")
         if not base_url:
-            # ponytail: Task C routes the unset-endpoint case to the local engine instead.
-            raise EmbeddingsAdapterUnavailableError("Hugging Face embeddings need a base_url for the remote path")
+            return await EngineEmbeddingsMixin.aembed(self, request)
         api_key = request.get("api_key")
         if not isinstance(api_key, str) or not api_key.strip():
             raise EmbeddingsUpstreamError(503, "Hugging Face API key not configured")

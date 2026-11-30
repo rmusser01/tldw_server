@@ -6,7 +6,9 @@ endpoint module is only read, never patched.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import pathlib
 import threading
 import types
 import uuid
@@ -17,6 +19,10 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.Embeddings.embedding_policy import (
+    KNOWN_EMBEDDING_PROVIDERS,
+    UNIMPLEMENTED_EMBEDDING_PROVIDERS,
+)
 from tldw_Server_API.app.core.exceptions import ChatBadRequestError, EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.Infrastructure import provider_registry
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as breaker_registry
@@ -32,6 +38,11 @@ from tldw_Server_API.app.core.LLM_Calls.providers.base import (
 from tldw_Server_API.app.core.LLM_Calls.providers.cohere_embeddings_adapter import (
     CohereEmbeddingsAdapter,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.engine_embeddings_adapters import (
+    EngineEmbeddingsMixin,
+    LocalAPIEmbeddingsAdapter,
+    OnnxEmbeddingsAdapter,
+)
 from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
     GoogleEmbeddingsAdapter,
 )
@@ -39,6 +50,9 @@ from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter
     HuggingFaceEmbeddingsAdapter,
 )
 from tldw_Server_API.app.core.LLM_Calls.providers.mlx_provider import MLXEmbeddingsAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.openai_embeddings_adapter import (
+    OpenAIEmbeddingsAdapter,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -379,8 +393,7 @@ def test_huggingface_aembed_errors(monkeypatch):
     with pytest.raises(EmbeddingsUpstreamError) as upstream:
         _run(adapter.aembed(_request(**_HF_REQ)))
     assert (upstream.value.status_code, upstream.value.message) == (500, "Hugging Face embeddings error")
-    with pytest.raises(EmbeddingsAdapterUnavailableError):
-        _run(adapter.aembed(_request(base_url=None)))
+    # No endpoint: the keyless local engine serves it (test_keyless_huggingface_runs_the_engine_...).
 
 
 @pytest.mark.parametrize(
@@ -656,3 +669,232 @@ def test_a_non_list_cohere_reply_is_a_502_through_the_endpoint(monkeypatch, endp
             )
         )
     assert caught.value.status_code == 502
+
+
+# --- engine providers (PR C) ----------------------------------------------------------------------
+
+ENGINE = "tldw_Server_API.app.core.Embeddings.engine_execution"
+
+
+def test_every_known_provider_is_registered_or_refused():
+    assert set(EmbeddingsProviderRegistry.DEFAULT_ADAPTERS) == (
+        KNOWN_EMBEDDING_PROVIDERS - UNIMPLEMENTED_EMBEDDING_PROVIDERS
+    )
+
+
+def _imports_embeddings(source: str) -> list[int]:
+    """Line numbers of imports of ``core.Embeddings`` (absolute or relative)."""
+    hits: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = ("." * node.level) + (node.module or "")
+            names = [base] + [f"{base}.{alias.name}" for alias in node.names]
+        if any(
+            n.startswith("tldw_Server_API.app.core.Embeddings")
+            or n.lstrip(".").startswith(("core.Embeddings", "Embeddings"))
+            or n.lstrip(".") == "Embeddings"
+            for n in names
+        ):
+            hits.append(node.lineno)
+    return hits
+
+
+def test_the_import_scan_sees_each_import_form():
+    for line in (
+        "import tldw_Server_API.app.core.Embeddings.engine_execution",
+        "from tldw_Server_API.app.core.Embeddings import engine_execution",
+        "from tldw_Server_API.app.core.Embeddings.engine_execution import run_engine_embeddings",
+        "from ... import Embeddings",
+        "from ...Embeddings import engine_execution",
+    ):
+        assert _imports_embeddings(line), line
+    assert not _imports_embeddings("from tldw_Server_API.app.core.LLM_Calls import base")
+
+
+def test_llm_calls_does_not_import_embeddings():
+    root = pathlib.Path(__import__("tldw_Server_API.app.core.LLM_Calls", fromlist=["x"]).__file__).parent
+    offenders = {
+        f"{path.relative_to(root)}:{line}"
+        for path in root.rglob("*.py")
+        for line in _imports_embeddings(path.read_text(encoding="utf-8"))
+    }
+    assert not offenders, offenders
+
+
+def _engine_request(run_engine, **over: Any) -> dict[str, Any]:
+    request = _request(model="m", run_engine=run_engine)
+    request.update(over)
+    return request
+
+
+def test_engine_mixin_wraps_vectors_as_indexed_rows():
+    seen: list[Any] = []
+
+    async def run_engine(request):
+        seen.append(request)
+        return [[0.1], [0.2]]
+
+    request = _engine_request(run_engine)
+    result = _run(OpenAIEmbeddingsAdapter().aembed(request))
+    assert seen == [request]
+    assert result == {
+        "data": [{"index": 0, "embedding": [0.1]}, {"index": 1, "embedding": [0.2]}],
+        "object": "list",
+        "model": "m",
+    }
+
+
+@pytest.mark.parametrize("value", [5, True, None, {"data": 1}])
+def test_engine_mixin_passes_a_non_list_through(value):
+    async def run_engine(_request):
+        return value
+
+    result = _run(EngineEmbeddingsMixin.aembed(OnnxEmbeddingsAdapter(), _engine_request(run_engine)))
+    assert result["data"] is value
+
+
+@pytest.mark.parametrize("cls", [OnnxEmbeddingsAdapter, LocalAPIEmbeddingsAdapter])
+def test_onnx_and_local_api_have_no_sync_path(cls):
+    adapter = cls()
+    assert adapter.supports_sync_embed is False
+    with pytest.raises(EmbeddingsAdapterUnavailableError):
+        adapter.embed({"input": ["a"]})
+
+
+def test_openai_aembed_runs_the_engine(monkeypatch):
+    calls = _stub_afetch(monkeypatch, _Response({}))
+
+    async def run_engine(_request):
+        return [[1.0, 2.0]]
+
+    result = _run(OpenAIEmbeddingsAdapter().aembed(_engine_request(run_engine, input=["a"])))
+    assert result["data"] == [{"index": 0, "embedding": [1.0, 2.0]}]
+    assert calls == []
+
+
+def test_keyless_huggingface_runs_the_engine_and_keyed_runs_http(monkeypatch):
+    engine_calls: list[Any] = []
+
+    async def run_engine(request):
+        engine_calls.append(request)
+        return [[1.0], [2.0]]
+
+    calls = _stub_afetch(monkeypatch, _Response([[0.5], [0.6]]))
+    adapter = HuggingFaceEmbeddingsAdapter()
+
+    local = _run(adapter.aembed(_engine_request(run_engine, base_url=None, api_key=None)))
+    assert len(engine_calls) == 1 and calls == []
+    assert [row["embedding"] for row in local["data"]] == [[1.0], [2.0]]
+
+    remote = _run(adapter.aembed(_engine_request(run_engine, base_url="https://hf.example/models", api_key="k")))
+    assert len(engine_calls) == 1 and len(calls) == 1
+    assert calls[0]["url"] == "https://hf.example/models/m"
+    assert [row["embedding"] for row in remote["data"]] == [[0.5], [0.6]]
+
+
+@pytest.fixture
+def engine_stubs(monkeypatch):
+    """Stub the two engine functions on ``engine_execution``; record which one ran."""
+    ran: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_run(texts, app_config, **kwargs):
+        ran.append(("run_embeddings_batch", {"texts": texts, "config": app_config, **kwargs}))
+        return [[0.5, 0.5] for _ in texts]
+
+    async def fake_submit(**kwargs):
+        ran.append(("submit_texts", kwargs))
+        return [[0.25, 0.75] for _ in kwargs["texts"]]
+
+    monkeypatch.setattr(f"{ENGINE}.run_embeddings_batch", fake_run)
+    monkeypatch.setattr(f"{ENGINE}.submit_texts", fake_submit)
+    return ran
+
+
+def _through_endpoint(provider: str, config: dict[str, Any], metadata=None, dimensions=None, model="m1"):
+    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+
+    return _run(
+        mod.create_embeddings_with_circuit_breaker(
+            ["a", "b"], provider, model, config, metadata=metadata, dimensions=dimensions
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["explicit_openai", "explicit_local_api", "batched_openai", "huggingface", "onnx"],
+)
+def test_engine_dispatch(engine_stubs, case):
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as ec
+
+    provider = {"explicit_local_api": "local_api", "huggingface": "huggingface", "onnx": "onnx"}.get(case, "openai")
+    config: dict[str, Any] = {"model_name_or_path": "m1"}
+    if case == "explicit_openai":
+        config |= {"api_key": "sk-x", "api_base_url": "https://oa.example/v1", "_runtime_credentials_resolved": True}
+    elif case == "explicit_local_api":
+        config |= {"api_key": "lk", "api_url": "http://local.example/v1", "_runtime_credentials_resolved": True}
+    elif case == "batched_openai":
+        config |= {"api_key": "sk-y"}
+    metadata = {"tenant": "t1"}
+
+    vectors = _through_endpoint(provider, config, metadata=metadata, dimensions=64 if provider == "openai" else None)
+
+    assert len(engine_stubs) == 1
+    ran, kwargs = engine_stubs[0]
+    explicit = case.startswith("explicit")
+    assert ran == ("run_embeddings_batch" if explicit else "submit_texts")
+    assert vectors == ([[0.5, 0.5]] * 2 if explicit else [[0.25, 0.75]] * 2)
+    qualified = f"{provider}:m1"
+    app_config = kwargs["config"]
+    assert kwargs["model_id_override"] == qualified
+    emb = app_config["embedding_config"]
+    assert emb["default_model_id"] == qualified
+    assert emb["default_provider"] == provider and emb["default_model"] == "m1"
+    assert list(emb["models"]) == [qualified]
+    cfg_type = {
+        "openai": ec.OpenAIModelCfg,
+        "local_api": ec.LocalAPICfg,
+        "huggingface": ec.HFModelCfg,
+        "onnx": ec.ONNXModelCfg,
+    }[provider]
+    assert type(emb["models"][qualified]) is cfg_type
+    if explicit:
+        assert kwargs["credentials_resolved"] is True
+        assert kwargs["api_key_override"] == config["api_key"]
+        assert kwargs["base_url_override"] == (config.get("api_base_url") or config.get("api_url"))
+    else:
+        assert kwargs["metadata"] == metadata
+        assert "credentials_resolved" not in kwargs
+    if provider == "openai":
+        assert emb["models"][qualified].dimensions == 64
+
+
+@pytest.mark.parametrize("provider", ["onnx", "local_api"])
+def test_adapters_flag_declines_engine_providers_without_a_slot(monkeypatch, provider):
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool
+
+    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
+    pool = BoundedDaemonPool(1)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
+
+    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+
+    credentials = mod.ResolvedByokCredentials(
+        provider=provider,
+        api_key="k",
+        app_config=None,
+        credential_fields={},
+        source="server_default",
+        allowlisted=True,
+    )
+    executor = mod._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
+    with pool.lease(exhaustion_message="held by the test"):
+        result = _run(
+            executor._try_adapter_execution(
+                ["hello"], provider=provider, model="m", dimensions=None, credentials=credentials
+            )
+        )
+    assert result is None

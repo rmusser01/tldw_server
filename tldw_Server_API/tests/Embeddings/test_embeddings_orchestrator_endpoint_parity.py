@@ -30,6 +30,12 @@ from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingProviderError,
     EmbeddingRateLimitError,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.engine_embeddings_adapters import (
+    LocalAPIEmbeddingsAdapter,
+)
+from tldw_Server_API.app.core.LLM_Calls.providers.openai_embeddings_adapter import (
+    OpenAIEmbeddingsAdapter,
+)
 from tldw_Server_API.app.main import app
 
 pytestmark = pytest.mark.unit
@@ -1461,6 +1467,7 @@ async def test_orchestrator_cancellation_commits_reserved_units_and_decrements_a
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
 
     active_requests = _RecordingGauge()
     endpoint_executor = SimpleNamespace(touch_resolved_credentials=AsyncMock())
@@ -1494,7 +1501,7 @@ async def test_orchestrator_cancellation_commits_reserved_units_and_decrements_a
         method="POST",
         url=SimpleNamespace(path="/api/v1/embeddings"),
     )
-    monkeypatch.setattr(mod, "EMBEDDINGS_AVAILABLE", True)
+    monkeypatch.setattr(emb_engine, "EMBEDDINGS_AVAILABLE", True)
     monkeypatch.setattr(mod, "active_embedding_requests", active_requests)
     monkeypatch.setattr(mod, "embedding_requests_total", success_metric)
     monkeypatch.setattr(mod, "embedding_request_duration", _NoopMetric())
@@ -3059,6 +3066,7 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     """The public adapter boundary keeps local and remote HF execution modes paired."""
     import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as hf_mod
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
     )
@@ -3129,7 +3137,7 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
     monkeypatch.setattr(mod, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
-    monkeypatch.setattr(mod, "batching_create_embeddings_batch_async", fake_local_batcher)
+    monkeypatch.setattr(emb_engine, "submit_texts", fake_local_batcher)
     monkeypatch.setattr(hf_mod, "create_client", lambda **_kwargs: FakeClient())
     monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
     monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
@@ -3586,6 +3594,7 @@ def test_public_openai_fallback_validates_and_reorders_explicit_wire_rows(
 ):
     """Adapter-unavailable public calls preserve indexed OpenAI fallback ordering."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -3603,7 +3612,9 @@ def test_public_openai_fallback_validates_and_reorders_explicit_wire_rows(
     async def fake_resolve(*_args, **_kwargs):
         return credentials
 
-    class UnavailableAdapter:
+    class UnavailableAdapter(OpenAIEmbeddingsAdapter):
+        supports_sync_embed = True
+
         def embed(self, request):
             raw_input = request["input"]
             adapter_calls.append(
@@ -3651,8 +3662,8 @@ def test_public_openai_fallback_validates_and_reorders_explicit_wire_rows(
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: Registry())
     monkeypatch.setattr(
-        mod,
-        "batching_create_embeddings_batch_async",
+        emb_engine,
+        "submit_texts",
         fail_global_batcher,
     )
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fake_fetch)
@@ -3698,6 +3709,7 @@ def test_concurrent_public_openai_fallback_keeps_malformed_and_valid_calls_isola
 ):
     """Unavailable-adapter fallbacks keep concurrent OpenAI responses isolated."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -3720,7 +3732,9 @@ def test_concurrent_public_openai_fallback_keeps_malformed_and_valid_calls_isola
     async def fake_resolve(_provider, _current_user, request, **_kwargs):
         return credentials[request.headers["x-test-credential-label"]]
 
-    class UnavailableAdapter:
+    class UnavailableAdapter(OpenAIEmbeddingsAdapter):
+        supports_sync_embed = True
+
         def embed(self, request):
             raw_input = request["input"]
             with calls_lock:
@@ -3778,7 +3792,7 @@ def test_concurrent_public_openai_fallback_keeps_malformed_and_valid_calls_isola
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: Registry())
-    monkeypatch.setattr(mod, "batching_create_embeddings_batch_async", fail_global_batcher)
+    monkeypatch.setattr(emb_engine, "submit_texts", fail_global_batcher)
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fake_fetch)
 
     def post(label):
@@ -3847,6 +3861,7 @@ def test_public_local_api_fallback_binds_runtime_key_and_endpoint(
 ):
     """An unavailable adapter preserves one protected local credential snapshot."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -3864,7 +3879,9 @@ def test_public_local_api_fallback_binds_runtime_key_and_endpoint(
     async def fake_resolve(*_args, **_kwargs):
         return credentials
 
-    class UnavailableAdapter:
+    class UnavailableAdapter(LocalAPIEmbeddingsAdapter):
+        supports_sync_embed = True
+
         def embed(self, request):
             adapter_calls.append(
                 (request["api_key"], request["base_url"], request["input"])
@@ -3899,7 +3916,7 @@ def test_public_local_api_fallback_binds_runtime_key_and_endpoint(
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: Registry())
-    monkeypatch.setattr(mod, "batching_create_embeddings_batch_async", fail_global_batcher)
+    monkeypatch.setattr(emb_engine, "submit_texts", fail_global_batcher)
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fake_fetch)
 
     response = client.post(
@@ -3935,6 +3952,7 @@ def test_concurrent_public_local_api_fallback_keeps_key_endpoint_pairs_isolated(
 ):
     """Unavailable-adapter local fallbacks cannot exchange keys or endpoints."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -3959,7 +3977,9 @@ def test_concurrent_public_local_api_fallback_keeps_key_endpoint_pairs_isolated(
     async def fake_resolve(_provider, _current_user, request, **_kwargs):
         return credentials[request.headers["x-test-credential-label"]]
 
-    class UnavailableAdapter:
+    class UnavailableAdapter(LocalAPIEmbeddingsAdapter):
+        supports_sync_embed = True
+
         def embed(self, request):
             with calls_lock:
                 adapter_calls.append(
@@ -4005,7 +4025,7 @@ def test_concurrent_public_local_api_fallback_keeps_key_endpoint_pairs_isolated(
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: Registry())
-    monkeypatch.setattr(mod, "batching_create_embeddings_batch_async", fail_global_batcher)
+    monkeypatch.setattr(emb_engine, "submit_texts", fail_global_batcher)
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fake_fetch)
 
     def post(label):
@@ -4481,8 +4501,20 @@ def test_concurrent_public_endpoint_modes_isolate_real_legacy_oauth_refresh_poli
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_OPENAI", raising=False)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    adapter_registry = Mock(side_effect=AssertionError("Legacy-only call loaded adapters"))
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", adapter_registry)
+
+    class LegacyOnlyAdapter(OpenAIEmbeddingsAdapter):
+        def embed(self, request, *, timeout=None):
+            raise AssertionError("Legacy-only call used the sync adapter")
+
+    class LegacyOnlyRegistry:
+        def get_adapter(self, provider):
+            assert provider == "openai"
+            return LegacyOnlyAdapter()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry",
+        LegacyOnlyRegistry,
+    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.http_client.fetch",
         _legacy_fetch,
@@ -4522,7 +4554,6 @@ def test_concurrent_public_endpoint_modes_isolate_real_legacy_oauth_refresh_poli
     snapshots[("alpha", True)].touch_last_used.assert_awaited_once()
     snapshots[("alpha", False)].touch_last_used.assert_not_awaited()
     snapshots[("beta", False)].touch_last_used.assert_not_awaited()
-    adapter_registry.assert_not_called()
 
 
 @pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))

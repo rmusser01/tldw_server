@@ -130,13 +130,13 @@ class TestCriticalSecurity:
         """Verify system fails properly when dependencies missing"""
         # Since the module is already imported, we can't test import-time behavior
         # Instead, test that EMBEDDINGS_AVAILABLE flag exists and is properly set
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import EMBEDDINGS_AVAILABLE
+        from tldw_Server_API.app.core.Embeddings.engine_execution import EMBEDDINGS_AVAILABLE
 
         # If dependencies are available, this should be True
         assert EMBEDDINGS_AVAILABLE is True
 
         # Test that when EMBEDDINGS_AVAILABLE is False, the health endpoint returns degraded
-        with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.EMBEDDINGS_AVAILABLE', False):
+        with patch('tldw_Server_API.app.core.Embeddings.engine_execution.EMBEDDINGS_AVAILABLE', False):
             response = setup.client.get("/api/v1/embeddings/health")
             assert response.status_code == 503
             data = response.json()
@@ -399,7 +399,7 @@ class TestRetryLogic:
             return retry_wrapper_sync(**kwargs)
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.batching_create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.engine_execution.submit_texts',
             new=AsyncMock(side_effect=retry_wrapper),
         ):
 
@@ -441,7 +441,7 @@ class TestRetryLogic:
 
         # Mock batching helper and ensure ValueError is propagated without retry
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.batching_create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.engine_execution.submit_texts',
             new=AsyncMock(side_effect=mock_embeddings),
         ):
             with pytest.raises(ValueError):

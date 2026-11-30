@@ -5,6 +5,7 @@
 **Backfilled from:** `tldw_Server_API/app/core/Embeddings/README.md`
 **Decision owner:** TASK-2261 confirmation and TASK-2262 backfill scope
 **Related task:** TASK-2262
+**Updated by:** ADR-110 (adapter-registry clause)
 **Related spec/plan:** `Docs/ADR/inventory/2026-06-04-embeddings-confirmation-audit.md`
 
 ## Decision

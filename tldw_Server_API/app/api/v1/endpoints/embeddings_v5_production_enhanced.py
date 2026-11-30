@@ -110,7 +110,6 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
 )
 from tldw_Server_API.app.core.Embeddings.request_batching import (
     EmbeddingsRateLimitError,
-    create_embeddings_batch_async as batching_create_embeddings_batch_async,
 )
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
@@ -179,6 +178,7 @@ from tldw_Server_API.app.core.Usage.usage_tracker import (
 import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
+import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.Embeddings.result_mapping as _result_mapping
 import tldw_Server_API.app.core.Embeddings.workflow_runner as _workflow_runner
 import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
@@ -223,26 +223,6 @@ _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platfor
 # Embeddings Implementation Import (Safe/Lazy)
 # Avoid hard-failing on import so non-embedding tests can import the app.
 # ============================================================================
-
-try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        HFModelCfg,
-        LocalAPICfg,
-        ONNXModelCfg,
-        OpenAIModelCfg,
-        create_embeddings_batch_async as create_explicit_embeddings_batch_async,
-        resolve_model_storage_base_dir,
-    )
-
-    EMBEDDINGS_AVAILABLE = True
-except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-    # Do not raise here; allow the API to import and mark the embeddings service as unavailable.
-    logger.error(f"Embeddings implementation unavailable: {e}")
-    logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
-    EMBEDDINGS_AVAILABLE = False
-
-    def resolve_model_storage_base_dir(*_args, **_kwargs):
-        return "./models/embedding_models_data/"
 
 
 # Safely get or create metrics
@@ -1318,7 +1298,7 @@ async def _embeddings_router_lifespan(app):
     # Startup
     logger.info("Starting embeddings service v5 enhanced (with circuit breaker)")
     await embedding_cache.start_cleanup_task()
-    if not EMBEDDINGS_AVAILABLE:
+    if not _engine_execution.EMBEDDINGS_AVAILABLE:
         logger.error("Embeddings implementation not available - service will not function")
     try:
         ci = os.getenv("CI", "").lower() == "true"
@@ -2456,13 +2436,6 @@ def build_provider_config(
 # Enhanced Embedding Function with Circuit Breaker
 # ============================================================================
 
-def _vectors_as_rows(vectors: Any) -> Any:
-    """Wrap engine vectors as indexed rows; anything that is not a list passes through."""
-    if not isinstance(vectors, list):
-        return vectors
-    return [{"index": i, "embedding": vector} for i, vector in enumerate(vectors)]
-
-
 def _adapter_execution_request(
     texts: list[str],
     *,
@@ -2472,7 +2445,7 @@ def _adapter_execution_request(
     metadata: dict[str, Any] | None,
     dimensions: int | None,
 ) -> dict[str, Any]:
-    """Build the request an adapter's ``aembed`` runs: wire fields and the session factory."""
+    """Build the request an adapter's ``aembed`` runs: wire fields, session factory, engine runner."""
     return {
         "input": texts,
         "model": config.get("model_name_or_path", model_id),
@@ -2480,6 +2453,7 @@ def _adapter_execution_request(
         "base_url": config.get("api_url"),
         "timeout": REQUEST_TIMEOUT,
         "http_client": functools.partial(connection_manager.get_session, provider),
+        "run_engine": functools.partial(_engine_execution.run_engine_embeddings, provider),
         "model_id": model_id,
         "dimensions": dimensions,
         "metadata": metadata,
@@ -2521,98 +2495,16 @@ async def create_embeddings_with_circuit_breaker(
     try:
         # Use circuit breaker to protect the call
         async def _create():
-            if provider in {"google", "cohere", "mlx"} or (
-                provider == "huggingface" and config.get("api_url")
-            ):
-                return await _embed_with_adapter(
-                    provider,
-                    _adapter_execution_request(
-                        texts,
-                        provider=provider,
-                        model_id=model_id,
-                        config=config,
-                        metadata=metadata,
-                        dimensions=dimensions,
-                    ),
-                )
-            # Build proper typed ModelCfg based on provider
-            if provider == "huggingface":
-                model_cfg = HFModelCfg(
-                    provider="huggingface",
-                    model_name_or_path=config.get("model_name_or_path", model_id),
-                    trust_remote_code=config.get("trust_remote_code", False),
-                    hf_cache_dir_subpath=config.get("hf_cache_dir_subpath", "huggingface_cache"),
-                )
-            elif provider == "openai":
-                dim_override = dimensions if dimensions is not None else config.get("dimensions")
-                model_cfg = OpenAIModelCfg(
-                    provider="openai",
-                    model_name_or_path=config.get("model_name_or_path", model_id),
-                    api_key=config.get("api_key"),
-                    dimensions=dim_override,
-                )
-            elif provider == "onnx":
-                model_cfg = ONNXModelCfg(
-                    provider="onnx",
-                    model_name_or_path=config.get("model_name_or_path", model_id),
-                    onnx_storage_dir_subpath=config.get("onnx_storage_dir_subpath", "onnx_models"),
-                )
-            elif provider == "local_api":
-                model_cfg = LocalAPICfg(
-                    provider="local_api",
-                    model_name_or_path=config.get("model_name_or_path", model_id),
-                    api_url=config.get("api_url"),
-                    api_key=config.get("api_key"),
-                )
-            else:
-                raise ValueError(f"Unknown provider: {provider}")
-
-            # Wrap config in expected structure for embeddings service batch helper
-            # Include explicit defaults so batching helper does not fall back to OpenAI
-            provider_qualified_id = f"{provider}:{model_id}"
-            app_config = {
-                "embedding_config": {
-                    "default_model_id": provider_qualified_id,
-                    "default_provider": provider,
-                    "default_model": model_id,
-                    "model_storage_base_dir": resolve_model_storage_base_dir(),
-                    "models": {provider_qualified_id: model_cfg},
-                }
-            }
-            if provider == "openai" and (config.get("api_key") or config.get("api_base_url") or config.get("api_url")):
-                openai_section: dict[str, Any] = {}
-                if config.get("api_key"):
-                    openai_section["api_key"] = config.get("api_key")
-                api_base_url = config.get("api_base_url") or config.get("api_url")
-                if api_base_url:
-                    openai_section["api_base_url"] = str(api_base_url)
-                app_config["openai_api"] = openai_section
-
-            if config.get("_runtime_credentials_resolved") is True and provider in {
-                "openai",
-                "local_api",
-            }:
-                return _vectors_as_rows(
-                    await create_explicit_embeddings_batch_async(
-                        texts,
-                        app_config,
-                        model_id_override=provider_qualified_id,
-                        api_key_override=config.get("api_key"),
-                        base_url_override=(
-                            config.get("api_base_url") or config.get("api_url")
-                        ),
-                        credentials_resolved=True,
-                    )
-                )
-
-            # Pass provider-qualified override to avoid implicit defaults inside the batcher
-            return _vectors_as_rows(
-                await batching_create_embeddings_batch_async(
-                    texts=texts,
-                    config=app_config,
-                    model_id_override=provider_qualified_id,
+            return await _embed_with_adapter(
+                provider,
+                _adapter_execution_request(
+                    texts,
+                    provider=provider,
+                    model_id=model_id,
+                    config=config,
                     metadata=metadata,
-                )
+                    dimensions=dimensions,
+                ),
             )
 
         rows = await _create() if breaker is None else await breaker.call_async(_create)
@@ -3853,7 +3745,7 @@ async def _create_embedding_with_orchestrator(
 ) -> CreateEmbeddingResponse | JSONResponse:
     """Create embeddings through the feature-flagged inline workflow."""
     _ = background_tasks
-    if not EMBEDDINGS_AVAILABLE:
+    if not _engine_execution.EMBEDDINGS_AVAILABLE:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Embeddings service unavailable; dependencies not installed",
@@ -4026,7 +3918,7 @@ async def _create_embedding_legacy(
 ):
     """Create embeddings with circuit breaker protection and enhanced error recovery"""
 
-    if not EMBEDDINGS_AVAILABLE:
+    if not _engine_execution.EMBEDDINGS_AVAILABLE:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Embeddings service unavailable; dependencies not installed"
@@ -5448,7 +5340,7 @@ async def health_check():
             hyde_info["k_fraction"] = float(hyde_k_fraction)
 
     health_status = {
-        "status": "healthy" if EMBEDDINGS_AVAILABLE else "degraded",
+        "status": "healthy" if _engine_execution.EMBEDDINGS_AVAILABLE else "degraded",
         "service": "embeddings_v5_production_enhanced",
         "timestamp": datetime.utcnow().isoformat(),
         "cache_stats": embedding_cache.stats(),
@@ -5457,7 +5349,7 @@ async def health_check():
         "hyde": hyde_info,
     }
 
-    if not EMBEDDINGS_AVAILABLE:
+    if not _engine_execution.EMBEDDINGS_AVAILABLE:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=health_status

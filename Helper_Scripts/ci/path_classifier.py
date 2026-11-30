@@ -335,6 +335,7 @@ E2E_BACKEND_GLOBS = [
     "tldw_Server_API/app/core/LLM_Calls/routing/auto_select.py",
     "tldw_Server_API/app/core/Persona/live_stream_*.py",
     "tldw_Server_API/app/core/Watchlists/output_policy.py",
+    "tldw_Server_API/app/core/Embeddings/engine_execution.py",
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
     "tldw_Server_API/app/core/Prompt_Management/prompt_studio/ws_connections.py",
     "tldw_Server_API/app/core/AuthNZ/**",

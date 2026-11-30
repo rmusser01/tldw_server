@@ -97,6 +97,11 @@ test_settings = {
 
 ### Using the Synchronous API
 
+`create_embeddings_batch_async` is the only function of that name: it adds the cache, circuit breaker,
+vector validation and BYOK isolation, then runs the provider through the adapter registry (ADR-110).
+The engine layers beneath it are `run_embeddings_batch` (`Embeddings_Create`) and `submit_texts`
+(`request_batching`).
+
 ```python
 from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
     create_embeddings_batch_async,

@@ -64,7 +64,7 @@
   "api/v1/endpoints/consent.py": {"monkeypatch": 6, "other": 0, "reason": null},
   "api/v1/endpoints/data_tables.py": {"monkeypatch": 10, "other": 0, "reason": null},
   "api/v1/endpoints/discord.py": {"monkeypatch": 6, "other": 0, "reason": null},
-  "api/v1/endpoints/embeddings_v5_production_enhanced.py": {"monkeypatch": 302, "other": 37, "reason": null},
+  "api/v1/endpoints/embeddings_v5_production_enhanced.py": {"monkeypatch": 288, "other": 31, "reason": null},
   "api/v1/endpoints/evaluations/evaluations_auth.py": {"monkeypatch": 4, "other": 3, "reason": null},
   "api/v1/endpoints/evaluations/evaluations_benchmarks.py": {"monkeypatch": 8, "other": 0, "reason": null},
   "api/v1/endpoints/evaluations/evaluations_crud.py": {"monkeypatch": 3, "other": 0, "reason": null},

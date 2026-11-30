@@ -29,6 +29,8 @@ class EmbeddingsProviderRegistry:
         "google": "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.GoogleEmbeddingsAdapter",
         "mlx": "tldw_Server_API.app.core.LLM_Calls.providers.mlx_provider.MLXEmbeddingsAdapter",
         "cohere": "tldw_Server_API.app.core.LLM_Calls.providers.cohere_embeddings_adapter.CohereEmbeddingsAdapter",
+        "onnx": "tldw_Server_API.app.core.LLM_Calls.providers.engine_embeddings_adapters.OnnxEmbeddingsAdapter",
+        "local_api": "tldw_Server_API.app.core.LLM_Calls.providers.engine_embeddings_adapters.LocalAPIEmbeddingsAdapter",
     }
 
     def __init__(self, config: dict[str, Any] | None = None):

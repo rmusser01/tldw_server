@@ -60,7 +60,7 @@ from loguru import logger
 try:
     # Local async embeddings service (preferred for providers/config)
     from tldw_Server_API.app.core.Embeddings.async_embeddings import (
-        create_embeddings_batch_async,
+        get_async_embedding_service,
     )
     _EMBED_SERVICE_AVAILABLE = True
 except Exception:
@@ -269,8 +269,8 @@ class TreeSegmenter:
 
         provider = self.configs.get("EMBEDDINGS_PROVIDER")
         model = self.configs.get("EMBEDDINGS_MODEL")
-        embs = await create_embeddings_batch_async(
-            chunks, model=model, provider=provider
+        embs = await get_async_embedding_service().create_embeddings_batch(
+            chunks, model, provider, None
         )
         return embs
 

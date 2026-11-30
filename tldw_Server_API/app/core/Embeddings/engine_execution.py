@@ -1,0 +1,155 @@
+"""Run one embeddings batch on the in-process engine (OpenAI, HuggingFace local, ONNX, local API).
+
+The engine adapters in ``core.LLM_Calls`` receive ``run_engine_embeddings`` through the request
+(``request["run_engine"]``) so ``core.LLM_Calls`` never imports this package.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from fastapi import HTTPException
+from loguru import logger
+
+from tldw_Server_API.app.core.Embeddings.request_batching import (
+    EmbeddingsRateLimitError,
+    submit_texts,
+)
+from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
+    CircuitBreakerOpenError as CircuitBreakerError,
+)
+
+try:
+    from redis import exceptions as _redis_exceptions
+
+    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_redis_exceptions.RedisError,)
+except ImportError:
+    _REDIS_ERRORS = ()
+
+_EMBEDDINGS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    HTTPException,
+    CircuitBreakerError,
+    EmbeddingsRateLimitError,
+    NetworkError,
+    RetryExhaustedError,
+    AttributeError,
+    ConnectionError,
+    IndexError,
+    KeyError,
+    OSError,
+    RuntimeError,
+    TimeoutError,
+    TypeError,
+    UnicodeDecodeError,
+    ValueError,
+    json.JSONDecodeError,
+    *_REDIS_ERRORS,
+)
+
+try:
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
+        HFModelCfg,
+        LocalAPICfg,
+        ONNXModelCfg,
+        OpenAIModelCfg,
+        resolve_model_storage_base_dir,
+        run_embeddings_batch,
+    )
+
+    EMBEDDINGS_AVAILABLE = True
+except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
+    # Do not raise here; allow the API to import and mark the embeddings service as unavailable.
+    logger.error(f"Embeddings implementation unavailable: {e}")
+    logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
+    EMBEDDINGS_AVAILABLE = False
+
+    def resolve_model_storage_base_dir(*_args, **_kwargs):
+        return "./models/embedding_models_data/"
+
+
+async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> list[list[float]]:
+    """Embed ``request["input"]`` on the engine for ``provider`` and return the raw vectors."""
+    texts = request["input"]
+    model_id = request["model_id"]
+    dimensions = request["dimensions"]
+    metadata = request["metadata"]
+    config = request["provider_config"]
+
+    # Build proper typed ModelCfg based on provider
+    if provider == "huggingface":
+        model_cfg = HFModelCfg(
+            provider="huggingface",
+            model_name_or_path=config.get("model_name_or_path", model_id),
+            trust_remote_code=config.get("trust_remote_code", False),
+            hf_cache_dir_subpath=config.get("hf_cache_dir_subpath", "huggingface_cache"),
+        )
+    elif provider == "openai":
+        dim_override = dimensions if dimensions is not None else config.get("dimensions")
+        model_cfg = OpenAIModelCfg(
+            provider="openai",
+            model_name_or_path=config.get("model_name_or_path", model_id),
+            api_key=config.get("api_key"),
+            dimensions=dim_override,
+        )
+    elif provider == "onnx":
+        model_cfg = ONNXModelCfg(
+            provider="onnx",
+            model_name_or_path=config.get("model_name_or_path", model_id),
+            onnx_storage_dir_subpath=config.get("onnx_storage_dir_subpath", "onnx_models"),
+        )
+    elif provider == "local_api":
+        model_cfg = LocalAPICfg(
+            provider="local_api",
+            model_name_or_path=config.get("model_name_or_path", model_id),
+            api_url=config.get("api_url"),
+            api_key=config.get("api_key"),
+        )
+    else:
+        raise ValueError(f"Unknown provider: {provider}")
+
+    # Wrap config in expected structure for embeddings service batch helper
+    # Include explicit defaults so batching helper does not fall back to OpenAI
+    provider_qualified_id = f"{provider}:{model_id}"
+    app_config = {
+        "embedding_config": {
+            "default_model_id": provider_qualified_id,
+            "default_provider": provider,
+            "default_model": model_id,
+            "model_storage_base_dir": resolve_model_storage_base_dir(),
+            "models": {provider_qualified_id: model_cfg},
+        }
+    }
+    if provider == "openai" and (config.get("api_key") or config.get("api_base_url") or config.get("api_url")):
+        openai_section: dict[str, Any] = {}
+        if config.get("api_key"):
+            openai_section["api_key"] = config.get("api_key")
+        api_base_url = config.get("api_base_url") or config.get("api_url")
+        if api_base_url:
+            openai_section["api_base_url"] = str(api_base_url)
+        app_config["openai_api"] = openai_section
+
+    if config.get("_runtime_credentials_resolved") is True and provider in {
+        "openai",
+        "local_api",
+    }:
+        return await run_embeddings_batch(
+            texts,
+            app_config,
+            model_id_override=provider_qualified_id,
+            api_key_override=config.get("api_key"),
+            base_url_override=(
+                config.get("api_base_url") or config.get("api_url")
+            ),
+            credentials_resolved=True,
+        )
+
+    # Pass provider-qualified override to avoid implicit defaults inside the batcher
+    return await submit_texts(
+        texts=texts,
+        config=app_config,
+        model_id_override=provider_qualified_id,
+        metadata=metadata,
+    )
