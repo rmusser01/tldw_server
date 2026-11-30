@@ -256,8 +256,13 @@ def test_actual_study_response_and_reload_preserve_one_pair_and_timestamps(
     assert body["thread"]["id"] == route.initial["thread"]["id"]
     assert body["thread"]["message_count"] == 2
     assert len(provider_boundary.calls) == 1
+    user, assistant = body["user_message"], body["assistant_message"]
     expected_model = "fixture-default" if use_defaults else "fixture-explicit"
-    assert (body["assistant_message"]["provider"], body["assistant_message"]["model"]) == ("llama.cpp", expected_model)
+    assert (user["provider"], user["model"]) == (payload.get("provider"), payload.get("model"))
+    assert (assistant["provider"], assistant["model"]) == ("llama.cpp", expected_model)
+    assert user["structured_payload"] == {"action": "follow_up"}
+    assert assistant["structured_payload"] == body["structured_payload"] == {}
+    assert user["context_snapshot"] == assistant["context_snapshot"] == body["context_snapshot"]
     reloaded = route.client.get(route.path).json()
     assert [row["id"] for row in reloaded["messages"]] == [body["user_message"]["id"], body["assistant_message"]["id"]]
     assert reloaded["messages"][-1]["content"] == "Citrine meets Tuesday at 14:00."
@@ -657,3 +662,19 @@ def test_failed_nested_turn_preserves_surrounding_caller_work(study_database):
     assert db.list_study_assistant_messages(thread_id) == [previous, following]
     thread = db.get_study_assistant_thread(thread_id)
     assert (thread["message_count"], thread["version"]) == (2, 3)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("study_database", ["sqlite"], indirect=True)
+def test_rejected_second_counter_update_is_a_conflict_without_partial_writes(study_route):
+    route = study_route
+    with route.db.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER test_decline_second_counter BEFORE UPDATE ON study_assistant_threads "
+            "WHEN NEW.message_count = 2 BEGIN SELECT RAISE(IGNORE); END"
+        )
+    rejected = route.client.post(route.path + "/respond", json={"action": "freeform", "message": "One question"})
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == "Study assistant thread version mismatch"
+    view = route.client.get(route.path).json()
+    assert (view["messages"], view["thread"]) == ([], route.initial["thread"])

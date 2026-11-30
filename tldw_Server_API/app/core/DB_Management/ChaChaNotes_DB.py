@@ -9981,12 +9981,18 @@ class CharactersRAGDB:
                     raise CharactersRAGDBError("Failed to determine study assistant message ID after insert")  # noqa: TRY003
                 message_id = int(message_id)
 
-                conn.execute(
+                updated = conn.execute(
                     "UPDATE study_assistant_threads "
                     "SET last_message_at = ?, message_count = message_count + 1, last_modified = ?, "
-                    "version = version + 1, client_id = ? WHERE id = ?",
-                    (now, now, self.client_id, int(thread_id)),
+                    "version = version + 1, client_id = ? WHERE id = ? AND deleted = 0 AND version = ?",
+                    (now, now, self.client_id, int(thread_id), thread_row["version"]),
                 )
+                if updated.rowcount == 0:
+                    raise ConflictError(
+                        "Version mismatch updating study assistant thread",
+                        entity="study_assistant_threads",
+                        identifier=thread_id,
+                    )
 
                 message_row = conn.execute(
                     "SELECT id, thread_id, role, action_type, input_modality, content, structured_payload_json, "
