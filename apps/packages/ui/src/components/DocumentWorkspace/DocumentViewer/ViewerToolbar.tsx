@@ -151,10 +151,6 @@ export const ViewerToolbar: React.FC<ViewerToolbarProps> = ({
       onClick: handleResetZoom
     })
   }
-  // TODO: EPUB settings panel is a complex Popover component that can't be
-  // rendered as a simple dropdown item. On mobile, EPUB settings are not yet
-  // accessible via the overflow menu. Consider adding a state-driven approach
-  // to open EpubSettingsPanel programmatically.
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-surface px-2">
@@ -236,7 +232,7 @@ export const ViewerToolbar: React.FC<ViewerToolbarProps> = ({
       {/* Right: Navigation + TTS + overflow */}
       <div className="flex items-center gap-1">
         <TTSPanel />
-        {isEpub && !isMobile && <EpubSettingsPanel />}
+        {isEpub && <EpubSettingsPanel />}
 
         <div className="flex items-center gap-1" data-testid="document-navigation">
           <Tooltip title={t("option:documentWorkspace.previousPage", "Previous")}>
