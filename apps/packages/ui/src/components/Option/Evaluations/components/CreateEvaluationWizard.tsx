@@ -32,6 +32,7 @@ interface CreateEvaluationWizardProps {
   form: FormInstance
   datasets: DatasetOption[]
   datasetsLoading?: boolean
+  datasetPageAction?: { failed: boolean; loading: boolean; onClick: () => void }
   evalDefaults?: {
     defaultEvalType?: string
     defaultSpecByType?: Record<string, string>
@@ -56,6 +57,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
   form,
   datasets,
   datasetsLoading,
+  datasetPageAction,
   evalDefaults,
   editingEvalId,
   evalSpecText,
@@ -328,6 +330,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
             >
               <Select
                 allowClear
+                showSearch={{ optionFilterProp: "label" }}
                 placeholder={t("evaluations:datasetPlaceholder", {
                   defaultValue: "Select dataset"
                 })}
@@ -338,6 +341,25 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
                 }))}
               />
             </Form.Item>
+            {datasetPageAction && (
+              <div>
+                {datasetPageAction.failed && (
+                  <DsAlert
+                    variant="error"
+                    title={t("evaluations:datasetChoicesError", { defaultValue: "Unable to load dataset choices." })}
+                  />
+                )}
+                <Button
+                  size="small"
+                  loading={datasetPageAction.loading}
+                  onClick={datasetPageAction.onClick}
+                >
+                  {datasetPageAction.failed
+                    ? t("common:retry", { defaultValue: "Retry" })
+                    : t("evaluations:loadMoreDatasets", { defaultValue: "Load more datasets" })}
+                </Button>
+              </div>
+            )}
             <Checkbox
               checked={inlineDatasetEnabled}
               onChange={(e) => onInlineDatasetEnabled(e.target.checked)}

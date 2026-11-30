@@ -77,10 +77,7 @@ vi.mock("../../hooks/useEvaluations", () => ({
 }))
 
 vi.mock("../../hooks/useDatasets", () => ({
-  useDatasetsList: () => ({
-    data: { data: { data: [] } },
-    isLoading: false
-  })
+  useWizardDatasetOptions: () => ({ datasets: [], loading: false })
 }))
 
 vi.mock("@/store/evaluations", () => ({
