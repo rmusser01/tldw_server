@@ -245,7 +245,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
@@ -2517,7 +2516,7 @@ def _load_owned_research_attachment_run(
     run_id: str,
 ) -> Any | None:
     try:
-        db = ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        db = ResearchSessionsDB.for_user(owner_user_id)
         session = db.get_session(run_id)
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
         return None
@@ -8397,6 +8396,17 @@ async def get_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_get_chat_settings_sync, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _get_chat_settings_sync(
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
@@ -8477,6 +8487,18 @@ async def update_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_update_chat_settings_sync, payload, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _update_chat_settings_sync(
+    payload: ChatSettingsUpdate,
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)

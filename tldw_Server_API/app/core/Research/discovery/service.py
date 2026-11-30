@@ -277,7 +277,7 @@ class ResearchDiscoveryService:
 
         snapshot = await asyncio.to_thread(
             _persist_discovery_snapshot,
-            self._snapshot_db_for_user(owner_user_id),
+            self._snapshot_db_for_user,
             owner_user_id=owner_user_id,
             query=query_text,
             request_json=_request_snapshot(
@@ -329,13 +329,12 @@ class ResearchDiscoveryService:
         from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
             ResearchSessionsDB,
         )
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
         if self._snapshot_db is not None:
             return self._snapshot_db
         if self._db_factory is not None:
             return self._db_factory(owner_user_id)
-        return ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        return ResearchSessionsDB.for_user(owner_user_id)
 
 
 def _execution_policy(
@@ -776,7 +775,7 @@ def _response_snapshot(response: DiscoverySearchResponse) -> dict[str, Any]:
 
 
 def _persist_discovery_snapshot(
-    snapshot_db: ResearchSessionsDB,
+    db_for_user: Callable[[str], ResearchSessionsDB],
     *,
     owner_user_id: str,
     query: str,
@@ -787,6 +786,7 @@ def _persist_discovery_snapshot(
     retention_hours: int,
 ) -> Any:
     """Delete expired rows and persist one discovery snapshot synchronously."""
+    snapshot_db = db_for_user(owner_user_id)
     snapshot_db.delete_expired_discovery_snapshots()
     return snapshot_db.create_discovery_snapshot(
         owner_user_id=owner_user_id,
