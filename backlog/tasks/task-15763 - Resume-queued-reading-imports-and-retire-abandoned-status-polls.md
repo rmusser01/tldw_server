@@ -32,6 +32,7 @@ The 679 related shared tests and 14 Python checks passed, including a separate F
 Submitted against dev in https://github.com/rmusser01/tldw_server/pull/3775. The original audit is PR #3732. Canonical Backlog formatting, the four CI format tests, and the unique task ID scan passed.
 OpenAPI integration check. On the initial PR head the Python 3.12 canonical exporter reported schema drift. A comparison to unchanged dev found exactly two operation differences: POST /api/v1/reading/import and GET /api/v1/reading/import/jobs/{job_id} now declare the optional X-TLDW-Expected-User-ID header. All other operation fields, paths and schemas are identical. Regenerated the tracked fingerprint to 00923556ff478596e7a56f7a400cf8a596b6756b4829b19155bab9c5d15feff9; the path union matches. When combining with #3768 and #3771, the merged source needs a combined generated fingerprint.
 Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced 3294de0b4a2e and confirmed the committed path union. The focused checks passed 1 backend cases and 26 mounted UI cases.
+When selected for the dev merge queue, integrated dev 9d216e9f63d2 and verified the generated OpenAPI fingerprint f19a07620984 and its committed path list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
