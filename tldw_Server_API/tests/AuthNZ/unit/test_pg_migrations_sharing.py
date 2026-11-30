@@ -19,6 +19,7 @@ pytestmark = pytest.mark.unit
 _SHARING_TABLES = {
     "shared_workspaces",
     "share_tokens",
+    "share_token_recipients",
     "share_audit_log",
     "sharing_config",
 }
@@ -35,6 +36,7 @@ class _StubPostgresPool:
         self.pool = object()
         self.executed_sql: list[str] = []
         self.queries: list[str] = []
+        self.query_args: list[tuple[object, ...]] = []
         self.constraint_rows = constraint_rows or []
         self.operations: list[str] = []
         self.transaction_entries = 0
@@ -78,8 +80,10 @@ class _StubPostgresPool:
         args: tuple[object, ...],
     ) -> list[dict[str, object]]:
         self.queries.append(query)
-        if "share_token_resource_type_constraints" in query:
-            return self.constraint_rows
+        self.query_args.append(args)
+        if "sharing_check_constraints" in query:
+            # constraint_rows describe share_tokens; every other table has no check yet.
+            return self.constraint_rows if args[0] == "share_tokens" else []
         if "sharing_schema_issues" in query:
             return []
         return [{"name": table} for table in sorted(_SHARING_TABLES)]
@@ -386,10 +390,7 @@ async def test_ensure_sharing_tables_pg_preserves_canonical_drift(
         or "ALTER TABLE share_tokens DROP CONSTRAINT" in sql
         for sql in pool.executed_sql
     )
-    assert any(
-        "c.conname = 'ck_share_tokens_resource_type'" in query
-        for query in pool.queries
-    )
+    assert ("share_tokens", "ck_share_tokens_resource_type", "resource_type") in pool.query_args
 
 
 @pytest.mark.asyncio
