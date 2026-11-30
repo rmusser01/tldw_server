@@ -358,6 +358,19 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/evaluations" \
       }'
 ```
 
+To record precomputed results, include a `metrics` object such as
+`{"accuracy": 0.9, "custom_metrics": {"reviewed": 10}}`. The server saves a completed
+evaluation and returns its ID without contacting a model provider. Retrieve it with
+`GET /api/v1/prompt-studio/evaluations/{id}` or list it with
+`GET /api/v1/prompt-studio/evaluations?project_id={project_id}`.
+
+For a computed evaluation, `run_async: true` returns the running record before its test
+cases finish. A subsequent read includes the stored test-run IDs and aggregate metrics.
+Creation, detail and list responses include recorded public model settings. With multiple
+`model_configs`, the first configuration drives execution. API key references and endpoint
+overrides are excluded from the recorded settings. Older records can have null names or
+descriptions.
+
 ### Create Optimization Job
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/create" \

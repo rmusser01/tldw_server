@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from pydantic import PositiveInt, TypeAdapter, ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
@@ -36,6 +37,7 @@ from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
     require_test_cases_in_project,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import (
+    EvaluationConfig,
     EvaluationCreate,
     EvaluationList,
     EvaluationResponse,
@@ -232,38 +234,28 @@ async def create_evaluation(
             project_id,
         )
 
-        # Normalize incoming model configuration to a list of dicts for storage.
-        # Support both legacy shape (model_configs: List[dict]) and new shape (config: dict).
-        incoming_configs = None
-        try:
-            incoming_configs = evaluation.model_configs
-        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-            incoming_configs = None
+        configs = evaluation.model_configs or ([evaluation.config] if evaluation.config else [])
+        configs_list = [
+            EvaluationConfig.model_validate(config).model_dump(include=_PUBLIC_CONFIG_FIELDS, exclude_none=True)
+            for config in configs
+        ]
+        name = evaluation.name or "Evaluation"
+        description = evaluation.description or ""
+        client_id = user_context.get("client_id", "api")
 
-        if incoming_configs and isinstance(incoming_configs, list):
-            configs_list: list[dict[str, Any]] = [
-                item.model_dump(exclude_none=True)
-                if hasattr(item, "model_dump")
-                else dict(item)
-                for item in incoming_configs
-                if hasattr(item, "model_dump") or isinstance(item, dict)
-            ]
-        else:
-            single_cfg = getattr(evaluation, "config", None)
-            if single_cfg is not None:
-                try:
-                    # Support pydantic model or plain dict
-                    if hasattr(single_cfg, "model_dump"):
-                        cfg_dict = single_cfg.model_dump(exclude_none=True)
-                    elif isinstance(single_cfg, dict):
-                        cfg_dict = single_cfg
-                    else:
-                        cfg_dict = {}
-                except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                    cfg_dict = {}
-                configs_list = [cfg_dict] if cfg_dict else []
-            else:
-                configs_list = []
+        if evaluation.metrics is not None:
+            record = db.create_evaluation(
+                prompt_id=evaluation.prompt_id,
+                project_id=project_id,
+                name=name,
+                description=description,
+                model_configs=configs_list,
+                test_case_ids=test_case_ids,
+                aggregate_metrics=evaluation.metrics.model_dump(exclude_unset=True),
+                status="completed",
+                client_id=client_id,
+            )
+            return EvaluationResponse(**_public_evaluation_response(record))
 
         # Determine effective config to run with (first item if provided)
         first_cfg = configs_list[0] if configs_list else {}
@@ -283,22 +275,12 @@ async def create_evaluation(
         temperature = first_cfg.get("temperature", 0.7)
         max_tokens = first_cfg.get("max_tokens", 1000)
         timeout_seconds = first_cfg.get("timeout_seconds")
+        if not configs_list:
+            configs_list = [{
+                "provider": provider_name, "model": model_name,
+                "temperature": temperature, "max_tokens": max_tokens,
+            }]
         provider_key = provider_name
-
-        # Metrics-only evaluations do not dispatch an LLM and need no credentials.
-        if evaluation.metrics is not None:
-            return EvaluationResponse(
-                id=0,
-                uuid=str(uuid.uuid4()),
-                project_id=project_id,
-                prompt_id=evaluation.prompt_id,
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
-                status="completed",
-                created_at=datetime.now().isoformat(),
-                metrics=evaluation.metrics.model_dump() if hasattr(evaluation.metrics, "model_dump") else dict(evaluation.metrics),
-                config=evaluation.config.model_dump() if hasattr(evaluation.config, "model_dump") and evaluation.config else {},
-            )
 
         user_id_int = None
         try:
@@ -359,12 +341,11 @@ async def create_evaluation(
                 model_configs=configs_list,
                 status="running",
                 test_case_ids=test_case_ids,
-                client_id=user_context.get("client_id", "api"),
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
+                client_id=client_id,
+                name=name,
+                description=description,
             )
             eval_id = created_record["id"]
-            eval_uuid = created_record["uuid"]
 
             # In test environments, run inline to ensure timely completion for polling tests
             import os as _os
@@ -384,18 +365,7 @@ async def create_evaluation(
                     request_id=req_id,
                     traceparent=tp,
                 )
-                refreshed = db.get_evaluation(eval_id) or {}
-                return EvaluationResponse(
-                    id=eval_id,
-                    uuid=eval_uuid,
-                    project_id=project_id,
-                    prompt_id=evaluation.prompt_id,
-                    name=evaluation.name or "Evaluation",
-                    description=evaluation.description or "",
-                    status=refreshed.get("status", "completed"),
-                    created_at=datetime.now().isoformat(),
-                    metrics=refreshed.get("aggregate_metrics"),
-                )
+                return EvaluationResponse(**_public_evaluation_response(db.get_evaluation(eval_id)))
             else:
                 # Schedule via FastAPI BackgroundTasks for normal operation.
                 # Propagate request_id/traceparent for log correlation.
@@ -415,16 +385,7 @@ async def create_evaluation(
                     traceparent=tp,
                 )
                 credential_runtime_transferred = True
-                return EvaluationResponse(
-                    id=eval_id,
-                    uuid=eval_uuid,
-                    project_id=project_id,
-                    prompt_id=evaluation.prompt_id,
-                    name=evaluation.name or "Evaluation",
-                    description=evaluation.description or "",
-                    status="running",
-                    created_at=datetime.now().isoformat(),
-                )
+                return EvaluationResponse(**_public_evaluation_response(created_record))
         else:
             # Run synchronously and return results
             result = await eval_manager.run_evaluation_async(
@@ -440,21 +401,11 @@ async def create_evaluation(
                 provider_credentials=provider_credentials,
                 timeout_seconds=timeout_seconds,
                 on_provider_success=_mark_provider_success,
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
+                model_configs=configs_list,
+                name=name,
+                description=description,
             )
-
-            return EvaluationResponse(
-                id=result["id"],
-                uuid=result["uuid"],
-                project_id=project_id,
-                prompt_id=result["prompt_id"],
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
-                status=result["status"],
-                created_at=datetime.now().isoformat(),
-                metrics=result.get("metrics"),
-            )
+            return EvaluationResponse(**_public_evaluation_response(db.get_evaluation(result["id"])))
 
     except HTTPException:
         raise
@@ -492,27 +443,38 @@ async def create_evaluation(
         if credential_runtime is not None and not credential_runtime_transferred:
             await await_owned_worker(credential_runtime.close())
 
+_CONFIG_NAMES = {"provider", "api_name", "model", "model_name"}
+_CONFIG_NUMBERS = {
+    "temperature", "max_tokens", "top_p", "frequency_penalty", "presence_penalty",
+    "timeout_seconds", "retry_count", "parallel_requests",
+}
+_PUBLIC_CONFIG_FIELDS = _CONFIG_NAMES | _CONFIG_NUMBERS
+_CASE_IDS = TypeAdapter(list[PositiveInt])
+
+
+def _stored_case_ids(value: Any) -> list[int] | None:
+    """Keep legacy numeric IDs, without treating a scalar or a boolean as a case."""
+    if not isinstance(value, list) or any(isinstance(case_id, bool) for case_id in value):
+        return None
+    try:
+        return _CASE_IDS.validate_python(value)
+    except ValidationError:
+        return None
+
+
 def _public_evaluation_response(record: dict[str, Any], *, project_id: int | None = None) -> dict[str, Any]:
     """Project recorded read metadata without exposing execution secrets or rerunning it."""
     # Older synchronous producers stored one dict; asynchronous producers
     # stored a list. Keep only recorded public names/parameters, never keys,
     # endpoints or arbitrary historical execution configuration.
     configs = record.get("model_configs")
-    if isinstance(configs, str):
-        try:
-            configs = json.loads(configs)
-        except (json.JSONDecodeError, TypeError):
-            configs = None
     if isinstance(configs, dict):
         configs = [configs]
     public_configs = None
     if isinstance(configs, list) and all(isinstance(item, dict) for item in configs):
-        string_fields = {"provider", "api_name", "model", "model_name"}
-        numeric_fields = {"temperature", "max_tokens", "top_p", "frequency_penalty",
-                          "presence_penalty", "timeout_seconds", "retry_count", "parallel_requests"}
         public_configs = [{key: value for key, value in item.items()
-                           if (key in string_fields and isinstance(value, str))
-                           or (key in numeric_fields and type(value) in (int, float))}
+                           if (key in _CONFIG_NAMES and isinstance(value, str))
+                           or (key in _CONFIG_NUMBERS and type(value) in (int, float))}
                           for item in configs]
 
     # Normalize metrics
@@ -544,18 +506,18 @@ def _public_evaluation_response(record: dict[str, Any], *, project_id: int | Non
 
     return {
         "id": int(record["id"]),
-        "uuid": str(record.get("uuid", "")),
+        "uuid": record.get("uuid"),
         "project_id": int(record.get("project_id", project_id or 0)),
         "prompt_id": int(record.get("prompt_id", 0)) if record.get("prompt_id") is not None else 0,
         "name": record.get("name"),
         "description": record.get("description"),
         "status": status_val,
-        "created_at": _ts(record.get("created_at", "")),
+        "created_at": _ts(record.get("created_at")),
         "completed_at": _ts(record.get("completed_at")),
         "metrics": metrics_obj,
         "config": public_configs[0] if public_configs else {},
         "model_configs": public_configs,
-        "test_case_ids": record.get("test_case_ids"),
+        "test_case_ids": _stored_case_ids(record.get("test_case_ids")),
         "test_run_ids": record.get("test_run_ids"),
         "aggregate_metrics": metrics_obj if agg is not None else None,
         "error_message": record.get("error_message"),
@@ -867,8 +829,6 @@ async def run_evaluation_async(
     Best-effort: computes simple metrics; tolerates missing LLM credentials by
     marking failures while still completing the record.
     """
-    import json as _json
-
     record_loaded = False
     try:
         with log_context(
@@ -888,35 +848,29 @@ async def run_evaluation_async(
             db.update_evaluation(evaluation_id, {"status": "running", "started_at": datetime.utcnow()})
 
             prompt_id = record.get("prompt_id")
-            # The repository decodes JSON columns; tolerate a raw string from older rows.
-            test_case_ids = record.get("test_case_ids") or []
-            cfg_raw = record.get("model_configs") or {}
-            for name, value in (("test_case_ids", test_case_ids), ("model_configs", cfg_raw)):
-                if isinstance(value, str):
-                    try:
-                        decoded = _json.loads(value)
-                    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                        decoded = [] if name == "test_case_ids" else {}
-                    if name == "test_case_ids":
-                        test_case_ids = decoded
-                    else:
-                        cfg_raw = decoded
-
-            if isinstance(cfg_raw, list) and cfg_raw:
-                cfg = cfg_raw[0]
-            elif isinstance(cfg_raw, dict):
-                cfg = cfg_raw
-            else:
-                cfg = {}
-
+            # The repository decodes SQLite JSON text once; psycopg returns native JSONB.
+            test_case_ids = _stored_case_ids(record.get("test_case_ids"))
+            configs = record.get("model_configs")
+            if isinstance(configs, dict):
+                configs = [configs]
             try:
-                temperature = float(cfg.get("temperature", 0.7))
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                temperature = 0.7
-            try:
-                max_tokens = int(cfg.get("max_tokens", 1000))
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                max_tokens = 1000
+                if test_case_ids is None:
+                    raise ValueError("Invalid stored test case IDs")
+                if configs is not None and not isinstance(configs, list):
+                    raise ValueError("Invalid stored model configuration")
+                validated_configs = [EvaluationConfig.model_validate(item) for item in (configs or [])]
+            except ValueError:
+                # Validation errors can include private values from historical rows.
+                db.update_evaluation(evaluation_id, {
+                    "status": "failed",
+                    "completed_at": datetime.utcnow(),
+                    "error_message": "Invalid stored evaluation inputs.",
+                })
+                _log.warning("PS evaluation.async.invalid_inputs evaluation_id={}", evaluation_id)
+                return
+            cfg = validated_configs[0].model_dump(exclude_none=True) if validated_configs else {}
+            temperature = cfg.get("temperature", 0.7)
+            max_tokens = cfg.get("max_tokens", 1000)
             provider_name = (
                 provider
                 if provider_credentials is not None
@@ -971,7 +925,7 @@ async def run_evaluation_async(
             result = await eval_manager.run_evaluation_with_existing_record(
                 evaluation_id=evaluation_id,
                 prompt_id=int(prompt_id),
-                test_case_ids=[int(t) for t in (test_case_ids or [])],
+                test_case_ids=test_case_ids,
                 model=model_name,
                 temperature=temperature,
                 max_tokens=max_tokens,
