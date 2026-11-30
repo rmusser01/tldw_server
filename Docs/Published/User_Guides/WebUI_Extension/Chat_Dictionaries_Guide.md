@@ -25,7 +25,7 @@ Use dictionary metadata fields in create/edit:
 - `Category`: one broad grouping (example: `Medical`, `Roleplay`, `Product`)
 - `Tags`: free-form searchable labels (example: `clinical`, `abbreviations`, `support`)
 
-The list view supports metadata-aware filtering/search, so consistent tagging improves discoverability.
+Dictionary creation and JSON import accept up to 20 distinct tags of 40 characters each. Tags are trimmed and deduplicated without regard to case. Older oversized tags appear within these limits when you read the dictionary. Reading preserves the stored values.
 
 ## Keyboard Shortcuts
 
@@ -62,7 +62,8 @@ Dictionaries support include semantics through `included_dictionary_ids` (API-le
 
 - Included dictionaries run before the including dictionary.
 - Include cycles are rejected.
-- Includes are validated against existing dictionary IDs.
+- Includes are validated against existing dictionary IDs. Use positive whole numbers or integer strings. Ordered lists, comma-separated IDs and JSON lists preserve the first occurrence of each ID. Fractional IDs and booleans are rejected.
+- For the text processing API, omit `dictionary_ids` to use the active catalog or pass `[]` to apply no dictionaries.
 
 This allows a base dictionary plus specialized overlays without duplicating entries.
 
@@ -76,8 +77,9 @@ Version snapshots are stored for dictionary lifecycle actions (create/update/imp
 
 Revert restores dictionary metadata and entries from that revision.
 
+JSON and Markdown imports publish the dictionary, entries and both revisions together. Imports are active by default. Pass `activate: false` to create an inactive dictionary that stays out of automatic text processing from its first revision.
+
 ## Export Guidance
 
 - Use `JSON` export/import for full fidelity (metadata + advanced entry fields).
 - Markdown export is useful for human-readable sharing but may not preserve every advanced field with the same fidelity as JSON.
-

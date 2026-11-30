@@ -51,6 +51,16 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
     MAX_REGEX_MATCH_TIME_MS,
     safe_parse_json_dict,
 )
+from tldw_Server_API.app.core.Character_Chat.dictionary_metadata import (
+    MAX_DICTIONARY_CATEGORY,
+    MAX_DICTIONARY_DESCRIPTION,
+    MAX_DICTIONARY_NAME,
+    DictionaryCreateMetadata,
+    normalize_dictionary_category,
+    normalize_dictionary_ids,
+    normalize_dictionary_tags,
+    positive_dictionary_id,
+)
 
 # Import shared regex safety utilities
 from tldw_Server_API.app.core.Character_Chat.regex_safety import (
@@ -576,14 +586,30 @@ class ChatDictionaryService:
         self._last_used_at: dict[int, datetime] = {}
 
     @contextmanager
-    def _connection(self):
-        """Use the backend's supported transaction while preserving SQLite contexts."""
+    def _connection(self, existing: Any = None):
+        """Borrow an import connection or use the backend's normal transaction."""
+        if existing is not None:
+            yield existing
+            return
         if self.db.backend_type == BackendType.POSTGRESQL:
             with self.db.transaction() as conn:
                 yield conn
         else:
             with self.db.get_connection() as conn:
                 yield conn
+
+    @contextmanager
+    def _import_transaction(self):
+        """Roll back just this import when a caller catches its failure inside an outer transaction."""
+        with self.db.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT chat_dictionary_import")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chat_dictionary_import")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT chat_dictionary_import")
 
     def _init_tables(self):
         """Initialize dictionary tables in the user's database if they don't exist."""
@@ -1074,6 +1100,9 @@ class ChatDictionaryService:
         category: Optional[str] = None,
         tags: Optional[list[str]] = None,
         included_dictionary_ids: Optional[list[int]] = None,
+        *,
+        is_active: bool = True,
+        _connection: Any = None,
     ) -> int:
         """
         Create a new chat dictionary for the user.
@@ -1089,11 +1118,22 @@ class ChatDictionaryService:
             ConflictError: If a dictionary with this name already exists
         """
         try:
-            with self._connection() as conn:
+            metadata = DictionaryCreateMetadata(
+                name=name,
+                description=description,
+                category=category,
+                tags=tags,
+                included_dictionary_ids=included_dictionary_ids,
+                default_token_budget=default_token_budget,
+            )
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
+        try:
+            with self._connection(_connection) as conn:
                 normalized_includes = self._validate_included_dictionary_ids(
                     conn,
                     dictionary_id=None,
-                    included_dictionary_ids=included_dictionary_ids or [],
+                    included_dictionary_ids=metadata.included_dictionary_ids,
                 )
                 insert_sql = """
                     INSERT INTO chat_dictionaries (
@@ -1102,17 +1142,19 @@ class ChatDictionaryService:
                         category,
                         tags,
                         included_dictionary_ids,
-                        default_token_budget
+                        default_token_budget,
+                        is_active
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                 """
                 params = (
-                    name,
-                    description,
-                    self._normalize_dictionary_category(category),
-                    self._serialize_dictionary_tags(tags),
+                    metadata.name,
+                    metadata.description,
+                    metadata.category,
+                    self._serialize_dictionary_tags(metadata.tags),
                     self._serialize_included_dictionary_ids(normalized_includes),
-                    self._coerce_positive_int(default_token_budget),
+                    metadata.default_token_budget,
+                    is_active,
                 )
                 if self.db.backend_type == BackendType.POSTGRESQL:
                     insert_sql += " RETURNING id"
@@ -1144,7 +1186,8 @@ class ChatDictionaryService:
                     summary="Dictionary created",
                     include_deleted=True,
                 )
-                conn.commit()
+                if _connection is None:
+                    conn.commit()
                 logger.info(f"Created dictionary '{name}' with ID {dictionary_id}")
                 self._invalidate_cache()
                 return int(dictionary_id)
@@ -1260,86 +1303,15 @@ class ChatDictionaryService:
             logger.error(f"Error listing dictionaries with counts: {e}")
             raise CharactersRAGDBError(f"Error listing dictionaries with counts: {e}") from e
 
+    _normalize_dictionary_category = staticmethod(normalize_dictionary_category)
+
     @staticmethod
-    def _normalize_dictionary_category(value: Any) -> Optional[str]:
-        if value is None:
-            return None
-        normalized = str(value).strip()
-        return normalized or None
-
-    @classmethod
-    def _normalize_dictionary_tags(cls, value: Any) -> list[str]:
-        if value is None:
-            return []
-        raw_values: list[Any]
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return []
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                parsed = [part.strip() for part in stripped.split(",")]
-            if isinstance(parsed, (list, tuple, set)):
-                raw_values = list(parsed)
-            else:
-                raw_values = [parsed]
-        elif isinstance(value, (list, tuple, set)):
-            raw_values = list(value)
-        else:
-            return []
-
-        normalized: list[str] = []
-        seen: set[str] = set()
-        for item in raw_values:
-            if item is None:
-                continue
-            tag = str(item).strip()
-            if not tag:
-                continue
-            dedupe_key = tag.lower()
-            if dedupe_key in seen:
-                continue
-            seen.add(dedupe_key)
-            normalized.append(tag)
-        return normalized[:20]
+    def _normalize_dictionary_tags(value: Any) -> list[str]:
+        return normalize_dictionary_tags(value, stored=True)
 
     @staticmethod
     def _normalize_included_dictionary_ids(value: Any) -> list[int]:
-        if value is None:
-            return []
-        raw_values: list[Any]
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return []
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                parsed = [part.strip() for part in stripped.split(",")]
-            if isinstance(parsed, (list, tuple, set)):
-                raw_values = list(parsed)
-            else:
-                raw_values = [parsed]
-        elif isinstance(value, (list, tuple, set)):
-            raw_values = list(value)
-        else:
-            return []
-
-        normalized: list[int] = []
-        seen: set[int] = set()
-        for raw in raw_values:
-            if raw is None or isinstance(raw, bool):
-                continue
-            try:
-                dictionary_id = int(raw)
-            except (TypeError, ValueError):
-                continue
-            if dictionary_id <= 0 or dictionary_id in seen:
-                continue
-            seen.add(dictionary_id)
-            normalized.append(dictionary_id)
-        return normalized[:50]
+        return normalize_dictionary_ids(value, stored=True)
 
     @classmethod
     def _serialize_included_dictionary_ids(cls, value: Any) -> Optional[str]:
@@ -1353,9 +1325,12 @@ class ChatDictionaryService:
         conn: Any,
         *,
         dictionary_id: Optional[int],
-        included_dictionary_ids: list[int],
+        included_dictionary_ids: Any,
     ) -> list[int]:
-        normalized = self._normalize_included_dictionary_ids(included_dictionary_ids)
+        try:
+            normalized = normalize_dictionary_ids(included_dictionary_ids)
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         if not normalized:
             return []
 
@@ -1442,7 +1417,10 @@ class ChatDictionaryService:
 
     @classmethod
     def _serialize_dictionary_tags(cls, value: Any) -> Optional[str]:
-        normalized = cls._normalize_dictionary_tags(value)
+        try:
+            normalized = normalize_dictionary_tags(value)
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         if not normalized:
             return None
         return json.dumps(normalized)
@@ -1450,7 +1428,13 @@ class ChatDictionaryService:
     @classmethod
     def _normalize_dictionary_row(cls, row: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(row)
-        normalized["category"] = cls._normalize_dictionary_category(normalized.get("category"))
+        # Older imports could exceed the public metadata limits. Keep their stored values intact.
+        if isinstance(normalized.get("name"), str):
+            normalized["name"] = normalized["name"][:MAX_DICTIONARY_NAME]
+        if isinstance(normalized.get("description"), str):
+            normalized["description"] = normalized["description"][:MAX_DICTIONARY_DESCRIPTION]
+        category = normalize_dictionary_category(normalized.get("category"))
+        normalized["category"] = category[:MAX_DICTIONARY_CATEGORY] if category else None
         normalized["tags"] = cls._normalize_dictionary_tags(normalized.get("tags"))
         normalized["included_dictionary_ids"] = cls._normalize_included_dictionary_ids(
             normalized.get("included_dictionary_ids")
@@ -1825,7 +1809,7 @@ class ChatDictionaryService:
                     normalized_includes = self._validate_included_dictionary_ids(
                         conn,
                         dictionary_id=int(dictionary_id) if dictionary_id is not None else None,
-                        included_dictionary_ids=included_dictionary_ids or [],
+                        included_dictionary_ids=included_dictionary_ids,
                     )
                 updates.append("included_dictionary_ids = ?")
                 params.append(self._serialize_included_dictionary_ids(normalized_includes))
@@ -1971,6 +1955,8 @@ class ChatDictionaryService:
         group: Optional[str] = None,
         timed_effects: Optional[dict[str, int]] = None,
         max_replacements: Optional[int] = None,
+        *,
+        _connection: Any = None,
         **kwargs,
     ) -> int:
         """
@@ -2041,7 +2027,7 @@ class ChatDictionaryService:
 
             timed_effects_json = json.dumps(timed_effects or {"sticky": 0, "cooldown": 0, "delay": 0})
 
-            with self._connection() as conn:
+            with self._connection(_connection) as conn:
                 next_sort_order_row = conn.execute(
                     "SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_sort_order "
                     "FROM dictionary_entries WHERE dictionary_id = ?",
@@ -2105,7 +2091,8 @@ class ChatDictionaryService:
                         change_type="entry_add",
                         summary=f"Added entry {int(entry_id)}",
                     )
-                conn.commit()
+                if _connection is None:
+                    conn.commit()
 
                 logger.info(f"Added entry {entry_id} to dictionary {dictionary_id}")
                 self._invalidate_cache()
@@ -2303,7 +2290,10 @@ class ChatDictionaryService:
         For global processing, active root dictionaries are traversed in
         alphabetical order (name, id).
         """
-        target_dictionary_id = self._coerce_positive_int(dictionary_id)
+        try:
+            target_dictionary_id = positive_dictionary_id(dictionary_id) if dictionary_id is not None else None
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         try:
             with self._connection() as conn:
                 rows = conn.execute(
@@ -3325,7 +3315,34 @@ class ChatDictionaryService:
         """Public token counter to support tests; can be patched/mocked."""
         return _count_tokens(text)
 
-    def import_from_markdown(self, markdown_or_path: Union[str, Path], dictionary_name: Optional[str] = None) -> int:
+    def _finish_import(
+        self, conn: Any, dictionary_id: int, name: str, source: str, with_summary: bool,
+    ) -> int | dict[str, Any]:
+        """Capture the final revision and response before publishing the import."""
+        self._create_dictionary_version_snapshot(
+            conn,
+            dictionary_id,
+            change_type=f"import_{source}",
+            summary=f"Imported dictionary from {'JSON' if source == 'json' else 'markdown'}",
+        )
+        if not with_summary:
+            return dictionary_id
+        rows = conn.execute(
+            "SELECT group_name, COUNT(*) AS entry_count FROM dictionary_entries "
+            "WHERE dictionary_id = ? GROUP BY group_name ORDER BY group_name",
+            (dictionary_id,),
+        ).fetchall()
+        return {
+            "dictionary_id": dictionary_id,
+            "name": name,
+            "entries_imported": sum(row["entry_count"] for row in rows),
+            "groups_created": [row["group_name"] for row in rows if row["group_name"]],
+        }
+
+    def import_from_markdown(
+        self, markdown_or_path: Union[str, Path], dictionary_name: Optional[str] = None,
+        *, activate: bool = True, with_summary: bool = False,
+    ) -> int | dict[str, Any]:
         """
         Import dictionary entries from a markdown file.
 
@@ -3342,9 +3359,11 @@ class ChatDictionaryService:
         Args:
             markdown_or_path: Markdown content or a Path to a markdown file
             dictionary_name: Name for the new dictionary
+            activate: Initial activation state for both revisions
+            with_summary: Return the ID, name, entry count and groups for the HTTP response
 
         Returns:
-            Dictionary ID
+            Dictionary ID or the requested summary
         """
         # Determine if argument is a file path or raw markdown content.
         # Strings are treated as content to avoid unsafe file reads.
@@ -3366,10 +3385,10 @@ class ChatDictionaryService:
             m = re.search(r"^#\s*(.+)$", content, flags=re.MULTILINE)
             dictionary_name = m.group(1).strip() if m else "Imported Dictionary"
 
-        # Create dictionary
-        dict_id = self.create_dictionary(dictionary_name, "Imported from markdown")
-
-        try:
+        with self._import_transaction() as conn:
+            dict_id = self.create_dictionary(
+                dictionary_name, "Imported from markdown", is_active=activate, _connection=conn,
+            )
             # Parse entries by scanning headings and blocks
             lines = content.splitlines()
             current_entry_name: Optional[str] = None
@@ -3396,6 +3415,7 @@ class ChatDictionaryService:
                         probability=prob_val,
                         enabled=enabled_val,
                         record_snapshot=False,
+                        _connection=conn,
                     )
 
             for line in lines:
@@ -3423,21 +3443,10 @@ class ChatDictionaryService:
                             pattern=k.strip(),
                             replacement=v.strip(),
                             record_snapshot=False,
+                            _connection=conn,
                         )
 
-            with self._connection() as conn:
-                self._create_dictionary_version_snapshot(
-                    conn,
-                    int(dict_id),
-                    change_type="import_markdown",
-                    summary="Imported dictionary from markdown",
-                )
-                conn.commit()
-
-            return dict_id
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
-            self.delete_dictionary(dict_id, hard_delete=True)
-            raise CharactersRAGDBError(f"Failed to import dictionary: {e}") from e
+            return self._finish_import(conn, dict_id, dictionary_name, "markdown", with_summary)
 
     def export_to_markdown(self, dictionary_id: int, file_path: Optional[Path] = None) -> Union[bool, str]:
         """
@@ -3819,22 +3828,27 @@ class ChatDictionaryService:
             "entries": entries,
         }
 
-    def import_from_json(self, data: dict[str, Any]) -> int:
+    def import_from_json(
+        self, data: dict[str, Any], *, activate: bool = True, with_summary: bool = False,
+    ) -> int | dict[str, Any]:
+        """Publish JSON metadata, entries and revisions, optionally returning the HTTP summary."""
         name = data.get("name") or "Imported Dictionary"
         description = data.get("description")
         category = data.get("category")
         tags = data.get("tags")
         included_dictionary_ids = data.get("included_dictionary_ids")
-        default_token_budget = self._coerce_positive_int(data.get("default_token_budget"))
-        dict_id = self.create_dictionary(
-            name=name,
-            description=description,
-            category=category,
-            tags=tags,
-            included_dictionary_ids=included_dictionary_ids,
-            default_token_budget=default_token_budget,
-        )
-        try:
+        default_token_budget = data.get("default_token_budget")
+        with self._import_transaction() as conn:
+            dict_id = self.create_dictionary(
+                name=name,
+                description=description,
+                category=category,
+                tags=tags,
+                included_dictionary_ids=included_dictionary_ids,
+                default_token_budget=default_token_budget,
+                is_active=activate,
+                _connection=conn,
+            )
             for e in data.get("entries", []):
                 probability = e.get("probability", 1.0)
                 # JSON 1 and 1.0 both mean certainty; keep older percentage values above 1.
@@ -3873,19 +3887,9 @@ class ChatDictionaryService:
                     enabled=e.get("enabled", True),
                     case_sensitive=e.get("case_sensitive", True),
                     record_snapshot=False,
+                    _connection=conn,
                 )
-            with self._connection() as conn:
-                self._create_dictionary_version_snapshot(
-                    conn,
-                    int(dict_id),
-                    change_type="import_json",
-                    summary="Imported dictionary from JSON",
-                )
-                conn.commit()
-            return dict_id
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
-            self.delete_dictionary(dict_id, hard_delete=True)
-            raise
+            return self._finish_import(conn, dict_id, name, "json", with_summary)
 
     @staticmethod
     def _extract_md_field(block: str, name: str) -> Optional[str]:
