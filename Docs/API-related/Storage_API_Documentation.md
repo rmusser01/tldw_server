@@ -189,6 +189,8 @@ curl -sS -X PUT "$BASE_URL/api/v1/admin/storage-quotas/users/42" \
   -H "X-API-KEY: $API_KEY" -H "Content-Type: application/json" -d '{"quota_mb": null}'
 ```
 
+The first team or organization quota includes active generated files already stored for that scope. Files in the trash are excluded. Later limit changes preserve the usage counter, including registrations that commit while the administrator sets the limit.
+
 ### Nullable quota fields
 
 `quota_mb` and `storage_quota_mb` in storage responses (`/usage`, `/usage/breakdown`, `/users/storage`, the admin quota responses, the profile `quotas` section) are nullable. `null` means unlimited: no quota applies to that user. Example values such as `"storage_quota_mb": 5120` show a quota that was set; they are not a default.

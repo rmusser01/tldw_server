@@ -9,11 +9,11 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
 
 # Default quota values (in MB)
@@ -117,55 +117,9 @@ class AuthnzStorageQuotasRepo:
         hard_limit_pct: int = DEFAULT_HARD_LIMIT_PCT,
     ) -> dict[str, Any]:
         """Create or update storage quota for an organization."""
-        now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres():
-                    row = await conn.fetchrow(
-                        """
-                        INSERT INTO storage_quotas (org_id, quota_mb, soft_limit_pct, hard_limit_pct, created_at, updated_at)
-                        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        ON CONFLICT (org_id) WHERE org_id IS NOT NULL
-                        DO UPDATE SET quota_mb = EXCLUDED.quota_mb,
-                                      soft_limit_pct = EXCLUDED.soft_limit_pct,
-                                      hard_limit_pct = EXCLUDED.hard_limit_pct,
-                                      updated_at = CURRENT_TIMESTAMP
-                        RETURNING *
-                        """,
-                        org_id, quota_mb, soft_limit_pct, hard_limit_pct,
-                    )
-                    return self._normalize_record(row)
-                else:
-                    # Check if exists
-                    cursor = await conn.execute(
-                        "SELECT id FROM storage_quotas WHERE org_id = ?",
-                        (org_id,),
-                    )
-                    existing = await cursor.fetchone()
-
-                    if existing:
-                        await conn.execute(
-                            """
-                            UPDATE storage_quotas
-                            SET quota_mb = ?, soft_limit_pct = ?, hard_limit_pct = ?, updated_at = ?
-                            WHERE org_id = ?
-                            """,
-                            (quota_mb, soft_limit_pct, hard_limit_pct, now_iso, org_id),
-                        )
-                    else:
-                        await conn.execute(
-                            """
-                            INSERT INTO storage_quotas (org_id, quota_mb, soft_limit_pct, hard_limit_pct, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                            """,
-                            (org_id, quota_mb, soft_limit_pct, hard_limit_pct, now_iso, now_iso),
-                        )
-
-            return await self.get_org_quota(org_id) or {}
-
-        except Exception as exc:
-            logger.error(f"AuthnzStorageQuotasRepo.upsert_org_quota failed: {exc}")
-            raise
+        return await self._upsert_shared_quota(
+            "org", org_id, quota_mb=quota_mb, soft_limit_pct=soft_limit_pct, hard_limit_pct=hard_limit_pct,
+        )
 
     async def upsert_team_quota(
         self,
@@ -176,55 +130,51 @@ class AuthnzStorageQuotasRepo:
         hard_limit_pct: int = DEFAULT_HARD_LIMIT_PCT,
     ) -> dict[str, Any]:
         """Create or update storage quota for a team."""
-        now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres():
-                    row = await conn.fetchrow(
-                        """
-                        INSERT INTO storage_quotas (team_id, quota_mb, soft_limit_pct, hard_limit_pct, created_at, updated_at)
-                        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        ON CONFLICT (team_id) WHERE team_id IS NOT NULL
-                        DO UPDATE SET quota_mb = EXCLUDED.quota_mb,
-                                      soft_limit_pct = EXCLUDED.soft_limit_pct,
-                                      hard_limit_pct = EXCLUDED.hard_limit_pct,
-                                      updated_at = CURRENT_TIMESTAMP
-                        RETURNING *
-                        """,
-                        team_id, quota_mb, soft_limit_pct, hard_limit_pct,
-                    )
-                    return self._normalize_record(row)
-                else:
-                    # Check if exists
-                    cursor = await conn.execute(
-                        "SELECT id FROM storage_quotas WHERE team_id = ?",
-                        (team_id,),
-                    )
-                    existing = await cursor.fetchone()
+        return await self._upsert_shared_quota(
+            "team", team_id, quota_mb=quota_mb, soft_limit_pct=soft_limit_pct, hard_limit_pct=hard_limit_pct,
+        )
 
-                    if existing:
-                        await conn.execute(
-                            """
-                            UPDATE storage_quotas
-                            SET quota_mb = ?, soft_limit_pct = ?, hard_limit_pct = ?, updated_at = ?
-                            WHERE team_id = ?
-                            """,
-                            (quota_mb, soft_limit_pct, hard_limit_pct, now_iso, team_id),
-                        )
-                    else:
-                        await conn.execute(
-                            """
-                            INSERT INTO storage_quotas (team_id, quota_mb, soft_limit_pct, hard_limit_pct, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                            """,
-                            (team_id, quota_mb, soft_limit_pct, hard_limit_pct, now_iso, now_iso),
-                        )
-
-            return await self.get_team_quota(team_id) or {}
-
-        except Exception as exc:
-            logger.error(f"AuthnzStorageQuotasRepo.upsert_team_quota failed: {exc}")
-            raise
+    async def _upsert_shared_quota(
+        self, scope: Literal["org", "team"], scope_id: int, *,
+        quota_mb: int, soft_limit_pct: int, hard_limit_pct: int,
+    ) -> dict[str, Any]:
+        """Seed a new quota from active files while holding the registration lock."""
+        column = "org_id" if scope == "org" else "team_id"
+        postgres = self._is_postgres()
+        now = datetime.now(timezone.utc)
+        stamp = now if postgres else now.isoformat()
+        # An existing quota already receives committed deltas. Only its limits change.
+        sql = f"""
+            INSERT INTO storage_quotas
+                ({column}, quota_mb, soft_limit_pct, hard_limit_pct, used_mb, created_at, updated_at)
+            VALUES (?, ?, ?, ?,
+                CASE WHEN EXISTS (SELECT 1 FROM storage_quotas WHERE {column} = ?) THEN 0
+                     ELSE (SELECT COALESCE(SUM(file_size_bytes), 0) / 1048576.0
+                           FROM generated_files WHERE {column} = ? AND NOT is_deleted)
+                END, ?, ?)
+            ON CONFLICT ({column}) WHERE {column} IS NOT NULL DO UPDATE SET
+                quota_mb = excluded.quota_mb, soft_limit_pct = excluded.soft_limit_pct,
+                hard_limit_pct = excluded.hard_limit_pct, updated_at = excluded.updated_at
+            RETURNING *
+        """  # nosec B608 -- column is one of two internal literals.
+        params = (scope_id, quota_mb, soft_limit_pct, hard_limit_pct, scope_id, scope_id, stamp, stamp)
+        async with self.db_pool.transaction() as conn:
+            if postgres:
+                # No quota row exists on first use. File writes lock the parent row
+                # before changing metadata and counters. SQLite uses BEGIN IMMEDIATE.
+                parent_lock = (
+                    "SELECT id FROM organizations WHERE id = $1 FOR UPDATE"
+                    if scope == "org"
+                    else "SELECT id FROM teams WHERE id = $1 FOR UPDATE"
+                )
+                await conn.fetchrow(parent_lock, scope_id)
+                row = await conn.fetchrow(_convert_question_mark_to_dollar(sql, params), *params)
+            else:
+                cursor = await conn.execute(sql, params)
+                async with cursor:
+                    row = await cursor.fetchone()
+                    row = dict(zip((desc[0] for desc in cursor.description), row))
+        return self._normalize_record(row)
 
     async def update_org_used_mb(self, org_id: int, used_mb: float) -> None:
         """Update the used_mb for an organization."""
@@ -289,7 +239,7 @@ class AuthnzStorageQuotasRepo:
                     new_value = await conn.fetchval(
                         """
                         UPDATE storage_quotas
-                        SET used_mb = COALESCE(used_mb, 0) + $1, updated_at = CURRENT_TIMESTAMP
+                        SET used_mb = GREATEST(0, COALESCE(used_mb, 0) + $1), updated_at = CURRENT_TIMESTAMP
                         WHERE org_id = $2
                         RETURNING used_mb
                         """,
@@ -300,7 +250,7 @@ class AuthnzStorageQuotasRepo:
                     await conn.execute(
                         """
                         UPDATE storage_quotas
-                        SET used_mb = COALESCE(used_mb, 0) + ?, updated_at = ?
+                        SET used_mb = MAX(0, COALESCE(used_mb, 0) + ?), updated_at = ?
                         WHERE org_id = ?
                         """,
                         (delta_mb, now_iso, org_id),
@@ -324,7 +274,7 @@ class AuthnzStorageQuotasRepo:
                     new_value = await conn.fetchval(
                         """
                         UPDATE storage_quotas
-                        SET used_mb = COALESCE(used_mb, 0) + $1, updated_at = CURRENT_TIMESTAMP
+                        SET used_mb = GREATEST(0, COALESCE(used_mb, 0) + $1), updated_at = CURRENT_TIMESTAMP
                         WHERE team_id = $2
                         RETURNING used_mb
                         """,
@@ -335,7 +285,7 @@ class AuthnzStorageQuotasRepo:
                     await conn.execute(
                         """
                         UPDATE storage_quotas
-                        SET used_mb = COALESCE(used_mb, 0) + ?, updated_at = ?
+                        SET used_mb = MAX(0, COALESCE(used_mb, 0) + ?), updated_at = ?
                         WHERE team_id = ?
                         """,
                         (delta_mb, now_iso, team_id),
