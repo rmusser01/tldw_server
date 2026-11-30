@@ -32,6 +32,42 @@ def test_unserializable_event_cannot_block_valid_audit_writes(tmp_path):
     store.close()
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [{"user_id": 2**63}, {"user_id": -(2**63) - 1}, {"action": chr(0xD800)}, {"session_id": chr(0xDC00)}],
+    ids=["overflow", "underflow", "action-text", "session-text"],
+)
+def test_invalid_sqlite_values_never_enter_audit_queue(tmp_path, invalid):
+    store = audit.ACPAuditDB(str(tmp_path / "audit.db"))
+    values = {"action": "invalid", "session_id": "audit-session", "user_id": 7}
+    store.record_event(action="first", session_id="audit-session", user_id=-(2**63))
+    with pytest.raises(ValueError):
+        store.record_event(**(values | invalid))
+    store.record_event(action="second", session_id="audit-session", user_id=2**63 - 1)
+    store.close()
+    assert actions(store) == ["first", "second"]
+    store.close()
+
+
+def test_retained_store_handle_cannot_accept_after_final_shutdown_drain(tmp_path, monkeypatch):
+    path = tmp_path / "audit.db"
+    monkeypatch.setattr(audit, "_audit_db", None)
+    old_store = audit.get_acp_audit_db(str(path))
+    record(old_store, "accepted-before-shutdown")
+    audit.shutdown_acp_audit_db()
+    with pytest.raises(RuntimeError, match="closed"):
+        record(old_store, "after-shutdown")
+    assert [item["action"] for item in old_store.get_hot_cache()] == ["accepted-before-shutdown"]
+    new_store = audit.get_acp_audit_db(str(path))
+    record(new_store, "after-restart")
+    audit.shutdown_acp_audit_db()
+    reopened = audit.ACPAuditDB(str(path))
+    try:
+        assert actions(reopened) == ["accepted-before-shutdown", "after-restart"]
+    finally:
+        reopened.close()
+
+
 def test_shutdown_failure_keeps_pending_events_for_retry(tmp_path, monkeypatch):
     path = tmp_path / "audit.db"
     monkeypatch.setattr(audit, "_audit_db", None)
