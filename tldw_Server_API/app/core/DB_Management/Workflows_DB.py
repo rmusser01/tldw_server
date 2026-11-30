@@ -604,6 +604,10 @@ class WorkflowsDatabase:
             connection=connection,
         )
 
+    def _fetchall_backend(self, query: str, params: Any | None = None, *, connection: Any = None) -> list[Any]:
+        """The rows of a backend query."""
+        return list(self._execute_backend(query, params, connection=connection).rows)
+
     def _execute_backend_many(
         self,
         query: str,
