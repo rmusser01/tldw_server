@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timedelta, timezone
+import math
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 from tldw_Server_API.app.core.testing import is_truthy
@@ -52,7 +54,9 @@ def _next_attempt_iso(delay_seconds: int) -> str:
 
 
 def _dispatch_exception_message(exc: BaseException) -> str:
-    return "Meeting webhook delivery timed out" if isinstance(exc, TimeoutError) else "Meeting webhook delivery failed"
+    if isinstance(exc, TimeoutError) or (isinstance(exc, NetworkError) and exc.classification == "timeout"):
+        return "Meeting webhook delivery timed out"
+    return "Meeting webhook delivery failed"
 
 
 def discover_meetings_db_targets() -> list[tuple[Path, str]]:
@@ -103,18 +107,20 @@ async def _attempt_dispatch(
     if not webhook_url:
         return False, "missing_webhook_url", None
 
+    denied = (False, "denied_by_policy:denied", {"reason": "denied"})
     policy = evaluate_url_policy(webhook_url)
     if not getattr(policy, "allowed", False):
-        reason = str(getattr(policy, "reason", "") or "denied")
-        return False, f"denied_by_policy:{reason}", {"reason": reason}
+        return denied
 
     try:
         response = await afetch(
             method="POST",
             url=webhook_url,
             json=request_body,
+            headers={"Idempotency-Key": dispatch_row["delivery_id"]} if dispatch_row.get("delivery_id") else None,
             timeout=timeout_sec,
             retry=RetryPolicy(attempts=1),
+            sensitive_observability=True,
         )
         response_payload = {"status_code": int(getattr(response, "status_code", 0))}
         with contextlib.suppress(_MEETINGS_DLQ_NONCRITICAL_EXCEPTIONS):
@@ -126,7 +132,9 @@ async def _attempt_dispatch(
             return False, f"status={status_code}", response_payload
         finally:
             await _close_response(response)
-    except _MEETINGS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
+    except EgressPolicyError:
+        return denied
+    except (NetworkError, RetryExhaustedError, *_MEETINGS_DLQ_NONCRITICAL_EXCEPTIONS) as exc:
         return False, _dispatch_exception_message(exc), None
 
 
@@ -138,9 +146,10 @@ async def run_meetings_webhook_dlq_worker(stop_event: asyncio.Event | None = Non
 
     stop = stop_event or asyncio.Event()
     interval = int(os.getenv("MEETINGS_WEBHOOK_DLQ_INTERVAL_SEC", "15") or "15")
-    batch = int(os.getenv("MEETINGS_WEBHOOK_DLQ_BATCH", "25") or "25")
+    batch = max(1, min(200, int(os.getenv("MEETINGS_WEBHOOK_DLQ_BATCH", "25") or "25")))
     timeout_sec = float(os.getenv("MEETINGS_WEBHOOK_DLQ_TIMEOUT_SEC", "10") or "10")
-    max_attempts = int(os.getenv("MEETINGS_WEBHOOK_DLQ_MAX_ATTEMPTS", "8") or "8")
+    lease_seconds = max(60, math.ceil(timeout_sec * 2))
+    max_attempts = max(1, int(os.getenv("MEETINGS_WEBHOOK_DLQ_MAX_ATTEMPTS", "8") or "8"))
 
     logger.info(
         "Starting Meetings webhook DLQ worker "
@@ -167,72 +176,47 @@ async def run_meetings_webhook_dlq_worker(stop_event: asyncio.Event | None = Non
                     )
                     db_instances[cache_key] = db
 
-                rows = db.claim_due_integration_dispatches(limit=batch, max_attempts=max_attempts)
-                if not rows:
-                    continue
-
-                for row in rows:
+                for _ in range(batch):
                     if stop.is_set():
                         break
+                    rows = db.claim_due_integration_dispatches(
+                        limit=1, max_attempts=max_attempts, lease_seconds=lease_seconds
+                    )
+                    if not rows:
+                        break
+                    row = rows[0]
                     processed_any = True
 
-                    dispatch_id = int(row.get("id") or 0)
-                    session_id = str(row.get("session_id") or "")
-                    integration_type = str(row.get("integration_type") or "")
-                    attempts = int(row.get("attempts") or 0) + 1
-
+                    attempts = row["attempts"]
+                    status = "delivered"
+                    next_attempt_at = None
+                    event = {"dispatch_id": row["id"], "integration_type": row["integration_type"]}
                     ok, error, response_json = await _attempt_dispatch(dispatch_row=row, timeout_sec=timeout_sec)
-                    if ok:
-                        db.update_integration_dispatch(
-                            dispatch_id=dispatch_id,
-                            status="delivered",
+                    if not ok:
+                        if (error or "").startswith("denied_by_policy:") or attempts >= max_attempts:
+                            status = "failed"
+                        else:
+                            status = "retrying"
+                            next_attempt_at = _next_attempt_iso(_compute_next_backoff(attempts))
+                        event.update(
                             attempts=attempts,
-                            next_attempt_at=None,
-                            last_error=None,
+                            next_attempt_at=next_attempt_at,
+                            error=error,
+                        )
+                    with db.transaction():
+                        if db.update_integration_dispatch(
+                            dispatch_id=row["id"],
+                            status=status,
+                            attempts=attempts,
+                            next_attempt_at=next_attempt_at,
+                            last_error=None if ok else error or "unknown_error",
                             response_json=response_json,
-                        )
-                        with contextlib.suppress(_MEETINGS_DLQ_NONCRITICAL_EXCEPTIONS):
+                        ):
                             db.append_event(
-                                session_id=session_id,
-                                event_type="integration.delivered",
-                                payload_json={
-                                    "dispatch_id": dispatch_id,
-                                    "integration_type": integration_type,
-                                },
+                                session_id=row["session_id"],
+                                event_type=f"integration.{status}",
+                                payload_json=event,
                             )
-                        continue
-
-                    denied_by_policy = bool(error and str(error).startswith("denied_by_policy:"))
-                    if denied_by_policy or attempts >= max_attempts:
-                        status = "failed"
-                        next_attempt_at = None
-                        event_type = "integration.failed"
-                    else:
-                        status = "retrying"
-                        backoff_seconds = _compute_next_backoff(attempts)
-                        next_attempt_at = _next_attempt_iso(backoff_seconds)
-                        event_type = "integration.retrying"
-
-                    db.update_integration_dispatch(
-                        dispatch_id=dispatch_id,
-                        status=status,
-                        attempts=attempts,
-                        next_attempt_at=next_attempt_at,
-                        last_error=error or "unknown_error",
-                        response_json=response_json,
-                    )
-                    with contextlib.suppress(_MEETINGS_DLQ_NONCRITICAL_EXCEPTIONS):
-                        db.append_event(
-                            session_id=session_id,
-                            event_type=event_type,
-                            payload_json={
-                                "dispatch_id": dispatch_id,
-                                "integration_type": integration_type,
-                                "attempts": attempts,
-                                "next_attempt_at": next_attempt_at,
-                                "error": error,
-                            },
-                        )
 
             if processed_any:
                 continue
