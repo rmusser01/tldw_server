@@ -376,7 +376,7 @@ def test_phase6_route_preserves_preflight_handoff(client_with_user, phase6_route
     assert phase6_route.events == [("preflight", ARTICLE_URL), ("capture", ARTICLE_URL)]
     [analysis] = phase6_route.analyses
     assert analysis["results"]["js"]["status"] == "success"
-    phase6_route.browser_acquire.assert_not_awaited()
+    phase6_route.browser_acquire.assert_not_called()
 
     payload = aggregated.json()
     [selected] = payload["relevant_results"].values()
@@ -391,6 +391,6 @@ def test_phase6_capture_failure_keeps_snippet(client_with_user, phase6_route):
     response = _phase6_post(client_with_user, aggregate=True)
     assert response.status_code == 200, response.text
     assert phase6_route.events == [("preflight", ARTICLE_URL), ("capture", ARTICLE_URL)]
-    phase6_route.browser_acquire.assert_not_awaited()
+    phase6_route.browser_acquire.assert_not_called()
     [selected] = response.json()["relevant_results"].values()
     assert "Snippet: Snippet" in selected["original_content"]

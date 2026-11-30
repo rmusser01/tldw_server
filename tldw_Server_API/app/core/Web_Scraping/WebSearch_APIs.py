@@ -10,7 +10,6 @@ import os
 import random
 import re
 import time
-from functools import lru_cache
 from html import unescape
 from typing import Any, TypedDict
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
@@ -37,36 +36,20 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
-from tldw_Server_API.app.core.Web_Scraping.outbound_policy import (
-    WebOutboundPolicyDecision,
-    decide_web_outbound_policy_sync,
+from tldw_Server_API.app.core.Web_Scraping.search_providers.kagi import (
+    parse_kagi_results,
+    search_web_kagi,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
+    _enforce_provider_outbound_policy,
+    _provider_outbound_policy_decision,
+    _set_processing_error,
+    get_loaded_config,
 )
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import (
     build_browser_headers,
     pick_ua_profile,
-)
-
-_WEBSEARCH_NONCRITICAL_EXCEPTIONS = (
-    asyncio.TimeoutError,
-    AssertionError,
-    AttributeError,
-    ConnectionError,
-    FileNotFoundError,
-    ImportError,
-    IndexError,
-    KeyError,
-    LookupError,
-    OSError,
-    PermissionError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    ValueError,
-    UnicodeDecodeError,
-    json.JSONDecodeError,
-    ChatConfigurationError,
-    NetworkError,
-    RetryExhaustedError,
 )
 
 _WEBSEARCH_SENSITIVE_LOG_KEYS = {
@@ -145,44 +128,6 @@ def _websearch_browser_headers(
     return base
 
 
-@lru_cache(maxsize=1)
-def get_loaded_config() -> dict[str, Any]:
-    """Lazy, cached config loader to avoid import-time I/O and duplicate logs."""
-    return load_and_log_configs()
-
-
-def _provider_outbound_policy_decision(
-    url: str,
-    *,
-    source: str,
-    stage: str = "provider_request",
-    configured_endpoint: ConfiguredEndpointScope | None = None,
-) -> WebOutboundPolicyDecision:
-    """Return the shared outbound-policy decision for a websearch provider URL."""
-    try:
-        return decide_web_outbound_policy_sync(
-            url,
-            respect_robots=False,
-            source=source,
-            stage=stage,
-            **({"configured_endpoint": configured_endpoint} if configured_endpoint is not None else {}),
-        )
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as exc:
-        raise ValueError(f"Outbound policy evaluation failed: {exc}") from exc
-
-
-def _enforce_provider_outbound_policy(
-    url: str,
-    *,
-    source: str,
-    stage: str = "provider_request",
-    configured_endpoint: ConfiguredEndpointScope | None = None,
-) -> None:
-    decision = _provider_outbound_policy_decision(url, source=source, stage=stage, configured_endpoint=configured_endpoint)
-    if not decision.allowed:
-        raise ValueError(f"Blocked by outbound policy: {decision.reason}")
-
-
 def _get_relevance_jitter_ms() -> int:
     """Optional jitter (ms) for LLM calls. Defaults to 0 (disabled)."""
     cfg = get_loaded_config()
@@ -252,11 +197,6 @@ def _truncate_text(value: str | None, max_len: int = 600) -> str:
     if len(text) <= max_len:
         return text
     return text[: max_len - 1].rstrip() + "..."
-
-
-def _set_processing_error(output_dict: dict[str, Any], message: str) -> None:
-    output_dict["processing_error"] = message
-    logging.error(message)
 
 
 def _coerce_bool(value: Any, default: bool = False) -> bool:
@@ -2481,88 +2421,6 @@ def parse_google_results(raw_results: dict, output_dict: dict) -> None:
 
     except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
         _set_processing_error(output_dict, "Error processing Google results")
-
-
-######################### Kagi Search #########################
-#
-# https://help.kagi.com/kagi/api/search.html
-def search_web_kagi(query: str, limit: int = 10) -> dict:
-    search_url = "https://kagi.com/api/v0/search"
-
-    # load key from config file
-    kagi_api_key = get_loaded_config()['search_engines']['kagi_search_api_key']
-    if not kagi_api_key:
-        raise ValueError("Please provide a valid Kagi Search API subscription key")
-
-    """
-    Queries the Kagi Search API with the given query and limit.
-    """
-    if kagi_api_key is None:
-        raise ValueError("API key is required.")
-
-    headers = {"Authorization": f"Bot {kagi_api_key}"}
-    endpoint = search_url
-    params = {"q": query, "limit": limit}
-
-    _enforce_provider_outbound_policy(endpoint, source="websearch_kagi")
-
-    from tldw_Server_API.app.core.http_client import fetch_json
-    data = fetch_json(method="GET", url=endpoint, headers=headers, params=params, timeout=15.0)
-    logging.debug(data)
-    return data
-
-
-def parse_kagi_results(raw_results: dict, output_dict: dict) -> None:
-    """
-    Parse Kagi search results and update the output dictionary
-
-    Args:
-        raw_results (Dict): Raw Kagi API response
-        output_dict (Dict): Dictionary to store processed results
-    """
-    try:
-        # Extract metadata
-        if "meta" in raw_results:
-            meta = raw_results["meta"]
-            output_dict["search_time"] = meta.get("ms", 0) / 1000.0  # Convert to seconds
-            output_dict["api_balance"] = meta.get("api_balance")
-            output_dict["search_id"] = meta.get("id")
-            output_dict["node"] = meta.get("node")
-
-        # Process search results
-        if "data" in raw_results:
-            for item in raw_results["data"]:
-                # Skip related searches (type 1)
-                if item.get("t") == 1:
-                    output_dict["related_searches"] = item.get("list", [])
-                    continue
-
-                # Process regular search results (type 0)
-                if item.get("t") == 0:
-                    processed_result = {
-                        "title": item.get("title", ""),
-                        "url": item.get("url", ""),
-                        "content": item.get("snippet", ""),
-                        "metadata": {
-                            "date_published": item.get("published"),
-                            "author": None,  # Kagi doesn't typically provide this
-                            "source": None,  # Could be extracted from URL if needed
-                            "language": None,  # Kagi doesn't typically provide this
-                            "relevance_score": None,
-                            "snippet": item.get("snippet"),
-                            "thumbnail": item.get("thumbnail", {}).get("url") if "thumbnail" in item else None
-                        }
-                    }
-                    output_dict["results"].append(processed_result)
-
-            # Update total results count
-            output_dict["total_results_found"] = len([
-                item for item in raw_results["data"]
-                if item.get("t") == 0
-            ])
-
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-        _set_processing_error(output_dict, "Error processing Kagi results")
 
 
 ######################### SearX Search #########################

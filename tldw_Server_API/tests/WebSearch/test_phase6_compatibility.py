@@ -3,13 +3,18 @@
 import asyncio
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib, adapter_registry, adapter_utils
 from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
 from tldw_Server_API.app.core.Utils import egress
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as websearch
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.outbound_policy import WebOutboundPolicyDecision
+from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi
 
 ARTICLE_URL = "https://example.test/article"
 
@@ -27,7 +32,7 @@ def phase6_dns(monkeypatch):
 
 @pytest.fixture
 def phase6_config(monkeypatch):
-    """Scope the provider config and clear the facade cache on both sides."""
+    """Scope the provider config and clear the shared cache on both sides."""
     config = {
         "openai_api": {"model": "fixture-model"},
         "search_engines": {"kagi_search_api_key": "fixture"},
@@ -39,12 +44,12 @@ def phase6_config(monkeypatch):
             "web_scraper_preflight_enable_external_tools": False,
         },
     }
-    monkeypatch.setattr(websearch, "load_and_log_configs", lambda: config)
-    websearch.get_loaded_config.cache_clear()
+    monkeypatch.setattr(search_support, "load_and_log_configs", lambda: config)
+    search_support.get_loaded_config.cache_clear()
     try:
         yield config
     finally:
-        websearch.get_loaded_config.cache_clear()
+        search_support.get_loaded_config.cache_clear()
 
 
 @pytest.fixture
@@ -68,6 +73,35 @@ def phase6_llm(monkeypatch, phase6_config):
     monkeypatch.setattr(
         circuit_breaker, "registry", circuit_breaker.CircuitBreakerRegistry(persistence_enabled=False)
     )
+
+
+def test_phase6_kagi_uses_shared_config():
+    assert websearch.get_loaded_config is kagi.get_loaded_config is search_support.get_loaded_config
+    assert search_support.get_loaded_config.cache_parameters()["maxsize"] == 1
+    assert websearch.search_web_kagi is kagi.search_web_kagi
+    assert websearch.parse_kagi_results is kagi.parse_kagi_results
+
+
+def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
+    decide = Mock(
+        return_value=WebOutboundPolicyDecision(
+            allowed=False, mode="strict", reason="deny_fixture", stage="provider_request", source="websearch_kagi"
+        )
+    )
+    fetch = Mock()
+    monkeypatch.setattr(search_support, "decide_web_outbound_policy_sync", decide)
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    with pytest.raises(ValueError, match="^Blocked by outbound policy: deny_fixture$"):
+        websearch.search_web_kagi("fixture")
+
+    decide.assert_called_once_with(
+        "https://kagi.com/api/v0/search",
+        respect_robots=False,
+        source="websearch_kagi",
+        stage="provider_request",
+    )
+    fetch.assert_not_called()
 
 
 def test_phase6_raw_parse_and_dispatch_are_distinct(monkeypatch, phase6_dns):

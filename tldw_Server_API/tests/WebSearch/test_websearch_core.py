@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as web_search
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi
 
 
 def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,7 +185,7 @@ def test_search_web_brave_blocks_with_shared_policy_reason(monkeypatch: pytest.M
     )
 
     monkeypatch.setattr(
-        web_search,
+        search_support,
         "decide_web_outbound_policy_sync",
         lambda *args, **kwargs: WebOutboundPolicyDecision(
             allowed=False,
@@ -192,7 +194,6 @@ def test_search_web_brave_blocks_with_shared_policy_reason(monkeypatch: pytest.M
             stage=kwargs.get("stage", "provider_request"),
             source=kwargs.get("source", "websearch_brave"),
         ),
-        raising=False,
     )
     monkeypatch.setattr(
         web_search,
@@ -223,7 +224,7 @@ def test_perform_websearch_duckduckgo_surfaces_policy_denial(monkeypatch: pytest
     )
 
     monkeypatch.setattr(
-        web_search,
+        search_support,
         "decide_web_outbound_policy_sync",
         lambda *args, **kwargs: WebOutboundPolicyDecision(
             allowed=False,
@@ -232,7 +233,6 @@ def test_perform_websearch_duckduckgo_surfaces_policy_denial(monkeypatch: pytest
             stage=kwargs.get("stage", "provider_request"),
             source=kwargs.get("source", "websearch_duckduckgo_html"),
         ),
-        raising=False,
     )
     monkeypatch.setattr(
         web_search,
@@ -768,7 +768,7 @@ def test_search_web_kagi_uses_correct_endpoint(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        kagi,
         "get_loaded_config",
         lambda: {"search_engines": {"kagi_search_api_key": "kagi-key"}},
     )
@@ -779,8 +779,10 @@ def test_search_web_kagi_uses_correct_endpoint(monkeypatch: pytest.MonkeyPatch) 
     assert captured["method"] == "GET"
     assert captured["url"] == "https://kagi.com/api/v0/search"
     assert "/search/search" not in captured["url"]
+    assert captured["headers"] == {"Authorization": "Bot kagi-key"}
     assert captured["params"]["q"] == "capital of france"
     assert captured["params"]["limit"] == 4
+    assert captured["timeout"] == 15.0
 
 
 def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.MonkeyPatch) -> None:

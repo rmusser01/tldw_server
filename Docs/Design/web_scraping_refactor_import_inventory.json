@@ -783,7 +783,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 6,
+        "line": 5,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebScraping/test_config_cache_and_limits.py",
         "target_name": "WebSearch_APIs"
@@ -919,7 +919,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 12,
+        "line": 14,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py",
         "target_name": "WebSearch_APIs"
@@ -2159,7 +2159,7 @@
       {
         "import_kind": "from",
         "imported_name": "calculate_difficulty_score",
-        "line": 374,
+        "line": 375,
         "module": "tldw_Server_API.app.core.Web_Scraping.scraper_analyzers.scoring.scoring_engine",
         "path": "tldw_Server_API/tests/WebScraping/test_scraping_module.py",
         "target_name": "scraper_analyzers"
@@ -2167,7 +2167,7 @@
       {
         "import_kind": "from",
         "imported_name": "generate_recommendations",
-        "line": 396,
+        "line": 397,
         "module": "tldw_Server_API.app.core.Web_Scraping.scraper_analyzers.recommendations.recommender",
         "path": "tldw_Server_API/tests/WebScraping/test_scraping_module.py",
         "target_name": "scraper_analyzers"
@@ -2451,7 +2451,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 44,
+        "line": 50,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"
@@ -2459,7 +2459,7 @@
       {
         "import_kind": "from",
         "imported_name": "pick_ua_profile",
-        "line": 44,
+        "line": 50,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"

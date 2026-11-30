@@ -2,6 +2,7 @@ import pytest
 
 import tldw_Server_API.app.core.http_client as http_client_module
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+from tldw_Server_API.app.core.Web_Scraping import search_support
 from tldw_Server_API.app.core.WebSearch import Web_Search as legacy_ws
 
 
@@ -234,6 +235,8 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
 ):
     logger = _FakeLogger()
     monkeypatch.setattr(module, "logging", logger)
+    if module is ws:
+        monkeypatch.setattr(search_support, "logging", logger)
 
     if parser_name in {
         "parse_duckduckgo_results",
