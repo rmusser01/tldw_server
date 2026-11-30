@@ -357,7 +357,10 @@ export const EvaluationsTab: React.FC = () => {
                       <button type="button" aria-pressed={selectedEvalId === ev.id} className="text-left text-sm font-medium">
                         {ev.name || ev.id}
                       </button>
-                      <CopyButton text={ev.id} />
+                      <CopyButton
+                        text={ev.id}
+                        ariaLabel={t("evaluations:copyRecordId", { defaultValue: "Copy ID {{id}}", id: ev.id })}
+                      />
                     </div>
                     {ev.description && (
                       <span className="text-xs text-text-subtle">

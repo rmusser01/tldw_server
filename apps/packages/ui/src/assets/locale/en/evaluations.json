@@ -129,6 +129,7 @@
   "webhooksEmpty": "No webhooks registered yet.",
   "webhookSecretTitle": "Secret",
   "idempotencyKeyLabel": "Idempotency key",
+  "copyRecordId": "Copy ID {{id}}",
   "runLabel": "Run {{id}}",
   "emptyConnectTitle": "Connect to use Evaluations",
   "emptyConnectDescription": "To create and run evaluations, first connect to your tldw server.",
