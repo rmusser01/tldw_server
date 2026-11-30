@@ -1882,7 +1882,12 @@ export class TldwApiClientBase {
     }
   }
 
-  private publishConfigUpdated(previousConfig: TldwConfig | null, onlyIfAuthorityChanged = false, initialSetupToken?: object): void {
+  private publishConfigUpdated(
+    previousConfig: TldwConfig | null,
+    onlyIfAuthorityChanged = false,
+    initialSetupToken?: object,
+    firstConnection = false
+  ): void {
     const authorityChanged = !connectionAuthoritiesMatch(this.config, previousConfig)
     if (onlyIfAuthorityChanged && !authorityChanged) return
     if (authorityChanged) {
@@ -1898,7 +1903,11 @@ export class TldwApiClientBase {
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("tldw:config-updated", {
-        detail: { authorityChanged, ...(initialSetupToken ? { initialSetupToken } : {}) }
+        detail: {
+          authorityChanged,
+          ...(initialSetupToken ? { initialSetupToken } : {}),
+          ...(firstConnection ? { firstConnection } : {})
+        }
       }))
     }
   }
@@ -2400,10 +2409,15 @@ export class TldwApiClientBase {
     this.applyConfigState()
   }
 
-  private async activateManualConfig(config: TldwConfig, previousConfig: TldwConfig | null, initialSetup?: InitialChatSetupAttempt): Promise<void> {
+  private async activateManualConfig(
+    config: TldwConfig,
+    previousConfig: TldwConfig | null,
+    firstConnection: boolean,
+    initialSetup?: InitialChatSetupAttempt
+  ): Promise<void> {
     this.config = config
     this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true, initialSetup?.token)
+    this.publishConfigUpdated(previousConfig, true, initialSetup?.token, firstConnection)
     initialSetup?.afterBoundary(config)
     await this.syncConnectionServerUrl(config.serverUrl)
     this.publishConfigUpdated(config, false, initialSetup?.token)
@@ -2481,12 +2495,15 @@ export class TldwApiClientBase {
     const previousConfig = await this.getConfig()
     input.assertCurrent?.(previousConfig)
     let qualifiedInitialSetup = initialSetup
+    let firstConnection = false
     const saved = await withManualSessionCredentialLock(async () => {
       if (initialSetup) {
         initialSetup.assertCurrent()
         if (!(await this.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
         initialSetup.assertCurrent()
       }
+      firstConnection = previousConfig === null &&
+        (Boolean(initialSetup) || await this.hasNoWebUiConnectionConfiguration())
       if (input.assertCurrent) {
         // Initialization can acquire this same credential lock for session cleanup.
         const current = await resolveEffectiveTldwConfig({ persistent: this.storage, session: this.sessionStorage },
@@ -2536,12 +2553,12 @@ export class TldwApiClientBase {
           qualifiedInitialSetup.assertCurrent()
           if (!(await this.verifyInitialWebUiConfiguration(saved.config))) throw createServicePromptScopeChangedError()
           qualifiedInitialSetup.assertCurrent()
-          await this.activateManualConfig(saved.config, previousConfig, qualifiedInitialSetup)
+          await this.activateManualConfig(saved.config, previousConfig, firstConnection, qualifiedInitialSetup)
         }
       }
       return saved
     })
-    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig)
+    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig, firstConnection)
     return saved.persistence
   }
 
@@ -2736,7 +2753,16 @@ export class TldwApiClientBase {
 
     // The auth attempt may have expired while configuration reads were pending.
     assertCurrent?.(currentConfig)
-    const newConfig = { ...currentConfig, ...config } as TldwConfig
+    const newConfig = { ...currentConfig }
+    if (originChanged || authModeChanged) {
+      // Only an explicit login for the destination can supply its session.
+      delete newConfig.accessToken
+      delete newConfig.refreshToken
+      delete newConfig.apiBearer
+      delete newConfig.authSource
+      delete newConfig.orgId
+    }
+    Object.assign(newConfig, config)
     const persisted = toPersistedTldwConfig(newConfig)
     if (assertCurrent) {
       // Observe the write as well as its verification: either await can cross

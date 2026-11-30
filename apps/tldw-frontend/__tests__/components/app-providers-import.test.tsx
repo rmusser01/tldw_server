@@ -52,8 +52,8 @@ vi.mock('@ant-design/cssinjs', () => ({
   StyleProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@tanstack/react-query', () => ({
-  QueryClientProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+vi.mock('@/components/Common/AccountQueryClientProvider', () => ({
+  AccountQueryClientProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -77,10 +77,6 @@ vi.mock('@/context/FontSizeProvider', () => ({
 
 vi.mock('@/context/demo-mode', () => ({
   DemoModeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock('@/services/query-client', () => ({
-  getQueryClient: () => ({}),
 }));
 
 vi.mock('@web/components/notifications/NotificationToastBridge', () => ({

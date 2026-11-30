@@ -114,7 +114,14 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     const unwatch = watchChatAccountChanges(invalidated => {
       if (invalidated) authBoundaryRevision.current += 1
     })
-    return () => { authAttempt.current?.abort(); saveAttempt.current?.abort(); initialSave.current?.cancel(); unwatch() }
+    return () => {
+      authAttempt.current?.abort()
+      authAttempt.current = null
+      saveAttempt.current?.abort()
+      saveAttempt.current = null
+      initialSave.current?.cancel()
+      unwatch()
+    }
   }, [])
   const beginAuthAttempt = (): AuthConnectionAttempt => {
     authAttempt.current?.abort()
@@ -135,6 +142,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     assertAuthConnectionAttempt(attempt, form.getFieldsValue())
   }
   const showChangedAuthTarget = (error: unknown): boolean => {
+    if (!authAttempt.current) return true
     if (!isRequestConfigScopeChangedError(error)) return false
     message.warning(t('settings:tldw.login.saveFirst', 'Save connection settings before signing in.'))
     return true
@@ -475,6 +483,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       }
     } catch (error) {
       initialSetup?.cancel()
+      if (saveAttempt.current !== attempt) return
       // Ant Design displays field validation failures beside the inputs.
       if (error && typeof error === 'object' && 'errorFields' in error) return
       const apiKeyRejected = error instanceof Error &&
