@@ -331,7 +331,7 @@ The judge runs each requested metric once. Omit `metrics` or send `null` to run 
 
 The response includes the selected metrics. Fluency uses a 1–3 scale and the other metrics use 1–5. The API maps each scale to 0–1 and averages those normalized scores. A provider failure or unreadable score returns an error and does not send a completion event.
 
-Labeled summarization and RAG reference-answer or mixed recipes give the judge the candidate, source context and gold reference. Recipe reports retain partial sample results in the run metadata and list affected candidate and sample IDs under `unavailable_judgments`. Recommendations use candidates whose required judgments succeeded. Unlabeled summarization uses the source alone.
+Labeled summarization and RAG reference-answer or mixed recipes give the judge the candidate, source context and gold reference. Recipe reports retain partial sample results in the run metadata and list affected candidate and sample IDs under `unavailable_judgments`. Recommendations use candidates whose required judgments succeeded. Unlabeled summarization uses the source alone. These two recipes use version 2 for new runs. Repeating a request with missing judgments lets the judge try again. Historical version 1 reports are recomputed from the stored evidence when available.
 
 **Request:**
 ```json

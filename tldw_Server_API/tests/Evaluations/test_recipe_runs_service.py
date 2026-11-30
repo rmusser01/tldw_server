@@ -250,7 +250,7 @@ def test_recipe_service_lists_and_fetches_builtin_manifests(tmp_path) -> None:
     manifest = service.get_manifest("summarization_quality")
 
     assert manifest.recipe_id == "summarization_quality"
-    assert manifest.recipe_version == "1"
+    assert manifest.recipe_version == "2"
 
 
 def test_recipe_service_validates_rag_retrieval_tuning_dataset(tmp_path) -> None:
@@ -746,6 +746,9 @@ def test_recipe_service_preserves_rag_answer_quality_candidates_and_reports_from
                                 "query": "What is the capital of France?",
                                 "answer": "Paris is the capital of France.",
                                 "reference_answer": "Paris is the capital of France.",
+                                "reference_comparison": {
+                                    "metrics": {"consistency": 5, "relevance": 5, "coherence": 4, "fluency": 3},
+                                },
                                 "metrics": {
                                     "grounding": 0.92,
                                     "answer_relevance": 0.91,
@@ -771,6 +774,9 @@ def test_recipe_service_preserves_rag_answer_quality_candidates_and_reports_from
                                 "query": "What is the capital of France?",
                                 "answer": "It appears to be Paris, based on the context.",
                                 "reference_answer": "Paris is the capital of France.",
+                                "reference_comparison": {
+                                    "metrics": {"consistency": 3, "relevance": 4, "coherence": 4, "fluency": 3},
+                                },
                                 "metrics": {
                                     "grounding": 0.75,
                                     "answer_relevance": 0.74,
@@ -1237,3 +1243,49 @@ def test_recipe_service_get_run_rejects_other_users_run(tmp_path) -> None:
 
     with pytest.raises(RecipeRunNotFoundError):
         current_user_service.get_run(record.run_id)
+
+@pytest.mark.parametrize("recipe_id", ["summarization_quality", "rag_answer_quality"])
+def test_incomplete_or_legacy_reference_runs_are_not_reused(tmp_path, monkeypatch, recipe_id):
+    db, service, _ = _service(tmp_path)
+    if recipe_id == "rag_answer_quality":
+        dataset, config = _rag_answer_quality_dataset(), _rag_answer_quality_run_config(prompt_variant="default")
+    else:
+        dataset, config = _inline_dataset(), _run_config()
+    manifest = service.get_manifest(recipe_id)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(service, "get_manifest", lambda _: manifest.model_copy(update={"recipe_version": "1"}))
+        old = service.create_run(recipe_id, dataset=dataset, run_config=config)
+        _mark_recipe_run_completed(db, old.run_id)
+
+    new = service.create_run(recipe_id, dataset=dataset, run_config=config)
+    assert new.run_id != old.run_id and new.status is RunStatus.PENDING
+    _mark_recipe_run_completed(db, new.run_id)
+    db.update_recipe_run(new.run_id, metadata={
+        **new.metadata, "recipe_report": {"unavailable_judgments": {"candidate": ["sample-1"]}},
+    })
+    retry = service.create_run(recipe_id, dataset=dataset, run_config=config)
+    assert retry.run_id != new.run_id and retry.status is RunStatus.PENDING
+
+
+def test_legacy_mixed_report_and_run_with_failed_comparison_withhold_the_stored_winner(tmp_path, monkeypatch):
+    db, service, _ = _service(tmp_path)
+    manifest = service.get_manifest("rag_answer_quality")
+    with monkeypatch.context() as old:
+        old.setattr(service, "get_manifest", lambda _: manifest.model_copy(update={"recipe_version": "1"}))
+        run = service.create_run("rag_answer_quality", dataset=_rag_answer_quality_dataset(),
+                                 run_config=_rag_answer_quality_run_config(prompt_variant="default"))
+    _mark_recipe_run_completed(db, run.run_id)
+    sample = {"sample_id": "aq-1", "metrics": dict.fromkeys(
+        ("grounding", "answer_relevance", "format_style", "abstention_behavior"), 1.0,
+    ), "reference_comparison": {"status": "error"}}
+    db.update_recipe_run(run.run_id,
+        recommendation_slots={"best_overall": {"candidate_run_id": "wrong-winner"}},
+        metadata={**run.metadata, "candidate_results": [
+            {"candidate_id": "wrong-winner", "candidate_run_id": "wrong-winner", "sample_results": [sample]},
+        ]},
+    )
+    report = service.get_report(run.run_id)
+    for slots in (report.recommendation_slots, report.run.recommendation_slots,
+                  service.get_run(run.run_id).recommendation_slots):
+        assert slots["best_overall"].candidate_run_id is None
+        assert slots["best_overall"].reason_code == "judge_unavailable"

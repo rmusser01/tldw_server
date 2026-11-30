@@ -246,3 +246,49 @@ def test_unlabeled_summary_keeps_the_source_only_rubric(tmp_path, monkeypatch):
     assert all(GOLD not in p and OTHER_GOLD not in p for p in prompts)
     assert run.metadata["dataset_mode"] == "unlabeled"
     assert run.recommendation_slots["best_overall"].candidate_run_id
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("continue_on_error", [True, False])
+async def test_batch_reports_failed_judge_items_and_keeps_other_measurements(
+    workers, continue_on_error, monkeypatch, async_api_client, auth_headers, override_unified_service, healthy_no_override_tts_credential_snapshot,
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "test_recording_judge")
+    record_provider(monkeypatch, lambda prompt: "unreadable score" if "invalid-candidate" in prompt else "1")
+    items = [
+        {"source_text": SOURCE, "summary": answer, "model": "judge", "metrics": ["coherence"]}
+        for answer in ("invalid-candidate summary", CANDIDATE)
+    ]
+    response = await async_api_client.post(
+        "/api/v1/evaluations/batch",
+        json={"evaluation_type": "geval", "items": items, "parallel_workers": workers, "continue_on_error": continue_on_error},
+        headers=auth_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    statuses = [item["status"] for item in body["results"]]
+    assert statuses[0] == "failed" and body["results"][0]["evaluation_id"] is None
+    assert (body["successful"], body["failed"]) == (statuses.count("completed"), statuses.count("failed"))
+    if continue_on_error:
+        assert statuses == ["failed", "completed"]
+        assert len(override_unified_service.db.list_runs(status="completed")) == 1
+
+@pytest.mark.asyncio
+async def test_postgres_persists_only_measured_selected_judgments(monkeypatch, pg_database_config, unified_service):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        db = EvaluationsDatabase(":memory:", backend=backend)
+        monkeypatch.setattr(unified_service, "db", db)
+        calls = record_provider(monkeypatch, lambda prompt: "no score" if "bad-candidate" in prompt else "1")
+        selected = {"metrics": ["coherence"], "api_name": "ollama", "model": "judge"}
+        result = await unified_service.evaluate_geval(SOURCE, CANDIDATE, **selected)
+        with pytest.raises(ChatAPIError):
+            await unified_service.evaluate_geval(SOURCE, "bad-candidate summary", **selected)
+        assert len(calls) == 2
+        assert db.get_unified_evaluation(result["evaluation_id"])["results"]["metrics"] == {"coherence": 1.0}
+        assert len(db.list_runs(status="completed")) == 1
+    finally:
+        backend.get_pool().close_all()

@@ -48,7 +48,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="rag_answer_quality",
-        recipe_version="1",
+        recipe_version="2",
         name="RAG Answer Quality",
         description=(
             "Compare answer-generation candidates with fixed-context and live end-to-end supervision."

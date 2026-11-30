@@ -31,7 +31,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="summarization_quality",
-        recipe_version="1",
+        recipe_version="2",
         name="Summarization Quality",
         description="Compare summarization candidates with a weighted grounding-focused rubric.",
         supported_modes=["labeled", "unlabeled"],

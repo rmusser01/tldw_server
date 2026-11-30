@@ -9,7 +9,8 @@ from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_exec
 
 
 @pytest.mark.parametrize("mode", ["reference_answer", "mixed"])
-def test_report_excludes_an_unavailable_reference_even_when_its_rubric_wins(mode):
+@pytest.mark.parametrize("missing_comparison", [None, {"status": "error", "error": "Comparison unavailable"}])
+def test_report_excludes_an_unavailable_reference_even_when_its_rubric_wins(mode, missing_comparison):
     def candidate(name, score, reference):
         return {
             "candidate_id": name, "candidate_run_id": name, "is_local": True, "cost_usd": 0,
@@ -21,7 +22,7 @@ def test_report_excludes_an_unavailable_reference_even_when_its_rubric_wins(mode
         }
 
     # The error representation also occurs in historical persisted candidate results.
-    unavailable = candidate("missing", 1.0, {"status": "error", "error": "Comparison unavailable"})
+    unavailable = candidate("missing", 1.0, missing_comparison)
     judged = candidate("judged", 0.8, {"metrics": {"consistency": 3, "relevance": 3, "coherence": 3, "fluency": 2}})
     report = RAGAnswerQualityRecipe().build_report(
         dataset_mode="labeled", supervision_mode=mode, review_sample={},

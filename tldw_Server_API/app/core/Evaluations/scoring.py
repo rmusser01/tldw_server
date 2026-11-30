@@ -23,8 +23,8 @@ Scales other than 1-5 pass their own bounds rather than growing another copy.
 
 Sites that receive a mix of raw judge scores and already-normalized values use
 normalize_judge_score: a value in [0, 1) cannot be a raw score on a scale that starts
-at 1, so it is taken as already normalized (0 is also run_geval's parse-failure
-sentinel). Exactly 1 is on the scale and maps to 0.0. Before this, those sites split
+at 1, so it is taken as already normalized. Historical G-Eval records also used
+0 for failed judgments. Exactly 1 is on the scale and maps to 0.0. Before this, those sites split
 three ways at 1: two returned 1.0 (the worst rating reported as perfect), the rest 0.2.
 """
 
