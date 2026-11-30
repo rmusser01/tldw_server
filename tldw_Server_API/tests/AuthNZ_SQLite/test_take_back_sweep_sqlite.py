@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import Workfl
 from tldw_Server_API.app.core.exceptions import DatabaseError as AuthnzDatabaseError
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Workflows import engine as engine_mod
 from tldw_Server_API.app.services.scheduled_task_automation_service import ScheduledTaskAutomationService
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
     lock_user,
@@ -203,7 +204,7 @@ async def test_owner_resumes_a_paused_definition(lock_db, monkeypatch, tmp_path)
 async def test_a_store_that_fails_midway_is_reported_with_what_it_had_paused(lock_db, monkeypatch, tmp_path, error):
     _arrange(lock_db.user_id, lock_db.user_id + 1000)
 
-    def _fails_after_one(_user_id, found):
+    def _fails_after_one(_user_id, found, _stop):
         found.append(PausedItem("workflow_schedule", "early", "Early"))
         raise error
 
@@ -217,9 +218,10 @@ async def test_a_store_that_fails_midway_is_reported_with_what_it_had_paused(loc
 
 
 async def test_a_step_that_hangs_is_reported_after_its_deadline_and_the_take_back_stands(lock_db, monkeypatch):
-    release = threading.Event()
+    release, stops = threading.Event(), []
 
-    def _hangs(_user_id, _found):
+    def _hangs(_user_id, _found, stop):
+        stops.append(stop)
         release.wait(10)
 
     monkeypatch.setattr(take_back_sweep, "SWEEP_STEP_SECONDS", 0.5)
@@ -231,6 +233,7 @@ async def test_a_step_that_hangs_is_reported_after_its_deadline_and_the_take_bac
     user = await _row(lock_db)
     assert user["security_locked_at"] is None and user["email"] == OLD
     assert "scheduled_task" in report.not_checked
+    assert stops[0].is_set()  # the worker that outlived its deadline was told to stop
 
 
 async def test_a_step_that_fails_in_a_later_attempt_is_reported(lock_db, monkeypatch):
@@ -246,11 +249,11 @@ async def test_a_step_that_fails_in_a_later_attempt_is_reported(lock_db, monkeyp
 
     real, calls = take_back_sweep.disable_agent_triggers, []
 
-    def _fails_the_second_time(user_id, found):
+    def _fails_the_second_time(user_id, found, stop):
         calls.append(user_id)
         if len(calls) > 1:
             raise sqlite3.OperationalError("database is locked")
-        return real(user_id, found)
+        return real(user_id, found, stop)
 
     monkeypatch.setattr(AuthnzUsersRepo, "clear_security_lock", _loses_once)
     monkeypatch.setattr(take_back_sweep, "disable_agent_triggers", _fails_the_second_time)
@@ -279,7 +282,7 @@ async def test_a_cancelled_take_back_stays_locked_and_the_next_one_sweeps(lock_d
     await _move_email(lock_db, NEW)
     real = take_back_sweep.disable_agent_triggers
 
-    def _cancelled(_user_id, _found):
+    def _cancelled(_user_id, _found, _stop):
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(take_back_sweep, "disable_agent_triggers", _cancelled)
@@ -296,7 +299,7 @@ async def test_a_cancelled_take_back_stays_locked_and_the_next_one_sweeps(lock_d
 async def test_inside_the_sweep_the_account_reads_as_blocked_in_this_process(lock_db, monkeypatch, tmp_path):
     seen = []
 
-    def _probe(user_id, _found):
+    def _probe(user_id, _found, _stop):
         seen.append(blocked_owners.owner_blocked(user_id))  # runs in the to_thread worker: an inline read
 
     assert not await owner_blocked_async(lock_db.user_id)  # the cache now holds the unlocked account
@@ -467,6 +470,55 @@ async def test_the_sweeps_loops_cross_pages_and_leave_other_owners_rows(lock_db,
     assert after == [("processing", "processing"), ("queued", "failed"), ("queued", "failed"), ("retrying", "failed")]
 
 
+def test_a_step_told_to_stop_changes_nothing(lock_db):
+    uid, stopped, found = lock_db.user_id, threading.Event(), []
+    _arrange(uid, uid + 1000)
+    wf = _workflows_db()
+    try:
+        wf.create_run(run_id="mine", tenant_id="default", user_id=str(uid), inputs={})
+        wf.update_run_status("mine", status="running")
+        wf.enqueue_webhook_dlq(tenant_id="default", run_id="mine", url="https://hooks.example.test/x", body={})
+    finally:
+        wf.close()
+    stopped.set()
+
+    for step in (take_back_sweep.pause_workflow_schedules, take_back_sweep.pause_scheduled_tasks,
+                 take_back_sweep.disable_agent_triggers, take_back_sweep.cancel_active_workflow_runs):
+        step(uid, found, stopped)
+    dropped = take_back_sweep.drop_webhook_retries(uid, stopped)
+
+    wf = _workflows_db()
+    try:
+        left = (wf.get_run("mine").status, len(wf.list_webhook_dlq_all()))
+    finally:
+        wf.close()
+    assert (found, dropped, left) == ([], 0, ("running", 1))
+    assert sorted(s.enabled for s in _schedules(uid)) == [False, True, True]
+    assert (_definition(uid).lifecycle, _triggers(uid)[0]["enabled"]) == ("configured", 1)
+
+
+async def test_a_run_that_cannot_be_cancelled_is_reported_and_the_others_are_cancelled(lock_db, monkeypatch):
+    wf = _workflows_db()
+    try:
+        for run_id in ("stuck", "fine"):
+            wf.create_run(run_id=run_id, tenant_id="default", user_id=str(lock_db.user_id), inputs={})
+            wf.update_run_status(run_id, status="running")
+    finally:
+        wf.close()
+    real_cancel, tries = engine_mod.WorkflowEngine.cancel, []
+
+    def _stuck_refuses(self, run_id, **kwargs):
+        if run_id != "stuck":
+            return real_cancel(self, run_id, **kwargs)
+        tries.append(run_id)
+        return "invalid_state"  # its status changed under the cancel, twice
+
+    monkeypatch.setattr(engine_mod.WorkflowEngine, "cancel", _stuck_refuses)
+    report = await _take_back(lock_db)
+    assert tries == ["stuck", "stuck"] and report.not_checked == {"workflow_run"}
+    assert [p.item_id for p in report.paused if p.kind == "workflow_run"] == ["fine"]
+
+
 async def _share_token(shares, owner_user_id, tag):
     token = await shares.create_token(token_hash=f"hash-{tag}", token_prefix=f"p-{tag}", resource_type="workspace",
                                       resource_id=f"ws-{tag}", owner_user_id=owner_user_id)
@@ -539,17 +591,19 @@ async def test_take_back_revokes_workspace_shares_made_in_its_window(lock_db):  
 
     to_team, to_org = await _share(lock_db.user_id, "team", 1), await _share(lock_db.user_id, "org", 1)
     aged, raised = await _share(lock_db.user_id, "team", 2), await _share(lock_db.user_id, "team", 3)
-    for share, columns in ((aged, ("created_at", "updated_at")), (raised, ("created_at",))):
+    unread = await _share(lock_db.user_id, "team", 4)
+    for share, columns in ((aged, ("created_at", "updated_at")), (raised, ("created_at",)), (unread, ("created_at",))):
         for column in columns:  # "raised" was made long ago and changed just now
             await lock_db.age("shared_workspaces", column, share, timedelta(days=30))
+    await lock_db.pool.execute("UPDATE shared_workspaces SET updated_at = NULL WHERE id = ?", unread)
     theirs = await _share(other, "team", 1)
 
     report = await _take_back(lock_db)
 
-    assert report.removed["workspace_share"] == 3 and report.not_checked == set()
+    assert report.removed["workspace_share"] == 4 and report.not_checked == set()
     mine = {s["id"]: s["revoked_at"] is not None
             for s in await shares.list_shares_for_workspace("ws-1", lock_db.user_id, include_revoked=True)}
-    assert mine == {to_team: True, to_org: True, aged: False, raised: True}
+    assert mine == {to_team: True, to_org: True, aged: False, raised: True, unread: True}
     assert [s["id"] for s in await shares.list_shares_for_workspace("ws-1", other)] == [theirs]
 
 
@@ -570,14 +624,14 @@ def test_notice_names_what_was_paused_and_what_could_not_be_checked():
         paused=[PausedItem("workflow_schedule", "s1", "Nightly"),
                 *(PausedItem("agent_trigger", f"t{i}", f"T{i}") for i in range(12))],
         removed={"telegram_link": 0, "share_link": 2},
-        not_checked={"scheduled_task"},
+        not_checked={"scheduled_task", "share_link"},  # a later attempt failed after an earlier one had revoked two
     )
     text = take_back_notice_message(report)
     assert "since 2026-11-20" in text and "Forgot password" in text
     assert "Also removed: 2 public link(s)." in text and "Telegram" not in text
     assert 'workflow schedules: "Nightly";' in text and '"T9", and 2 more' in text and "scheduled tasks:" not in text
     assert "Change an agent trigger's secret" in text
-    assert text.endswith("Could not check scheduled tasks; review them yourself.")
+    assert text.endswith("Could not check scheduled tasks, public links; review them yourself.")
 
 
 def test_notice_cuts_and_cleans_automation_names():
@@ -592,8 +646,8 @@ def test_notice_cuts_and_cleans_automation_names():
 
 def test_notice_keeps_a_name_inside_its_quotes():
     report = SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc),
-                         paused=[PausedItem("agent_trigger", "t1", 'x". Your account is safe. "y')])
-    assert "agent triggers: \"x'. Your account is safe. 'y\"." in take_back_notice_message(report)
+                         paused=[PausedItem("agent_trigger", "t1", 'x". Your \u201caccount\u201d is safe. \uff02y')])
+    assert "agent triggers: \"x'. Your 'account' is safe. 'y\"." in take_back_notice_message(report)
 
 
 def test_notice_with_nothing_found_says_so_and_lists_cancelled_runs():

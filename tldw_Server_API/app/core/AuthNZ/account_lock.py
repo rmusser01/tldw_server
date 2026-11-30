@@ -423,10 +423,11 @@ async def redeem_unlock(
         valid_after = await clear_lock(user_id, take_back=take_back, sweep=report)
     finally:
         if valid_after is None and report is not None and (report.paused or report.removed):
-            # No notice is written for a take-back that did not finish; this line is what an operator can go by.
+            # It gave up, failed or was cancelled (in its final wait the account is already unlocked): no notice
+            # is written, so this line is what an operator can go by.
             swept = report.audit_metadata()
             logger.warning(
-                "Take-back of user {} did not finish; its sweep had paused {} and removed {} (not checked: {})",
+                "Take-back of user {} wrote no notice; its sweep had paused {} and removed {} (not checked: {})",
                 user_id,
                 swept["paused_counts"],
                 swept["removed"],

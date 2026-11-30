@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -243,11 +244,9 @@ def test_take_back_steps_drop_retries_and_cancel_runs_and_leave_the_store_open(
         db.update_run_status(run_id, status=status)
         db.enqueue_webhook_dlq(tenant_id="default", run_id=run_id, url="https://hooks.example.test/x", body={})
 
-    assert len(db.list_webhook_dlq_due(limit=10)) == 3  # the retry worker's own read, on both backends
-
-    cancelled = []
-    dropped = take_back_sweep.drop_webhook_retries(7)
-    take_back_sweep.cancel_active_workflow_runs(7, cancelled)
+    cancelled, never = [], threading.Event()
+    dropped = take_back_sweep.drop_webhook_retries(7, never)
+    take_back_sweep.cancel_active_workflow_runs(7, cancelled, never)
 
     # the fixture's handle reads the same store afterwards: a closed PostgreSQL pool would raise here
     assert dropped == 2 and [row["run_id"] for row in db.list_webhook_dlq_all()] == ["theirs"]

@@ -78,6 +78,7 @@ def take_back_stores_in_tmp(tmp_path, monkeypatch):
     backend resolves to none, so the workflows store is a SQLite file here also on a machine whose environment
     names a PostgreSQL content database (the sweep cancels runs and deletes retry rows by user id).
     """
+    monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)  # the notification store reads it itself
     monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: None)
     monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: None)
     base = tmp_path / "user_databases"
