@@ -421,6 +421,8 @@ JSONL line example:
 
 ## Archive
 
+Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
 `POST /api/v1/reading/items/{id}/archive`
 
 Request:
@@ -438,7 +440,7 @@ Response:
   "output_id": 101,
   "title": "Example Article (archive 20251021_120000)",
   "format": "html",
-  "storage_path": "reading_archive_123_example_article_20251021_120000.html",
+  "storage_path": "reading_archive_123_example_article_20251021_120000_v07ct08x.html",
   "created_at": "2025-10-21T12:00:00+00:00",
   "retention_until": "2025-11-20T12:00:00+00:00",
   "download_url": "/api/v1/outputs/101/download"

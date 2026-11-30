@@ -509,7 +509,7 @@ Create a base report from a run:
 }
 ```
 
-Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template.
+Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template. Each manual report has its own download and evidence snapshot. Submitting the same title and format again adds a short suffix to the new output title. Automatic retries of the same briefing occurrence and version return the original output and its saved content.
 
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.

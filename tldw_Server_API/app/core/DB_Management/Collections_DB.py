@@ -5733,6 +5733,7 @@ class CollectionsDatabase:
         chatbook_path: str | None = None,
         retention_until: str | None = None,
         idempotency_key: str | None = None,
+        disambiguate_title: bool = False,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5741,40 +5742,49 @@ class CollectionsDatabase:
             "INSERT INTO outputs (user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, deleted, deleted_at, retention_until, idempotency_key) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)"
         )
-        params = (
-            self.user_id,
-            job_id,
-            run_id,
-            type_,
-            title,
-            format_,
-            resolved_storage_path,
-            metadata_json,
-            workspace_tag,
-            now,
-            media_item_id,
-            chatbook_path,
-            retention_until,
-            normalized_idempotency_key,
-        )
         if normalized_idempotency_key is not None:
-            active_output_predicate = (
-                "idempotency_key IS NOT NULL AND deleted = FALSE"
-                if self.backend.backend_type == BackendType.POSTGRESQL
-                else "idempotency_key IS NOT NULL AND deleted = 0"
+            predicate = "deleted = FALSE" if self.backend.backend_type == BackendType.POSTGRESQL else "deleted = 0"
+            q += f" ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND {predicate} DO NOTHING"
+
+        def insert(display_title: str) -> CollectionsDatabase.OutputArtifactRow:
+            params = (
+                self.user_id,
+                job_id,
+                run_id,
+                type_,
+                display_title,
+                format_,
+                resolved_storage_path,
+                metadata_json,
+                workspace_tag,
+                now,
+                media_item_id,
+                chatbook_path,
+                retention_until,
+                normalized_idempotency_key,
             )
-            self.backend.execute(
-                q
-                + " ON CONFLICT (user_id, idempotency_key) "
-                + f"WHERE {active_output_predicate} DO NOTHING",
+            result = self.backend.execute(
+                q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+                "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
                 params,
             )
+            if result.first is not None:
+                return CollectionsDatabase.OutputArtifactRow(**result.first)
+            if normalized_idempotency_key is None:
+                raise DatabaseError("Failed to create output artifact")
             return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
-        res = self._execute_insert(q, params)
-        new_id = self._extract_lastrowid(res)
-        if not new_id:
-            raise DatabaseError("Failed to create output artifact")
-        return self.get_output_artifact(new_id)
+
+        try:
+            return insert(title)
+        except UniqueConstraintError as exc:
+            if not disambiguate_title:
+                raise
+            # By-name downloads keep their original exact match. Distinct publications can coexist.
+            try:
+                self.get_output_artifact_by_title(title, format_)
+            except KeyError:
+                raise exc from None
+            return insert(f"{title} ({uuid4().hex[:12]})")
 
     def get_output_artifact_by_idempotency_key(
         self,

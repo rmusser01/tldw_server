@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -25,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
     OutputUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, resolve_user_id_for_request, User
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.services.outputs_service import (
@@ -314,56 +316,52 @@ async def create_output(
         variant_of: int | None,
     ):
         filename = _build_output_filename(output_title, filename_suffix, ts, output_format)
-        path = _outputs_service._resolve_output_path_for_user(user_id, filename)
+        proposed = _outputs_service._resolve_output_path_for_user(user_id, filename)
+        with reserved_output_file(proposed) as path:
+            if output_format == "mp3":
+                try:
+                    await _outputs_service._write_tts_audio_file(
+                        rendered=rendered_text,
+                        path=path,
+                        tts_model=payload.tts_model,
+                        tts_voice=payload.tts_voice,
+                        tts_speed=payload.tts_speed,
+                        template_row=template_row,
+                    )
+                except HTTPException:
+                    raise
+                except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.error("outputs tts generation failed")
+                    raise HTTPException(status_code=500, detail="tts_generation_failed") from exc
+            else:
+                try:
+                    # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
+                    path.write_text(rendered_text, encoding="utf-8")
+                except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.error("outputs file write failed")
+                    raise HTTPException(status_code=500, detail="write_failed") from exc
 
-        if output_format == "mp3":
+            meta = dict(base_meta)
+            if meta_extra:
+                meta.update(meta_extra)
+            meta["template_id"] = getattr(template_row, "id", None)
             try:
-                await _outputs_service._write_tts_audio_file(
-                    rendered=rendered_text,
-                    path=path,
-                    tts_model=payload.tts_model,
-                    tts_voice=payload.tts_voice,
-                    tts_speed=payload.tts_speed,
-                    template_row=template_row,
+                row = cdb.create_output_artifact(
+                    disambiguate_title=True,
+                    type_=output_type,
+                    title=output_title,
+                    format_=output_format,
+                    # Store only the filename; absolute path is reconstructed on read.
+                    storage_path=path.name,
+                    metadata_json=json.dumps(meta),
+                    workspace_tag=payload.workspace_tag,
+                    job_id=None,
+                    run_id=payload.run_id,
+                    media_item_id=None,
                 )
-            except HTTPException:
-                raise
             except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("outputs tts generation failed")
-                raise HTTPException(status_code=500, detail="tts_generation_failed") from exc
-        else:
-            try:
-                # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
-                path.write_text(rendered_text, encoding="utf-8")
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("outputs file write failed")
-                raise HTTPException(status_code=500, detail="write_failed") from exc
-
-        meta = dict(base_meta)
-        if meta_extra:
-            meta.update(meta_extra)
-        meta["template_id"] = getattr(template_row, "id", None)
-        try:
-            row = cdb.create_output_artifact(
-                type_=output_type,
-                title=output_title,
-                format_=output_format,
-                # Store only the filename; absolute path is reconstructed on read.
-                storage_path=filename,
-                metadata_json=json.dumps(meta),
-                workspace_tag=payload.workspace_tag,
-                job_id=None,
-                run_id=payload.run_id,
-                media_item_id=None,
-            )
-        except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("outputs row insert failed")
-            try:
-                # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
-                path.unlink(missing_ok=True)
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-                logger.warning("outputs insert cleanup file removal failed")
-            raise HTTPException(status_code=500, detail="db_insert_failed") from exc
+                logger.error("outputs row insert failed")
+                raise HTTPException(status_code=500, detail="db_insert_failed") from exc
 
         outputs_created.append((row.id, path))
 
@@ -371,11 +369,11 @@ async def create_output(
             media_id = await _ingest_output_to_media_db(
                 media_db=media_db,
                 output_id=row.id,
-                title=output_title,
+                title=row.title,
                 content=rendered_text,
                 output_type=output_type,
                 output_format=output_format,
-                storage_path=filename,
+                storage_path=row.storage_path,
                 template_id=getattr(template_row, "id", None),
                 run_id=payload.run_id,
                 item_ids=payload.item_ids or [],
@@ -477,9 +475,13 @@ async def create_output(
                 variant_of=base_row.id,
             )
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
         _cleanup_outputs()
         raise
+    except OutputFileWriteError as exc:
+        _cleanup_outputs()
+        logger.error("outputs file write failed")
+        raise HTTPException(status_code=500, detail="write_failed") from exc
     except _OUTPUTS_NONCRITICAL_EXCEPTIONS as e:
         _cleanup_outputs()
         logger.error("outputs.create failed")

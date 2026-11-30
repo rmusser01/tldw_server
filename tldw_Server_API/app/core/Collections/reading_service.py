@@ -8,6 +8,7 @@ import re
 from html.parser import HTMLParser
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
+from tldw_Server_API.app.core.Collections.output_files import publish_output_text
 from tldw_Server_API.app.core.Collections.reading_importers import ReadingImportItem, normalize_import_items
 from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
@@ -218,7 +220,6 @@ class ReadingArchiveService:
         outputs_dir = DatabasePaths.get_user_outputs_dir(self.user_id)
         await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
         path = outputs_dir / filename
-        await asyncio.to_thread(path.write_text, content, encoding="utf-8")
 
         metadata = {
             "item_id": item_id,
@@ -228,15 +229,17 @@ class ReadingArchiveService:
             "format": "md",
             "title": title,
         }
-        output_row = self.collections.create_output_artifact(
+        register = partial(
+            self.collections.create_output_artifact,
+            disambiguate_title=True,
             type_="reading_archive",
             title=f"{title} (archive {timestamp})",
             format_="md",
-            storage_path=filename,
             metadata_json=json.dumps(metadata, ensure_ascii=False),
             media_item_id=media_item_id,
             retention_until=self.resolve_archive_retention(),
         )
+        output_row = await asyncio.to_thread(publish_output_text, path, content, register)
         return int(output_row.id), None
 
 
