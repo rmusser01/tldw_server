@@ -84,15 +84,17 @@ def test_no_other_code_names_the_dev_ref_for_a_write():
 def test_every_other_ref_write_is_a_queue_branch():
     functions = _functions()
     writers = {name for name, fn in functions.items() if "git/refs" in _segment(fn)}
-    assert writers == {"set_branch", "_delete_branch", "claim_build", "land"}
-    assert 'if not branch.startswith("queue/"):' in _segment(functions["set_branch"])
-    assert "if not branch.startswith((BUILD_PREFIX, LOCK_PREFIX)):" in _segment(functions["_delete_branch"])
+    assert writers == {"create_branch", "delete_branch", "land"}
+    for name in ("create_branch", "delete_branch"):
+        assert "branch = _queue_branch(branch)" in _segment(functions[name]), name
+    assert 'if not branch.startswith("queue/"):' in _segment(functions["_queue_branch"])
     assert 'lock = f"{LOCK_PREFIX}' in _segment(functions["claim_build"])
-    assert mb.LOCK_PREFIX.startswith("queue/") and mb.BUILD_PREFIX.startswith("queue/")
-    with pytest.raises(ValueError):
-        mb.set_branch(None, "dev", "a" * 40)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        mb._delete_branch(None, mb.BATCH_BRANCH, print)  # type: ignore[arg-type]
+    assert all(prefix.startswith("queue/") for prefix in (mb.LOCK_PREFIX, mb.BUILD_PREFIX, mb.BATCH_BRANCH))
+    for writer in (mb.create_branch, mb.delete_branch):
+        with pytest.raises(ValueError):
+            writer(None, "dev", *(["a" * 40] if writer is mb.create_branch else []))  # type: ignore[arg-type]
+    # queue/batch is created and deleted, never moved: no PATCH of any branch but land's.
+    assert SOURCE.count('"PATCH", f"repos/{mq.REPO}/git/refs') == 1
 
 
 def test_dispatches_are_only_the_license_batch_mode_and_the_kick_both_on_dev():
@@ -125,3 +127,70 @@ def test_merge_queue_py_keeps_its_own_guards_and_reaches_the_batch_module_only_t
     assert source.count("merge_queue_batch.watch_from_env(") == 1
     assert "    if batch_mode:\n        from Helper_Scripts.ci import merge_queue_batch" in source
     assert "        if batch.strip():\n            from Helper_Scripts.ci import merge_queue_batch" in source
+
+
+
+# --- one module copy (review I1) -------------------------------------------------------------------------
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")  # runpy notes the module is already imported: the point
+@pytest.mark.parametrize("module", ["Helper_Scripts.ci.merge_queue", "Helper_Scripts.ci.merge_queue_batch"])
+def test_python_dash_m_runs_main_in_the_importable_module(monkeypatch, module):
+    """`python -m` executes the file as __main__, a second copy of the module. Its __main__ block must
+    hand over to the copy everyone else imports, or `_configure_server_ci_gate` would update globals the
+    batch code never reads."""
+    import importlib
+    import runpy
+
+    target = importlib.import_module(module)
+    monkeypatch.setattr(target, "main", lambda: 7)
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module(module, run_name="__main__")
+    assert exit_info.value.code == 7
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_configured_contexts_are_the_ones_the_batch_code_judges(monkeypatch):
+    """The same check end to end: after `python -m Helper_Scripts.ci.merge_queue` configures a context from
+    dev's rules, merge_queue_batch sees it."""
+    import runpy
+
+    seen = {}
+
+    def fake_main():
+        mq.CONTEXTS += (mq.SERVER_CI,)
+        mq.ALL_CONTEXTS += (mq.SERVER_CI.name,)
+        seen["batch"] = mb.mq.ALL_CONTEXTS
+        return 0
+
+    for attribute in ("CONTEXTS", "ALL_CONTEXTS"):
+        monkeypatch.setattr(mq, attribute, getattr(mq, attribute))
+    monkeypatch.setattr(mq, "main", fake_main)
+    with pytest.raises(SystemExit):
+        runpy.run_module("Helper_Scripts.ci.merge_queue", run_name="__main__")
+    assert mq.SERVER_CI.name in seen["batch"]
+
+
+# --- batch_trees runs git and nothing else -------------------------------------------------------------
+
+
+def test_batch_trees_runs_only_git_in_one_place_without_a_shell():
+    from Helper_Scripts.ci import batch_trees
+
+    tree = ast.parse(Path(batch_trees.__file__).read_text(encoding="utf-8"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name) and node.func.value.id in ("subprocess", "os")
+        and node.func.attr in ("run", "Popen", "call", "check_call", "check_output", "system", "popen", "execv")
+    ]
+    assert len(calls) == 1
+    argv = calls[0].args[0]
+    assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Constant) and argv.elts[0].value == "git"
+    assert not any(keyword.arg == "shell" for keyword in calls[0].keywords)
+
+
+def test_verify_landing_ends_with_the_tree_check():
+    body = _segment(_functions()["verify_landing"])
+    assert "tree_problems(manifest, merges)" in body
+    assert "batch_trees.candidate_problems(" in _segment(_functions()["tree_problems"])

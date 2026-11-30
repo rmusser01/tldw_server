@@ -208,6 +208,8 @@ jobs:
           pr_state="$(jq -r '.state // empty' <<< "${pull}")"
           base_ref="$(jq -r '.base.ref // empty' <<< "${pull}")"
           head_sha="$(jq -r '.head.sha // empty' <<< "${pull}")"
+          head_ref="$(jq -r '.head.ref // empty' <<< "${pull}")"
+          head_repo="$(jq -r '.head.repo.full_name // empty' <<< "${pull}")"
           pr_author="$(jq -r '.user.login // empty' <<< "${pull}")"
 
           [[ "${pr_number}" == "${PR_INPUT}" ]] || fail 'GitHub returned a different pull request.'
@@ -215,6 +217,12 @@ jobs:
           [[ "${base_ref}" == dev || "${base_ref}" == main ]] || fail 'The pull request base is not dev or main.'
           [[ "${head_sha}" =~ ${sha_pattern} ]] || fail 'The pull request head is not a commit SHA.'
           [[ "${pr_author}" =~ ${login_pattern} ]] || fail 'The pull request author is not a well-formed login.'
+          # The merge queue's batch PR is judged member by member by the batch job (TASK-15790), as the
+          # audit job skips it too. Judged here by its author, the queue's token, it would post a failure
+          # that races the batch job's result. Nothing is posted.
+          if [[ "${head_ref}" == queue/batch && "${head_repo}" == "${STATUS_REPOSITORY}" && "${pr_author}" == 'github-actions[bot]' ]]; then
+            fail "The merge queue's batch PR is judged by the batch job (dispatch with batch=true)."
+          fi
 
           # The base branch as it is now, not the base recorded on the pull request: the
           # evaluate step fetches the branch and requires its tip to equal BASE_SHA.
@@ -334,7 +342,8 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
       github.event.inputs.batch == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A blobless clone of the candidate's full history, to re-merge every member (batch_trees.py).
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -350,8 +359,8 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ github.sha }}
-          # Depth 1 for the reason given on the audit job's checkout (TASK-13361); the evaluate step
-          # fetches exactly the candidate history it diffs.
+          # Depth 1 for the reason given on the audit job's checkout (TASK-13361). The evaluate step
+          # clones the candidate's history blobless into the runner's temp directory instead.
           fetch-depth: 1
           persist-credentials: false
 

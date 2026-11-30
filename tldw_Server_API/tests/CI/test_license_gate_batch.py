@@ -163,35 +163,54 @@ def test_a_failed_resolve_writes_nothing(monkeypatch, tmp_path):
     assert not (tmp_path / "env").exists()
 
 
-def _evaluate(monkeypatch, tmp_path, *, tip=CAND, paths=None):
+def _evaluate(monkeypatch, tmp_path, *, tip=CAND, paths=None, evil=()):
+    """Run the evaluate step with git replaced: `evil` merges have a tree their parents do not give."""
     _env(monkeypatch, tmp_path)
     members = tmp_path / "license-gate-batch-members.json"
     members.write_text(json.dumps([m.__dict__ for m in _members()]))
     monkeypatch.setenv("BATCH_MEMBERS_FILE", str(members))
     monkeypatch.setenv("HEAD_SHA", CAND)
+    parents = {MID: (DEV, H1), CAND: (MID, H2)}
     calls = []
 
     def git(args):
         calls.append(args)
-        if args[0] == "fetch":
+        if args[0] == "clone":
             return ""
-        if args[0] == "rev-parse":
+        command = args[2:]
+        if command[0] == "rev-parse" and command[1].startswith("refs/heads/"):
             return tip + "\n"
-        merge = args[-2]
-        return "\0".join((paths or {}).get(merge, ["src/ok.py"])) + "\0"
+        if command[0] == "rev-parse" and command[1].endswith("^1"):
+            merge = command[1][:-2]
+            return "\n".join(parents[merge]) + "\n"
+        if command[0] == "rev-parse" and command[1].endswith("^{tree}"):
+            merge = command[1][: -len("^{tree}")]
+            return ("bad" if merge in evil else "t") + merge[:6] + "\n"
+        if command[0] == "merge-tree":
+            first, second = command[2], command[3]
+            merge = next(m for m, ps in parents.items() if ps == (first, second))
+            return "t" + merge[:6] + "\n"
+        if command[:2] == ["--no-pager", "diff"]:
+            merge = command[-2]
+            return "\0".join((paths or {}).get(merge, ["src/ok.py"])) + "\0"
+        raise AssertionError(args)
 
     monkeypatch.setattr(lgb, "_git", git)
     code = lgb.main(["evaluate"])
     return code, (tmp_path / "out").read_text(), calls
 
 
-def test_evaluate_passes_a_clean_batch_and_fetches_just_the_chain(monkeypatch, tmp_path):
+def test_evaluate_clones_blobless_re_merges_every_member_and_diffs_only_non_owners(monkeypatch, tmp_path):
     code, out, calls = _evaluate(monkeypatch, tmp_path)
     assert (code, out) == (0, "verdict=success\n")
-    assert calls[0] == ["fetch", "--no-tags", "--depth=3", f"https://github.com/{REPO}.git",
-                        "+refs/heads/queue/batch:refs/remotes/license-gate/batch"]
-    diffs = [c for c in calls if c[1] == "diff"]
-    assert [(c[-3], c[-2]) for c in diffs] == [(MID, CAND)], "only the non-owner member's merge is diffed"
+    clone = calls[0]
+    assert clone[:8] == ["clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--no-tags",
+                         "--branch", "queue/batch"]
+    assert clone[8] == f"https://github.com/{REPO}.git"
+    merged = [c[-2:] for c in calls if "merge-tree" in c]
+    assert merged == [[DEV, H1], [MID, H2]], "every member is re-merged, the owner's too"
+    diffs = [c for c in calls if "diff" in c]
+    assert [(c[-3], c[-2]) for c in diffs] == [(MID, CAND)], "only the non-owner member's paths are judged"
 
 
 def test_evaluate_fails_a_non_owner_members_protected_change(monkeypatch, tmp_path):
@@ -202,3 +221,12 @@ def test_evaluate_fails_a_non_owner_members_protected_change(monkeypatch, tmp_pa
 def test_evaluate_fails_when_the_branch_moved_while_it_was_judged(monkeypatch, tmp_path):
     code, out, _ = _evaluate(monkeypatch, tmp_path, tip="e" * 40)
     assert (code, out) == (1, "verdict=failure\n")
+
+
+@pytest.mark.parametrize("evil", [MID, CAND], ids=["owner-members-merge", "contributors-merge"])
+def test_a_hand_made_merge_that_carries_extra_changes_fails_closed(monkeypatch, tmp_path, evil):
+    """An owner-authored member is never diffed, so only the re-merge stops a merge with the owner's head as
+    its second parent from carrying someone else's protected change (review I4)."""
+    code, out, calls = _evaluate(monkeypatch, tmp_path, evil=(evil,))
+    assert (code, out) == (1, "verdict=failure\n")
+    assert not [c for c in calls if "diff" in c], "nothing is judged on a candidate that is not what it claims"

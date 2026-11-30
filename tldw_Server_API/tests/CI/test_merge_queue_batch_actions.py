@@ -31,6 +31,20 @@ def _sha(n: int) -> str:
 
 
 @pytest.fixture(autouse=True)
+def _trees(monkeypatch):
+    """The tree check clones the real repository; here every candidate's trees are clean unless a test
+    says otherwise. batch_trees itself is tested against real git in test_merge_queue_batch_trees.py."""
+    checked = []
+
+    def clean(manifest, merges):
+        checked.append((manifest.candidate, list(merges)))
+        return []
+
+    monkeypatch.setattr(mb, "tree_problems", clean)
+    return checked
+
+
+@pytest.fixture(autouse=True)
 def _clean_env(monkeypatch, tmp_path):
     for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "MERGE_QUEUE_BATCH", "MERGE_QUEUE_BATCH_MAX", mb.LANDER_ENV):
         monkeypatch.delenv(name, raising=False)
@@ -84,7 +98,7 @@ class FakeBatchGh:
 
     def __init__(self, nodes=(), *, refs=None, pulls=(), meta=None, runs=None, checks=None, statuses=None,
                  comments=None, outcomes=None, commits=None, rules=None, held_after_push=None, run_status=None,
-                 land_error=None):
+                 land_error=None, refuse=None):
         self.nodes = {n["number"]: n for n in nodes}
         self.refs = {"dev": DEV, **(refs or {})}
         self.pulls = [dict(p) for p in pulls]
@@ -101,6 +115,9 @@ class FakeBatchGh:
         self.held_after_push = held_after_push or {}
         self.run_status = run_status or {}
         self.land_error = land_error
+        # (method, path fragment) -> error text: GitHub refusing that write.
+        self.refuse = dict(refuse or {})
+        self.next_pr = 900
         self.calls = []
         self.pull_queries = []
         self.reads = 0
@@ -131,6 +148,7 @@ class FakeBatchGh:
                 meta = self.meta.get(int(number), {})
                 files = meta.get("files", ["src/x.py"])
                 out[alias] = {"number": int(number), "title": meta.get("title", f"PR {number}"),
+                              "baseRefName": meta.get("base", "dev"), "reviewDecision": meta.get("review"),
                               "labels": {"nodes": [{"name": n} for n in meta.get("labels", [])]},
                               "files": {"totalCount": meta.get("total", len(files)),
                                         "nodes": [{"path": f} for f in files]}}
@@ -143,7 +161,14 @@ class FakeBatchGh:
             return {"data": {"repository": {"pullRequest": self.nodes[v["number"]]}}}
         raise AssertionError(f"unexpected query {query[:80]!r}")
 
+    def _refused(self, method, path):
+        for (m, fragment), error in self.refuse.items():
+            if m == method and fragment in path:
+                raise mq.GhError(error)
+
     def rest(self, method, path, fields=None):
+        if method != "GET":
+            self._refused(method, path)
         if method == "GET":
             self.reads += 1
             if "/pulls?state=open" in path:
@@ -223,7 +248,11 @@ class FakeBatchGh:
         if method == "DELETE" and "/git/refs/heads/" in path:
             branch = path.split("/git/refs/heads/")[1]
             self.calls.append(("delete-branch", branch))
-            self.refs.pop(branch, None)
+            if self.refs.pop(branch, None) is None:
+                raise mq.GhError("gh: Reference does not exist (HTTP 422)")
+            for pull in self.pulls:  # GitHub closes a PR whose head branch is deleted
+                if pull["head"]["ref"] == branch:
+                    pull["state"] = "closed"
             return None
         if method == "DELETE" and "/actions/runs/" in path:
             self.calls.append(("delete-run", int(path.rsplit("/", 1)[1])))
@@ -231,6 +260,7 @@ class FakeBatchGh:
         raise AssertionError(f"unexpected {method} {path}")
 
     def rest_json(self, method, path, payload):
+        self._refused(method, path + " " + str(payload.get("ref", "")))
         if "/git/refs" in path:
             if method == "POST":
                 branch = payload["ref"].removeprefix("refs/heads/")
@@ -250,11 +280,13 @@ class FakeBatchGh:
             return {}
         if method == "POST" and path.endswith("/pulls"):
             self.opened = dict(payload)
-            pull = {"number": 900, "state": "open", "user": BOT_USER, "body": payload["body"], "title": payload["title"],
+            number, self.next_pr = self.next_pr, self.next_pr + 1
+            pull = {"number": number, "state": "open", "user": BOT_USER, "body": payload["body"],
+                    "title": payload["title"], "base": {"ref": payload["base"]},
                     "head": {"ref": mb.BATCH_BRANCH, "sha": self.refs[mb.BATCH_BRANCH], "repo": {"full_name": mq.REPO}}}
             self.pulls.append(pull)
-            self.calls.append(("open-pr", 900, payload["title"]))
-            return {"number": 900}
+            self.calls.append(("open-pr", number, payload["title"]))
+            return {"number": number}
         if method == "PATCH" and "/pulls/" in path:
             number = int(path.rsplit("/", 1)[1])
             pull = next(p for p in self.pulls if p["number"] == number)
@@ -266,6 +298,11 @@ class FakeBatchGh:
 
 def _prs(gh):
     return [mq._parse_pr(n) for n in gh.nodes.values()]
+
+
+def _open_pull(gh):
+    (pull,) = [p for p in gh.pulls if p["state"] == "open"]
+    return pull
 
 
 def _advance(gh, mode="on", batch="on", **kw):
@@ -284,8 +321,9 @@ def _qualified(*numbers, extra=None):
     return {"runs": runs, "statuses": statuses, **(extra or {})}
 
 
-def _batch_pull(manifest, head=None, state="open", user=BOT_USER):
-    return {"number": 900, "state": state, "user": user, "body": mb.batch_body(manifest), "title": "t",
+def _batch_pull(manifest, head=None, state="open", user=BOT_USER, number=900):
+    return {"number": number, "state": state, "user": user, "body": mb.batch_body(manifest), "title": "t",
+            "base": {"ref": "dev"},
             "head": {"ref": mb.BATCH_BRANCH, "sha": head or manifest.candidate, "repo": {"full_name": mq.REPO}}}
 
 
@@ -371,16 +409,18 @@ def test_a_batch_is_built_merged_opened_licensed_approved_and_watched_in_that_or
     assert merges == [("merge", build, _sha(1)), ("merge", build, _sha(2)), ("merge", build, _sha(3))]
     candidate = gh.refs[mb.BATCH_BRANCH]
     assert gh.commits[candidate][1] == _sha(3)
-    order = [c[0] for c in gh.calls if c[0] in ("claim", "create-branch", "merge", "delete-branch", "open-pr", "dispatch")]
-    assert order == ["claim", "create-branch", "merge", "merge", "merge", "delete-branch", "create-branch", "open-pr",
-                     "dispatch", "dispatch"]
+    order = [c[:2] if c[0] in ("create-branch", "delete-branch") else c[0] for c in gh.calls
+             if c[0] in ("claim", "create-branch", "merge", "delete-branch", "open-pr", "dispatch")]
+    # queue/batch is created fresh at the candidate before the scratch branch goes.
+    assert order == ["claim", ("create-branch", build), "merge", "merge", "merge",
+                     ("create-branch", mb.BATCH_BRANCH), ("delete-branch", build), "open-pr", "dispatch", "dispatch"]
     licence, watch = [c for c in gh.calls if c[0] == "dispatch"]
     assert licence == ("dispatch", "frontend-license-gate.yml",
                        {"ref": "dev", "inputs[pr]": "900", "inputs[head]": candidate, "inputs[batch]": "true"})
     assert watch == ("dispatch", "security-required.yml",
                      {"ref": "dev", "inputs[queue_kick]": "true", "inputs[wait_run]": "watch-0"})
     assert build not in gh.refs, "the scratch branch is deleted"
-    manifest = mb.parse_manifest(gh.pulls[0]["body"])
+    manifest = mb.parse_manifest(_open_pull(gh)["body"])
     assert manifest.candidate == candidate and manifest.base == DEV
     assert [m.number for m in manifest.members] == [1, 2, 3]
     (log,) = [c for c in gh.calls if c[0] == "comment"]
@@ -406,7 +446,7 @@ def test_build_approves_only_the_candidates_queue_held_gate_runs_and_deletes_the
 def test_a_member_that_conflicts_with_an_earlier_one_is_left_out_and_the_batch_goes_on():
     gh = FakeBatchGh([_node(1), _node(2), _node(3)], outcomes={_sha(2): "conflict"}, **_qualified(1, 2, 3))
     _advance(gh)
-    manifest = mb.parse_manifest(gh.pulls[0]["body"])
+    manifest = mb.parse_manifest(_open_pull(gh)["body"])
     assert [m.number for m in manifest.members] == [1, 3]
 
 
@@ -418,27 +458,22 @@ def test_no_batch_when_fewer_than_two_members_merge(outcome):
     assert ("delete-branch", "queue/build-77-1") in gh.calls
 
 
-def test_an_unknown_merge_error_fails_the_run_and_still_deletes_the_scratch_branch():
-    gh = FakeBatchGh([_node(1), _node(2)], **_qualified(1, 2))
-    gh.outcomes = {_sha(2): "boom"}
-    original = gh.rest
-
-    def rest(method, path, fields=None):
-        if method == "POST" and path.endswith("/merges") and fields["head"] == _sha(2):
-            raise mq.GhError("gh: Something odd (HTTP 400)")
-        return original(method, path, fields)
-
-    gh.rest = rest
-    with pytest.raises(mq.GhError):
-        _advance(gh)
-    assert ("delete-branch", "queue/build-77-1") in gh.calls
+def test_an_unknown_merge_error_falls_back_and_releases_the_claim_and_the_scratch_branch():
+    """Batching never stops the queue (spec section 5): the one-at-a-time pass runs instead, and the
+    claim goes so the next pass may try again at once."""
+    gh = FakeBatchGh([_node(1), _node(2)], refuse={("POST", "/merges"): "gh: Something odd (HTTP 400)"},
+                     **_qualified(1, 2))
+    assert _advance(gh) is None
+    (claim,) = [c for c in gh.calls if c[0] == "claim"]
+    assert ("delete-branch", "queue/build-77-1") in gh.calls and ("delete-branch", claim[1]) in gh.calls
+    assert "open-pr" not in gh.kinds() and mb.BATCH_BRANCH not in gh.refs
 
 
 def test_planning_skips_unqualified_prs_and_reads_little():
     gh = FakeBatchGh([_node(1), _node(2), _node(3)], meta={2: {"files": [".github/workflows/x.yml"]}},
                      **_qualified(1, 3))
     _advance(gh)
-    assert [m.number for m in mb.parse_manifest(gh.pulls[0]["body"]).members] == [1, 3]
+    assert [m.number for m in mb.parse_manifest(_open_pull(gh)["body"]).members] == [1, 3]
 
 
 def test_a_front_with_a_batch_solo_comment_on_its_head_is_not_batched():
@@ -477,6 +512,7 @@ def _open_batch(*, checks="success", members=(1, 2), dev=DEV, nodes=None, run_li
                      pulls=[_batch_pull(manifest)], runs=runs,
                      checks={OLD_CAND: [] if run_live else _checks_for(OLD_CAND, checks)},
                      statuses={OLD_CAND: _licence()}, commits=_chain(manifest))
+    gh.next_pr = 901
     return gh, manifest
 
 
@@ -518,9 +554,13 @@ def test_a_red_batch_sends_every_member_solo_and_closes_the_batch_pr():
 def test_dev_moving_rebuilds_the_same_members_on_the_new_tip():
     gh, _ = _open_batch(dev="e" * 40)
     _advance(gh)
-    manifest = mb.parse_manifest(gh.pulls[0]["body"])
+    manifest = mb.parse_manifest(_open_pull(gh)["body"])
     assert manifest.base == "e" * 40 and [m.number for m in manifest.members] == [1, 2]
-    assert ("update-pr", 900) in gh.calls and "open-pr" not in gh.kinds()
+    # queue/batch is never moved: the old PR is closed and its branch deleted, then both are made anew.
+    assert [c[:2] for c in gh.calls if c[0] in ("close-pr", "open-pr") or c[:2] == ("delete-branch", mb.BATCH_BRANCH)
+            or c[:2] == ("create-branch", mb.BATCH_BRANCH)] == [
+        ("close-pr", 900), ("delete-branch", mb.BATCH_BRANCH), ("create-branch", mb.BATCH_BRANCH), ("open-pr", 901)]
+    assert "move-branch" not in gh.kinds()
     assert ("cancel", 500) not in gh.calls  # the old candidate's runs were completed
 
 
@@ -533,12 +573,12 @@ def test_a_member_that_left_is_dropped_and_too_few_left_closes_the_batch():
 def test_a_member_that_left_is_dropped_and_the_rest_rebuild():
     gh, _ = _open_batch(members=(1, 2, 3), nodes=[_node(1), _node(2, head="f" * 40), _node(3)])
     _advance(gh)
-    assert [m.number for m in mb.parse_manifest(gh.pulls[0]["body"]).members] == [1, 3]
+    assert [m.number for m in mb.parse_manifest(_open_pull(gh)["body"]).members] == [1, 3]
 
 
 def test_a_batch_pr_without_a_manifest_is_closed():
     gh, _ = _open_batch()
-    gh.pulls[0]["body"] = "edited by someone"
+    _open_pull(gh)["body"] = "edited by someone"
     assert _advance(gh) is None
     assert ("close-pr", 900) in gh.calls
 
@@ -556,7 +596,7 @@ def test_a_stale_missing_licence_is_dispatched_again_and_recorded():
     gh.statuses = {}
     _advance(gh)
     assert [c[1] for c in gh.calls if c[0] == "dispatch"] == ["frontend-license-gate.yml", "security-required.yml"]
-    assert mb.parse_manifest(gh.pulls[0]["body"]).license_at == NOW
+    assert mb.parse_manifest(_open_pull(gh)["body"]).license_at == NOW
 
 
 def test_dry_mode_with_an_open_batch_only_logs():
@@ -641,8 +681,9 @@ def test_land_main_needs_both_switches_on_a_sha_and_a_token(monkeypatch):
     monkeypatch.setenv("CANDIDATE", "not-a-sha")
     monkeypatch.setenv(mb.LAND_TOKEN_ENV, "t")
     assert mb.main(["land"]) == 1
+    assert mb.LAND_TOKEN_ENV not in mq.os.environ, "read once and removed, so no gh process inherits it"
     monkeypatch.setenv("CANDIDATE", OLD_CAND)
-    monkeypatch.delenv(mb.LAND_TOKEN_ENV)
+    monkeypatch.delenv(mb.LAND_TOKEN_ENV, raising=False)
     assert mb.main(["land"]) == 1
     assert mb.main([]) == 2
 
@@ -688,9 +729,12 @@ def test_main_runs_the_watch_only_with_batching_set(monkeypatch):
     monkeypatch.setenv("WAIT_RUN", "watch-9")
     mq.main()
     unset_reads = gh.reads
+    monkeypatch.setenv("MERGE_QUEUE_BATCH", "off")
+    mq.main()
+    off_reads = gh.reads
     monkeypatch.setenv("MERGE_QUEUE_BATCH", "on")
     mq.main()
-    assert (unset_reads, gh.reads) == (0, 2), "polled run 9 until it completed"
+    assert (unset_reads, off_reads, gh.reads) == (0, 0, 2), "polled run 9 until it completed, only when on"
 
 
 # --- racing queue runs --------------------------------------------------------------------------------
@@ -732,7 +776,7 @@ def test_an_unknown_front_is_settled_before_planning(monkeypatch):
     settled = mq.PrState(**{**mq._parse_pr(_node(1)).__dict__})
     monkeypatch.setattr(mq, "settle_unknown", lambda gh_, pr, sleep: settled)
     _advance(gh)
-    assert [m.number for m in mb.parse_manifest(gh.pulls[0]["body"]).members] == [1, 2]
+    assert [m.number for m in mb.parse_manifest(_open_pull(gh)["body"]).members] == [1, 2]
 
 
 def test_held_runs_of_a_stale_candidate_are_never_approved():
@@ -749,3 +793,175 @@ def test_held_runs_of_a_current_candidate_are_approved_while_it_is_watched():
     gh.runs[OLD_CAND].append(_held(77, GATES[0], OLD_CAND))
     _advance(gh)
     assert ("approve", 77) in gh.calls
+
+
+# --- review fixes: the error fallback, fresh branches, stuck states, reviews (TASK-15790 review) ------------
+
+
+def test_a_stale_queue_batch_branch_is_deleted_and_created_fresh_never_moved():
+    """Moving an old candidate's branch across a workflow-file change on dev is refused to the built-in
+    token, so the queue never moves queue/batch."""
+    gh = FakeBatchGh([_node(1), _node(2)], refs={mb.BATCH_BRANCH: OLD_CAND}, **_qualified(1, 2))
+    _advance(gh)
+    batch_calls = [c[:2] for c in gh.calls if len(c) > 1 and c[1] == mb.BATCH_BRANCH]
+    assert batch_calls == [("delete-branch", mb.BATCH_BRANCH), ("create-branch", mb.BATCH_BRANCH)]
+    assert "move-branch" not in gh.kinds()
+
+
+def test_closing_a_batch_deletes_queue_batch():
+    gh, _ = _open_batch(checks="failure")
+    _advance(gh)
+    assert ("close-pr", 900) in gh.calls and mb.BATCH_BRANCH not in gh.refs
+
+
+@pytest.mark.parametrize("refusal", [
+    {("POST", "refs/heads/queue/batch"): "gh: refusing to allow a GitHub App to create or update workflow "
+                                         "`.github/workflows/x.yml` without `workflows` permission (HTTP 403)"},
+    {("POST", "/pulls"): "gh: Validation Failed: A pull request already exists (HTTP 422)"},
+    {("POST", "/dispatches"): "gh: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)"},
+], ids=["batch-branch-refused", "pr-refused", "licence-dispatch-refused"])
+def test_a_build_error_falls_back_to_the_one_at_a_time_pass_and_cleans_up(refusal):
+    gh = FakeBatchGh([_node(1), _node(2)], refuse=refusal, **_qualified(1, 2))
+    assert _advance(gh) is None
+    (claim,) = [c for c in gh.calls if c[0] == "claim"]
+    assert ("delete-branch", claim[1]) in gh.calls, "the claim is released"
+    assert not [p for p in gh.pulls if p["state"] == "open"], "no batch PR is left open"
+
+
+def test_an_error_on_an_open_batch_closes_it_and_falls_back():
+    gh, _ = _open_batch(run_live=True)
+    gh.refuse = {("POST", "/dispatches"): "gh: Not Found (HTTP 404)"}
+    original = gh.rest
+
+    def rest(method, path, fields=None):
+        if method == "GET" and "/check-runs" in path:
+            raise mq.GhError("gh: Bad credentials (HTTP 401)")
+        return original(method, path, fields)
+
+    gh.rest = rest
+    assert _advance(gh) is None
+    assert ("close-pr", 900) in gh.calls and mb.BATCH_BRANCH not in gh.refs
+
+
+def test_a_batch_path_error_lets_the_one_at_a_time_pass_decide_as_if_batching_were_off(monkeypatch):
+    def broken(gh):
+        raise mq.GhError("gh: Something unexpected (HTTP 400)")
+
+    monkeypatch.setattr(mb, "read_batches", broken)
+    outcomes = []
+    for batch in (None, "on"):
+        gh = qa.FakeGh([qa._node(1, state="BLOCKED")], **qa._green())
+        outcomes.append(mq.run(gh, "on", now=lambda: qa.NOW, sleep=lambda s: None, log=lambda m: None,
+                               batch_mode=batch))
+    assert outcomes[0] == outcomes[1] and outcomes[0][0][1].kind == "wait"
+
+
+def test_a_pr_from_queue_batch_that_the_queue_did_not_open_pauses_batching():
+    foreign = {"number": 77, "state": "open", "user": {"login": "rmusser01", "type": "User"}, "base": {"ref": "dev"},
+               "head": {"ref": mb.BATCH_BRANCH, "sha": "e" * 40, "repo": {"full_name": mq.REPO}}}
+    gh = FakeBatchGh([_node(1), _node(2)], pulls=[foreign], **_qualified(1, 2))
+    lines = []
+    assert mb.advance(gh, _prs(gh), "on", "on", now=lambda: NOW, sleep=lambda s: None, log=lines.append,
+                      max_size=4, lander=False, run_id="1-1") is None
+    assert gh.calls == [] and any("batching paused: #77" in line for line in lines)
+
+
+def test_the_kick_verifies_records_the_hand_over_and_only_then_emits(tmp_path, _trees):
+    gh, _ = _open_batch()
+    _advance(gh, lander=True)
+    manifest = mb.parse_manifest(_open_pull(gh)["body"])
+    assert (manifest.land_attempts, manifest.land_at) == (1, NOW)
+    assert (tmp_path / "output").read_text() == f"land={OLD_CAND}\n"
+    assert [c[0] for c in _trees] == [OLD_CAND], "the tree check ran before the hand-over"
+
+
+def test_a_candidate_whose_trees_are_not_what_the_queue_built_goes_solo_at_hand_over(monkeypatch, tmp_path):
+    monkeypatch.setattr(mb, "tree_problems", lambda manifest, merges: ["merge ffff is not the clean merge"])
+    gh, _ = _open_batch()
+    assert _advance(gh, lander=True) is None
+    assert ("close-pr", 900) in gh.calls and not (tmp_path / "output").exists()
+    solo = [c for c in gh.calls if c[0] == "comment" and c[1] in (1, 2)]
+    assert len(solo) == 2 and all("failed its landing checks" in c[2] for c in solo)
+
+
+def test_a_state_problem_at_hand_over_waits_instead(tmp_path):
+    gh, _ = _open_batch()
+    gh.meta = {2: {"labels": ["ci:full"]}}  # added after the batch was built
+    _advance(gh, lander=True)
+    assert not (tmp_path / "output").exists() and "close-pr" not in gh.kinds()
+
+
+@pytest.mark.parametrize(("ago", "kind"), [(timedelta(minutes=2), "watch"), (timedelta(minutes=6), "solo")])
+def test_a_hand_over_that_did_not_land_is_waited_for_then_sent_solo(ago, kind):
+    gh, _ = _open_batch(land_at=NOW - ago, land_attempts=1)
+    _advance(gh, lander=True)
+    assert (("close-pr", 900) in gh.calls) is (kind == "solo")
+
+
+def test_a_licence_status_that_never_appears_goes_solo_after_two_dispatches():
+    stale = NOW - mq.STALE_PENDING - timedelta(minutes=1)
+    gh, _ = _open_batch(license_at=stale, license_dispatches=2)
+    gh.statuses = {}
+    _advance(gh)
+    assert ("close-pr", 900) in gh.calls
+    assert "frontend-license-gate.yml" not in [c[1] for c in gh.calls if c[0] == "dispatch"]
+
+
+def test_a_rebuild_keeps_titles_and_drops_a_member_that_gained_a_solo_label():
+    gh, _ = _open_batch(members=(1, 2, 3), dev="e" * 40)
+    gh.meta = {1: {"title": "Fix the thing"}, 2: {"labels": ["ci:full"]}, 3: {"title": "Other"}}
+    seen = []
+    original = gh.rest
+
+    def rest(method, path, fields=None):
+        if method == "POST" and path.endswith("/merges"):
+            seen.append(fields["commit_message"])
+        return original(method, path, fields)
+
+    gh.rest = rest
+    _advance(gh)
+    assert [m.number for m in mb.parse_manifest(_open_pull(gh)["body"]).members] == [1, 3]
+    assert [m.splitlines()[2] for m in seen] == ["Fix the thing", "Other"], "titles survive the rebuild"
+
+
+def test_merge_commit_messages_carry_the_member_title():
+    gh = FakeBatchGh([_node(1), _node(2)], meta={1: {"title": "Fix the thing"}}, **_qualified(1, 2))
+    seen = []
+    original = gh.rest
+
+    def rest(method, path, fields=None):
+        if method == "POST" and path.endswith("/merges"):
+            seen.append(fields["commit_message"])
+        return original(method, path, fields)
+
+    gh.rest = rest
+    _advance(gh)
+    assert seen[0].startswith("Merge pull request #1 from rmusser01/feat/1\n\nFix the thing\n")
+
+
+@pytest.mark.parametrize("review", ["REVIEW_REQUIRED", "CHANGES_REQUESTED"])
+def test_a_member_awaiting_a_required_review_is_not_batched_or_landed(review, tmp_path):
+    gh = FakeBatchGh([_node(1), _node(2), _node(3)], meta={2: {"review": review}}, **_qualified(1, 2, 3))
+    _advance(gh)
+    assert [m.number for m in mb.parse_manifest(_open_pull(gh)["body"]).members] == [1, 3]
+    landing, _ = _landing()
+    landing.meta = {2: {"review": review}}
+    verdict = mb.verify_landing(landing, OLD_CAND, NOW)
+    assert any("review decision" in problem for problem in verdict.state)
+
+
+def test_verify_landing_refuses_a_member_whose_base_left_dev():
+    gh, _ = _landing()
+    gh.meta = {1: {"base": "main"}}
+    assert any("its base is main" in problem for problem in mb.verify_landing(gh, OLD_CAND, NOW).state)
+
+
+def test_an_unknown_front_is_settled_once_for_both_passes(monkeypatch):
+    gh = FakeBatchGh([_node(1, state="UNKNOWN"), _node(2, state="BLOCKED")], **_qualified(1, 2))
+    settled = mq._parse_pr(_node(1, state="BLOCKED"))
+    calls = []
+    monkeypatch.setattr(mq, "settle_unknown", lambda gh_, pr, sleep: calls.append(pr.number) or settled)
+    prs = _prs(gh)
+    assert mb.advance(gh, prs, "on", "on", now=lambda: NOW, sleep=lambda s: None, log=lambda m: None,
+                      max_size=4, lander=False, run_id="1-1") is None
+    assert calls == [1] and prs[0].merge_state == "BLOCKED", "the one-at-a-time pass sees the settled state"

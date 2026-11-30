@@ -82,7 +82,8 @@ jobs:
       vars.MERGE_QUEUE_BATCH == 'on' &&
       needs.queue-kick.outputs.land != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Its checks end in a blobless clone of the candidate's history (batch_trees.py).
+    timeout-minutes: 10
     environment: merge-queue
     permissions:
       contents: read

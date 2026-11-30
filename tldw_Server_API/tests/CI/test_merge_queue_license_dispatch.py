@@ -382,6 +382,10 @@ def test_resolve_rejects_a_non_numeric_pr_before_any_api_call(tmp_path: Path, pr
         ({"user": {"login": "[bot]"}}, "The pull request author is not a well-formed login."),
         ({"user": {"login": "eve\nBASH_ENV=/tmp/payload"}}, "The pull request author is not a well-formed login."),
         ({"user": {"login": "eve<<EOF"}}, "The pull request author is not a well-formed login."),
+        # The merge queue's batch PR belongs to the batch job (TASK-15790).
+        ({"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": REPOSITORY}},
+          "user": {"login": "github-actions[bot]"}},
+         "The merge queue's batch PR is judged by the batch job (dispatch with batch=true)."),
     ],
 )
 def test_resolve_rejects_an_unacceptable_pull_request_and_exports_nothing(
@@ -425,3 +429,18 @@ def test_resolve_fails_closed_when_an_api_read_fails(tmp_path: Path, missing: st
     assert exported == ""
     assert calls[0] == f"api repos/{REPOSITORY}/pulls/7"
     assert len(calls) == (1 if missing == "pull" else 2)
+
+
+@pytest.mark.parametrize("changes", [
+    {"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": "fork/tldw_server"}},
+     "user": {"login": "github-actions[bot]"}},
+    {"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": REPOSITORY}},
+     "user": {"login": "external-contributor"}},
+    {"head": {"sha": HEAD_SHA, "ref": "feat/x", "repo": {"full_name": REPOSITORY}},
+     "user": {"login": "github-actions[bot]"}},
+], ids=["fork-branch-named-queue-batch", "a-person-on-queue-batch", "bot-on-another-branch"])
+def test_resolve_still_judges_anything_but_the_queues_own_batch_pr(tmp_path: Path, changes: dict[str, Any]) -> None:
+    result, exported, _calls = run_resolve(tmp_path, "7", pull_request(**changes), {"dev": branch_tip()})
+
+    assert result.returncode == 0, result.stdout
+    assert f"HEAD_SHA={HEAD_SHA}" in exported

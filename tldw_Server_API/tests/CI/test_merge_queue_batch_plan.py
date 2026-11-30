@@ -87,7 +87,7 @@ def test_batch_max_is_clamped_and_defaults_to_four(value, size):
 
 
 def test_manifest_round_trips_through_the_batch_pr_body():
-    manifest = _manifest(rebuilds=1)
+    manifest = _manifest(rebuilds=1, license_dispatches=2, land_at=NOW, land_attempts=1)
     parsed = mb.parse_manifest(mb.batch_body(manifest))
     assert parsed == manifest
 
@@ -130,8 +130,13 @@ def test_the_body_names_every_member_and_the_title_lists_them():
     (_info(1, labels=frozenset({"docs"})), None),
     (_info(1, solo_marked=True), "a batch it was in went red on this head"),
     (_info(1, own_green=False), "its own required checks are not all green on this head"),
+    # An indirect merge skips the PR rule's parameters, the extra approval for unattributed changes too.
+    (_info(1, review="REVIEW_REQUIRED"), "its review decision is REVIEW_REQUIRED"),
+    (_info(1, review="CHANGES_REQUESTED"), "its review decision is CHANGES_REQUESTED"),
+    (_info(1, review="APPROVED"), None),
+    (_info(1, base_ref="main"), "its base is main, not dev"),
 ], ids=["batchable", "dirty", "too-many-files", "workflow-file", "ci-full", "run-e2e", "other-label",
-        "solo-marked", "not-green"])
+        "solo-marked", "not-green", "review-required", "changes-requested", "approved", "base-main"])
 def test_why_not_batchable_table(info, reason):
     found = mb.why_not_batchable(info)
     assert (found is None) if reason is None else found.startswith(reason), found
@@ -279,3 +284,21 @@ def test_a_title_cannot_plant_a_second_manifest():
     members = (mb.Member(1, _sha(1), "feat/1", fake), mb.Member(2, _sha(2), "feat/2"))
     real = _manifest(members=members)
     assert mb.parse_manifest(mb.batch_body(real)).candidate == CAND
+
+
+
+@pytest.mark.parametrize(("land_at", "kind"), [
+    (NOW - timedelta(minutes=1), "watch"), (NOW - mb.LAND_GRACE, "watch"),
+    (NOW - mb.LAND_GRACE - timedelta(seconds=1), "solo"), (None, "solo"),
+], ids=["just-handed-over", "at-the-grace", "past-the-grace", "no-time-recorded"])
+def test_a_green_candidate_already_handed_over_waits_then_goes_solo(land_at, kind):
+    """dev has not moved (else it would rebuild), so a hand-over that is not landed by now was refused."""
+    action = _decide(_manifest(land_at=land_at, land_attempts=1), checks=_green())
+    assert action.kind == kind
+
+
+def test_a_missing_license_goes_solo_once_the_dispatch_cap_is_reached():
+    stale = NOW - mq.STALE_PENDING - timedelta(minutes=1)
+    assert _decide(_manifest(license_at=stale, license_dispatches=1), checks=_green((LICENSE,))).kind == "license"
+    capped = _decide(_manifest(license_at=stale, license_dispatches=mb.LICENSE_DISPATCH_CAP), checks=_green((LICENSE,)))
+    assert (capped.kind, "2 dispatches" in capped.reason) == ("solo", True)

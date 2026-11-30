@@ -1959,7 +1959,8 @@ def main() -> int:
         if batch.strip():
             from Helper_Scripts.ci import merge_queue_batch  # imported here: it imports this module
 
-            merge_queue_batch.watch_from_env(gh, wait, time.sleep, print)
+            if merge_queue_batch.batch_mode(batch):
+                merge_queue_batch.watch_from_env(gh, wait, time.sleep, print)
     decisions = run(gh, mode, wait_run=int(wait) if wait.isascii() and wait.isdigit() else None, batch_mode=batch)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -1971,4 +1972,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # `python -m` runs this file as __main__, a second copy of the module next to the one
+    # merge_queue_batch imports. Run main() in the importable copy, so the contexts
+    # _configure_server_ci_gate reads from dev's rules are the ones the batch code judges too.
+    from Helper_Scripts.ci import merge_queue as _mq
+
+    raise SystemExit(_mq.main())

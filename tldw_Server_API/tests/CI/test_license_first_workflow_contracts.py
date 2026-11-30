@@ -421,7 +421,7 @@ def _assert_exact_queue_land(name: str, data: dict[str, Any]) -> None:
         "name": "Merge queue land",
         "needs": "queue-kick",
         "runs-on": "ubuntu-latest",
-        "timeout-minutes": 5,
+        "timeout-minutes": 10,
         "environment": "merge-queue",
         "permissions": {
             "contents": "read",

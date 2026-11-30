@@ -13,9 +13,11 @@ instead, with that member's own author:
   one open PR into dev from this repository; that PR's author owns the merge. A chain that does not reach
   dev's tip within MAX_MEMBERS merges fails closed. It writes HEAD_SHA, STATUS_CONTEXT and the members
   file to GITHUB_ENV.
-- `evaluate` fetches the candidate's history, and for each member diffs the merge commit against its first
-  parent: exactly the paths that member brought into the candidate. Each set is judged by
-  `check_frontend_license_gate.evaluate` with the member's author. Any blocked path, or any error, fails.
+- `evaluate` clones the candidate's full history blobless. It requires every member's merge to be the
+  clean merge of its two parents (`batch_trees`): a hand-made merge with the right parents can carry
+  nothing extra, for the owner's members too. It then diffs each merge against its first parent, exactly
+  the paths that member brought in, and judges them with `check_frontend_license_gate.evaluate` and the
+  member's author. Any blocked path, any tree mismatch, or any error fails.
 
 Run from a checkout of dev (the workflow's trusted policy checkout):
 `python3 -m Helper_Scripts.ci.license_gate_batch resolve|evaluate`.
@@ -27,12 +29,14 @@ import json
 import os
 import re
 
-# subprocess runs only `gh` and `git`, with fixed argv lists and never a shell.
+# subprocess runs only `gh`, with a fixed argv list and never a shell (git runs through batch_trees).
 import subprocess  # nosec B404
 import sys
+import tempfile
 from dataclasses import asdict, dataclass
 from typing import Callable
 
+from Helper_Scripts.ci import batch_trees
 from Helper_Scripts.ci.check_frontend_license_gate import evaluate as evaluate_paths
 
 BATCH_BRANCH = "queue/batch"
@@ -160,17 +164,38 @@ def judge(members: list[MemberChange], owner: str, paths_of: Callable[[MemberCha
 
 
 def _git(args: list[str]) -> str:
-    # Fixed argv: `git <args>`; every argument is a constant or a validated SHA or ref.
-    proc = subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # nosec B603 B607
-    if proc.returncode != 0:
-        raise BatchLicenseError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[:300]}")
-    return proc.stdout
+    """Run git (batch_trees.run_git); a failure raises batch_trees.TreeCheckError and fails closed."""
+    return batch_trees.run_git(args)
 
 
-def _git_paths(member: MemberChange) -> list[str]:
-    out = _git(["--no-pager", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
-                member.first_parent, member.merge, "--"])
+def _git_paths(repo: str, member: MemberChange, git: batch_trees.Git) -> list[str]:
+    """The paths a member's merge changed against its first parent: exactly what it brought in."""
+    out = git(["-C", repo, "--no-pager", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+               "--no-textconv", member.first_parent, member.merge, "--"])
     return [path for path in out.split("\0") if path]
+
+
+def evaluate_candidate(repo_name: str, candidate: str, members: list[MemberChange], owner: str,
+                       git: batch_trees.Git | None = None, workdir: str | None = None) -> list[str]:
+    """Everything that blocks the candidate; empty when it passes (see the module docstring).
+
+    The candidate's full history is cloned blobless. Its tip must be the candidate, and every member's
+    merge must be the clean merge of its two parents (batch_trees), so the diffs judged below are exactly
+    what each member brought in: no path can hide in a hand-made merge, the owner's included.
+
+    Raises:
+        batch_trees.TreeCheckError: git failed.
+    """
+    git = git or _git
+    with tempfile.TemporaryDirectory(dir=workdir) as tmp:
+        repo = os.path.join(tmp, "candidate.git")
+        tip = batch_trees.clone(f"https://github.com/{repo_name}.git", BATCH_BRANCH, repo, git)
+        if tip != candidate:
+            return [f"{BATCH_BRANCH} moved away from the candidate while it was judged"]
+        problems = batch_trees.merge_problems(repo, [(m.merge, m.first_parent, m.head) for m in members], git)
+        if problems:
+            return problems
+        return judge(members, owner, lambda member: _git_paths(repo, member, git))
 
 
 def _append(name: str, lines: list[str]) -> None:
@@ -211,13 +236,8 @@ def main(argv: list[str] | None = None) -> int:
             candidate = os.environ.get("HEAD_SHA", "")
             if not SHA.fullmatch(candidate):
                 raise BatchLicenseError("HEAD_SHA is not a commit SHA")
-            # The candidate's first-parent chain plus one more commit: dev's tip, the first parent of the
-            # oldest merge, so every tree the diffs below read is present.
-            _git(["fetch", "--no-tags", f"--depth={len(members) + 1}", f"https://github.com/{repo}.git",
-                  f"+refs/heads/{BATCH_BRANCH}:refs/remotes/license-gate/batch"])
-            if _git(["rev-parse", "refs/remotes/license-gate/batch"]).strip() != candidate:
-                raise BatchLicenseError(f"{BATCH_BRANCH} moved away from the candidate while it was judged")
-            blocked = judge(members, os.environ.get("REPOSITORY_OWNER", ""), _git_paths)
+            blocked = evaluate_candidate(repo, candidate, members, os.environ.get("REPOSITORY_OWNER", ""),
+                                         workdir=os.environ.get("RUNNER_TEMP") or None)
             if blocked:
                 print("frontend license gate: protected changes are frozen", file=sys.stderr)
                 for line in blocked:
@@ -225,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 verdict = "success"
                 print("frontend license gate: every member allowed")
-        except (BatchLicenseError, OSError, ValueError, TypeError) as exc:
+        except (BatchLicenseError, batch_trees.TreeCheckError, OSError, ValueError, TypeError) as exc:
             print(f"::error::{exc}")
         _append("GITHUB_OUTPUT", [f"verdict={verdict}"])
         return 0 if verdict == "success" else 1

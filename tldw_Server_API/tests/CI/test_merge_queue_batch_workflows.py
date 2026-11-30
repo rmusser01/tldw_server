@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tldw_Server_API.tests.CI.test_license_first_workflow_contracts import _assert_exact_queue_land
 from tldw_Server_API.tests.CI.test_merge_queue_gate_workflows import _evaluate
 
 pytestmark = pytest.mark.unit
@@ -49,6 +50,12 @@ def test_only_queue_land_uses_the_merge_queue_environment_or_the_app_token_actio
             assert "MQ_APP_" not in text, name
     assert found == [("security-required.yml", "queue-land"),
                      ("security-required.yml", "queue-land", APP_TOKEN_ACTION)]
+
+
+def test_queue_land_is_exactly_the_pinned_job():
+    """Pinned here as well as in the license-first contracts, whose workflow loop may stop covering
+    security-required.yml once it holds only the kick (TASK-15788)."""
+    _assert_exact_queue_land("security-required.yml", _wf("security-required.yml"))
 
 
 def test_the_merge_queue_app_secrets_appear_only_in_queue_land():
@@ -108,7 +115,8 @@ def test_the_kick_timeout_holds_a_watch_and_one_queue_pass():
 
     kick = _wf("security-required.yml")["jobs"]["queue-kick"]
     watch = mb.WATCH_TRIES * mb.WATCH_POLL_S
-    assert watch + mq.RUN_BUDGET.total_seconds() + 60 <= kick["timeout-minutes"] * 60
+    settle = mq.UNKNOWN_REREADS * mq.UNKNOWN_SLEEP_S  # an UNKNOWN front, settled once
+    assert watch + settle + mq.RUN_BUDGET.total_seconds() + 60 <= kick["timeout-minutes"] * 60
 
 
 # --- the license gate's batch job -------------------------------------------------------------------
