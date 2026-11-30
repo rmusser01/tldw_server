@@ -1,6 +1,6 @@
 name: security-required
 
-# This workflow now holds only the merge queue's kick (spec 4.6 of the 2026-10-11 merge-queue
+# This workflow holds the merge queue's kick and batch landing job (spec 4.6 of the 2026-10-11 merge-queue
 # redesign). The security gate it used to run is security-lane.yml, a lane of required-checks.yml
 # (TASK-15788). The kick stays here because GitHub dispatches only a workflow file that exists on
 # main, and this one does; a called workflow could not hold the kick's write permissions.
@@ -38,7 +38,7 @@ jobs:
       (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on')
     runs-on: ubuntu-latest
     # A kick may wait for its run (a batch watch: up to 7 minutes), read the line (retrying pages after
-    # transient errors), then make one pass: re-run up to seven gates, or hand a batch over after its
+    # transient errors), then make one pass: re-run the required gates or hand a batch over after its
     # tree check. test_merge_queue_batch_workflows.py adds up the worst case.
     timeout-minutes: 25
     permissions:

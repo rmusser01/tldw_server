@@ -345,12 +345,12 @@ def test_the_kick_job_is_the_queue_job_reading_wait_run():
     assert queue["timeout-minutes"] == 15, "a queue run reads the line and then re-runs up to seven gates"
 
 
-def test_security_required_holds_only_the_kick():
-    """Spec 4.6: a flagged dispatch on dev runs the kick. The security gate this file used to run is
+def test_security_required_only_dispatches_merge_queue_jobs():
+    """A flagged dispatch on dev runs the kick and can land a green batch. The security gate is
     security-lane.yml; the kick stays here because GitHub dispatches only a workflow file that exists
     on main, and a called workflow could not hold its write permissions (TASK-15788)."""
     wf = _wf("security-required.yml")
-    assert set(wf["jobs"]) == {"queue-kick"}
+    assert set(wf["jobs"]) == {"queue-kick", "queue-land"}
     assert set(_triggers("security-required.yml")) == {"workflow_dispatch"}
     assert set(_triggers("security-required.yml")["workflow_dispatch"]["inputs"]) == {"queue_kick", "wait_run"}
 

@@ -5,6 +5,10 @@ For the repository owner. It sets up and switches on batching for the `dev` merg
 
 Nothing here is needed while `MERGE_QUEUE_BATCH` is unset: the queue behaves exactly as it does today.
 
+Before starting the rollout, complete the `dev` [ruleset transition](CI_REQUIRED_GATES.md#ruleset-transition)
+to `All required checks pass (v1)`. The batch queue uses the aggregate and the trusted license check. It
+refuses to batch while `dev` still requires the seven transition checks.
+
 Do the steps in order.
 
 - Steps 1, 2 and 4–6 change settings and are safe at any time: nothing uses them until step 8, and each edit keeps
@@ -244,8 +248,7 @@ no classic branch protection to cover a gap.
 
 Check the result with `gh api repos/rmusser01/tldw_server/rules/branches/dev`. It should list:
 
-- the required checks, strict: the 7 gate contexts today, or the single aggregate check once TASK-15788's ruleset
-  switch is done;
+- the required aggregate check, `All required checks pass (v1)`, in strict mode;
 - the license check;
 - `pull_request`;
 - `non_fast_forward` and `deletion`.

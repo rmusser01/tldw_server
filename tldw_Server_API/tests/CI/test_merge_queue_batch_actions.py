@@ -864,7 +864,8 @@ def test_a_batch_path_error_lets_the_one_at_a_time_pass_decide_as_if_batching_we
     monkeypatch.setattr(mb, "read_batches", broken)
     outcomes = []
     for batch in (None, "on"):
-        gh = qa.FakeGh([qa._node(1, state="BLOCKED")], **qa._green())
+        gh = qa.FakeGh([qa._node(1, state="BLOCKED")], checks={qa.OLD: _checks_for(qa.OLD)},
+                       statuses={qa.OLD: _licence()})
         outcomes.append(mq.run(gh, "on", now=lambda: qa.NOW, sleep=lambda s: None, log=lambda m: None,
                                batch_mode=batch))
     assert outcomes[0] == outcomes[1] and outcomes[0][0][1].kind == "wait"
@@ -1235,7 +1236,8 @@ def test_run_does_not_settle_a_front_the_batch_pass_settled(monkeypatch):
         return None
 
     monkeypatch.setattr(mb, "advance", advance)
-    gh = qa.FakeGh([qa._node(1, state="UNKNOWN")], **qa._green())
+    gh = qa.FakeGh([qa._node(1, state="UNKNOWN")], checks={qa.OLD: _checks_for(qa.OLD)},
+                   statuses={qa.OLD: _licence()})
     decisions = mq.run(gh, "on", now=lambda: qa.NOW, sleep=lambda s: None, log=lambda m: None, batch_mode="on")
     assert settles == [] and decisions[0][1].kind == "wait"
     mq.run(gh, "on", now=lambda: qa.NOW, sleep=lambda s: None, log=lambda m: None, batch_mode=None)
@@ -1248,7 +1250,8 @@ def test_with_batching_off_main_makes_no_batch_call_and_skips_the_watch(monkeypa
     outcomes = []
     real_run = mq.run
     for batch in (None, "off"):
-        gh = qa.FakeGh([qa._node(1, state="BLOCKED")], **qa._green())
+        gh = qa.FakeGh([qa._node(1, state="BLOCKED")], checks={qa.OLD: _checks_for(qa.OLD)},
+                       statuses={qa.OLD: _licence()})
         slept = []
         monkeypatch.setattr(mq, "Gh", lambda gh=gh: gh)
         monkeypatch.setattr(mq, "_configure_server_ci_gate", lambda gh: None)
