@@ -1425,21 +1425,25 @@ class CollectionsDatabase:
         logs them and rebuilds.
         """
         rows = self._backend.execute(
-            "SELECT name, CASE WHEN name = 'content_items_fts' THEN sql END AS fts_sql "
-            "FROM sqlite_master WHERE type = 'table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?, 'content_items_fts', 'collections_fts_migrations')",
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "(?, ?, ?, ?, ?, ?, ?, ?)",
             _COLLECTIONS_REQUIRED_TABLES,
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
-        by_name = {row["name"]: row["fts_sql"] for row in rows}
-        # The schema memo skips ensure_schema() on a warm adapter. This same
-        # catalogue read restores its instance-specific search capabilities.
+        found = {row["name"] for row in rows}
+        if not found.issuperset(_COLLECTIONS_REQUIRED_TABLES):
+            return False
+        # A warm adapter skips ensure_schema(), so it must inspect this file's
+        # actual FTS format before choosing its update/delete operations.
+        search_tables = self._backend.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('content_items_fts', 'collections_fts_migrations')"
+        ).rows
+        by_name = {row["name"]: row["sql"] for row in search_tables}
         self._set_sqlite_fts_capabilities(by_name.get("content_items_fts"))
-        return by_name.keys() >= set(_COLLECTIONS_REQUIRED_TABLES) and (
-            not self._fts_available or "collections_fts_migrations" in by_name
-        )
+        return not self._fts_available or "collections_fts_migrations" in by_name
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()

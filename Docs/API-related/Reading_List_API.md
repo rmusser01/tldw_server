@@ -105,6 +105,12 @@ Response (ReadingItemDetail) includes:
 
 `PATCH /api/v1/reading/items/{id}`
 
+A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. A storage failure returns HTTP 500 and preserves the previous item.
+
+`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
+
+On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
+
 Request:
 ```
 {
@@ -116,12 +122,6 @@ Request:
 ```
 
 Response: updated ReadingItem.
-
-A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. A storage failure returns HTTP 500 and preserves the previous item.
-
-`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
-
-On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
 
 ## Delete
 
