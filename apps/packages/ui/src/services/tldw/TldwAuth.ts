@@ -13,6 +13,13 @@ import { clearSourceReviewHandoffs } from "@/services/tldw/source-review-handoff
 import { clearFlashcardsGenerateHandoffs } from "@/services/tldw/flashcards-generate-handoff"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { clearStandaloneHtmlSessionRecords } from "@/services/tldw/standalone-html-session-records"
+import {
+  captureVerifiedPrincipalGeneration,
+  forgetVerifiedPrincipal,
+  rememberVerifiedPrincipal,
+  takeVerifiedPrincipal,
+  verifiedPrincipalKey
+} from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
 
 export interface LoginCredentials {
@@ -367,9 +374,12 @@ export class TldwAuthService {
    * Logout and clear tokens
    */
   async logout(): Promise<void | "unconfirmed"> {
+    // A principal verified before the sign-out is never handed out after it.
+    forgetVerifiedPrincipal()
     try {
       return await this.performLogout()
     } finally {
+      forgetVerifiedPrincipal()
       // An explicit sign-out supersedes any "signed in elsewhere" notice, including
       // one a 401-triggered refresh set while the remote logout was in flight.
       clearSessionReplacedNotice()
@@ -535,10 +545,19 @@ export class TldwAuthService {
   }
 
   /**
-   * Get current user information
+   * Get current user information.
+   *
+   * With `reuseRecentVerification`, a principal that auth/me verified moments
+   * earlier for the same credential and stored-auth generation is returned
+   * without another request (owner decision 25, XP-16). Callers that must
+   * observe a token rotation leave it off.
    */
-  async getCurrentUser(): Promise<UserInfo> {
+  async getCurrentUser(
+    options: { reuseRecentVerification?: boolean } = {}
+  ): Promise<UserInfo> {
     const hostedMode = this.isHostedMode()
+    // Read before the config: any auth change from here on retires this check.
+    const generation = captureVerifiedPrincipalGeneration()
     const config = await tldwClient.getConfig()
     if (!config && !hostedMode) {
       throw new Error('tldw server not configured')
@@ -562,7 +581,15 @@ export class TldwAuthService {
       return session.user
     }
 
+    const reuseKey = verifiedPrincipalKey(config)
+    if (options.reuseRecentVerification && reuseKey) {
+      const reused = takeVerifiedPrincipal<UserInfo>(reuseKey)
+      if (reused) return reused
+    }
     const me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
+    if (reuseKey && generation !== null && me) {
+      rememberVerifiedPrincipal(reuseKey, generation, me)
+    }
     return me
   }
 

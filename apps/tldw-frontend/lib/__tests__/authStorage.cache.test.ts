@@ -206,3 +206,71 @@ describe("authStorage read caching", () => {
     expect(getApiBearer()).toBe("access-2")
   })
 })
+
+describe("stored-auth generation and the verified principal (decision 25, XP-16)", () => {
+  const principal = { id: 7, username: "user-7", is_active: true }
+  const key = "verified-principal-key"
+
+  const rememberNow = async () => {
+    const { captureVerifiedPrincipalGeneration, rememberVerifiedPrincipal } =
+      await import("@/services/tldw/verified-principal-reuse")
+    const generation = captureVerifiedPrincipalGeneration()
+    expect(generation).not.toBeNull()
+    rememberVerifiedPrincipal(key, generation!, principal)
+  }
+
+  const takeNow = async () => {
+    const { takeVerifiedPrincipal } = await import("@/services/tldw/verified-principal-reuse")
+    return takeVerifiedPrincipal(key)
+  }
+
+  beforeEach(() => {
+    clearEnv()
+    localStorage.clear()
+    sessionStorage.clear()
+    clearRuntimeAuth()
+  })
+
+  afterEach(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+    clearRuntimeAuth()
+    restoreEnv()
+  })
+
+  it("lets a principal verified in this generation be reused", async () => {
+    await rememberNow()
+    expect(await takeNow()).toEqual(principal)
+  })
+
+  it.each([
+    ["the same-tab storage-instance watch", async () => {
+      const { Storage } = await import("@plasmohq/storage")
+      await new Storage({ area: "local" }).set("tldwConfig", singleUserConfigWithKey("key-b"))
+    }],
+    ["the cross-tab storage event", async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", storageArea: window.localStorage }))
+    }],
+    ["tldw:config-updated", async () => {
+      window.dispatchEvent(new CustomEvent("tldw:config-updated"))
+    }],
+    ["auth-credentials-changed", async () => {
+      window.dispatchEvent(new CustomEvent(AUTH_CREDENTIALS_CHANGED_EVENT, { detail: { authenticated: false } }))
+    }],
+    ["window focus", async () => {
+      window.dispatchEvent(new Event("focus"))
+    }],
+    ["online", async () => {
+      window.dispatchEvent(new Event("online"))
+    }],
+    ["a runtime-auth reset", async () => {
+      clearRuntimeAuth()
+    }]
+  ])("drops a verified principal on %s", async (_signal, signal) => {
+    await rememberNow()
+
+    await signal()
+
+    expect(await takeNow()).toBeNull()
+  })
+})
