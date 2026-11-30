@@ -19,6 +19,9 @@ import {
  * read carries that scope's owner assertion, so different owners or scopes
  * never share a read.
  *
+ * Each caller gets its own copy of the answer, so no caller can change the
+ * preferences another is given (the answer is JSON, so it always copies).
+ *
  * Nothing is kept once a read settles. A pending read is not shared after
  * the account or server changes, or after a profile preference is written.
  */
@@ -43,13 +46,16 @@ const watchAccountOnce = () => {
   })
 }
 
+const ownCopy = (profile: ProfilePreferences): ProfilePreferences =>
+  structuredClone(profile)
+
 export const readScopedProfilePreferences = (
   requestScope: ServicePromptRequestScope
 ): Promise<ProfilePreferences> => {
   watchAccountOnce()
   const key = servicePromptAuthorityKey(requestScope)
   const pending = pendingReads.get(key)
-  if (pending) return pending
+  if (pending) return pending.then(ownCopy)
   let request: Promise<ProfilePreferences>
   try {
     request = bgRequest<ProfilePreferences>({
@@ -64,7 +70,7 @@ export const readScopedProfilePreferences = (
     if (pendingReads.get(key) === read) pendingReads.delete(key)
   })
   pendingReads.set(key, read)
-  return read
+  return read.then(ownCopy)
 }
 
 const hot = (

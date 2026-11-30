@@ -68,6 +68,27 @@ describe("owner-scoped profile preference reads (XP-16)", () => {
     expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
   })
 
+  it("gives each caller sharing a read its own copy of the preferences", async () => {
+    const read = deferredProfile()
+    mocks.bgRequest.mockReturnValue(read.promise)
+
+    const first = readScopedProfilePreferences(scope())
+    const second = readScopedProfilePreferences(scope())
+    read.resolve({
+      preferences: { "preferences.ui.default_character": { value: "char-1" } }
+    })
+    const firstProfile = (await first) as Profile
+    ;(firstProfile.preferences["preferences.ui.default_character"] as {
+      value: string
+    }).value = "changed"
+    firstProfile.preferences.injected = true
+
+    await expect(second).resolves.toEqual({
+      preferences: { "preferences.ui.default_character": { value: "char-1" } }
+    })
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+  })
+
   it("sends the scope's owner assertion with the read", async () => {
     mocks.bgRequest.mockResolvedValue({ preferences: {} })
 
