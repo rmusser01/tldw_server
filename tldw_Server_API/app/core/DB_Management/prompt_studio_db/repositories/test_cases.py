@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -81,6 +81,19 @@ def _json_unless_empty(value: Any) -> Optional[str]:
     return json.dumps(value) if value else None
 
 
+@contextmanager
+def _batch_savepoint(conn: Any) -> Iterator[Any]:
+    """Roll back only this batch when its caller handles the failure and continues."""
+    conn.execute("SAVEPOINT bulk_test_cases")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK TO bulk_test_cases")
+        raise
+    finally:
+        conn.execute("RELEASE bulk_test_cases")
+
+
 class TestCasesRepository:
     __test__ = False  # not a pytest class
 
@@ -103,26 +116,18 @@ class TestCasesRepository:
 
     @contextmanager
     def _create_transaction(self, project_id: int) -> Iterator[Any]:
-        """Serialize named creates per project and protect a caller's outer SQLite transaction."""
+        """Serialize named creates per project inside the caller's write transaction."""
         db = self.session
-        with db._write_lock:
-            nested_sqlite = db.backend_type == BackendType.SQLITE and db.get_connection().in_transaction
-            with db.transaction() as conn:
-                if db.backend_type == BackendType.POSTGRESQL:
-                    db._cursor_exec(
-                        conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,),
-                    )
-                if not nested_sqlite:
-                    yield conn
-                    return
-                conn.execute("SAVEPOINT bulk_test_cases")
-                try:
-                    yield conn
-                except BaseException:
-                    conn.execute("ROLLBACK TO bulk_test_cases")
-                    raise
-                finally:
-                    conn.execute("RELEASE bulk_test_cases")
+        owner = db._active_write_connection
+        # A waiting writer may hold the process lock while the caller owns the database row.
+        lock = db._write_lock if owner is None else nullcontext()
+        transaction = db.transaction() if owner is None else _batch_savepoint(owner)
+        with lock, transaction as conn:
+            if db.backend_type == BackendType.POSTGRESQL:
+                db._cursor_exec(
+                    conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,),
+                )
+            yield conn
 
     def _insert(self, conn: Any, project_id: int, case: dict[str, Any], client_id: Optional[str]) -> dict[str, Any]:
         db = self.session

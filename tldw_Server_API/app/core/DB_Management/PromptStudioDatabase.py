@@ -2,6 +2,7 @@
 # Database management for Prompt Studio feature
 # Extends PromptsDatabase to add Prompt Studio specific functionality
 
+import asyncio
 import json
 import os
 import re
@@ -340,6 +341,14 @@ class PromptStudioBackendConnectionWrapper:
         return getattr(self.raw_connection, "closed", False)
 
 
+def _current_write_task() -> Optional[asyncio.Task[Any]]:
+    """Identify an async caller inside the current thread, if one is running."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
 class PromptStudioBackendManagedTransaction:
     """Context manager leveraging the backend's native transaction handling."""
 
@@ -514,16 +523,28 @@ class BackendPromptStudioDatabaseBase:
     def close(self) -> None:
         self.close_connection()
 
+    @property
+    def _active_write_connection(self) -> Optional[PromptStudioBackendConnectionWrapper]:
+        """Return the caller's explicit transaction, independent of the cached reader."""
+        writers = getattr(self._local, "write_connections", None)
+        return writers.get(_current_write_task()) if writers else None
+
     @contextmanager
     def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
-        ctx = PromptStudioBackendManagedTransaction(self)
-        conn = ctx.__enter__()
-        try:
-            yield conn
-            ctx.__exit__(None, None, None)
-        except Exception as exc:  # noqa: BLE001
-            ctx.__exit__(exc.__class__, exc, exc.__traceback__)
-            raise
+        writers = getattr(self._local, "write_connections", None)
+        if writers is None:
+            self._local.write_connections = writers = {}
+        task = _current_write_task()
+        previous = writers.get(task)
+        with PromptStudioBackendManagedTransaction(self) as conn:
+            writers[task] = conn
+            try:
+                yield conn
+            finally:
+                if previous is None:
+                    del writers[task]
+                else:
+                    writers[task] = previous
 
     # --- Query preparation helpers ---
     def _prepare_backend_statement(
@@ -1018,6 +1039,29 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         "004_prompt_studio_fts.sql",
         "006_prompt_studio_structured_prompts.sql",
     )
+
+    @property
+    def _active_write_connection(self) -> Optional[sqlite3.Connection]:
+        """SQLite writes join the transaction on the current thread's connection."""
+        conn = self.get_connection()
+        if not conn.in_transaction:
+            return None
+        task = _current_write_task()
+        if getattr(self._local, "write_task", task) is not task:
+            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+        return conn
+
+    @contextmanager
+    def transaction(self) -> Iterable[sqlite3.Connection]:
+        with super().transaction() as conn:
+            if hasattr(self._local, "write_task"):
+                yield conn
+                return
+            self._local.write_task = _current_write_task()
+            try:
+                yield conn
+            finally:
+                del self._local.write_task
 
     def _sqlite_journal_mode(self) -> str | None:
         if self.is_memory_db:

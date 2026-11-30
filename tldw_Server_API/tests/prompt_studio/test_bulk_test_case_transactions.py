@@ -1,5 +1,6 @@
 """Bulk test-case creation through the mounted API and both storage engines."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
@@ -128,6 +129,79 @@ def test_failure_leaves_the_callers_transaction_usable(cases_api, monkeypatch):
         assert [row[0] for row in markers] == [1, 2]
         conn.execute("DROP TABLE test_case_caller_work")
     assert stored_names(db, project_id) == []
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
+def test_caller_owns_cases_when_it_already_holds_the_project_row(cases_api, monkeypatch, commit):
+    engine, db, project_id, _ = cases_api
+    peer = PromptStudioDatabase(db.db_path, "independent-reader", backend=db.backend)
+    if engine == "postgres":
+        establish_session = db._impl._apply_tenant_session
+
+        def bounded_wait(conn):
+            establish_session(conn)
+            conn.execute("SET LOCAL lock_timeout = '150ms'")
+
+        monkeypatch.setattr(db._impl, "_apply_tenant_session", bounded_wait)
+
+    class DiscardCallerWork(Exception):
+        pass
+
+    try:
+        try:
+            with db.transaction() as conn:
+                conn.execute("UPDATE prompt_studio_projects SET description = ? WHERE id = ?", ("owned", project_id))
+                db.create_bulk_test_cases(project_id, [{"name": "Bulk", "inputs": {}}])
+                db.create_test_case(project_id, "Single", inputs={})
+                visible = conn.execute(
+                    "SELECT name FROM prompt_studio_test_cases WHERE project_id = ? ORDER BY name", (project_id,),
+                ).fetchall()
+                assert [row[0] for row in visible] == ["Bulk", "Single"]
+                assert stored_names(peer, project_id) == []
+                if not commit:
+                    raise DiscardCallerWork
+        except DiscardCallerWork:
+            pass
+        assert stored_names(peer, project_id) == (["Bulk", "Single"] if commit else [])
+        assert (peer.get_project(project_id)["description"] == "owned") is commit
+    finally:
+        peer.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_postgres_async_tasks_do_not_join_another_callers_transaction(prompt_studio_pg_shared_db):
+    db = prompt_studio_pg_shared_db
+    project_id = db.create_project("Separate native writer " + str(uuid4()), user_id="7")["id"]
+
+    async def concurrent_write():
+        db.create_bulk_test_cases(project_id, [{"name": "Independent"}])
+
+    class DiscardOuterTransaction(Exception):
+        pass
+
+    try:
+        with pytest.raises(DiscardOuterTransaction), db.transaction():
+            await asyncio.create_task(concurrent_write())
+            raise DiscardOuterTransaction
+        assert stored_names(db, project_id) == ["Independent"]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_other_task_can_retry_after_the_connection_owner_finishes(isolated_db):
+    db = isolated_db
+    project_id = db.create_project("SQLite async writers", user_id="7")["id"]
+
+    async def independent_write():
+        return db.create_bulk_test_cases(project_id, [{"name": "Independent"}])
+
+    with db.transaction():
+        with pytest.raises(ConflictError):
+            await asyncio.create_task(independent_write())
+        assert stored_names(db, project_id) == []
+    inserted = await asyncio.create_task(independent_write())
+    assert [row["name"] for row in inserted] == ["Independent"]
 
 
 def test_single_and_bulk_writers_cannot_use_the_same_active_name(cases_api, monkeypatch):
