@@ -19,7 +19,7 @@ interface SplashScreenState {
   /** Dismiss the splash (click / keypress / timeout). */
   dismiss: () => void
   /** Trigger a fresh random splash (used after successful login action). */
-  show: (options?: { force?: boolean }) => void
+  show: () => void
   /** Whether splashes are disabled in user prefs. */
   disabled: boolean
   /** Toggle splash preference. */
@@ -34,9 +34,11 @@ export function useSplashScreen(): SplashScreenState {
   const [visible, setVisible] = useState(false)
   const [card, setCard] = useState<SplashCard | null>(null)
   const [message, setMessage] = useState("")
-  const [disabled, setDisabledPreference] = useSetting(SPLASH_DISABLED_SETTING)
-  const [enabledCardNames] = useSetting(SPLASH_ENABLED_CARD_NAMES_SETTING)
-  const [durationSeconds] = useSetting(SPLASH_DURATION_SECONDS_SETTING)
+  const [disabled, setDisabledPreference, disabledMeta] = useSetting(SPLASH_DISABLED_SETTING)
+  const [enabledCardNames, , cardsMeta] = useSetting(SPLASH_ENABLED_CARD_NAMES_SETTING)
+  const [durationSeconds, , durationMeta] = useSetting(SPLASH_DURATION_SECONDS_SETTING)
+  const loading = disabledMeta?.isLoading || cardsMeta?.isLoading || durationMeta?.isLoading
+  const pendingLogin = useRef(false)
   const request = useRef(0)
   const preferences = useRef({ disabled, enabledCardNames, durationSeconds })
   useEffect(() => {
@@ -56,6 +58,7 @@ export function useSplashScreen(): SplashScreenState {
   }, [disabled, enabledCardNames, durationSeconds])
   useEffect(
     () => () => {
+      pendingLogin.current = false
       request.current++
     },
     []
@@ -81,18 +84,22 @@ export function useSplashScreen(): SplashScreenState {
   }, [durationSeconds])
 
   const dismiss = useCallback(() => {
+    pendingLogin.current = false
     request.current++
     setVisible(false)
   }, [])
 
   const show = useCallback(
-    (options?: { force?: boolean }) => {
+    () => {
+      if (loading) {
+        pendingLogin.current = true
+        return
+      }
       const original = {
         ...preferences.current,
         enabledCardNames: [...preferences.current.enabledCardNames]
       }
-      const force = options?.force === true
-      if (original.disabled && !force) return
+      if (original.disabled || original.enabledCardNames.length === 0) return
       const generation = ++request.current
       const effectiveDurationSeconds = resolveDurationSeconds()
       setVisible(false)
@@ -114,8 +121,15 @@ export function useSplashScreen(): SplashScreenState {
         })
         .catch((error) => console.warn("Unable to load splash content", error))
     },
-    [resolveDurationSeconds]
+    [loading, resolveDurationSeconds]
   )
+
+  useEffect(() => {
+    if (!loading && pendingLogin.current) {
+      pendingLogin.current = false
+      show()
+    }
+  }, [loading, show])
 
   const setDisabled = useCallback(
     (value: boolean) => {

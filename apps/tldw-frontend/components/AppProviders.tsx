@@ -68,15 +68,8 @@ export const AppProviders: React.FC<AppProvidersProps> = ({
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const onSplashTrigger = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent
-          ? (event as CustomEvent<{ force?: boolean }>).detail
-          : undefined
-      splash.show({ force: detail?.force === true })
-    }
-    window.addEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
-    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
+    window.addEventListener(SPLASH_TRIGGER_EVENT, splash.show)
+    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, splash.show)
   }, [splash.show])
 
   return (
