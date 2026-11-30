@@ -23,6 +23,7 @@ import {
 } from "./admin-error-utils"
 import { formatAdminDateTime } from "./admin-format"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
 import { serverSupportsPath } from "@/services/tldw/capability-probe"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 
@@ -492,8 +493,18 @@ const BillingEventsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
 // ── Main Page ──
 
 const BillingDashboardPage: React.FC = () => {
+  const { config, authorityLoading } = useCanonicalConnectionConfig()
+  const connection = authorityLoading ? null : config
+  return (
+    <BillingDashboard
+      key={deriveConnectionAuthorityId(connection)}
+      serverUrl={connection?.serverUrl?.trim()}
+    />
+  )
+}
+
+const BillingDashboard = ({ serverUrl }: { serverUrl?: string }) => {
   const { t } = useTranslation(["settings", "common"])
-  const { config: connectionConfig, loading: connectionConfigLoading } = useCanonicalConnectionConfig()
   const [adminGuard, setAdminGuard] = useState<"forbidden" | "notFound" | null>(null)
   // null = probe pending/unknown; false = the server lacks the billing routes.
   // The tabs render immediately either way - the probe only downgrades the
@@ -511,8 +522,6 @@ const BillingDashboardPage: React.FC = () => {
   // the 4s failsafe fired - no downgrade, the runtime endpoints report their
   // own errors instead of the probe gating the render.
   useEffect(() => {
-    if (connectionConfigLoading) return
-    const serverUrl = connectionConfig?.serverUrl?.trim()
     if (!serverUrl) return
     let cancelled = false
     let timeoutId: ReturnType<typeof setTimeout> | undefined
@@ -529,7 +538,7 @@ const BillingDashboardPage: React.FC = () => {
       cancelled = true
       if (timeoutId) clearTimeout(timeoutId)
     }
-  }, [connectionConfig?.serverUrl, connectionConfigLoading])
+  }, [serverUrl])
 
   // The page heading (and its Usage cross-link) renders in every state -
   // guard panels included - so the page never loses its h1 (#2898 L2).
@@ -575,10 +584,11 @@ const BillingDashboardPage: React.FC = () => {
     )
   }
 
-  // The billing routes are missing on this server (e.g. single-user
-  // deployments): downgrade the tab content in place - RateLimitingPage's
-  // lazy per-endpoint style - instead of swapping the whole page for a guard.
-  const unavailableNotice = billingSupported === false ? (
+  // Keep the tabs visible while resolving the connection and on servers
+  // without billing. A pending OpenAPI probe still allows runtime reads.
+  const tabNotice = !serverUrl ? (
+    <p role="status">{t("settings:admin.resolvingConnection", "Resolving admin connection…")}</p>
+  ) : billingSupported === false ? (
     <Alert variant="warning" title={t("settings:adminBilling.notFoundTitle", "Not available on this server")}>
       {t(
         "settings:adminBilling.notFoundBody",
@@ -591,17 +601,17 @@ const BillingDashboardPage: React.FC = () => {
     {
       key: "overview",
       label: t("settings:adminBilling.tabOverview", "Overview"),
-      children: unavailableNotice ?? <OverviewTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? <OverviewTab onGuardError={markAdminGuardFromError} />
     },
     {
       key: "subscriptions",
       label: t("settings:adminBilling.tabSubscriptions", "Subscriptions"),
-      children: unavailableNotice ?? <SubscriptionsTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? <SubscriptionsTab onGuardError={markAdminGuardFromError} />
     },
     {
       key: "events",
       label: t("settings:adminBilling.tabEvents", "Billing Events"),
-      children: unavailableNotice ?? <BillingEventsTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? <BillingEventsTab onGuardError={markAdminGuardFromError} />
     }
   ]
 
