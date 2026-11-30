@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 import pytest
@@ -171,6 +172,46 @@ async def test_concurrent_cold_initialization_has_one_history_per_builtin(pool, 
         assert [v["version"] for v in await store.list_generation_profile_versions("story_default")] == [1]
     finally:
         await second_pool.close()
+
+
+@pytest.mark.postgres
+async def test_waiting_postgres_initializers_see_committed_builtins_under_repeatable_read(
+    isolated_test_environment, tmp_path,
+):
+    _, name = isolated_test_environment
+    url = urlsplit(DatabasePool().settings.DATABASE_URL)
+    options = dict(parse_qsl(url.query), default_transaction_isolation="repeatable read")
+    settings = Settings(AUTH_MODE="multi_user", DATABASE_URL=url._replace(query=urlencode(options)).geturl())
+    first, second = DatabasePool(settings), DatabasePool(settings)
+    try:
+        for pool in (first, second):
+            assert await pool.fetchval("SELECT current_database()") == name
+        async with api_client(tmp_path, first) as (policy, _), api_client(tmp_path, second) as (scripts, _):
+            async with first.transaction() as holder:
+                await holder.execute("SELECT pg_advisory_xact_lock(hashtextextended('vn_profile_definitions', 0))")
+                requests = asyncio.gather(
+                    policy.get("/vn-policy/profiles/local_default"),
+                    scripts.post("/vn-scripts/scripts", json={"title": "Cold", "primary_asset_pack_id": 1}),
+                    return_exceptions=True,
+                )
+                # Both transactions must have started before either can seed the catalog.
+                for _ in range(500):
+                    waiting = await holder.fetchval(
+                        "SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted "
+                        "AND database=(SELECT oid FROM pg_database WHERE datname=current_database())"
+                    )
+                    if waiting == 2:
+                        break
+                    await asyncio.sleep(0.01)
+            responses = await requests
+            assert waiting == 2
+            assert [r.status_code if isinstance(r, httpx.Response) else r for r in responses] == [200, 201]
+        assert await first.fetchval("SELECT COUNT(*) FROM vn_policy_profile_versions") == 2
+        assert await second.fetchval("SELECT COUNT(*) FROM vn_generation_profile_versions") == 1
+        assert await first.fetchval("SELECT current_setting('transaction_isolation')") == "repeatable read"
+    finally:
+        await first.close()
+        await second.close()
 
 
 async def test_failed_seed_retries_same_store_without_overwriting_legacy_history(pool, monkeypatch):

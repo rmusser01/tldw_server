@@ -509,8 +509,8 @@ class VNPolicyProfileStore:
             )
             async with self.db_pool.transaction() as conn:
                 if postgres:
-                    # Independent workers may create the same catalog entries on a cold database.
-                    # AuthNZ already begins an immediate write transaction on SQLite.
+                    # Take a fresh snapshot after waiting for a concurrent initializer's commit.
+                    await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('vn_profile_definitions', 0))")
                 for statement in statements:
                     await conn.execute(statement)
