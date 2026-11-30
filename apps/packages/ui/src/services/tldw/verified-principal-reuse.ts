@@ -112,15 +112,26 @@ export const rememberVerifiedPrincipal = (
   principal: object
 ): void => {
   if (verification.forgetEpoch !== forgetEpoch) return
+  let copy: object
+  try {
+    copy = structuredClone(principal)
+  } catch {
+    // auth/me answers JSON; anything that cannot be copied is not kept.
+    verified = null
+    return
+  }
   verified = {
     key,
     generation: verification.generation,
-    principal: { ...principal },
+    principal: copy,
     expiresAt: Date.now() + VERIFIED_PRINCIPAL_REUSE_MS
   }
 }
 
-/** A copy of the principal verified for `key` in this generation, if fresh. */
+/**
+ * A deep copy of the principal verified for `key` in this generation, if
+ * fresh, so no caller can change the roles or permissions another is given.
+ */
 export const takeVerifiedPrincipal = <T extends object>(key: string): T | null => {
   const current = verified
   if (!current || !readGeneration) return null
@@ -131,7 +142,7 @@ export const takeVerifiedPrincipal = <T extends object>(key: string): T | null =
     verified = null
     return null
   }
-  return current.key === key ? ({ ...current.principal } as T) : null
+  return current.key === key ? (structuredClone(current.principal) as T) : null
 }
 
 const hot = (

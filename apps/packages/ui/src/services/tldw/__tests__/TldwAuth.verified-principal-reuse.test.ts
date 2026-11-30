@@ -78,6 +78,39 @@ describe("TldwAuthService verified principal reuse", () => {
     expect(authMeCalls()).toBe(1)
   })
 
+  it("keeps the remembered roles and permissions out of callers' reach", async () => {
+    type Principal = { roles: string[]; permissions: { notes: string[] } }
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) =>
+      request.path === "/api/v1/auth/me"
+        ? { ...user(7), roles: ["user"], permissions: { notes: ["read"] } }
+        : undefined
+    )
+    const auth = new TldwAuthService()
+
+    const verified = (await auth.getCurrentUser()) as unknown as Principal
+    verified.roles.push("admin")
+    const reused = (await auth.getCurrentUser({
+      reuseRecentVerification: true
+    })) as unknown as Principal
+    reused.permissions.notes.push("write")
+    const again = await auth.getCurrentUser({ reuseRecentVerification: true })
+
+    expect(again).toMatchObject({ roles: ["user"], permissions: { notes: ["read"] } })
+    expect(authMeCalls()).toBe(1)
+  })
+
+  it("still answers, without keeping it, a principal that cannot be copied", async () => {
+    const principal = { ...user(7), describe: () => "not data" }
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) =>
+      request.path === "/api/v1/auth/me" ? principal : undefined
+    )
+    const auth = new TldwAuthService()
+
+    await expect(auth.getCurrentUser()).resolves.toBe(principal)
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
   it("never reuses for a caller that does not opt in", async () => {
     const auth = new TldwAuthService()
 
