@@ -1226,6 +1226,12 @@ class Chunker:
             options_str = str(sorted((options or {}).items()))
         return f"{text_hash}:{method}:{max_size}:{overlap}:{language}:{options_str}:{llm_signature}"
 
+    def clear_cache(self):
+        """Clear the chunk cache."""
+        if self._cache is not None:
+            self._cache.clear()
+            logger.debug("Chunk cache cleared")
+
     def get_cache_stats(self) -> Optional[dict[str, Any]]:
         """
         Get cache statistics.
