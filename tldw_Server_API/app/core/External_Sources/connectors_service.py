@@ -1279,16 +1279,18 @@ async def finish_source_sync_job(
     outcome: str,
     error: str | None = None,
     reserved_transaction: bool = False,
+    keep_reservation: bool = False,
 ) -> dict[str, Any]:
     """Settle source state. A reserved transaction requires the active owner and commits with its caller."""
     await _ensure_tables(db)
+    completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if _is_postgres_connection(db) else _utc_now_text()
     outcome_key = str(outcome or "").strip().lower()
     sql = """
         UPDATE external_source_sync_state
-        SET active_job_id = NULL,
-            active_job_started_at = NULL,
-            last_sync_succeeded_at = CASE WHEN $1 = 'success' THEN CURRENT_TIMESTAMP ELSE last_sync_succeeded_at END,
-            last_sync_failed_at = CASE WHEN $1 = 'success' THEN NULL WHEN $1 = 'failure' THEN CURRENT_TIMESTAMP
+        SET active_job_id = CASE WHEN $6 THEN active_job_id ELSE NULL END,
+            active_job_started_at = CASE WHEN $6 THEN active_job_started_at ELSE NULL END,
+            last_sync_succeeded_at = CASE WHEN $1 = 'success' THEN $7 ELSE last_sync_succeeded_at END,
+            last_sync_failed_at = CASE WHEN $1 = 'success' THEN NULL WHEN $1 = 'failure' THEN $7
                                        ELSE last_sync_failed_at END,
             last_error = $2,
             retry_backoff_count = CASE WHEN $1 = 'success' THEN 0 WHEN $1 = 'failure'
@@ -1303,6 +1305,8 @@ async def finish_source_sync_job(
         source_id,
         str(job_id),
         not reserved_transaction,
+        keep_reservation,
+        completed_at,
     )
     if _is_postgres_connection(db):
         row = await db.fetchrow(sql, *params)
@@ -1316,6 +1320,30 @@ async def finish_source_sync_job(
     if reserved_transaction:
         raise SourceSyncReservationLost()
     return await get_source_sync_state(db, source_id=source_id) or {}
+
+
+async def release_source_sync_reservation(
+    db, *, source_id: int, job_id: str, previous: dict[str, Any] | None = None,
+) -> None:
+    """Release only this source owner, optionally undoing its provisional acknowledgement."""
+    if previous is None:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id)
+    else:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL,
+                    last_sync_succeeded_at=$3, last_sync_failed_at=$4, last_error=$5,
+                    retry_backoff_count=$6, needs_full_rescan=$7
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id, previous.get("last_sync_succeeded_at"), previous.get("last_sync_failed_at"),
+                  previous.get("last_error"), int(previous.get("retry_backoff_count") or 0),
+                  bool(previous.get("needs_full_rescan")))
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        row = await (await db.execute(sql.replace("$", "?"), params)).fetchone()
+    if row is None:
+        raise SourceSyncReservationLost()
 
 
 async def get_external_item_binding(

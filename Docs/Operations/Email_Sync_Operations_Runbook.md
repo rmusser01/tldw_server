@@ -267,13 +267,17 @@ is exhausted returns the skip reason and preserves the source's recovery state.
 
 Media, native email graphs and connector revision markers can already contain
 successful items from a failed run. Retry the same source after the recorded
-backoff. The worker checks the same provider revision, repairs missing native
-rows when native persistence is enabled, and advances the mailbox cursor after
-the enumerated changes have been applied. The source database commits its
-acknowledgement separately from the per-user mailbox checkpoint. If that final
+backoff. When native persistence is enabled, a full-message snapshot repairs
+missing native rows and native rows whose stored Gmail history ID differs from
+the snapshot. The cursor advances after the enumerated changes have been
+applied. The source database commits its acknowledgement separately from the
+per-user mailbox checkpoint. If that final
 source commit fails after the mailbox commit, the failed job can have a cursor
 that already covers the completed items. The next run can acknowledge that
-work without a new Gmail revision.
+work without a new Gmail revision. A cancelled or superseded worker keeps the
+existing Jobs outcome. If Jobs rejects completion, the worker restores its own
+provisional checkpoint while it still owns the source. A newer mailbox write
+or source reservation takes precedence.
 
 ### Invalid cursor / replay recovery
 

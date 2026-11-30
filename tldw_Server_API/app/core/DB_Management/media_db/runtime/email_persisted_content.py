@@ -9,17 +9,26 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_ver
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 
 
-def has_persisted_email_graph(db: Any, *, tenant_id: str, provider: str, source_key: str, message_id: str) -> bool:
-    """Check the source-owned message before treating an old connector marker as a completed native write."""
+def has_persisted_email_graph(
+    db: Any, *, tenant_id: str, provider: str, source_key: str, message_id: str, revision: str | None,
+) -> bool:
+    """Check the revision accepted with the source-owned native message."""
     row = db.execute_query(
         """
-        SELECT 1 FROM email_messages m
+        SELECT m.raw_metadata_json FROM email_messages m
         JOIN email_sources s ON s.id = m.source_id AND s.tenant_id = m.tenant_id
         WHERE m.tenant_id = ? AND s.provider = ? AND s.source_key = ? AND m.source_message_id = ?
         """,
         (tenant_id, provider, source_key, message_id),
     ).fetchone()
-    return row is not None
+    if row is None or not revision:
+        return False
+    raw = row["raw_metadata_json"]
+    try:
+        metadata = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return False
+    return isinstance(metadata, dict) and metadata.get("gmail_history_id") == revision
 
 
 def read_persisted_email_content(

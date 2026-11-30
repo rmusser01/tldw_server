@@ -34,7 +34,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_con
     has_persisted_email_graph,
     read_persisted_email_content,
 )
-from tldw_Server_API.app.core.exceptions import DatabaseError, EgressPolicyError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops import (
+    restore_unacknowledged_email_checkpoint,
+)
+from tldw_Server_API.app.core.exceptions import (
+    DatabaseError,
+    EgressPolicyError,
+    NetworkError,
+    RetryExhaustedError,
+    TransactionPassthroughError,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
@@ -63,9 +72,40 @@ _GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS + (
 class _GmailSyncFailure(RuntimeError):
     """Carry bounded domain outcomes to the leased Jobs failure transition."""
 
-    def __init__(self, reason: str, result: dict[str, Any]) -> None:
+    def __init__(self, reason: str, result: dict[str, Any], *, mailbox_error: str | None = None) -> None:
         super().__init__(reason)
         self.result = {"reason": reason, "failed": 0, **result}
+        self.mailbox_error = mailbox_error
+
+
+class _GmailLeaseLost(RuntimeError, TransactionPassthroughError):
+    """The Jobs store refused this attempt's acknowledgement."""
+
+
+def _record_gmail_run_failure(reason: str) -> None:
+    _email_sync_metrics_increment(
+        "email_sync_failures_total", labels=_email_sync_metric_labels(provider="gmail", reason=reason),
+    )
+    _email_sync_metrics_increment(
+        "email_sync_runs_total", labels=_email_sync_metric_labels(provider="gmail", status="failed"),
+    )
+
+
+async def _release_inactive_gmail_reservation(
+    jm: Any, pool: Any, source_id: int, jid: int, lease_id: str | None, previous_source: dict[str, Any] | None,
+) -> None:
+    """A terminated attempt can release only its own source reservation."""
+    from tldw_Server_API.app.core.External_Sources.connectors_service import release_source_sync_reservation
+
+    with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
+        async with pool.transaction() as db:
+            await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid), previous=previous_source)
+            current = jm.get_job(jid) or {}
+            if (
+                current.get("status") not in {"cancelled", "completed", "failed", "quarantined"}
+                or current.get("completion_token") not in {None, lease_id}
+            ):
+                raise _GmailLeaseLost()
 
 
 DOMAIN = "connectors"
@@ -634,11 +674,13 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
                 from tldw_Server_API.app.core.External_Sources.connectors_service import (
                     finish_source_sync_job,
+                    get_source_sync_state,
                     start_source_sync_job,
                 )
 
                 pool = await get_db_pool()
                 async with pool.transaction() as db:
+                    previous_source = await get_source_sync_state(db, source_id=source_id)
                     sync_state = await start_source_sync_job(
                         db,
                         source_id=source_id,
@@ -665,6 +707,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                     user_id,
                     job_type=job_type,
                     manage_gmail_source=True,
+                    previous_source=previous_source,
                 )
                 if source_settled:
                     continue
@@ -675,6 +718,29 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         job_id=str(jid),
                         outcome="success",
                     )
+            except _GmailLeaseLost:
+                continue
+            except _GmailSyncFailure as failure:
+                if not jm.owns_live_lease(jid, lease_id) or not jm.fail_job(
+                    jid, error=str(failure), retryable=False, worker_id=worker_id, lease_id=lease_id,
+                    completion_token=lease_id, enforce=True, error_code="gmail_sync_failed", error_stack=failure.result,
+                ):
+                    await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+                    continue
+                _record_gmail_run_failure(failure.result["reason"])
+                with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
+                    async with pool.transaction() as db:
+                        await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
+                                                     error=str(failure), reserved_transaction=True)
+                        if failure.mailbox_error:
+                            media = _create_connector_media_db(user_id)
+                            try:
+                                media.mark_email_sync_run_failed(
+                                    provider="gmail", source_key=str(source_id), tenant_id=str(user_id),
+                                    error_state=failure.mailbox_error,
+                                )
+                            finally:
+                                _close_connector_media_db(media)
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
                 with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
@@ -689,15 +755,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 job_id=str(jid),
                                 outcome="failure",
                                 error=str(_e),
-                                reserved_transaction=isinstance(_e, _GmailSyncFailure),
                             )
-                details = (
-                    {"error_code": "gmail_sync_failed", "error_stack": _e.result}
-                    if isinstance(_e, _GmailSyncFailure) else {}
-                )
                 jm.fail_job(
                     jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id,
-                    completion_token=lease_id, **details,
+                    completion_token=lease_id,
                 )
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
@@ -722,6 +783,7 @@ async def _process_import_job(
     *,
     job_type: str = "import",
     manage_gmail_source: bool = False,
+    previous_source: dict[str, Any] | None = None,
 ) -> bool | None:
     """Ingest a source and report whether Gmail acknowledged its own source reservation."""
     # DB access
@@ -739,6 +801,7 @@ async def _process_import_job(
         get_source_sync_state,
         record_ingested_item,
         record_item_event,
+        release_source_sync_reservation,
         should_ingest_item,
         update_account_tokens,
         upsert_external_item_binding,
@@ -883,7 +946,7 @@ async def _process_import_job(
     )
 
     def mark_gmail_failed(reason: str) -> None:
-        if gmail_sync_state_supported:
+        if gmail_sync_state_supported and not manage_gmail_source:
             try:
                 mdb.mark_email_sync_run_failed(
                     provider="gmail", source_key=gmail_sync_source_key,
@@ -895,16 +958,18 @@ async def _process_import_job(
     async def settle_gmail_source(outcome: str, result: dict[str, Any], last_error: str | None = None) -> None:
         """Fence source settlement and publish the Jobs outcome only after both stores acknowledge."""
 
-        def write_checkpoint() -> None:
+        def write_checkpoint() -> dict[str, Any] | None:
             if outcome == "success" and gmail_sync_state_supported:
-                mdb.mark_email_sync_run_succeeded(
+                return mdb.mark_email_sync_run_succeeded(
                     provider="gmail",
                     source_key=gmail_sync_source_key,
                     tenant_id=gmail_sync_tenant_id,
                     cursor=_merge_gmail_history_cursor(gmail_previous_cursor, gmail_cursor_candidate),
                 )
+            return None
 
         stage = "checkpoint_finalize_failed"
+        written = None
         try:
             if not manage_gmail_source:
                 write_checkpoint()
@@ -918,14 +983,63 @@ async def _process_import_job(
                     outcome=outcome,
                     error=last_error,
                     reserved_transaction=True,
+                    keep_reservation=True,
                 )
+                if not jm.owns_live_lease(jid, lease_id):
+                    raise _GmailLeaseLost()
                 stage = "checkpoint_finalize_failed"
-                write_checkpoint()
+                written = write_checkpoint()
                 stage = "source_finalize_failed"
+        except _GmailLeaseLost:
+            await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+            raise
         except SourceSyncReservationLost:
             raise _GmailSyncFailure("source_reservation_lost", result) from None
         except _GMAIL_OPERATION_ERRORS:
             raise _GmailSyncFailure(stage, result) from None
+
+        try:
+            check_receipt = jm.owns_live_lease(jid, lease_id) and jm.complete_job(
+                jid, result=result, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+            )
+        except _CONNECTOR_STATE_ERRORS:
+            # A lost response may still have committed.
+            check_receipt = True
+        accepted = False
+        if check_receipt:
+            try:
+                durable = jm.get_job(jid) or {}
+            except _CONNECTOR_STATE_ERRORS as exc:
+                raise _GmailLeaseLost() from exc
+            # A same-token replay acknowledges the prior operation and preserves its original result.
+            accepted = (
+                durable.get("status") == "completed" and durable.get("completion_token") == lease_id
+                and durable.get("result") == result
+            )
+        if not accepted:
+            try:
+                async with pool.transaction() as db:
+                    await release_source_sync_reservation(
+                        db, source_id=source_id, job_id=str(jid), previous=previous_source or {},
+                    )
+                    current = jm.get_job(jid) or {}
+                    if (
+                        not current or current.get("completion_token") not in {None, lease_id}
+                        or (current.get("status") == "processing" and current.get("lease_id") != lease_id)
+                    ):
+                        raise _GmailLeaseLost()
+                    if written:
+                        restore_unacknowledged_email_checkpoint(mdb, previous=state or {}, written=written)
+            except _CONNECTOR_STATE_ERRORS as exc:
+                # A missing reservation or uncertain Job state cannot authorize rolling back a successor.
+                raise _GmailLeaseLost() from exc
+            raise _GmailLeaseLost()
+        try:
+            async with pool.transaction() as db:
+                await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid))
+        except _CONNECTOR_STATE_ERRORS as exc:
+            # The terminal Jobs row also clears this reservation during the next admission.
+            logger.warning("Gmail terminal reservation release deferred for source {} ({})", source_id, type(exc).__name__)
 
     if gmail_sync_state_supported:
         try:
@@ -989,13 +1103,9 @@ async def _process_import_job(
                         }
                 if skipped_result is not None:
                     await settle_gmail_source("skipped", skipped_result, last_error)
-                    jm.complete_job(
-                        jid,
-                        result=skipped_result,
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        completion_token=lease_id,
-                    )
+                    if not manage_gmail_source:
+                        jm.complete_job(jid, result=skipped_result, worker_id=worker_id, lease_id=lease_id,
+                                        completion_token=lease_id)
                     _email_sync_metrics_increment(
                         "email_sync_runs_total",
                         labels=_email_sync_metric_labels(provider="gmail", status="skipped"),
@@ -1011,13 +1121,14 @@ async def _process_import_job(
                 tenant_id=gmail_sync_tenant_id,
                 cursor=gmail_previous_cursor,
             )
-        except _GmailSyncFailure:
+        except (_GmailSyncFailure, _GmailLeaseLost):
             _close_connector_media_db(mdb)
             raise
         except _GMAIL_OPERATION_ERRORS:
             mark_gmail_failed("checkpoint_start_failed")
             _close_connector_media_db(mdb)
-            raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0}) from None
+            raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0},
+                                    mailbox_error="checkpoint_start_failed") from None
     # Determine listing function
     async def _enumerate_items() -> list[dict[str, Any]]:
         nonlocal gmail_cursor_candidate
@@ -1772,6 +1883,7 @@ async def _process_import_job(
                             not email_native_persist_enabled
                             or has_persisted_email_graph(
                                 mdb, tenant_id=str(user_id), provider=provider, source_key=str(source_id), message_id=fid,
+                                revision=history_id,
                             )
                         ):
                             continue
@@ -1829,6 +1941,7 @@ async def _process_import_job(
                             )
                             # Labels are live provider state, even when immutable mail content is retained.
                             saved_metadata["labels"] = label_ids
+                            saved_metadata["gmail_history_id"] = history_id
                             saved_metadata["email"] = dict(saved_metadata.get("email") or {})
                             saved_metadata["email"]["labels"] = label_ids
                             if saved_metadata["email"].get(
@@ -2053,24 +2166,13 @@ async def _process_import_job(
     except _GMAIL_OPERATION_ERRORS as e:
         if provider == "gmail":
             mark_gmail_failed("run_exception")
-            _email_sync_metrics_increment(
-                "email_sync_failures_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    reason="run_exception",
-                ),
-            )
-            _email_sync_metrics_increment(
-                "email_sync_runs_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    status="failed",
-                ),
-            )
+            if not manage_gmail_source:
+                _record_gmail_run_failure("run_exception")
         _close_connector_media_db(mdb)
         if provider == "gmail":
             raise _GmailSyncFailure(
                 "run_exception", {"processed": processed, "total": total, "failed": failed, "degraded": degraded},
+                mailbox_error="run_exception",
             ) from e
         raise
 
@@ -2079,6 +2181,12 @@ async def _process_import_job(
         and gmail_cursor_recovery_active
         and not bool(_normalize_gmail_history_cursor(gmail_cursor_candidate))
     )
+    result_payload: dict[str, Any] = {
+        "processed": processed, "total": total, "failed": failed, "degraded": degraded,
+    }
+    if provider == "gmail" and gmail_cursor_recovery_active:
+        result_payload["cursor_recovery"] = "full_backfill_required" if cursor_recovery_full_backfill_required else "bounded_replay"
+        result_payload["cursor_recovery_window_days"] = gmail_cursor_recovery_window_days
 
     if provider == "gmail":
         if cursor_recovery_full_backfill_required:
@@ -2087,7 +2195,10 @@ async def _process_import_job(
             gmail_failure_reason = "partial_failure"
         if not gmail_failure_reason:
             try:
-                await settle_gmail_source("success", {})
+                await settle_gmail_source("success", result_payload)
+            except _GmailLeaseLost:
+                _close_connector_media_db(mdb)
+                raise
             except _GmailSyncFailure as exc:
                 gmail_failure_reason = str(exc)
         if gmail_failure_reason:
@@ -2100,21 +2211,8 @@ async def _process_import_job(
                 mark_gmail_failed(gmail_failure_detail)
         gmail_run_status = "failed" if gmail_failure_reason else "success"
 
-        if gmail_run_status == "failed":
-            _email_sync_metrics_increment(
-                "email_sync_failures_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    reason=gmail_failure_reason or "sync_failed",
-                ),
-            )
-            _email_sync_metrics_increment(
-                "email_sync_runs_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    status="failed",
-                ),
-            )
+        if gmail_run_status == "failed" and not manage_gmail_source:
+            _record_gmail_run_failure(gmail_failure_reason or "sync_failed")
         elif gmail_run_status == "success":
             _email_sync_metrics_increment(
                 "email_sync_runs_total",
@@ -2148,34 +2246,16 @@ async def _process_import_job(
                 ),
             )
 
-    result_payload: dict[str, Any] = {
-        "processed": processed,
-        "total": total,
-        "failed": failed,
-        "degraded": degraded,
-    }
-    if provider == "gmail" and gmail_cursor_recovery_active:
-        result_payload["cursor_recovery"] = (
-            "full_backfill_required"
-            if cursor_recovery_full_backfill_required
-            else "bounded_replay"
-        )
-        result_payload["cursor_recovery_window_days"] = gmail_cursor_recovery_window_days
-
     if gmail_failure_reason:
         result_payload["reason"] = gmail_failure_reason
         if gmail_sync_errors:
             result_payload["item_errors"] = sorted(gmail_sync_errors)
         _close_connector_media_db(mdb)
-        raise _GmailSyncFailure(gmail_failure_detail or gmail_failure_reason, result_payload)
+        raise _GmailSyncFailure(gmail_failure_detail or gmail_failure_reason, result_payload,
+                                mailbox_error=None if gmail_failure_reason == "source_reservation_lost" else gmail_failure_detail)
     # Complete job
-    jm.complete_job(
-        jid,
-        result=result_payload,
-        worker_id=worker_id,
-        lease_id=lease_id,
-        completion_token=lease_id,
-    )
+    if provider != "gmail" or not manage_gmail_source:
+        jm.complete_job(jid, result=result_payload, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
     _close_connector_media_db(mdb)
     return provider == "gmail" and manage_gmail_source
 
