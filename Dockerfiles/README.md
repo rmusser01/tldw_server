@@ -51,6 +51,113 @@ overlay.
   - Optional WebUI: `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml -f Dockerfiles/docker-compose.webui.yml up -d --build`
 - The host-storage variant writes under `docker-data/` in the repo root and is optional; the default named-volume quickstart remains the recommended first path.
 
+### Existing PostgreSQL 18 volumes
+
+The bundled PostgreSQL 18 images store the cluster at
+`/var/lib/postgresql/18/docker`. Compose mounts its parent, `/var/lib/postgresql`.
+The base, multi-user, standalone and production files use `postgres_data`, CI
+uses `postgres_data_ci`, the pgvector stack uses `pg_data`, and host storage uses
+`docker-data/postgres`. An explicit `PGDATA` or PostgreSQL `data_directory`
+setting can change the actual path.
+
+**Locate the original cluster before recreating an existing container.** Older
+files mounted only `/var/lib/postgresql/data`. Some PG18 entrypoints refuse that
+mount on first startup. An installation that did start may have its cluster in
+the image's anonymous parent volume, or in the child mount when `PGDATA` was
+set explicitly. An empty named volume or bind directory can coexist with a full
+anonymous volume.
+
+1. Record the original container, image ID, mount names and paths. While it is
+   running, query the actual data directory and system identifier with a database
+   administrator account. Match the directory to the **longest** enclosing mount
+   destination. For example, a cluster at `/var/lib/postgresql/18/docker` has
+   relative path `18/docker` inside the parent volume. A cluster at the root of
+   a child mount has relative path `.`.
+
+   ```sh
+   docker inspect --format '{{.Image}}' "$old_container"
+   docker inspect --format '{{range .Mounts}}{{printf "%s\t%s\t%s\t%s\n" .Type .Name .Source .Destination}}{{end}}' "$old_container"
+   docker exec "$old_container" psql -X -U "$db_admin" -d postgres -c 'SHOW data_directory' -c 'SELECT system_identifier FROM pg_control_system()'
+   ```
+
+2. Stop application writers and jobs. Take and verify a backup of the databases
+   and roles on separate storage, then stop PostgreSQL cleanly. Keep the old
+   container, its image and every original mount. For an anonymous volume, record
+   its exact Docker name and keep a reference to it in a uniquely named stopped
+   container before changing the stack.
+
+   ```sh
+   docker volume inspect "$old_volume"
+   docker create --name "$hold_container" --network none --pull never --entrypoint true \
+     --mount "type=volume,src=$old_volume,dst=/var/lib/postgresql,readonly" "$old_image"
+   ```
+
+   If the original container is gone, inspect the remaining candidates from
+   `docker volume ls`. Determine their layout by mounting them read-only with
+   the original image and a shell entrypoint. Look for a cluster's `PG_VERSION`
+   **and** `global/pg_control`, including at the volume root, `18/docker`, or
+   the location used by an explicit `PGDATA`. Use `pg_controldata` from the
+   matching major version to check its identifier. If its identity is uncertain,
+   start a **copy** in isolation and check known application records before
+   choosing it. If the data directory was in the container's writable layer,
+   retain that container and take a logical backup or recover its files before
+   replacing it.
+
+3. For a cleanly stopped PG18 cluster with its files on one mount, copy into a
+   **new, empty** volume or bind directory. Specify the real source and
+   destination with Docker's `--mount` syntax. For example, a named source is
+   `type=volume,src=<exact-old-volume>,dst=/source,readonly`, and a bind source
+   is `type=bind,src=<absolute-old-path>,dst=/source,readonly`. Create the
+   destination separately and set `target_mount` to
+   `type=volume,src=<new-volume>,dst=/var/lib/postgresql` or the equivalent bind
+   mount. Run the copy with the original PG18 image to preserve numeric
+   ownership, permissions and links.
+
+   ```sh
+   docker run --rm --network none --pull never --user 0 --entrypoint sh \
+     --mount "$source_mount" --mount "$target_mount" \
+     -e SOURCE_REL="$source_relative_path" "$old_image" -eu -c '
+       src="/source/$SOURCE_REL"
+       target=/var/lib/postgresql
+       test "$(cat "$src/PG_VERSION")" = 18
+       test -s "$src/global/pg_control"
+       test ! -e "$src/postmaster.pid"
+       test -z "$(ls -A "$target")"
+       mkdir "$target/18"
+       cp -a "$src" "$target/18/docker"
+     '
+   ```
+
+   This copy uses the image-default data directory. Remove any old `PGDATA`
+   override for the new container, or copy to the directory that the override
+   selects inside the mounted parent. External tablespaces, WAL directories
+   and configuration files need their own verified copies and mounts before
+   startup. A different major version requires a tested `pg_upgrade` or a
+   logical dump and restore into a fresh cluster with the required extensions.
+
+4. Start the copy under a unique container name with `--network none`, the
+   target mount, and the original PG18 image and extensions. Check the system
+   identifier against the source for a physical copy. Verify the expected
+   databases, roles, extension versions and application rows. Stop the test
+   container before giving Compose access to the same storage.
+
+   For a named destination, map the profile's logical volume to the recovered
+   volume with a Compose override. For example, the standalone profile accepts
+   the following override. For host storage, set the service's bind source to
+   the new absolute directory at the same container target.
+
+   ```yaml
+   volumes:
+     postgres_data:
+       external: true
+       name: your-verified-recovered-volume
+   ```
+
+   Render the selected files with `docker compose ... config`, start the
+   PostgreSQL service alone, and repeat the database checks before restarting
+   writers. Keep the original storage and verified backup through cutover.
+   `down -v`, `rm -v` and volume pruning can destroy recovery data.
+
 ## Overlays & Profiles
 
 The overlays in this section are non-production customization examples. They do
