@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any
 from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.backup_run_execution import BACKUP_RUN_STATE_DDL
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one, fetch_value, row_dict
 
 
 _SQLITE_BACKUP_SCHEDULES_DDL = (
@@ -513,130 +517,110 @@ class AuthnzBackupSchedulesRepo:
             logger.error("AuthnzBackupSchedulesRepo.claim_run_slot failed")
             raise
 
+    async def get_run_by_slot(self, slot_key: str) -> dict[str, Any] | None:
+        """Recover an existing claim without changing the duplicate-claim contract."""
+        row = await self.db_pool.fetchone("SELECT * FROM backup_schedule_runs WHERE run_slot_key = ?", slot_key)
+        return self._row_to_dict(row) if row else None
+
+    @asynccontextmanager
+    async def _run_transaction(self, connection: Any | None = None) -> AsyncIterator[Any]:
+        if connection is not None:
+            # A PostgreSQL worker already owns a session-level execution lock.
+            async with connection.transaction():
+                yield connection
+        else:
+            async with self.db_pool.transaction() as conn:
+                yield conn
+
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
-        """Fetch a claimed run row by id."""
-        try:
-            row = await self.db_pool.fetchone(
+        """Fetch the original run-history projection, including on a pre-receipt database."""
+        row = await self.db_pool.fetchone("SELECT * FROM backup_schedule_runs WHERE id = ?", run_id)
+        return self._row_to_dict(row) if row else None
+
+    async def ensure_execution_schema(self) -> None:
+        """Upgrade execution metadata only when a scheduler or backup worker uses it."""
+        pg = self._is_postgres_backend()
+        async with self.db_pool.transaction() as conn:
+            if pg:
+                # Concurrent CREATE TABLE IF NOT EXISTS can race in pg_type before
+                # either transaction has committed the new relation.
+                await fetch_value(
+                    conn, pg, "SELECT pg_advisory_xact_lock(hashtextextended('backup_schedule_run_state', 0))"
+                )
+            await execute(conn, pg, BACKUP_RUN_STATE_DDL)
+
+    async def reserve_dispatch_queue(self, run_id: str, queue: str) -> str:
+        """Persist one Jobs queue for every dispatcher recovering the same fire slot."""
+        pg = self._is_postgres_backend()
+        async with self.db_pool.transaction() as conn:
+            await execute(
+                conn,
+                pg,
                 """
-                SELECT id, schedule_id, scheduled_for, run_slot_key, status, job_id, error,
-                       enqueued_at, started_at, completed_at
-                FROM backup_schedule_runs
-                WHERE id = ?
-                """,
-                (run_id,),
+                INSERT INTO backup_schedule_run_state (run_id, dispatch_queue) VALUES (?, ?)
+                ON CONFLICT (run_id) DO UPDATE SET dispatch_queue = excluded.dispatch_queue
+                WHERE backup_schedule_run_state.dispatch_queue IS NULL
+            """,
+                (run_id, queue),
             )
-            return self._row_to_dict(row) if row else None
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.get_run failed")
-            raise
+            row = await fetch_one(
+                conn, pg, "SELECT dispatch_queue FROM backup_schedule_run_state WHERE run_id = ?", (run_id,), ()
+            )
+            return row["dispatch_queue"]
+
+    async def get_run_result(self, run_id: str, *, connection: Any | None = None) -> dict[str, Any] | None:
+        sql = "SELECT result_json FROM backup_schedule_run_state WHERE run_id = ?"
+        if connection is not None:
+            row = await fetch_one(connection, True, sql, (run_id,), ())
+        else:
+            row = await self.db_pool.fetchone(sql, run_id)
+        return json.loads(row["result_json"]) if row and row["result_json"] is not None else None
 
     async def mark_run_queued(
         self,
         *,
         run_id: str,
-        job_id: str,
+        job_id: str | None,
         next_run_at: str | None,
         last_run_at: str,
     ) -> dict[str, Any] | None:
-        """Persist queued metadata for a claimed run and its parent schedule."""
-        now = datetime.now(dt_timezone.utc)
-        now_param = now if self._is_postgres_backend() else now.isoformat()
-        next_run_param = self._normalize_timestamp(next_run_at)
-        last_run_param = self._normalize_timestamp(last_run_at)
-        try:
-            run_row = await self.get_run(run_id)
-            if not run_row:
-                return None
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedule_runs
-                SET status = ?, job_id = ?, enqueued_at = ?
-                WHERE id = ?
-                """,
-                ("queued", str(job_id), now_param, run_id),
-            )
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedules
-                SET next_run_at = ?,
-                    last_run_at = ?,
-                    last_status = ?,
-                    last_job_id = ?,
-                    last_error = NULL,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    next_run_param,
-                    last_run_param,
-                    "queued",
-                    str(job_id),
-                    now_param,
-                    str(run_row["schedule_id"]),
-                ),
-            )
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.mark_run_queued failed")
-            raise
+        """Bind a published Job without reopening a running or terminal occurrence."""
+        return await self._update_run(run_id, "queued", job_id=job_id, next_run_at=next_run_at, advance=True)
 
-    async def mark_run_running(self, *, run_id: str) -> dict[str, Any] | None:
-        """Persist running metadata for a claimed run and its parent schedule."""
-        now = datetime.now(dt_timezone.utc)
-        now_param = now if self._is_postgres_backend() else now.isoformat()
-        try:
-            run_row = await self.get_run(run_id)
-            if not run_row:
-                return None
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedule_runs
-                SET status = ?, started_at = ?
-                WHERE id = ?
-                """,
-                ("running", now_param, run_id),
-            )
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedules
-                SET last_status = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                ("running", now_param, str(run_row["schedule_id"])),
-            )
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.mark_run_running failed")
-            raise
+    async def mark_run_running(
+        self, *, run_id: str, job_id: str | None = None, connection: Any | None = None
+    ) -> dict[str, Any] | None:
+        """Admit an archive attempt, binding its Job even before dispatch returns."""
+        return await self._update_run(run_id, "running", job_id=job_id, connection=connection)
 
-    async def mark_run_succeeded(self, *, run_id: str) -> dict[str, Any] | None:
-        """Persist success metadata for a claimed run and its parent schedule."""
-        now = datetime.now(dt_timezone.utc)
-        now_param = now if self._is_postgres_backend() else now.isoformat()
-        try:
-            run_row = await self.get_run(run_id)
-            if not run_row:
-                return None
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedule_runs
-                SET status = ?, error = NULL, completed_at = ?
-                WHERE id = ?
-                """,
-                ("succeeded", now_param, run_id),
-            )
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedules
-                SET last_status = ?, last_error = NULL, updated_at = ?
-                WHERE id = ?
-                """,
-                ("succeeded", now_param, str(run_row["schedule_id"])),
-            )
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.mark_run_succeeded failed")
-            raise
+    async def mark_run_succeeded(
+        self,
+        *,
+        run_id: str,
+        result: dict[str, Any] | None = None,
+        expected_started_at: str | None = None,
+        connection: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """Commit the result and the current occurrence summary together."""
+        return await self._update_run(
+            run_id, "succeeded", result=result, expected_started_at=expected_started_at, connection=connection
+        )
+
+    async def recover_completed_job(
+        self, *, run_id: str, job_id: str, result: dict[str, Any], connection: Any | None = None
+    ) -> dict[str, Any] | None:
+        """Restore a legacy open history row from the matching terminal Jobs receipt."""
+        return await self._update_run(
+            run_id, "succeeded", job_id=job_id, result=result, recovered=True, connection=connection
+        )
+
+    async def recover_unsuccessful_job(
+        self, *, run_id: str, job_id: str, error: str, connection: Any | None = None
+    ) -> dict[str, Any] | None:
+        """Close unfinished history when the exact delivery can no longer run."""
+        return await self._update_run(
+            run_id, "failed", job_id=job_id, error=error, recovered=True, connection=connection
+        )
 
     async def mark_run_failed(
         self,
@@ -646,45 +630,139 @@ class AuthnzBackupSchedulesRepo:
         last_status: str = "failed",
         next_run_at: str | None = None,
         last_run_at: str | None = None,
+        expected_started_at: str | None = None,
+        connection: Any | None = None,
     ) -> dict[str, Any] | None:
-        """Persist failure metadata for a claimed run and its parent schedule."""
-        now = datetime.now(dt_timezone.utc)
-        now_param = now if self._is_postgres_backend() else now.isoformat()
-        error_text = str(error or "").strip() or "unknown_error"
-        next_run_param = self._normalize_timestamp(next_run_at)
-        last_run_param = self._normalize_timestamp(last_run_at)
-        try:
-            run_row = await self.get_run(run_id)
-            if not run_row:
+        """Keep a dispatch error or worker failure with the attempt that produced it."""
+        return await self._update_run(
+            run_id,
+            last_status,
+            error=str(error or "").strip() or "unknown_error",
+            next_run_at=next_run_at,
+            advance=last_run_at is not None,
+            expected_started_at=expected_started_at,
+            connection=connection,
+        )
+
+    async def _update_run(
+        self,
+        run_id: str,
+        status: str,
+        *,
+        job_id: str | None = None,
+        error: str | None = None,
+        result: dict[str, Any] | None = None,
+        next_run_at: str | None = None,
+        advance: bool = False,
+        recovered: bool = False,
+        expected_started_at: str | None = None,
+        connection: Any | None = None,
+    ) -> dict[str, Any] | None:
+        pg = self._is_postgres_backend()
+        async with self._run_transaction(connection) as conn:
+            sql = "SELECT * FROM backup_schedule_runs WHERE id = ?"
+            if pg:
+                sql += " FOR UPDATE"
+            run = await fetch_one(conn, pg, sql, (run_id,), ())
+            if not run:
                 return None
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedule_runs
-                SET status = ?, error = ?, completed_at = ?
-                WHERE id = ?
+            if job_id is not None and run["job_id"] is not None and str(run["job_id"]) != str(job_id):
+                raise ValueError("job_id_mismatch")
+            if expected_started_at is not None and (
+                not run["started_at"] or _instant(run["started_at"]) != _instant(expected_started_at)
+            ):
+                return self._row_to_dict(run)
+
+            now = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+            old = dict(run)
+            if job_id is not None and run["job_id"] is None:
+                run["job_id"] = str(job_id)
+                if status == "queued" and run["status"] in ("queued", "error"):
+                    run.update(status="queued", enqueued_at=now, error=None, completed_at=None)
+
+            if status == "running" and run["status"] in ("queued", "failed", "error", "running"):
+                # Even a reclaimed legacy 'running' record gets a distinct attempt
+                # under a stationary or backwards-moving wall clock.
+                start = _instant(now)
+                if run["started_at"] and _instant(run["started_at"]) >= start:
+                    start = _instant(run["started_at"]) + timedelta(microseconds=1)
+                run.update(
+                    status="running",
+                    started_at=self._normalize_timestamp(start.isoformat()),
+                    completed_at=None,
+                    error=None,
+                )
+            elif status == "succeeded" and run["status"] != "succeeded" and (run["status"] == "running" or recovered):
+                run.update(status="succeeded", completed_at=now, error=None)
+            elif (
+                status == "failed"
+                and (run["status"] == "running" or (recovered and run["status"] in ("queued", "error")))
+            ) or (status == "error" and run["status"] == "queued" and run["job_id"] is None):
+                run.update(status=status, completed_at=now, error=error)
+
+            if old != run:
+                await execute(
+                    conn,
+                    pg,
+                    """
+                    UPDATE backup_schedule_runs SET status = ?, job_id = ?, enqueued_at = ?,
+                        started_at = ?, completed_at = ?, error = ? WHERE id = ?
                 """,
-                (last_status, error_text, now_param, run_id),
-            )
-            await self.db_pool.execute(
-                """
-                UPDATE backup_schedules
-                SET next_run_at = COALESCE(?, next_run_at),
-                    last_run_at = COALESCE(?, last_run_at),
-                    last_status = ?,
-                    last_error = ?,
-                    updated_at = ?
-                WHERE id = ?
+                    (
+                        run["status"],
+                        run["job_id"],
+                        run["enqueued_at"],
+                        run["started_at"],
+                        run["completed_at"],
+                        run["error"],
+                        run_id,
+                    ),
+                )
+            if result is not None and run["status"] == "succeeded":
+                await execute(
+                    conn,
+                    pg,
+                    """
+                    INSERT INTO backup_schedule_run_state (run_id, result_json) VALUES (?, ?)
+                    ON CONFLICT (run_id) DO UPDATE SET result_json = excluded.result_json
+                    WHERE backup_schedule_run_state.result_json IS NULL
                 """,
-                (
-                    next_run_param,
-                    last_run_param,
-                    last_status,
-                    error_text,
-                    now_param,
-                    str(run_row["schedule_id"]),
-                ),
+                    (run_id, json.dumps(result)),
+                )
+            await self._sync_schedule_from_run(conn, run, now, next_run_at if advance else None)
+            return self._row_to_dict(run)
+
+    async def _sync_schedule_from_run(
+        self, conn: Any, run: dict[str, Any], now: str | datetime, next_run_at: str | None
+    ) -> None:
+        pg = self._is_postgres_backend()
+        sql = "SELECT last_run_at, next_run_at, last_status, last_job_id, last_error FROM backup_schedules WHERE id = ?"
+        if pg:
+            sql += " FOR UPDATE"
+        parent = await fetch_one(conn, pg, sql, (run["schedule_id"],), ())
+        slot = _instant(run["scheduled_for"])
+        if not parent or (parent["last_run_at"] and _instant(parent["last_run_at"]) > slot):
+            return
+        # A schedule edit may have installed a different due time during dispatch.
+        next_due = parent["next_run_at"]
+        if next_run_at is not None and next_due and _instant(next_due) == slot:
+            next_due = self._normalize_timestamp(next_run_at)
+        values = (run["scheduled_for"], next_due, run["status"], run["job_id"], run["error"])
+        if values != tuple(
+            parent[name] for name in ("last_run_at", "next_run_at", "last_status", "last_job_id", "last_error")
+        ):
+            await execute(
+                conn,
+                pg,
+                """
+                UPDATE backup_schedules SET last_run_at = ?, next_run_at = ?, last_status = ?,
+                    last_job_id = ?, last_error = ?, updated_at = ? WHERE id = ?
+            """,
+                (*values, now, run["schedule_id"]),
             )
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.mark_run_failed failed")
-            raise
+
+
+def _instant(value: str | datetime) -> datetime:
+    """Compare historical SQLite ISO spellings and native PostgreSQL instants."""
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    return parsed.astimezone(dt_timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=dt_timezone.utc)

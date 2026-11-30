@@ -5144,9 +5144,9 @@ class JobManager:
         domain: str,
         queue: str | None,
         job_type: str,
-        owner_user_id: str,
+        owner_user_id: str | None,
     ) -> dict[str, Any] | None:
-        """Fetch a unique owner-scoped receipt, across queues when queue is None."""
+        """Fetch an exact owner or ownerless receipt, across queues when queue is None."""
 
         conn = self._connect()
         try:
