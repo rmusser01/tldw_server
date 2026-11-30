@@ -1288,8 +1288,15 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         # prompt_variant/metrics, so iteration rows came back as raw JSON strings).
         for field in _BackendPromptStudioDatabase._JSON_FIELDS:
             if field in result and result[field]:
-                with suppress(json.JSONDecodeError, TypeError):
+                try:
                     result[field] = json.loads(result[field])
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                except UnicodeDecodeError:
+                    # SQLite can hold a BLOB in a JSON column. Let the worker
+                    # read and fail this evaluation even if its inputs are corrupt.
+                    if field not in ("test_case_ids", "model_configs") or "aggregate_metrics" not in result:
+                        raise
 
         # Parse datetime fields
         for field in _BackendPromptStudioDatabase._DATETIME_FIELDS:

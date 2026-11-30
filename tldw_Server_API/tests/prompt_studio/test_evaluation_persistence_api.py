@@ -238,12 +238,24 @@ async def test_worker_reports_invalid_stored_inputs_without_running_cases(studio
 
 
 @pytest.mark.asyncio
-async def test_invalid_historical_sqlite_json_is_visible_as_failed(isolated_db, provider):
+@pytest.mark.parametrize(
+    ("case_ids", "configs"),
+    [
+        ("[{malformed", "[]"),
+        (bytes([255]), "[]"),
+        ("[]", bytes([255])),
+    ],
+    ids=["invalid-text", "invalid-case-bytes", "invalid-config-bytes"],
+)
+async def test_invalid_historical_sqlite_json_is_visible_as_failed(isolated_db, provider, case_ids, configs):
     project = isolated_db.create_project(name="Legacy", user_id="1")
     prompt = isolated_db.create_prompt(project_id=project["id"], name="Legacy prompt", user_prompt="Reply")
     row = isolated_db.create_evaluation(project_id=project["id"], prompt_id=prompt["id"])
     with isolated_db.transaction() as conn:
-        conn.execute("UPDATE prompt_studio_evaluations SET test_case_ids = ? WHERE id = ?", ("[{malformed", row["id"]))
+        conn.execute(
+            "UPDATE prompt_studio_evaluations SET test_case_ids = ?, model_configs = ? WHERE id = ?",
+            (case_ids, configs, row["id"]),
+        )
     await endpoint.run_evaluation_async(row["id"], isolated_db)
     stored = isolated_db.get_evaluation(row["id"])
     assert stored["status"] == "failed" and stored["aggregate_metrics"] is None  # nosec B101

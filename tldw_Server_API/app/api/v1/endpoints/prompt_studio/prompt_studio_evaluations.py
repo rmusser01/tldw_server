@@ -826,8 +826,8 @@ async def run_evaluation_async(
     """
     Execute an evaluation and update the existing record.
 
-    Best-effort: computes simple metrics; tolerates missing LLM credentials by
-    marking failures while still completing the record.
+    Invalid stored inputs fail the evaluation before any provider work. Record
+    the original evaluation's terminal state and release its credential runtime.
     """
     record_loaded = False
     try:
