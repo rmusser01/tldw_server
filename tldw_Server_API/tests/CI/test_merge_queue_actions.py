@@ -24,7 +24,32 @@ BACKEND, E2E, CONTAINER = "backend-required", "e2e-required", "container-build-c
 SECURITY = "security-required"
 LICENSE = "frontend-license-policy/trusted/dev"
 LICENSE_GATE = "frontend-license-gate.yml"
-CHECK_NAMES = tuple(c.name for c in mq.CONTEXTS if c.kind == "check")
+# These tests exercise the queue's per-context machinery with several gate workflows. Production has
+# one gate, the orchestrator's aggregate (TASK-15788), plus `Server CI verdict` from ci.yml whenever
+# the dev ruleset requires it, so the multi-workflow paths stay live. The seven gates the queue had
+# before TASK-15788 give every one of those paths a case; test_merge_queue_single_gate.py runs the
+# production table.
+SEVERAL_GATES = (
+    mq.Context("backend-required", "backend-required.yml"),
+    mq.Context("security-required", "security-required.yml"),
+    mq.Context("coverage-required", "coverage-required.yml"),
+    mq.Context("frontend-required", "frontend-required.yml"),
+    mq.Context("e2e-required", "e2e-required.yml"),
+    mq.Context("container-build-check", "container-build-check.yml"),
+    mq.Context("E2E Critical (Tier 1 + Journeys)", "frontend-e2e-tiers.yml"),
+    mq.Context(LICENSE, LICENSE_GATE, kind="status"),
+)
+CHECK_NAMES = tuple(c.name for c in SEVERAL_GATES if c.kind == "check")
+
+
+@pytest.fixture(autouse=True)
+def _several_gates(monkeypatch):
+    """Install the several-gate table above for every test in this module."""
+    monkeypatch.setattr(mq, "CONTEXTS", SEVERAL_GATES)
+    monkeypatch.setattr(mq, "ALL_CONTEXTS", tuple(c.name for c in SEVERAL_GATES))
+    monkeypatch.setattr(mq, "BY_NAME", {c.name: c for c in SEVERAL_GATES})
+    monkeypatch.setattr(mq, "GATE_WORKFLOWS", frozenset(c.workflow for c in SEVERAL_GATES if c.kind == "check"))
+    monkeypatch.setattr(mq, "LICENSE", SEVERAL_GATES[-1])
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +102,7 @@ def _run_of(workflow, rid, status="in_progress", conclusion=None, event="pull_re
             "conclusion": conclusion, "html_url": f"https://run/{rid}", **extra}
 
 
-GATE_FILES = tuple(c.workflow for c in mq.CONTEXTS if c.kind == "check")
+GATE_FILES = tuple(c.workflow for c in SEVERAL_GATES if c.kind == "check")
 
 
 def _held(rid, workflow="backend-required.yml", actor="github-actions[bot]", event="pull_request", repo=None):
@@ -1383,7 +1408,7 @@ def test_a_rebase_whose_gates_are_not_all_held_in_time_wakes_a_kick():
     gh = FakeGh([_node(1)], runs={NEW: _held_gates()[:4]})
     _run(gh)
     assert ("dispatch", "security-required.yml", {"ref": "dev", "inputs[queue_kick]": "true"}) in gh.calls
-    assert f"approved 4 of its {len(GATE_FILES)} required gates" in gh.calls[-1][2]
+    assert f"approved 4 of its {len(GATE_FILES)} required gate runs" in gh.calls[-1][2]
 
 
 def test_rebase_approves_only_after_the_new_head_appears():
@@ -1918,7 +1943,7 @@ def test_on_mode_rebases_the_front_only():
     assert [c for c in gh.calls if c[0] == "cancel"] == [("cancel", "11"), ("cancel", "12")]
     comment = next(c for c in gh.calls if c[0] == "comment")
     assert comment[1] == 1 and f"<!-- merge-queue:rebased:{NEW} -->" in comment[2]
-    assert f"approved its {len(GATE_FILES)} required gates" in comment[2]
+    assert f"approved its {len(GATE_FILES)} required gate runs" in comment[2]
     assert all(c[1] != "PR_2" for c in gh.calls if c[0] in ("rebase", "disarm"))
 
 

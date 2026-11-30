@@ -18,6 +18,15 @@ CASES = {(p["workflow"], p["job"], p["event"]) for p in EVIDENCE["checkout_event
 COVERAGE_WORKFLOW = ".github/workflows/coverage-required.yml"
 CASES.remove((COVERAGE_WORKFLOW, "coverage-required", "workflow_dispatch"))
 CASES.update((COVERAGE_WORKFLOW, job, "workflow_dispatch") for job in ("global-coverage", "authnz-coverage"))
+# TASK-15788: every gate's change detection became required-checks.yml's one `detect` job, and the
+# security gate moved to security-lane.yml. The lanes are called by the orchestrator, so they get
+# the dispatch event (and its checkout) through it.
+ORCHESTRATOR = ".github/workflows/required-checks.yml"
+for _gate in ("backend-required", "coverage-required", "e2e-required", "frontend-required", "security-required"):
+    CASES.discard((f".github/workflows/{_gate}.yml", "changes", "workflow_dispatch"))
+CASES.add((ORCHESTRATOR, "detect", "workflow_dispatch"))
+CASES.remove((".github/workflows/security-required.yml", "security-required", "workflow_dispatch"))
+CASES.add((".github/workflows/security-lane.yml", "security-required", "workflow_dispatch"))
 ADMISSION_GUARD = (
     "vars.LICENSE_FIRST_CI_ENABLED == 'true' && "
     "github.event_name == 'workflow_run' && "
@@ -36,10 +45,9 @@ EVENT_SHA_BRANCHES = {
 
 def test_backend_required_only_uses_direct_event_sources() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/backend-required.yml").read_text())
-    assert set(workflow.get("on", workflow.get(True))) == {"pull_request", "workflow_dispatch"}
-    assert "admission" not in workflow["jobs"]
-    # The shared group is checked separately and does not select a checkout ref.
-    del workflow["concurrency"]["group"]
+    # A lane of required-checks.yml (TASK-15788): its events are the orchestrator's.
+    assert set(workflow.get("on", workflow.get(True))) == {"workflow_call"}
+    assert "admission" not in workflow["jobs"] and "concurrency" not in workflow
     event_sources = yaml.safe_dump(workflow)
     assert "needs.admission" not in event_sources
     assert "github.event.workflow_run" not in event_sources
@@ -73,7 +81,13 @@ def non_pr_checkout_ref(expression: str, jobs: dict[str, Any], job: dict[str, An
 def test_cache_writing_events_checkout_the_event_commit(workflow_path: str, job_id: str, event: str) -> None:
     workflow = yaml.safe_load((ROOT / workflow_path).read_text())
     assert event in {"schedule", "workflow_dispatch"}
-    assert event in workflow.get("on", workflow.get(True))
+    triggers = workflow.get("on", workflow.get(True))
+    if event not in triggers:
+        # A lane gets the event through the orchestrator that calls it (TASK-15788).
+        orchestrator = yaml.safe_load((ROOT / ORCHESTRATOR).read_text())
+        assert "workflow_call" in triggers
+        assert event in orchestrator.get("on", orchestrator.get(True))
+        assert any(job.get("uses") == f"./{workflow_path}" for job in orchestrator["jobs"].values())
     job = workflow["jobs"][job_id]
     checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
     assert checkouts

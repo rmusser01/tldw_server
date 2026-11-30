@@ -1,0 +1,411 @@
+name: Required Checks
+
+# The one workflow behind the one required check (TASK-15788,
+# Docs/superpowers/specs/2026-11-30-single-required-check-design.md).
+#
+# The account's hosted-runner pool is capped and often throttled, so every job and every serial
+# hop waits in the queue. Seven required workflows, each with its own change detection, license
+# wait and gate job, cost seven checkouts and seven queue slots per PR even when most of them only
+# printed "No-op pass". Here one `detect` job classifies the change once and waits for the license
+# audit once, the lanes it selects run as reusable workflows, and `all-required` is the one check
+# branch protection requires, besides the separate, trusted license status.
+on:
+  # No `paths:` filter: a required check from a workflow that never triggers never reports.
+  pull_request:
+    branches: [main, dev]
+  # Post-merge work: pre-commit, the E2E lanes (heavy E2E left required dev-PR CI) and the cache
+  # saves that pull requests only restore.
+  push:
+    branches: [dev, main]
+  # A diagnostic. Its checks never satisfy a required context (spec S5 of the 2026-10-11
+  # merge-queue redesign), and GitHub dispatches it only once this file is on main.
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact base commit for change detection (manual diagnostic dispatches)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: required-checks-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
+  # A new push supersedes the run for the old head; on dev that cancels superseded E2E runs.
+  cancel-in-progress: true
+
+jobs:
+  # The license wait (license-first, TASK-15735) and the one change classification. Every later
+  # step runs only once the wait has passed, and no lane runs unless this job selected it.
+  detect:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      license_passed: ${{ steps.license.outputs.license_passed }}
+      lanes: ${{ steps.plan.outputs.lanes }}
+      fail_open: ${{ steps.plan.outputs.fail_open }}
+      run_backend: ${{ steps.plan.outputs.run_backend }}
+      run_frontend: ${{ steps.plan.outputs.run_frontend }}
+      run_security: ${{ steps.plan.outputs.run_security }}
+      run_coverage: ${{ steps.plan.outputs.run_coverage }}
+      run_e2e: ${{ steps.plan.outputs.run_e2e }}
+      run_container: ${{ steps.plan.outputs.run_container }}
+      run_e2e_critical: ${{ steps.plan.outputs.run_e2e_critical }}
+      run_pre_commit: ${{ steps.plan.outputs.run_pre_commit }}
+      backend_changed: ${{ steps.plan.outputs.backend_changed }}
+      frontend_changed: ${{ steps.plan.outputs.frontend_changed }}
+      tldw_frontend_changed: ${{ steps.plan.outputs.tldw_frontend_changed }}
+      family_guardrails_changed: ${{ steps.plan.outputs.family_guardrails_changed }}
+      admin_ui_changed: ${{ steps.plan.outputs.admin_ui_changed }}
+      e2e_changed: ${{ steps.plan.outputs.e2e_changed }}
+      security_relevant_changed: ${{ steps.plan.outputs.security_relevant_changed }}
+      coverage_required: ${{ steps.plan.outputs.coverage_required }}
+      chacha_owner_scope_changed: ${{ steps.plan.outputs.chacha_owner_scope_changed }}
+      rag_pipeline_changed: ${{ steps.plan.outputs.rag_pipeline_changed }}
+      chat_executors_changed: ${{ steps.plan.outputs.chat_executors_changed }}
+    steps:
+      # Blobless: this job only diffs names, and a full-history checkout of this repository took
+      # 22-44 s in every gate job. The working tree is complete; only history has no blobs.
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: license
+        name: Wait for the license audit on this PR head
+        timeout-minutes: 20
+        uses: ./.github/actions/license-first-gate
+        with:
+          enforce: ${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' && github.event_name == 'pull_request' }}
+      # continue-on-error so that a classifier that cannot diff runs every lane (the plan fails
+      # open on its outcome) instead of skipping them.
+      - id: detect
+        name: Classify changed files
+        if: steps.license.outputs.license_passed == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/detect-required-gate-changes
+      # Every PR runs this job, backlog-only ones included, so the task id check lives here
+      # (TASK-13960). A duplicate id fails it, and with it the required check.
+      - name: Check backlog task ids are unique
+        if: steps.license.outputs.license_passed == 'true'
+        run: python3 Helper_Scripts/ci/check_backlog_task_ids.py .
+      - name: Check dev quickstart target
+        if: steps.license.outputs.license_passed == 'true' && github.base_ref == 'dev'
+        run: make -n quickstart-install
+      - id: plan
+        name: Choose the lanes
+        if: steps.license.outputs.license_passed == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          CLASSIFY_OUTCOME: ${{ steps.detect.outcome }}
+          CHANGED_FILES: ${{ runner.temp }}/required-gate-changed-files.txt
+          FLAG_backend_changed: ${{ steps.detect.outputs.backend_changed }}
+          FLAG_frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
+          FLAG_tldw_frontend_changed: ${{ steps.detect.outputs.tldw_frontend_changed }}
+          FLAG_family_guardrails_changed: ${{ steps.detect.outputs.family_guardrails_changed }}
+          FLAG_admin_ui_changed: ${{ steps.detect.outputs.admin_ui_changed }}
+          FLAG_e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
+          FLAG_security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
+          FLAG_coverage_required: ${{ steps.detect.outputs.coverage_required }}
+          FLAG_chacha_owner_scope_changed: ${{ steps.detect.outputs.chacha_owner_scope_changed }}
+          FLAG_rag_pipeline_changed: ${{ steps.detect.outputs.rag_pipeline_changed }}
+          FLAG_chat_executors_changed: ${{ steps.detect.outputs.chat_executors_changed }}
+        run: python3 -m Helper_Scripts.ci.required_checks_plan
+
+  # The lanes: the former required gate workflows, now `workflow_call` children. Each runs only
+  # when `detect` selected it, and reports one `verdict` output, which `all-required` judges.
+  backend:
+    name: Backend
+    needs: [detect]
+    if: needs.detect.outputs.run_backend == 'true'
+    uses: ./.github/workflows/backend-required.yml
+    with:
+      backend_changed: ${{ needs.detect.outputs.backend_changed }}
+      chacha_owner_scope_changed: ${{ needs.detect.outputs.chacha_owner_scope_changed }}
+      rag_pipeline_changed: ${{ needs.detect.outputs.rag_pipeline_changed }}
+      chat_executors_changed: ${{ needs.detect.outputs.chat_executors_changed }}
+      base_sha: ${{ inputs.base_sha }}
+
+  frontend:
+    name: Frontend
+    needs: [detect]
+    if: needs.detect.outputs.run_frontend == 'true'
+    uses: ./.github/workflows/frontend-required.yml
+    with:
+      frontend_changed: ${{ needs.detect.outputs.frontend_changed }}
+      tldw_frontend_changed: ${{ needs.detect.outputs.tldw_frontend_changed }}
+      family_guardrails_changed: ${{ needs.detect.outputs.family_guardrails_changed }}
+      admin_ui_changed: ${{ needs.detect.outputs.admin_ui_changed }}
+      base_sha: ${{ inputs.base_sha }}
+
+  security:
+    name: Security
+    needs: [detect]
+    if: needs.detect.outputs.run_security == 'true'
+    uses: ./.github/workflows/security-lane.yml
+    # What the lane's workflow asks for; a called workflow cannot exceed its caller's grant.
+    permissions:
+      contents: read
+      security-events: read
+    with:
+      backend_changed: ${{ needs.detect.outputs.backend_changed }}
+      security_relevant_changed: ${{ needs.detect.outputs.security_relevant_changed }}
+      base_sha: ${{ inputs.base_sha }}
+
+  coverage:
+    name: Coverage
+    needs: [detect]
+    if: needs.detect.outputs.run_coverage == 'true'
+    uses: ./.github/workflows/coverage-required.yml
+
+  e2e:
+    name: E2E (in-process)
+    needs: [detect]
+    if: needs.detect.outputs.run_e2e == 'true'
+    uses: ./.github/workflows/e2e-required.yml
+
+  container:
+    name: Container build
+    needs: [detect]
+    if: needs.detect.outputs.run_container == 'true'
+    uses: ./.github/workflows/container-build-check.yml
+
+  e2e-critical:
+    name: E2E (browser)
+    needs: [detect]
+    if: needs.detect.outputs.run_e2e_critical == 'true'
+    uses: ./.github/workflows/frontend-e2e-tiers.yml
+    with:
+      tier: critical
+
+  pre-commit:
+    name: Pre-commit
+    needs: [detect]
+    if: needs.detect.outputs.run_pre_commit == 'true'
+    uses: ./.github/workflows/pre-commit.yml
+
+  # The one required check. `if: always()` so that it never skips, a cancelled run included:
+  # GitHub counts a skipped required job as satisfied (TASK-13462, TASK-13502). It needs no
+  # checkout. The version in the name changes with its definition, so a green from an older
+  # definition stops counting once the ruleset names the new one.
+  all-required:
+    name: All required checks pass (v1)
+    needs: [detect, backend, frontend, security, coverage, e2e, container, e2e-critical, pre-commit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legacy_backend_required: ${{ steps.verdict.outputs.legacy_backend_required }}
+      legacy_security_required: ${{ steps.verdict.outputs.legacy_security_required }}
+      legacy_coverage_required: ${{ steps.verdict.outputs.legacy_coverage_required }}
+      legacy_frontend_required: ${{ steps.verdict.outputs.legacy_frontend_required }}
+      legacy_e2e_required: ${{ steps.verdict.outputs.legacy_e2e_required }}
+      legacy_container_build_check: ${{ steps.verdict.outputs.legacy_container_build_check }}
+      legacy_e2e_critical: ${{ steps.verdict.outputs.legacy_e2e_critical }}
+    steps:
+      - id: verdict
+        name: Judge the lanes
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS"])
+          event = os.environ["EVENT_NAME"]
+          # The seven contexts the dev ruleset required before TASK-15788, and the lane each one
+          # now reports. Only for the ruleset transition: removed after the switch.
+          legacy = {
+              "legacy_backend_required": "backend",
+              "legacy_security_required": "security",
+              "legacy_coverage_required": "coverage",
+              "legacy_frontend_required": "frontend",
+              "legacy_e2e_required": "e2e",
+              "legacy_container_build_check": "container",
+              "legacy_e2e_critical": "e2e-critical",
+          }
+          errors = []
+          failed = set()
+          lanes = sorted(name for name in needs if name != "detect")
+          detect = needs.get("detect") or {}
+          plan = None
+          if detect.get("result") != "success":
+              errors.append(
+                  f"Change detection (the 'detect' job, which runs the license wait) ended as "
+                  f"'{detect.get('result')}', so no lane was judged. Re-run the workflow."
+              )
+          else:
+              outputs = detect.get("outputs") or {}
+              if event == "pull_request" and outputs.get("license_passed") != "true":
+                  errors.append(
+                      "License audit did not pass for this PR head, so the lanes were not run. "
+                      "Fix the licence policy failure and re-run."
+                  )
+              else:
+                  try:
+                      plan = json.loads(outputs.get("lanes") or "null")
+                  except ValueError:
+                      plan = None
+                  if not isinstance(plan, dict) or sorted(plan) != lanes:
+                      errors.append(f"detect planned {plan!r}, but this job waits for the lanes {lanes}.")
+                      plan = None
+          rows = []
+          if plan is not None:
+              for lane in lanes:
+                  job = needs[lane]
+                  result = job.get("result")
+                  verdict = (job.get("outputs") or {}).get("verdict") or ""
+                  if plan[lane] is True:
+                      ok = verdict == "success"
+                      why = f"selected; verdict '{verdict or 'none'}', job '{result}'"
+                  elif plan[lane] is False:
+                      ok = result == "skipped"
+                      why = f"not selected; job '{result}'"
+                  else:
+                      ok, why = False, f"planned as {plan[lane]!r}"
+                  rows.append(f"| {lane} | {'pass' if ok else 'FAIL'} | {why} |")
+                  if not ok:
+                      failed.add(lane)
+                      errors.append(f"Lane '{lane}' {why}.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, lane in legacy.items():
+                  out.write(f"{key}={'fail' if plan is None or lane in failed else 'pass'}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("### All required checks\n\n| Lane | Verdict | Why |\n|---|---|---|\n")
+              out.write("\n".join(rows) + "\n")
+              out.writelines(f"\n- {error}\n" for error in errors)
+          for error in errors:
+              print(f"::error::{error}")
+          sys.exit(1 if errors else 0)
+          PY
+
+  # Wakes the merge queue when the required check fails (spec 4.6 of
+  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
+  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
+  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
+  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
+  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
+  queue-tick:
+    name: Merge queue tick
+    needs: [all-required]
+    if: >-
+      always() && !cancelled() &&
+      needs.all-required.result == 'failure' &&
+      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Wake the merge queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"
+
+  # ── Ruleset transition (section 7 of the design) ─────────────────────────────────────────────
+  # The dev ruleset still requires the seven names below until the owner switches it to
+  # `All required checks pass (v1)`. Each job is skipped (no runner, and GitHub counts it as
+  # passing) when its lane passed the aggregate, and runs and fails otherwise, so this workflow
+  # satisfies both rulesets. In a cancelled run they are cancelled, which never satisfies a
+  # required check, rather than started for nothing: every push cancels the previous run, and
+  # seven runners per superseded run would cost more than everything else here. Removed by a
+  # follow-up PR after the switch.
+  legacy-backend-required:
+    name: backend-required
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_backend_required != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the backend lane
+        run: |
+          echo "::error::The backend lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-security-required:
+    name: security-required
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_security_required != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the security lane
+        run: |
+          echo "::error::The security lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-coverage-required:
+    name: coverage-required
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_coverage_required != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the coverage lane
+        run: |
+          echo "::error::The coverage lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-frontend-required:
+    name: frontend-required
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_frontend_required != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the frontend lane
+        run: |
+          echo "::error::The frontend lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-e2e-required:
+    name: e2e-required
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_e2e_required != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the in-process E2E lane
+        run: |
+          echo "::error::The in-process E2E lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-container-build-check:
+    name: container-build-check
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_container_build_check != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the container build lane
+        run: |
+          echo "::error::The container build lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1
+
+  legacy-e2e-critical:
+    name: E2E Critical (Tier 1 + Journeys)
+    needs: [all-required]
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_e2e_critical != 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the browser E2E lane
+        run: |
+          echo "::error::The browser E2E lane did not pass 'All required checks pass (v1)'; see that job."
+          exit 1

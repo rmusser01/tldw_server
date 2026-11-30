@@ -5,8 +5,13 @@ Spec: Docs/superpowers/specs/2026-10-04-merge-queue-design.md, amended by
 Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md
 
 Runs inside GitHub Actions with the built-in GITHUB_TOKEN (merge-queue.yml, and the
-queue-kick job of security-required.yml that a failed gate's queue-tick dispatches). Each run reads the line of armed PRs, decides one action for
-the PR at the front and, in `on` mode, performs it. PRs behind the front are never touched.
+queue-kick job of security-required.yml that a failed required check's queue-tick dispatches). Each run reads the line
+of armed PRs, decides one action for the PR at the front and, in `on` mode, performs it. PRs behind the front are never
+touched.
+
+The required check is one aggregate, `All required checks pass (v1)`, from one workflow,
+required-checks.yml, which runs every former gate as a lane (TASK-15788,
+Docs/superpowers/specs/2026-11-30-single-required-check-design.md). So one run per head is the gate.
 
 Never enables auto-merge, never merges, never pushes: a merge made with GITHUB_TOKEN pushes
 to dev without triggering any workflow, which would silently stop this queue and dev's
@@ -87,7 +92,7 @@ RERUN_REFUSALS = ("HTTP 409", "HTTP 422")
 RERUN_REFUSAL_403_TEXT = "month ago"
 # How long a kick waits for the run that sent it to complete before deciding. The kick's job
 # timeout is 15 minutes (as merge-queue.yml's); the wait plus one front's worst case (an UNKNOWN
-# settle, a rebase's polls, re-runs of up to seven gates) must fit.
+# settle, a rebase's polls, a re-run of the gate run) must fit.
 # ponytail: a run still live after this is a GitHub fault; the kick decides anyway and the next event recovers.
 WAIT_RUN_TRIES = 30
 WAIT_RUN_DELAY_S = 6.0
@@ -123,14 +128,13 @@ class Context:
     kind: str = "check"
 
 
+# The one required check and the workflow that reports it (TASK-15788). The seven per-gate contexts
+# it replaced are still reported during the ruleset transition, by jobs of the same workflow that fail
+# exactly when their lane fails the aggregate, so judging the aggregate is the same decision.
+AGGREGATE_PREFIX = "All required checks pass (v"
+ORCHESTRATOR = "required-checks.yml"
 CONTEXTS = (
-    Context("backend-required", "backend-required.yml"),
-    Context("security-required", "security-required.yml"),
-    Context("coverage-required", "coverage-required.yml"),
-    Context("frontend-required", "frontend-required.yml"),
-    Context("e2e-required", "e2e-required.yml"),
-    Context("container-build-check", "container-build-check.yml"),
-    Context("E2E Critical (Tier 1 + Journeys)", "frontend-e2e-tiers.yml"),
+    Context(f"{AGGREGATE_PREFIX}1)", ORCHESTRATOR),
     Context("frontend-license-policy/trusted/dev", "frontend-license-gate.yml", kind="status"),
 )
 ALL_CONTEXTS = tuple(c.name for c in CONTEXTS)
@@ -255,7 +259,10 @@ def context_state(runs: list[CheckRun], now: datetime) -> str:
     finished = _finished(runs, now)
     if not finished:
         return MISSING
-    passing = {"success"} if finished[-1].context == SERVER_CI.name else PASSING
+    # The aggregate never skips by design (`if: always()`), and Server CI's verdict must succeed: for
+    # these a skipped run is not a pass, whatever GitHub would count.
+    strict = finished[-1].context == SERVER_CI.name or finished[-1].context.startswith(AGGREGATE_PREFIX)
+    passing = {"success"} if strict else PASSING
     if finished[-1].conclusion in passing:
         return PASSED
     return FAILED_TWICE if sum(c.conclusion not in passing for c in finished) >= 2 else FAILED
@@ -571,16 +578,29 @@ def _rest_pages(gh: GhApi, path: str, key: str | None = None) -> list[dict]:
 
 
 def _configure_server_ci_gate(gh: GhApi) -> None:
-    """Use the same active dev rule for queue approval and branch protection."""
+    """Use the same active dev rule for queue approval and branch protection.
+
+    The aggregate's name carries a version that changes with its definition, together with the
+    ruleset: when the dev rule requires a different `All required checks pass (v…)`, the queue
+    judges that one. A rule that still lists the seven legacy contexts keeps the built-in version.
+    `Server CI verdict` becomes a gate only when the rule requires it.
+    """
     global CONTEXTS, ALL_CONTEXTS, BY_NAME, GATE_WORKFLOWS
 
     rules = _rest_pages(gh, f"repos/{REPO}/rules/branches/{BASE}")
-    if not any(
-        check["context"] == SERVER_CI.name
+    required = [
+        check["context"]
         for rule in rules
         if rule["type"] == "required_status_checks"
         for check in rule["parameters"]["required_status_checks"]
-    ):
+    ]
+    aggregates = sorted({name for name in required if name.startswith(AGGREGATE_PREFIX)})
+    if len(aggregates) == 1 and aggregates[0] not in BY_NAME:
+        gate = next(c for c in CONTEXTS if c.workflow == ORCHESTRATOR)
+        CONTEXTS = tuple(replace(c, name=aggregates[0]) if c is gate else c for c in CONTEXTS)
+        ALL_CONTEXTS = tuple(c.name for c in CONTEXTS)
+        BY_NAME = {c.name: c for c in CONTEXTS}
+    if SERVER_CI.name not in required:
         return
     if SERVER_CI.name in BY_NAME:
         return
@@ -748,7 +768,7 @@ def required_run_stand_ins(runs: list[dict], checks: tuple[CheckRun, ...]) -> tu
 
 
 def read_contexts(gh: GhApi, sha: str) -> tuple[CheckRun, ...]:
-    """Read all eight required contexts' runs on a commit (spec 4.1).
+    """Read the required contexts' runs on a commit (spec 4.1).
 
     Workflow runs are read before check runs: a run seen as completed already has its check
     runs, so "completed without reporting its check" is never an artefact of the read order.
@@ -994,7 +1014,7 @@ def wake(gh: GhApi, wait_run: int | None = None) -> None:
     """Start a queue kick: `security-required.yml` on dev with `queue_kick=true` (spec 4.6, D3).
 
     Its gate jobs skip and only its `queue-kick` job runs, which waits for `wait_run` (if given)
-    and then runs the queue. Up to seven gate runs can each send one. GitHub keeps one kick running
+    and then runs the queue. Each gate run's queue-tick can send one. GitHub keeps one kick running
     and one pending, and a newer pending kick replaces an older one, losing its `wait_run`. That
     costs nothing: a gate run completes seconds after its tick sends the kick, so it is done by
     the time any later kick runs, and every kick decides from fresh state.
@@ -1195,7 +1215,7 @@ def _wake_if_moved(gh: GhApi, pr: PrState, sleep: Callable[[float], None]) -> bo
 
 
 def _approve_gates(gh: GhApi, sha: str, log: Callable[[str], None], sleep: Callable[[float], None]) -> set[str]:
-    """Approve the seven held gate runs on a fresh head, waiting (bounded) for them to appear."""
+    """Approve the held gate run on a fresh head, waiting (bounded) for it to appear."""
     approved: set[str] = set()
     for attempt in range(HELD_RUN_POLLS):
         if attempt:
@@ -1208,7 +1228,7 @@ def _approve_gates(gh: GhApi, sha: str, log: Callable[[str], None], sleep: Calla
 
 def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[[float], None],
             now: Callable[[], datetime]) -> bool:
-    """Rebase the front PR onto dev with its head pinned, then get its eight contexts going (spec section 6).
+    """Rebase the front PR onto dev with its head pinned, then get its contexts going (spec section 6).
 
     Returns:
         True if the PR was evicted, False otherwise.
@@ -1304,9 +1324,9 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
     if len(approved) < total:
         # The rest are still held, and a held run never runs its own queue-tick: wake a kick.
         _wake_best_effort(gh, log)
-        started = f"approved {len(approved)} of its {total} required gates; a woken queue run approves the rest"
+        started = f"approved {len(approved)} of its {total} required gate runs; a woken queue run approves the rest"
     else:
-        started = f"approved its {total} required gates"
+        started = f"approved its {total} required gate run{'s' if total != 1 else ''}"
     _comment_if_allowed(
         gh, pr.number, "rebased", rebased.head_sha, log,
         f"Merge queue: this PR is next. Rebased onto `{BASE}` (head `{rebased.head_sha[:10]}`); dispatched the "
@@ -1319,7 +1339,7 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
 def cleanup_approval_runs(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:
     """Delete the non-gate runs GitHub holds on the front head because the queue's token caused them (D1).
 
-    A queue rebase makes GitHub hold a run for every pull_request workflow; only the seven gates are
+    A queue rebase makes GitHub hold a run for every pull_request workflow; only the gate run is
     approved. Deleting the others removes the "Approve and run" button that would start `ci.yml`'s
     200+ jobs on a click. A gate's held run is never deleted here. Best-effort end to end.
     """
@@ -1745,7 +1765,7 @@ def settle_unknown(gh: GhApi, pr: PrState, sleep: Callable[[float], None]) -> Pr
 def _still_front(gh: GhApi, pr: PrState, left: set[int]) -> bool:
     """Whether the PR is still armed, on the same head, and first in line.
 
-    A decision is taken on a snapshot, and reading eight contexts takes a dozen calls. In that
+    A decision is taken on a snapshot, and reading the contexts takes several calls. In that
     time another queue run may have evicted the PR, or its author may have disarmed it or
     pushed. Acting on the stale snapshot would start checks on a PR that has left the line.
 

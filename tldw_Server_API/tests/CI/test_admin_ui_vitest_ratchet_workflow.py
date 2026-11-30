@@ -18,7 +18,6 @@ def test_vitest_digest_contract_documents_event_dependent_trust() -> None:
     )
 
     assert "DIGEST_TRUST_BOUNDARY:" in workflow_source
-    assert "workflow_run uses the default-branch workflow definition" in workflow_source
     assert "pull_request is a same-workflow consistency check" in workflow_source
     assert "workflow_dispatch follows the selected workflow ref" in workflow_source
     assert "trusted workflow digest" not in workflow_source
@@ -32,9 +31,14 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
-    dispatch_input = triggers["workflow_dispatch"]["inputs"]["base_sha"]
-    assert dispatch_input["required"] is True
-    assert dispatch_input["type"] == "string"
+    # A lane of required-checks.yml (TASK-15788): a diagnostic dispatch of the orchestrator passes
+    # its base here. The ratchet steps refuse an empty one, so a dispatch without it fails loudly.
+    dispatch_input = triggers["workflow_call"]["inputs"]["base_sha"]
+    assert dispatch_input == {
+        "description": "The comparison base of a diagnostic dispatch; empty on pull requests.",
+        "type": "string",
+        "default": "",
+    }
 
     steps = workflow["jobs"]["frontend-required"]["steps"]
     named_steps = {step.get("name"): step for step in steps}
@@ -127,7 +131,7 @@ def test_admin_ui_ratchet_retains_exact_reports_after_failure() -> None:
     upload = named_steps["Upload admin-ui ratchet reports"]
 
     assert upload["if"] == (
-        "${{ always() && github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true' }}"
+        "${{ always() && github.base_ref != 'dev' && inputs.admin_ui_changed == 'true' }}"
     )
     assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
     assert upload["with"]["path"].splitlines() == [

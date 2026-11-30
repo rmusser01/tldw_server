@@ -85,12 +85,16 @@ def test_task_files_changed_by_this_change_are_canonical() -> None:
 
 
 def test_backend_required_gives_the_ratchet_the_pr_base() -> None:
-    """Without the base the required gate would fall back to origin/dev, or skip."""
-    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    for job_id, base in {
-        "changes": "${{ github.event.pull_request.base.sha }}",
-        "backend-required": "${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}",
-    }.items():
+    """Without the base the required gate would fall back to origin/dev, or skip. On dev PRs the
+    pre-commit lane runs the ratchet (it moved there from backend-required's change detection,
+    TASK-15788); on main PRs backend-required does."""
+    workflows = REPO_ROOT / ".github" / "workflows"
+    for workflow, job_id, base in (
+        ("pre-commit.yml", "run-pre-commit", "${{ github.event.pull_request.base.sha }}"),
+        ("backend-required.yml", "backend-required",
+         "${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}"),
+    ):
+        jobs = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))["jobs"]
         (step,) = [
             step for step in jobs[job_id]["steps"]
             if "test_backlog_task_format_ratchet.py" in step.get("run", "")

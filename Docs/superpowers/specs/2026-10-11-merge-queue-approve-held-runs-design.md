@@ -62,6 +62,11 @@ approved, so a queue rebase never re-runs the full suite; that keeps old 4.5's d
 
 ## 4. What changes, by section of the old spec
 
+(2026-11-30, TASK-15788: the gates below are now lanes of one workflow, `required-checks.yml`, whose aggregate is
+the one required check. After a rebase the queue approves that one held run; its `queue-tick` sends the kick; a
+retry re-runs the run's failed jobs and a cancelled run is restarted in full. The kick still lives in
+`security-required.yml`, which keeps only that job. See `2026-11-30-single-required-check-design.md`, section 5.)
+
 **4.1, how each context is started.**
 
 | Context | Today | After |

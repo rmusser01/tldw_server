@@ -10,12 +10,14 @@ from Helper_Scripts.ci import merge_queue as mq
 pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc)
-BACKEND, E2E, CONTAINER = "backend-required", "e2e-required", "container-build-check"
+# The one gate context (the orchestrator's aggregate, TASK-15788) and the license status. The
+# rules are per context, so these two exercise every row the seven gates used to.
+GATE = "All required checks pass (v1)"
 LICENSE = "frontend-license-policy/trusted/dev"
 
 
 def _run(
-    context: str = BACKEND,
+    context: str = GATE,
     conclusion: str = "success",
     minutes_ago: int = 1,
     status: str = "completed",
@@ -42,20 +44,15 @@ def _pr(**kw: object) -> mq.PrState:
     return mq.PrState(**base)
 
 
-def test_the_eight_required_contexts() -> None:
-    """Seven gate check runs started by approving their held pull_request runs; one license status
-    dispatched on dev (spec 4.1)."""
+def test_the_required_contexts() -> None:
+    """One gate check run, the orchestrator's aggregate, started by approving its held pull_request
+    run; one license status dispatched on dev (spec 4.1, TASK-15788)."""
     assert [(c.name, c.workflow, c.kind) for c in mq.CONTEXTS] == [
-        ("backend-required", "backend-required.yml", "check"),
-        ("security-required", "security-required.yml", "check"),
-        ("coverage-required", "coverage-required.yml", "check"),
-        ("frontend-required", "frontend-required.yml", "check"),
-        ("e2e-required", "e2e-required.yml", "check"),
-        ("container-build-check", "container-build-check.yml", "check"),
-        ("E2E Critical (Tier 1 + Journeys)", "frontend-e2e-tiers.yml", "check"),
+        ("All required checks pass (v1)", "required-checks.yml", "check"),
         ("frontend-license-policy/trusted/dev", "frontend-license-gate.yml", "status"),
     ]
-    assert {c.workflow for c in mq.CONTEXTS[:7]} == mq.GATE_WORKFLOWS
+    assert {"required-checks.yml"} == mq.GATE_WORKFLOWS
+    assert mq.CONTEXTS[0].name.startswith(mq.AGGREGATE_PREFIX) and mq.ORCHESTRATOR == "required-checks.yml"
     assert mq.LICENSE.name == "frontend-license-policy/trusted/dev"
     assert mq.REPO.count("/") == 1 and mq.BASE == "dev"
 
@@ -84,8 +81,9 @@ def test_rearmed_pr_rejoins_at_the_back() -> None:
         ((_run(status="in_progress"),), "running"),
         ((_run(status="queued"), _run(conclusion="failure", minutes_ago=9)), "running"),
         ((_run(),), "passed"),
-        ((_run(conclusion="neutral"),), "passed"),
-        ((_run(conclusion="skipped"),), "passed"),
+        # A context other than the aggregate (which must succeed) passes on neutral or skipped.
+        ((_run(LICENSE, conclusion="neutral"),), "passed"),
+        ((_run(LICENSE, conclusion="skipped"),), "passed"),
         ((_run(conclusion="failure"),), "failed"),
         ((_run(conclusion="timed_out"),), "failed"),
         ((_run(conclusion="failure", minutes_ago=9), _run(conclusion="cancelled", minutes_ago=2)), "failed"),
@@ -113,38 +111,36 @@ def test_context_state_table(runs: list[mq.CheckRun], state: str) -> None:
         (_pr(merge_state="BEHIND"), "rebase", mq.ALL_CONTEXTS),
         (_pr(merge_state="DIRTY"), "evict", ()),
         # Spec 4.1, one row each.
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)) + (_run(E2E, status="in_progress"),)),
-         "wait", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)) + (
-            _run(E2E, "failure", 30), _run(E2E, "failure", 2))), "evict", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)) + (_run(E2E, "failure"),)), "retry", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E, LICENSE))), "start", (E2E, LICENSE)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)) + (_run(GATE, status="in_progress"),)),
+         "wait", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)) + (
+            _run(GATE, "failure", 30), _run(GATE, "failure", 2))), "evict", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)) + (_run(GATE, "failure"),)), "retry", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(LICENSE,))), "start", (LICENSE,)),
         (_pr(merge_state="BLOCKED", checks=()), "start", mq.ALL_CONTEXTS),
         (_pr(merge_state="BLOCKED", checks=tuple(_run(n, "cancelled") for n in mq.ALL_CONTEXTS)),
          "start", mq.ALL_CONTEXTS),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)), head_committed_at=NOW - timedelta(minutes=2)),
-         "wait", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)), head_committed_at=NOW + timedelta(minutes=5)),
-         "start", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E,)), head_committed_at=NOW + timedelta(seconds=30)),
-         "wait", (E2E,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)), head_committed_at=NOW - timedelta(minutes=2)),
+         "wait", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)), head_committed_at=NOW + timedelta(minutes=5)),
+         "start", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=_green(without=(GATE,)), head_committed_at=NOW + timedelta(seconds=30)),
+         "wait", (GATE,)),
         # Section 6, the green rows.
         (_pr(merge_state="CLEAN", checks=_green(5)), "wait", ()),
         (_pr(merge_state="UNSTABLE", checks=_green(5)), "wait", ()),
         (_pr(merge_state="CLEAN", checks=_green(16)), "evict", ()),
-        (_pr(merge_state="CLEAN", checks=_green(16, without=(E2E,)) + (_run(E2E, minutes_ago=14),)), "wait", ()),
+        (_pr(merge_state="CLEAN", checks=_green(16, without=(GATE,)) + (_run(GATE, minutes_ago=14),)), "wait", ()),
         # dev does not require conversations to be resolved: BLOCKED with everything green is
         # the merge state lagging the checks, whatever the review threads say.
         (_pr(merge_state="BLOCKED", checks=_green()), "wait", ()),
-        (_pr(merge_state="CLEAN", checks=_green(3) + (_run(E2E, "failure", 20),)), "wait", ()),
+        (_pr(merge_state="CLEAN", checks=_green(3) + (_run(GATE, "failure", 20),)), "wait", ()),
         (_pr(merge_state="DRAFT", checks=_green()), "wait", ()),
         # Combinations: the order of the 4.1 rows.
-        (_pr(merge_state="BLOCKED", checks=(_run(BACKEND, "failure", 30), _run(BACKEND, "failure", 2),
-                                            _run(E2E, "failure"))), "evict", (BACKEND,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E, CONTAINER)) + (_run(E2E, "failure"),)),
-         "retry", (E2E,)),
-        (_pr(merge_state="BLOCKED", checks=_green(without=(E2E, CONTAINER)) + (_run(E2E, status="queued"),)),
-         "start", (CONTAINER,)),
+        (_pr(merge_state="BLOCKED", checks=(_run(GATE, "failure", 30), _run(GATE, "failure", 2),
+                                            _run(LICENSE, "failure"))), "evict", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=(_run(GATE, "failure"),)), "retry", (GATE,)),
+        (_pr(merge_state="BLOCKED", checks=(_run(GATE, status="queued"),)), "start", (LICENSE,)),
     ],
     ids=[
         "unknown-waits", "behind-rebases-and-starts-all", "dirty-evicts",
@@ -165,36 +161,36 @@ def test_decide_front_table(pr: mq.PrState, kind: str, contexts: tuple[str, ...]
 def test_a_failure_is_acted_on_while_other_contexts_are_still_running() -> None:
     """Only a FAILED gate wakes the queue (spec 4.6). If it waited for the slower gates, and they
     then passed, nothing would wake it again and the failed context would never be retried."""
-    still_running = tuple(_run(n, status="in_progress") for n in mq.ALL_CONTEXTS if n != BACKEND)
-    once = mq.decide_front(_pr(merge_state="BLOCKED", checks=still_running + (_run(BACKEND, "failure"),)), NOW)
-    assert (once.kind, once.contexts) == ("retry", (BACKEND,))
+    still_running = tuple(_run(n, status="in_progress") for n in mq.ALL_CONTEXTS if n != GATE)
+    once = mq.decide_front(_pr(merge_state="BLOCKED", checks=still_running + (_run(GATE, "failure"),)), NOW)
+    assert (once.kind, once.contexts) == ("retry", (GATE,))
     twice = mq.decide_front(_pr(merge_state="BLOCKED", checks=still_running + (
-        _run(BACKEND, "failure", 30), _run(BACKEND, "failure", 2))), NOW)
-    assert (twice.kind, twice.contexts, twice.slug) == ("evict", (BACKEND,), "failed-twice")
+        _run(GATE, "failure", 30), _run(GATE, "failure", 2))), NOW)
+    assert (twice.kind, twice.contexts, twice.slug) == ("evict", (GATE,), "failed-twice")
 
 
 def test_a_context_being_retried_is_running_not_failed() -> None:
     """The retry is in flight: no second retry, no eviction, until it finishes."""
-    checks = _green(without=(BACKEND,)) + (_run(BACKEND, "failure", 9), _run(BACKEND, status="queued"))
+    checks = _green(without=(GATE,)) + (_run(GATE, "failure", 9), _run(GATE, status="queued"))
     action = mq.decide_front(_pr(merge_state="BLOCKED", checks=checks), NOW)
-    assert (action.kind, action.contexts) == ("wait", (BACKEND,))
+    assert (action.kind, action.contexts) == ("wait", (GATE,))
 
 
 def test_failed_twice_links_both_runs_of_each_such_context() -> None:
-    checks = _green(without=(BACKEND, LICENSE)) + (
-        _run(BACKEND, "failure", 40, url="b0"), _run(BACKEND, "failure", 30, url="b1"),
-        _run(BACKEND, "failure", 2, url="b2"),
+    checks = _green(without=(GATE, LICENSE)) + (
+        _run(GATE, "failure", 40, url="b0"), _run(GATE, "failure", 30, url="b1"),
+        _run(GATE, "failure", 2, url="b2"),
         _run(LICENSE, "failure", 20, url="l1"), _run(LICENSE, "failure", 1, url="l2"),
     )
     action = mq.decide_front(_pr(merge_state="BLOCKED", checks=checks), NOW)
     assert action.links == ("b1", "b2", "l1", "l2")
-    assert action.reason == f"{BACKEND}, {LICENSE} failed twice"
+    assert action.reason == f"{GATE}, {LICENSE} failed twice"
 
 
 def test_retry_links_the_failed_run_of_each_failed_context() -> None:
-    checks = _green(without=(BACKEND, E2E)) + (_run(BACKEND, "failure", url="b"), _run(E2E, "failure", url="e"))
+    checks = _green(without=(GATE, LICENSE)) + (_run(GATE, "failure", url="b"), _run(LICENSE, "failure", url="e"))
     action = mq.decide_front(_pr(merge_state="BLOCKED", checks=checks), NOW)
-    assert (action.kind, action.contexts, action.links) == ("retry", (BACKEND, E2E), ("b", "e"))
+    assert (action.kind, action.contexts, action.links) == ("retry", (GATE, LICENSE), ("b", "e"))
 
 
 def test_a_run_of_an_unknown_context_is_ignored() -> None:
@@ -203,14 +199,14 @@ def test_a_run_of_an_unknown_context_is_ignored() -> None:
 
 
 def test_a_young_head_wait_is_marked_young() -> None:
-    pr = _pr(merge_state="BLOCKED", checks=_green(without=(E2E,)), head_committed_at=NOW - timedelta(minutes=1))
+    pr = _pr(merge_state="BLOCKED", checks=_green(without=(GATE,)), head_committed_at=NOW - timedelta(minutes=1))
     assert mq.decide_front(pr, NOW).slug == "young"
 
 
 def test_a_missing_license_is_started_while_gates_run_unless_the_head_is_young() -> None:
     """The license gate runs on dev and has no queue-tick: left waiting behind running gates, nothing
     would start it once they finish."""
-    running = _green(without=(E2E, LICENSE)) + (_run(E2E, status="in_progress"),)
+    running = _green(without=(GATE, LICENSE)) + (_run(GATE, status="in_progress"),)
     old = mq.decide_front(_pr(merge_state="BLOCKED", checks=running), NOW)
     assert (old.kind, old.contexts) == ("start", (LICENSE,))
     young = mq.decide_front(_pr(merge_state="BLOCKED", checks=running, head_committed_at=NOW - timedelta(minutes=1)), NOW)
@@ -220,7 +216,7 @@ def test_a_missing_license_is_started_while_gates_run_unless_the_head_is_young()
 @pytest.mark.parametrize("required", [False, True])
 def test_server_ci_is_a_queue_gate_only_when_required_on_dev(monkeypatch, required):
     name = "Server CI verdict"
-    contexts = [BACKEND, name] if required else [BACKEND]
+    contexts = [GATE, name] if required else [GATE]
 
     class BranchRules:
         def rest(self, method, path):
@@ -258,3 +254,41 @@ def test_server_ci_is_a_queue_gate_only_when_required_on_dev(monkeypatch, requir
 def test_server_ci_verdict_requires_success(conclusion):
     run = _run("Server CI verdict", conclusion=conclusion)
     assert mq.context_state([run], NOW) == "failed"
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "neutral"])
+def test_the_aggregate_requires_success(conclusion):
+    """It never skips by design (`if: always()`): a skipped or neutral aggregate is a failure here,
+    whatever GitHub counts (TASK-15788)."""
+    assert mq.context_state([_run(GATE, conclusion=conclusion)], NOW) == "failed"
+    assert mq.context_state([_run(GATE)], NOW) == "passed"
+
+
+@pytest.mark.parametrize(
+    ("required", "judged"),
+    [
+        # The ruleset before the switch: the seven legacy names, reported by the same workflow.
+        (["backend-required", "security-required", "coverage-required", "frontend-required", "e2e-required",
+          "container-build-check", "E2E Critical (Tier 1 + Journeys)"], "All required checks pass (v1)"),
+        (["All required checks pass (v1)"], "All required checks pass (v1)"),
+        # A version bump goes with a ruleset update: the queue judges the version the ruleset names.
+        (["All required checks pass (v2)"], "All required checks pass (v2)"),
+        # Two versions at once is ambiguous: keep the built-in one.
+        (["All required checks pass (v1)", "All required checks pass (v2)"], "All required checks pass (v1)"),
+    ],
+    ids=["legacy-ruleset", "v1", "v2", "two-versions"],
+)
+def test_the_aggregate_name_follows_the_dev_ruleset(monkeypatch, required, judged):
+    class BranchRules:
+        def rest(self, method, path):
+            return [{
+                "type": "required_status_checks",
+                "parameters": {"required_status_checks": [{"context": item} for item in required]},
+            }]
+
+    for attribute in ("CONTEXTS", "ALL_CONTEXTS", "BY_NAME", "GATE_WORKFLOWS"):
+        monkeypatch.setattr(mq, attribute, getattr(mq, attribute))
+    mq._configure_server_ci_gate(BranchRules())
+    assert (judged, LICENSE) == mq.ALL_CONTEXTS
+    assert mq.BY_NAME[judged].workflow == "required-checks.yml"
+    assert {"required-checks.yml"} == mq.GATE_WORKFLOWS

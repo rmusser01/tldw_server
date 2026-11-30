@@ -1,18 +1,14 @@
 name: security-required
 
+# This workflow now holds only the merge queue's kick (spec 4.6 of the 2026-10-11 merge-queue
+# redesign). The security gate it used to run is security-lane.yml, a lane of required-checks.yml
+# (TASK-15788). The kick stays here because GitHub dispatches only a workflow file that exists on
+# main, and this one does; a called workflow could not hold the kick's write permissions.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
   workflow_dispatch:
     inputs:
-      base_sha:
-        description: Exact base commit for change detection (manual diagnostic dispatches)
-        required: false
-        type: string
       queue_kick:
-        description: Set to 'true' only by the merge queue, on dev; runs the queue instead of the gate
+        description: Set to 'true' only by the merge queue, on dev; runs the queue
         required: false
         type: string
       wait_run:
@@ -22,264 +18,17 @@ on:
 
 permissions:
   contents: read
-  security-events: read
 
 concurrency:
   group: security-required-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  # A queue kick (spec 4.6 of the 2026-10-11 merge-queue redesign) must never cancel a running kick;
-  # every other run keeps cancel-in-progress.
+  # A queue kick (spec 4.6 of the 2026-10-11 merge-queue redesign) must never cancel a running kick.
   cancel-in-progress: ${{ github.event.inputs.queue_kick != 'true' }}
 
 jobs:
-  # The license wait (license-first) is a step of this job, right after the checkout it is read
-  # from, not a job of its own. The account's hosted runners are shared and often all busy, so
-  # every job that starts after another waits in the queue again: the separate await_license job
-  # took seconds of runner time but cost this workflow one whole extra queue wait (TASK-15735).
-  # Every later step of this job runs only once the wait has passed, and every job after it
-  # reads its verdict from needs.changes.outputs.license_passed.
-  # The admission job went too: it ran only on workflow_run, which this workflow no longer
-  # triggers on (6dc0d9d14e).
-  changes:
-    name: Detect Gate Changes
-    if: github.event.inputs.queue_kick != 'true' || github.ref != 'refs/heads/dev'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      statuses: read
-    outputs:
-      license_passed: ${{ steps.license.outputs.license_passed }}
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - id: license
-        name: Wait for the license audit on this PR head
-        timeout-minutes: 20
-        uses: ./.github/actions/license-first-gate
-        with:
-          enforce: ${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' && github.event_name == 'pull_request' }}
-      - id: detect
-        name: Classify changed files
-        if: steps.license.outputs.license_passed == 'true'
-        uses: ./.github/actions/detect-required-gate-changes
-
-  security-required:
-    name: security-required
-    runs-on: ubuntu-latest
-    needs: [changes]
-    # Runs whenever `changes` was started, and deliberately does not ask for
-    # needs.changes.result == 'success' or a passed license: when either did not
-    # happen this job used to be skipped, and GitHub counts a skipped required job
-    # as satisfied. It now runs and its first steps fail it (TASK-13462, TASK-13502).
-    if: >-
-      always() && !cancelled() &&
-      (github.event.inputs.queue_kick != 'true' || github.ref != 'refs/heads/dev')
-    timeout-minutes: 40
-    steps:
-      # Stays first: no later step uses a status function, so none runs once
-      # this has failed.
-      # `changes` runs the license wait, so a `changes` that ended before the wait reported (a
-      # failed checkout, a lost runner, a wait that crashed or timed out) leaves no verdict: that
-      # is reported as change detection not finishing, not as a licence failure.
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name == 'pull_request' &&
-          needs.changes.outputs.license_passed != 'true'
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          if [ "$CHANGES_RESULT" != "success" ]; then
-            echo "::error::Change detection (the 'changes' job, which runs the license wait) ended as '${CHANGES_RESULT}' before the wait reported a verdict, so the gates were not run. Re-run the workflow."
-          else
-            echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          fi
-          exit 1
-
-      - name: Require change detection to have succeeded
-        if: needs.changes.result != 'success'
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          echo "::error::Change detection (the 'changes' job) ended as '${CHANGES_RESULT}', not 'success', so this gate cannot tell what the head changed and ran nothing. Re-run the workflow."
-          exit 1
-
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install security tooling
-        if: github.base_ref != 'dev' || needs.changes.outputs.security_relevant_changed == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install bandit pyyaml
-
-      - name: No-op pass (security irrelevant change set)
-        if: needs.changes.outputs.security_relevant_changed != 'true'
-        run: echo "No security-relevant paths changed; bandit scan skipped by policy."
-
-      # The last arm is a manual diagnostic dispatch with base_sha (the merge
-      # queue no longer dispatches gates; a dispatched check would not count):
-      # without it a dispatched run skipped this step and passed without a
-      # dependency review. A dispatch has no pull_request payload, so the action
-      # is given both refs: inputs.base_sha and github.sha (the branch's head).
-      - name: Dependency review (high/critical)
-        if: >-
-          github.event_name == 'pull_request' ||
-          github.event_name == 'workflow_run' ||
-          (github.event_name == 'workflow_dispatch' && inputs.base_sha != '')
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
-        with:
-          base-ref: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
-          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fail-on-severity: high
-
-      - name: Run Bandit scan
-        if: needs.changes.outputs.security_relevant_changed == 'true'
-        run: |
-          python -m bandit -r tldw_Server_API/app -f json -o /tmp/bandit_security_required.json --exit-zero
-
-      - name: Enforce high/critical threshold with allowlist
-        if: needs.changes.outputs.security_relevant_changed == 'true'
-        run: |
-          python - <<'PY'
-          import datetime
-          import json
-          from pathlib import Path
-
-          import yaml
-
-          allowlist_path = Path(".github/security/ci-allowlist.yml")
-          allowlist_doc = yaml.safe_load(allowlist_path.read_text(encoding="utf-8")) or {}
-          allow_entries = allowlist_doc.get("allowlist", [])
-
-          today = datetime.date.today()
-          allowed_ids = set()
-          for entry in allow_entries:
-              vuln_id = (entry or {}).get("id")
-              expires = (entry or {}).get("expires")
-              if not vuln_id or not expires:
-                  continue
-              try:
-                  expiry_date = datetime.date.fromisoformat(str(expires))
-              except ValueError:
-                  continue
-              if expiry_date >= today:
-                  allowed_ids.add(vuln_id)
-
-          report = json.loads(Path("/tmp/bandit_security_required.json").read_text(encoding="utf-8"))
-          violations = []
-          for finding in report.get("results", []):
-              severity = str(finding.get("issue_severity", "")).upper()
-              test_id = finding.get("test_id")
-              if severity in {"HIGH", "CRITICAL"} and test_id not in allowed_ids:
-                  violations.append(
-                      {
-                          "test_id": test_id,
-                          "severity": severity,
-                          "filename": finding.get("filename"),
-                          "line_number": finding.get("line_number"),
-                          "issue_text": finding.get("issue_text"),
-                      }
-                  )
-
-          if violations:
-              print("Security threshold violations detected:")
-              for violation in violations:
-                  print(violation)
-              raise SystemExit(1)
-
-          print("No unallowlisted HIGH/CRITICAL findings detected.")
-          PY
-
-      # TASK-13950.19: the AuthNZ (unit-level), http_client and Security suites with TEST_MODE,
-      # TESTING and TLDW_TEST_MODE unset; tests/conftest.py drops them when TLDW_UNSET_TEST_FLAGS=1.
-      # Not production parity: PYTEST_CURRENT_TEST and the root conftests' other test settings
-      # still apply. Postgres cases skip here and run in ci.yml's Postgres shard.
-      - name: Install PortAudio for the TEST_MODE-unset suites
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
-        uses: ./.github/actions/setup-ffmpeg
-        with:
-          install-ffmpeg: 'false'
-          install-portaudio: 'true'
-
-      - name: Setup Python dependencies for the TEST_MODE-unset suites
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
-        uses: ./.github/actions/setup-python-deps
-        with:
-          python-version: "3.12"
-          use-uv: "true"
-          enable-pip-cache: ${{ github.event_name != 'workflow_run' }}
-          cache-dependency-path: |
-            pyproject.toml
-            uv.lock
-          extras: dev
-
-      - name: Security suites with TEST_MODE unset
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
-        env:
-          PYTHONPATH: .
-          # Without this, the explicit -p flags below fail with "Plugin already registered".
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-          # Also un-skips tldw_Server_API/tests/CI/test_unset_test_flags_run.py.
-          TLDW_UNSET_TEST_FLAGS: "1"
-          TLDW_TEST_NO_DOCKER: "1"
-          DISABLE_HEAVY_STARTUP: "1"
-        run: |
-          python -m pytest -q --disable-warnings -p pytest_asyncio.plugin \
-            -p pytest_timeout --timeout=300 -o timeout_method=signal \
-            tldw_Server_API/tests/http_client \
-            tldw_Server_API/tests/AuthNZ/unit \
-            tldw_Server_API/tests/AuthNZ_Unit \
-            tldw_Server_API/tests/Security \
-            tldw_Server_API/tests/CI/test_unset_test_flags_run.py
-
-  # Wakes the merge queue when the gate above fails (spec 4.6 of
-  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
-  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
-  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
-  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
-  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
-  queue-tick:
-    name: Merge queue tick
-    needs: [security-required]
-    if: >-
-      always() && !cancelled() &&
-      needs.security-required.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"
-
-  # The merge queue's wake-up (spec 4.6, D3). A queue-tick, or the queue itself, dispatches this
-  # workflow on dev with queue_kick=true: GitHub starts a dispatch only for a workflow file that
-  # exists on main, and merge-queue.yml does not yet. Every gate job above skips; this job waits
-  # for the run named by wait_run (if any), then runs the queue. It checks out dev, never a pull
-  # request, so the code holding these write permissions is always dev's.
+  # The merge queue's wake-up (spec 4.6, D3). The orchestrator's queue-tick, or the queue itself,
+  # dispatches this workflow on dev with queue_kick=true. This job waits for the run named by
+  # wait_run (if any), then runs the queue. It checks out dev, never a pull request, so the code
+  # holding these write permissions is always dev's.
   queue-kick:
     name: Merge queue kick
     if: >-
@@ -288,14 +37,14 @@ jobs:
       github.ref == 'refs/heads/dev' &&
       (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on')
     runs-on: ubuntu-latest
-    # Same budget as merge-queue.yml's job: a kick may wait 3 minutes for its run, then re-run up to seven gates.
+    # Same budget as merge-queue.yml's job: a kick may wait 3 minutes for its run, then re-run the gate run.
     timeout-minutes: 15
     permissions:
       # write: rebase the front PR's branch, comment and disarm, approve/re-run/cancel/delete runs.
       contents: write
       pull-requests: write
       actions: write
-      # read: the seven required check runs and the license commit status on the front PR's head.
+      # read: the required check runs and the license commit status on the front PR's head.
       checks: read
       statuses: read
     steps:

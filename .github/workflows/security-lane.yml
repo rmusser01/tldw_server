@@ -1,0 +1,170 @@
+name: security-lane
+
+# A lane of required-checks.yml (TASK-15788): the static security gate that was the
+# security-required workflow's job. The orchestrator runs it when a security-relevant path or a
+# dependency manifest changed; otherwise bandit would not run and the dependency review would find
+# no manifest change. The license wait, change detection, refusal steps and queue-tick live in the
+# orchestrator. It is its own file because security-required.yml must stay dispatchable to host
+# the merge queue's kick, and a called workflow cannot hold that job's write permissions.
+on:
+  workflow_call:
+    inputs:
+      backend_changed:
+        description: Whether backend paths changed (main PRs run the TEST_MODE-unset suites).
+        type: string
+        required: true
+      security_relevant_changed:
+        description: Whether security-relevant paths changed (bandit runs).
+        type: string
+        required: true
+      base_sha:
+        description: The comparison base of a diagnostic dispatch; empty on pull requests.
+        type: string
+        default: ''
+    outputs:
+      verdict:
+        description: The security-required job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.security-required.result }}
+
+permissions:
+  contents: read
+  security-events: read
+
+jobs:
+  security-required:
+    name: security-required
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install security tooling
+        if: github.base_ref != 'dev' || inputs.security_relevant_changed == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit pyyaml
+
+      - name: No-op pass (security irrelevant change set)
+        if: inputs.security_relevant_changed != 'true'
+        run: echo "No security-relevant paths changed; bandit scan skipped by policy."
+
+      # The second arm is a diagnostic dispatch of the orchestrator with base_sha (the merge queue
+      # never dispatches gates; a dispatched check would not count): without it a dispatched run
+      # skipped this step and passed without a dependency review. A dispatch has no pull_request
+      # payload, so the action is given both refs: inputs.base_sha and github.sha.
+      - name: Dependency review (high/critical)
+        if: github.event_name == 'pull_request' || inputs.base_sha != ''
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
+        with:
+          base-ref: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fail-on-severity: high
+
+      - name: Run Bandit scan
+        if: inputs.security_relevant_changed == 'true'
+        run: |
+          python -m bandit -r tldw_Server_API/app -f json -o /tmp/bandit_security_required.json --exit-zero
+
+      - name: Enforce high/critical threshold with allowlist
+        if: inputs.security_relevant_changed == 'true'
+        run: |
+          python - <<'PY'
+          import datetime
+          import json
+          from pathlib import Path
+
+          import yaml
+
+          allowlist_path = Path(".github/security/ci-allowlist.yml")
+          allowlist_doc = yaml.safe_load(allowlist_path.read_text(encoding="utf-8")) or {}
+          allow_entries = allowlist_doc.get("allowlist", [])
+
+          today = datetime.date.today()
+          allowed_ids = set()
+          for entry in allow_entries:
+              vuln_id = (entry or {}).get("id")
+              expires = (entry or {}).get("expires")
+              if not vuln_id or not expires:
+                  continue
+              try:
+                  expiry_date = datetime.date.fromisoformat(str(expires))
+              except ValueError:
+                  continue
+              if expiry_date >= today:
+                  allowed_ids.add(vuln_id)
+
+          report = json.loads(Path("/tmp/bandit_security_required.json").read_text(encoding="utf-8"))
+          violations = []
+          for finding in report.get("results", []):
+              severity = str(finding.get("issue_severity", "")).upper()
+              test_id = finding.get("test_id")
+              if severity in {"HIGH", "CRITICAL"} and test_id not in allowed_ids:
+                  violations.append(
+                      {
+                          "test_id": test_id,
+                          "severity": severity,
+                          "filename": finding.get("filename"),
+                          "line_number": finding.get("line_number"),
+                          "issue_text": finding.get("issue_text"),
+                      }
+                  )
+
+          if violations:
+              print("Security threshold violations detected:")
+              for violation in violations:
+                  print(violation)
+              raise SystemExit(1)
+
+          print("No unallowlisted HIGH/CRITICAL findings detected.")
+          PY
+
+      # TASK-13950.19: the AuthNZ (unit-level), http_client and Security suites with TEST_MODE,
+      # TESTING and TLDW_TEST_MODE unset; tests/conftest.py drops them when TLDW_UNSET_TEST_FLAGS=1.
+      # Not production parity: PYTEST_CURRENT_TEST and the root conftests' other test settings
+      # still apply. Postgres cases skip here and run in ci.yml's Postgres shard.
+      - name: Install PortAudio for the TEST_MODE-unset suites
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Setup Python dependencies for the TEST_MODE-unset suites
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: "3.12"
+          use-uv: "true"
+          enable-pip-cache: ${{ github.event_name != 'workflow_run' }}
+          cache-dependency-path: |
+            pyproject.toml
+            uv.lock
+          extras: dev
+
+      - name: Security suites with TEST_MODE unset
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        env:
+          PYTHONPATH: .
+          # Without this, the explicit -p flags below fail with "Plugin already registered".
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          # Also un-skips tldw_Server_API/tests/CI/test_unset_test_flags_run.py.
+          TLDW_UNSET_TEST_FLAGS: "1"
+          TLDW_TEST_NO_DOCKER: "1"
+          DISABLE_HEAVY_STARTUP: "1"
+        run: |
+          python -m pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout --timeout=300 -o timeout_method=signal \
+            tldw_Server_API/tests/http_client \
+            tldw_Server_API/tests/AuthNZ/unit \
+            tldw_Server_API/tests/AuthNZ_Unit \
+            tldw_Server_API/tests/Security \
+            tldw_Server_API/tests/CI/test_unset_test_flags_run.py

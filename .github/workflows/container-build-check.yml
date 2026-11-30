@@ -1,65 +1,23 @@
 name: container-build-check
 
+# A lane of required-checks.yml (TASK-15788), which decides when it runs: on main PRs, never on
+# dev ones (ADR-106). The required check is that workflow's aggregate, which reads `verdict`:
+# the build matrix's result. The former container-build-check job only checked that result, so it
+# was folded into the verdict, and the license wait, change detection and queue-tick live in the
+# orchestrator.
 on:
-  # Retain skipped check results for the required dev context.
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      verdict:
+        description: The build matrix's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.build.result }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: container-build-check-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  admission:
-    if: >-
-      vars.LICENSE_FIRST_CI_ENABLED == 'true' &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success'
-    uses: ./.github/workflows/license-first-admission.yml
-    with:
-      workflow_file: container-build-check.yml
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      statuses: read
-
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request' && github.base_ref != 'dev'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
   build:
     name: build (${{ matrix.name }})
-    needs: [admission, await_license]
-    if: >-
-      always() && !cancelled() &&
-      github.base_ref != 'dev' &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      )
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout_minutes || 30 }}
     strategy:
@@ -103,7 +61,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # These preinstalled host SDKs are unused by the unchanged Docker build.
@@ -126,6 +84,9 @@ jobs:
           push: false
           load: ${{ matrix.backend }}
           tags: tldw-container-check:${{ matrix.name }}
+          # Restore only: publish-ghcr-main.yml saves the app image's layers on push to main, and a
+          # PR never saves (a PR-scoped cache no other PR can read only evicts useful entries).
+          cache-from: type=gha
 
       - name: Verify backend local package imports
         if: matrix.backend
@@ -137,76 +98,3 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges \
             --entrypoint python "$image_id" -I -c \
             "import mcp_unified; import tldw_profile_core"
-
-  container-build-check:
-    name: container-build-check
-    # The last arm makes a license wait that was cancelled, failed or negative
-    # reach the refusal step below and go red. Without it this job is skipped,
-    # and GitHub counts a skipped required job as satisfied (TASK-13502).
-    if: >-
-      always() && !cancelled() &&
-      github.base_ref != 'dev' &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
-        )
-      )
-    needs: [build, admission, await_license]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
-        run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          exit 1
-
-      - name: Check matrix results
-        run: |
-          if [ "${{ needs.build.result }}" != "success" ]; then
-            echo "::error::One or more container builds failed"
-            exit 1
-          fi
-
-  # Wakes the merge queue when the gate above fails (spec 4.6 of
-  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
-  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
-  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
-  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
-  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
-  queue-tick:
-    name: Merge queue tick
-    needs: [container-build-check]
-    if: >-
-      always() && !cancelled() &&
-      needs.container-build-check.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"
