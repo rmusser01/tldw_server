@@ -39,6 +39,8 @@ def stores(request, tmp_path, monkeypatch):
         yield manager, studio
     finally:
         studio.close()
+        if backend is not None:
+            backend.get_pool().close_all()
 
 
 @pytest.fixture
@@ -391,3 +393,52 @@ def test_rejected_storage_write_leaves_both_records_runnable(mounted):
     assert "private test diagnostic" not in response.text  # nosec B101
     assert manager.get_job(job["id"])["status"] == "queued"  # nosec B101
     assert studio.get_optimization(opt["id"])["status"] == "running"  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_before_handler", [True, False])
+async def test_worker_replaying_an_old_lease_preserves_completed_optimization(
+    mounted, monkeypatch, cancel_before_handler
+):
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import jobs_worker
+
+    manager, studio, _, (opt, _, _) = mounted
+    old = enqueue(manager, opt)
+    delayed = manager.acquire_next_job(domain="prompt_studio", queue="default", lease_seconds=60, worker_id="delayed")
+    assert delayed["id"] == old["id"]  # nosec B101
+    if cancel_before_handler:
+        assert manager.cancel_job(old["id"])  # nosec B101
+    new = enqueue(manager, opt)
+    newer = manager.acquire_next_job(domain="prompt_studio", queue="default", lease_seconds=60, worker_id="new")
+    assert manager.complete_job(  # nosec B101
+        new["id"],
+        worker_id="new",
+        lease_id=newer.get("lease_id"),
+        expected_uuid=new["uuid"],
+        completion_token=new["uuid"],
+        result={"value": "later success"},
+    )
+    studio.update_optimization(opt["id"], {"status": "completed", "final_metrics": {"score": 1}}, set_completed_at=True)
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _owner: JobProcessor(studio))
+    if cancel_before_handler:
+        with pytest.raises(jobs_worker.PromptStudioJobError) as exc:
+            await jobs_worker._handle_job(delayed, job_manager=manager)
+        assert exc.value.failure_code == "job_cancelled"  # nosec B101
+    else:
+        # The worker may recover the completed Prompt result before its own
+        # core lease is cancelled and the SDK rejects its completion.
+        result = await jobs_worker._handle_job(delayed, job_manager=manager)
+        assert result["final_metrics"] == {"score": 1}  # nosec B101
+        assert manager.cancel_job(old["id"])  # nosec B101
+        assert not manager.complete_job(  # nosec B101
+            old["id"],
+            worker_id="delayed",
+            lease_id=delayed.get("lease_id"),
+            expected_uuid=old["uuid"],
+            completion_token=old["uuid"],
+            result=result,
+        )
+        await jobs_worker._reconcile_rejected_optimization_completion(delayed, result, manager)
+    winner = studio.get_optimization(opt["id"])
+    assert (winner["status"], winner["final_metrics"]) == ("completed", {"score": 1})  # nosec B101
