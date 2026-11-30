@@ -63,6 +63,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_take_back_sweep_sqlite import (  # noqa: F401 - collected here
+    test_a_workspace_attached_from_a_link_follows_its_link,
     test_take_back_pauses_schedules_definitions_and_triggers,
     test_take_back_revokes_share_links_made_in_its_window,
     test_take_back_revokes_workspace_shares_made_in_its_window,

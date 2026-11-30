@@ -392,7 +392,7 @@ class SharedWorkspaceRepo:
         """Every unrevoked share of the user's workspaces to a team or an organisation, whatever the workspace.
 
         A row of scope "token" is a recipient's attachment of a share link, not a share the owner made: the link's
-        own revocation decides it, and a revoked row is never created again for that recipient.
+        own revocation decides it, and a revoked row is never created again for any recipient of that link.
         """
         rows = await self.db_pool.fetchall(
             """
