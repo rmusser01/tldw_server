@@ -2051,10 +2051,9 @@ async def restore_prompt_version(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found.")
 
         updated_uuid, _msg = db.restore_prompt_version(int(prompt_details["id"]), version)
-        if updated_uuid:
-            updated_prompt = db.fetch_prompt_details(updated_uuid, include_deleted=True)
-        else:
-            updated_prompt = db.fetch_prompt_details(int(prompt_details["id"]), include_deleted=True)
+        if not updated_uuid:
+            raise ConflictError("The requested prompt version could not be restored.")
+        updated_prompt = db.fetch_prompt_details(updated_uuid, include_deleted=True)
 
         if not updated_prompt:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found after restore.")

@@ -119,6 +119,8 @@ _PROMPTS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 
 
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROMPT_TEXT_FIELDS = ("name", "author", "details", "system_prompt", "user_prompt")
+_PROMPT_RESTORE_FIELDS = (*_PROMPT_TEXT_FIELDS, "prompt_format", "prompt_schema_version", "prompt_definition", "keywords")
 
 
 # --- Database Class ---
@@ -1053,7 +1055,7 @@ class PromptsDatabase:
         return None
 
     def _log_sync_event(self, conn: sqlite3.Connection, entity: str, entity_uuid: str, operation: str, version: int,
-                        payload: Optional[dict] = None):
+                        payload: Optional[dict] = None) -> int | None:
         if not entity or not entity_uuid or not operation:
             logging.error("Sync log attempt with missing entity, uuid, or operation.")
             return
@@ -1061,11 +1063,12 @@ class PromptsDatabase:
         client_id = self.client_id
         payload_json = json.dumps(payload, separators=(',', ':')) if payload else None
         try:
-            conn.execute("""
+            cursor = conn.execute("""
                          INSERT INTO sync_log (entity, entity_uuid, operation, timestamp, client_id, version, payload)
                          VALUES (?, ?, ?, ?, ?, ?, ?)
                          """, (entity, entity_uuid, operation, current_time, client_id, version, payload_json))
             logging.debug(f"Logged sync: {entity} {entity_uuid} {operation} v{version} at {current_time}")
+            return cursor.lastrowid
         except sqlite3.Error as e:
             logging.error(f"Failed insert sync_log for {entity} {entity_uuid}: {e}", exc_info=True)
             raise DatabaseError(f"Failed to log sync event: {e}") from e  # noqa: TRY003
@@ -1128,137 +1131,112 @@ class PromptsDatabase:
             raise DatabaseError(f"Failed FTS update PromptKeyword ID {keyword_id}: {e}") from e  # noqa: TRY003
 
     # --- Version History ---
-    def _fetch_prompt_versions_from_sync_log(self, prompt_uuid: str) -> list[dict[str, Any]]:
-        """Build version entries for a prompt using sync_log snapshots."""
-        if not prompt_uuid:
-            return []
+    def _finish_prompt_snapshot(
+        self, conn: sqlite3.Connection, change_id: int | None, prompt_id: int, snapshot: dict[str, Any],
+    ) -> None:
+        """Complete the reserved parent event with the actual membership in the same transaction."""
+        snapshot["keywords"] = self.fetch_keywords_for_prompt(prompt_id)
+        updated = conn.execute(
+            "UPDATE sync_log SET payload = ? WHERE change_id = ?",
+            (json.dumps(snapshot, separators=(",", ":")), change_id),
+        )
+        if updated.rowcount != 1:
+            raise DatabaseError("Could not record prompt version keyword membership.")
+
+    @staticmethod
+    def _prompt_version_entry(row: sqlite3.Row) -> dict[str, Any] | None:
+        """Read an authored sync snapshot. Older rows can lack restorable membership."""
         try:
-            cursor = self.execute_query(
-                """SELECT change_id, version, timestamp, payload
-                   FROM sync_log
-                   WHERE entity = 'Prompts'
-                     AND entity_uuid = ?
-                     AND operation IN ('create', 'update')
-                   ORDER BY version ASC, change_id ASC""",
-                (prompt_uuid,)
-            )
-            versions_by_number: dict[int, dict[str, Any]] = {}
-            for row in cursor.fetchall():
-                row_dict = dict(row)
-                ver = int(row_dict['version']) if isinstance(row_dict.get('version'), (int,)) else None
-                if ver is None or ver in versions_by_number:
-                    continue
-                payload_raw = row_dict.get('payload')
-                payload: Optional[dict[str, Any]] = None
-                if payload_raw:
-                    try:
-                        payload = json.loads(payload_raw) if isinstance(payload_raw, str) else payload_raw
-                    except json.JSONDecodeError:
-                        payload = None
-                entry: dict[str, Any] = {
-                    "version": ver,
-                    "created_at": row_dict.get("timestamp"),
-                    "comment": None,
-                }
-                if isinstance(payload, dict):
-                    entry.update({
-                        "name": payload.get("name"),
-                        "author": payload.get("author"),
-                        "details": payload.get("details"),
-                        "system_prompt": payload.get("system_prompt"),
-                        "user_prompt": payload.get("user_prompt"),
-                        "prompt_format": payload.get("prompt_format"),
-                        "prompt_schema_version": payload.get("prompt_schema_version"),
-                        "prompt_definition": payload.get("prompt_definition"),
-                    })
-                versions_by_number[ver] = entry
-            return [versions_by_number[v] for v in sorted(versions_by_number)]
-        except (DatabaseError, sqlite3.Error) as e:
-            logging.error(f"Error fetching version history for prompt UUID {prompt_uuid}: {e}")
-            return []
+            payload = json.loads(row["payload"] or "null")
+        except (ValueError, TypeError, RecursionError):
+            return None
+        if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
+            return None
+
+        content = {field: payload.get(field) for field in _PROMPT_TEXT_FIELDS}
+        if any(value is not None and not isinstance(value, str) for value in content.values()):
+            return None
+        prompt_format = payload.get("prompt_format", "legacy")
+        schema_version = payload.get("prompt_schema_version")
+        definition = payload.get("prompt_definition")
+        if isinstance(definition, str):
+            try:
+                definition = json.loads(definition)
+            except (ValueError, RecursionError):
+                return None
+        if prompt_format not in ("legacy", "structured") or (definition is not None and not isinstance(definition, dict)):
+            return None
+        if schema_version is not None and type(schema_version) is not int:
+            return None
+
+        keywords = payload.get("keywords")
+        if not isinstance(keywords, list) or not all(isinstance(word, str) and word.strip() for word in keywords):
+            keywords = None
+        # Link events have their own version and can be pruned independently.
+        # They cannot identify the membership of an arbitrary past prompt write.
+        restorable = (
+            keywords is not None
+            and bool(content["name"].strip())
+            and all(field in payload for field in _PROMPT_TEXT_FIELDS)
+            and (prompt_format == "legacy" or (definition is not None and schema_version is not None))
+        )
+        if restorable:
+            try:
+                prepare_recipe_storage_fields(
+                    prompt_format, schema_version, definition,
+                    system_prompt=content["system_prompt"], user_prompt=content["user_prompt"],
+                )
+            except (ValueError, RecursionError):
+                restorable = False
+        return {
+            "version": row["version"], "created_at": row["timestamp"], "comment": None,
+            **content, "prompt_format": prompt_format, "prompt_schema_version": schema_version,
+            "prompt_definition": definition, "keywords": keywords, "restorable": restorable,
+        }
+
+    def _fetch_prompt_versions_from_sync_log(
+        self, prompt_uuid: str, *, version: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read available authored versions in log order, optionally selecting a single version."""
+        query = """SELECT version, timestamp, payload FROM sync_log
+                   WHERE entity = 'Prompts' AND entity_uuid = ? AND operation IN ('create', 'update')"""
+        params: list[Any] = [prompt_uuid]
+        if version is not None:
+            query += " AND version = ?"
+            params.append(version)
+        cursor = self.execute_query(query + " ORDER BY version, change_id", tuple(params))
+        versions: dict[int, dict[str, Any]] = {}
+        for row in cursor:
+            number = row["version"]
+            previous = versions.get(number)
+            if previous is not None and previous["restorable"]:
+                continue
+            entry = self._prompt_version_entry(row)
+            if entry is not None and (previous is None or entry["restorable"]):
+                versions[number] = entry
+        return list(versions.values())
 
     def get_prompt_versions(self, prompt_id: int) -> list[dict[str, Any]]:
-        """Return version history for a prompt, enriched by sync_log when available."""
-        try:
-            prompt = self.fetch_prompt_details(prompt_id, include_deleted=True)
-            if not prompt:
-                return []
-            versions = self._fetch_prompt_versions_from_sync_log(prompt.get("uuid"))
-            if versions:
-                return versions
-            current_version = int(prompt.get("version", 1)) if isinstance(prompt.get("version"), (int,)) else 1
-            return [
-                {"version": v, "created_at": None, "comment": None}
-                for v in range(1, max(1, current_version) + 1)
-            ]
-        except (DatabaseError, sqlite3.Error) as e:
-            logging.error(f"Error building version history for prompt {prompt_id}: {e}")
-            return []
-
-    def _fetch_prompt_version_payload(self, prompt_uuid: str, version: int) -> Optional[dict[str, Any]]:
-        """Fetch a specific prompt version payload from sync_log."""
-        if not prompt_uuid:
-            return None
-        try:
-            cursor = self.execute_query(
-                """SELECT payload
-                   FROM sync_log
-                   WHERE entity = 'Prompts'
-                     AND entity_uuid = ?
-                     AND operation IN ('create', 'update')
-                     AND version = ?
-                   ORDER BY change_id ASC
-                   LIMIT 1""",
-                (prompt_uuid, version)
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            row_dict = dict(row)
-            payload_raw = row_dict.get('payload')
-            if not payload_raw:
-                return None
-            if isinstance(payload_raw, dict):
-                return payload_raw
-            try:
-                return json.loads(payload_raw)
-            except json.JSONDecodeError:
-                return None
-        except (DatabaseError, sqlite3.Error) as e:
-            logging.error(f"Error fetching prompt version payload for {prompt_uuid} v{version}: {e}")
-            return None
+        """List recorded authored snapshots, including inspectable incomplete historical rows."""
+        prompt = self.get_prompt_by_id(prompt_id, include_deleted=True)
+        return self._fetch_prompt_versions_from_sync_log(prompt["uuid"]) if prompt else []
 
     def restore_prompt_version(self, prompt_id: int, version: int) -> tuple[Optional[str], str]:
-        """Restore a prompt to a previous version using sync_log snapshots."""
+        """Restore authored content and membership as a new version, retaining current usage."""
         if not isinstance(version, int) or version < 1:
-            raise InputError("Version must be a positive integer.")  # noqa: TRY003
-        prompt = self.fetch_prompt_details(prompt_id, include_deleted=True)
-        if not prompt:
-            raise InputError(f"Prompt with ID {prompt_id} not found.")  # noqa: TRY003
-        payload = self._fetch_prompt_version_payload(prompt.get("uuid"), version)
-        if not payload:
-            raise InputError(f"Version {version} not found for prompt {prompt_id}.")  # noqa: TRY003
-
-        update_data: dict[str, Any] = {}
-        for field in (
-            "name",
-            "author",
-            "details",
-            "system_prompt",
-            "user_prompt",
-            "prompt_format",
-            "prompt_schema_version",
-            "prompt_definition",
-        ):
-            if field in payload:
-                update_data[field] = payload.get(field)
-        if "keywords" in payload and isinstance(payload.get("keywords"), list):
-            update_data["keywords"] = payload.get("keywords")
-
-        if not update_data:
-            return None, f"No snapshot data available for version {version}."
-
-        return self.update_prompt_by_id(int(prompt.get("id")), update_data)
+            raise InputError("Version must be a positive integer.")
+        with self.transaction():
+            prompt = self.get_prompt_by_id(prompt_id, include_deleted=True)
+            if not prompt:
+                raise InputError(f"Prompt with ID {prompt_id} not found.")
+            entries = self._fetch_prompt_versions_from_sync_log(prompt["uuid"], version=version)
+            if not entries:
+                raise InputError(f"Version {version} not found for prompt {prompt_id}.")
+            entry = entries[0]
+            if not entry["restorable"]:
+                raise ConflictError(f"Version {version} has no complete authored snapshot with known keywords.")
+            content = {field: entry[field] for field in _PROMPT_RESTORE_FIELDS}
+            return self.update_prompt_by_id(prompt_id, content)
 
     def _delete_fts_prompt_keyword(self, conn: sqlite3.Connection, keyword_id: int):
         try:
@@ -1438,7 +1416,7 @@ class PromptsDatabase:
                     # Overwrite or undelete-and-update
                     action_taken = "updated"
                     new_version = current_version + 1
-                    update_data = {
+                    snapshot = {
                         'name': name, 'author': author, 'details': details, 'system_prompt': system_prompt,
                         'user_prompt': user_prompt,
                         'prompt_format': prompt_format,
@@ -1480,7 +1458,6 @@ class PromptsDatabase:
                                 "Prompts", prompt_id)
                         raise ConflictError(f"Failed to update prompt '{name}'.", "Prompts", prompt_id)  # noqa: TRY003, TRY301
 
-                    self._log_sync_event(conn, 'Prompts', prompt_uuid, 'update', new_version, update_data)
                     self._update_fts_prompt(
                         conn,
                         prompt_id,
@@ -1495,7 +1472,7 @@ class PromptsDatabase:
                     action_taken = "added"
                     prompt_uuid = self._generate_uuid()
                     new_version = 1
-                    insert_data = {
+                    snapshot = {
                         'name': name, 'author': author, 'details': details, 'system_prompt': system_prompt,
                         'user_prompt': user_prompt,
                         'prompt_format': prompt_format,
@@ -1543,7 +1520,6 @@ class PromptsDatabase:
                     )
                     prompt_id = cursor.lastrowid
                     if not prompt_id: raise DatabaseError("Failed to get ID for new prompt.")  # noqa: E701, TRY003, TRY301
-                    self._log_sync_event(conn, 'Prompts', prompt_uuid, 'create', new_version, insert_data)
                     self._update_fts_prompt(
                         conn,
                         prompt_id,
@@ -1556,9 +1532,11 @@ class PromptsDatabase:
                     )
 
                 if prompt_id:
-                    # Apply provided keywords only; do not inject a default tag when none provided
+                    # Reserve the parent event before any of its keyword links.
+                    change_id = self._log_sync_event(conn, 'Prompts', prompt_uuid, 'update' if existing else 'create', new_version)
                     eff_keywords = [k for k in (keywords or []) if isinstance(k, str)]
-                    self.update_keywords_for_prompt(prompt_id, keywords_list=eff_keywords) # This is an instance method
+                    self.update_keywords_for_prompt(prompt_id, keywords_list=eff_keywords)
+                    self._finish_prompt_snapshot(conn, change_id, prompt_id, snapshot)
 
                 msg = f"Prompt '{name}' {action_taken} successfully."
                 return prompt_id, prompt_uuid, msg
@@ -1787,7 +1765,7 @@ class PromptsDatabase:
                 # Fetch the full updated row for payload
                 cursor.execute("SELECT * FROM Prompts WHERE id = ?", (prompt_id,))
                 updated_payload = self._deserialize_prompt_record(dict(cursor.fetchone()))
-                self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version, updated_payload)
+                change_id = self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version)
 
                 # Update FTS
                 self._update_fts_prompt(conn, prompt_id,
@@ -1798,7 +1776,8 @@ class PromptsDatabase:
 
                 # Handle keywords if provided in update_data (assuming 'keywords' is a list of strings)
                 if 'keywords' in update_data and isinstance(update_data['keywords'], list):
-                    self.update_keywords_for_prompt(prompt_id, update_data['keywords'])  # Call existing method
+                    self.update_keywords_for_prompt(prompt_id, update_data['keywords'])
+                self._finish_prompt_snapshot(conn, change_id, prompt_id, updated_payload)
 
                 return original_uuid, f"Prompt ID {prompt_id} updated successfully to version {new_version}."
 
