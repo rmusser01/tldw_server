@@ -23,6 +23,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **Workflow webhook retries on a PostgreSQL content database.** The retry worker's read of its rows and the administrator's retry list called a helper that did not exist, so with `WORKFLOWS_WEBHOOK_DLQ_ENABLED` on they failed on every call. Rows that were waiting are retried after the upgrade (TASK-15683).
 - In multi-user mode with CSRF protection on (the default), `POST /api/v1/auth/magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` were refused by the CSRF check (403) when the WebUI called them, so a mailed link could not be redeemed from the WebUI or from the Settings "Magic link token" field. They are now exempt, like login and refresh: they run before any session exists, read no cookie and act only on the token or address in their body (TASK-15698).
 - `POST /api/v1/auth/reset-password` on SQLite ends the user's sessions after its transaction commits; the revoke used to wait on the request's own write lock, so a reset answered 500 or left every session valid. PostgreSQL still revokes inside the request (TASK-15679).
 - `POST /api/v1/auth/forgot-password` keeps its generic 200 answer when the reset token cannot be stored (it answered 500, which told an existing account from an unknown address); the database error is logged (TASK-15679).
