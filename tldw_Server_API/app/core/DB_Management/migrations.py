@@ -12,6 +12,8 @@ from typing import Callable, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import check_migration_lock_ownership
+
 
 class Migration:
     """Represents a single database migration."""
@@ -124,12 +126,14 @@ class MigrationManager:
                     try:
                         # Begin transaction for each migration
                         logger.info(f"MigrationManager.migrate: BEGIN v={migration.version} name='{migration.name}'")
+                        check_migration_lock_ownership()
                         conn.execute("BEGIN")
 
                         # Apply migration
                         migration.apply(conn)
 
                         # Record migration
+                        check_migration_lock_ownership()
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)
