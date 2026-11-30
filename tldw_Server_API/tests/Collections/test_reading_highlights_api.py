@@ -26,7 +26,12 @@ def client_with_user(monkeypatch):
 def test_highlights_crud(client_with_user):
 
     client = client_with_user
-    item_id = 99999
+    saved = client.post(
+        "/api/v1/reading/save",
+        json={"url": "https://example.test/highlight-crud", "content": "Important sentence"},
+    )
+    assert saved.status_code == 200, saved.text
+    item_id = saved.json()["id"]
 
     # Create
     payload = {
