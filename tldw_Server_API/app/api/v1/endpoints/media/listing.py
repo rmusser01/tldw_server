@@ -1,7 +1,7 @@
 import json
 from collections.abc import Mapping
 from math import ceil
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -495,6 +495,9 @@ async def list_media_trash_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    search: Annotated[
+        str | None, Query(description="Case-insensitive substring of title, type, ID, or source URL.")
+    ] = None,
 ) -> dict[str, Any]:
     """
     Return paginated list of trashed media items (basic fields only).
@@ -519,6 +522,7 @@ async def list_media_trash_endpoint(
             db,
             page=page,
             results_per_page=results_per_page,
+            **({"search": search} if search else {}),
         )
 
         try:

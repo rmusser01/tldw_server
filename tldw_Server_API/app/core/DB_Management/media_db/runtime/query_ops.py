@@ -119,11 +119,14 @@ def get_paginated_trash_list(
     self,
     page: int = 1,
     results_per_page: int = 10,
+    *,
+    search: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     return media_db_api.get_paginated_trash_files(
         self,
         page=page,
         results_per_page=results_per_page,
+        search=search,
     )
 
 
