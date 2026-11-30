@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
     DefinitionRow,
@@ -530,3 +531,17 @@ def test_mark_ready_flips_health_with_audit_and_no_version_churn(automation_sche
     scheduler._mark_ready(updated, user_id)
     again = db.get_definition(owner_id=user_id, definition_id=definition.id)
     assert again.version == updated.version
+
+
+@pytest.mark.asyncio
+async def test_due_slot_of_a_blocked_owner_enqueues_nothing(automation_scheduler_env, monkeypatch) -> None:
+    user_id = 991
+    definition = _create_definition(user_id, schedule={"kind": "cron", "cron": "* * * * *"})
+    slot = _normalize_slot_to_utc_iso(datetime.now(timezone.utc).replace(second=0, microsecond=0))
+    scheduler = _bare_scheduler(user_id)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({991}))
+    await scheduler._run_definition_schedule(definition.id, user_id, slot)
+    assert scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN) == []
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    await scheduler._run_definition_schedule(definition.id, user_id, slot)  # the same slot, once unblocked
+    assert len(scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN)) == 1

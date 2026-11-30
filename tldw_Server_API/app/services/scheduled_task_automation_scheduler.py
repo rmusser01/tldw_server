@@ -59,6 +59,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
@@ -545,6 +546,14 @@ class _AutomationScheduler:
         if definition is None or definition.lifecycle != "configured":
             return
         if not self._agent_execution_ready(definition, user_id):
+            return
+        if await blocked_owners.owner_blocked_async(user_id):
+            logger.debug(
+                "Automation scheduler skipped definition {} for user_id={}: {}",
+                definition_id,
+                user_id,
+                blocked_owners.OWNER_BLOCKED_REASON,
+            )
             return
 
         # The schedule may have become unusable between arming and this

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 
 
@@ -165,3 +166,53 @@ async def test_meetings_attempt_dispatch_preserves_timeout_classification(monkey
     assert error == "Meeting webhook delivery timed out"
     assert "timed out at" not in error
     assert "/private/meeting-webhook-timeout.key" not in error
+
+
+@pytest.mark.asyncio
+async def test_meetings_dlq_leaves_a_blocked_owners_dispatches_unclaimed(monkeypatch, tmp_path) -> None:
+    from tldw_Server_API.app.core.Meetings import integration_service as integration_mod
+    from tldw_Server_API.app.services import meetings_webhook_dlq_service as worker_mod
+
+    def _allowed(*_args, **_kwargs):
+        return SimpleNamespace(allowed=True, reason=None)
+
+    monkeypatch.setattr(integration_mod, "evaluate_url_policy", _allowed, raising=True)
+    monkeypatch.setattr(worker_mod, "evaluate_url_policy", _allowed, raising=True)
+    monkeypatch.setenv("MEETINGS_WEBHOOK_DLQ_ENABLED", "true")
+    monkeypatch.setenv("MEETINGS_WEBHOOK_DLQ_INTERVAL_SEC", "1")
+
+    dbs: dict[str, MeetingsDatabase] = {}
+    dispatches: dict[str, dict] = {}
+    targets = []
+    for owner in ("7", "8"):
+        path = tmp_path / owner / "Media_DB_v2.db"
+        path.parent.mkdir()
+        dbs[owner] = MeetingsDatabase(db_path=path, client_id=f"meetings-blocked-{owner}", user_id=owner)
+        session_id = dbs[owner].create_session(title="DLQ", meeting_type="standup")
+        dispatches[owner] = integration_mod.MeetingIntegrationService(db=dbs[owner]).queue_dispatch(
+            session_id=session_id,
+            integration_type="webhook",
+            webhook_url=f"https://hooks.example.test/meeting-{owner}",
+            artifact_ids=[],
+        )
+        targets.append((path, owner))
+    monkeypatch.setattr(worker_mod, "discover_meetings_db_targets", lambda: targets, raising=True)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+
+    stop_event = asyncio.Event()
+    urls: list[str] = []
+
+    async def _noop():
+        return None
+
+    async def _fake_afetch(*, method, url, json=None, timeout=None, retry=None, **_kwargs):
+        urls.append(url)
+        if url.endswith("meeting-8"):
+            stop_event.set()
+        return SimpleNamespace(status_code=200, text="ok", aclose=_noop)
+
+    monkeypatch.setattr(worker_mod, "afetch", _fake_afetch, raising=True)
+    await asyncio.wait_for(worker_mod.run_meetings_webhook_dlq_worker(stop_event), 5)  # ends on the "8" delivery
+    assert urls == ["https://hooks.example.test/meeting-8"]
+    first = dbs["7"].get_integration_dispatch(dispatch_id=int(dispatches["7"]["id"]))
+    assert int(first.get("attempts") or 0) == 0 and first.get("status") != "delivered"

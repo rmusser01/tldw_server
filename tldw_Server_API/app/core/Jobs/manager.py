@@ -7056,6 +7056,12 @@ class JobManager:
             **type_filter,
         )
         self._reconcile_terminal_dependents(**reconciliation_scope)
+        from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+        excluded = () if domain in blocked_owners.PAUSE_EXEMPT_JOB_DOMAINS else blocked_owners.blocked_owner_keys()
+        if excluded is None:
+            logger.debug("Jobs claim waits for the first blocked-owner read")
+            return None
         conn = self._connect()
         acquired: dict[str, Any] | None = None
         try:
@@ -7072,6 +7078,7 @@ class JobManager:
                         owner_user_id=owner_user_id,
                         job_type=job_type,
                         job_types=job_types,
+                        excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
                         priority_direction=self._priority_dir_for(domain, backend="pg"),
                         tie_break=self._tie_break_for(domain, backend="pg"),
@@ -7098,6 +7105,7 @@ class JobManager:
                         owner_user_id=owner_user_id,
                         job_type=job_type,
                         job_types=job_types,
+                        excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
                         priority_direction=self._priority_dir_for(domain, backend="sqlite"),
                         tie_break=self._tie_break_for(domain, backend="sqlite"),

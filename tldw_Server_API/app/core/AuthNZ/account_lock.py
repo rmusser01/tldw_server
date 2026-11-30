@@ -23,7 +23,7 @@ from fastapi import HTTPException, status
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
-from tldw_Server_API.app.core.AuthNZ import api_key_audit
+from tldw_Server_API.app.core.AuthNZ import api_key_audit, blocked_owners
 from tldw_Server_API.app.core.AuthNZ.account_lock_errors import (
     ACCOUNT_LOCK_REVOKE_REASON,
     ACCOUNT_LOCKED_CODE,
@@ -187,6 +187,7 @@ async def set_lock(user_id: int) -> datetime | None:
     users = await AuthnzUsersRepo.from_pool()
     if not await users.set_security_lock(int(user_id), now=now):
         return None
+    blocked_owners.invalidate()  # this process pauses the account's background work at its next read
     logger.info("Account security lock set for user {}", user_id)
     return now
 
