@@ -82,7 +82,7 @@ DIRECT_TRIGGER_DIGESTS = {
     "notes-remediation-targeted.yml": "baa4f56cfa9bfba2e8397428b8cb1610c23e8a6ce1b51692e2ade92b7036f45e",
     "onboarding-docs-gate.yml": "6d43bd6f71ece0d3d05b8c8fd6547363556f33eb93aad4685290d73d4a65c7eb",
     "pypi-package.yml": "62533f52539ef3361d4d7bb6a8eda768f8946ce4c814827ba64408bad740b603",
-    "required-checks.yml": "b0f8eecd284340eabeb41b4079e48e1feea5abb698e5273f3fa76249a0384284",
+    "required-checks.yml": "7db6eb5a7220dfce9407101455ac843cb6dcc129d4c1f6d71ef2cef603f113b6",
     "sbom.yml": "584ef309e12bd9290fa3bb9ecd7322181beb50cfcc3d2d871c203e25cf4214e9",
     "ui-characters-harness-tests.yml": "8bf8fec5e9c62d2bf12c0e38894783cedb0b5e08102169f843097e1f8eff433d",
     "ui-design-system-drift-report.yml": "7ffa2977e18ff585fc2c493f7ceef375545c85969c07ccb3d7879935c4c612ec",
@@ -276,8 +276,7 @@ IN_JOB_CONDITIONS: dict[tuple[str, str], str | None] = {
     # The aggregate never skips: GitHub counts a skipped required job as satisfied.
     ("required-checks.yml", "all-required"): "always()",
     **{("required-checks.yml", f"legacy-{key}"): (
-        f"always() && !cancelled() && github.event_name == 'pull_request' && "
-        f"needs.all-required.outputs.legacy_{key.replace('-', '_')} != 'pass'"
+        f"always() && !cancelled() && needs.all-required.outputs.legacy_{key.replace('-', '_')} != 'pass'"
     ) for key in (
         "backend-required", "security-required", "coverage-required", "frontend-required", "e2e-required",
         "container-build-check", "e2e-critical",
@@ -481,14 +480,15 @@ def _assert_aggregate_refuses(name: str, job_name: str, job: dict[str, Any]) -> 
 
     It judges `needs` in one script (test_required_checks_workflow.py executes it). A detect job that
     ended before its wait reported is change detection not finishing; only a detect that succeeded
-    with a negative verdict on a pull request is a licence failure. Both fail it, and it never skips.
+    with a negative verdict is a licence failure (it runs only for pull requests). Both fail it, and it
+    never skips.
     """
     assert job["if"] == "always()", (name, job_name)
     assert job["needs"][0] == IN_JOB_LICENSE_WORKFLOWS[name], (name, job_name)
     script = job["steps"][0]["run"]
     for needle in (
         'if detect.get("result") != "success":',
-        'if event == "pull_request" and outputs.get("license_passed") != "true":',
+        'if outputs.get("license_passed") != "true":',
         "License audit did not pass for this PR head",
         "Change detection (the 'detect' job, which runs the license wait) ended as",
         "sys.exit(1 if errors else 0)",
@@ -1374,9 +1374,7 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         for step in frontend_unit_job["steps"]
         if step.get("name") == "Run package-owned frontend unit tests"
     )
-    expected_ratchet_base_env = {
-        "RATCHET_BASE_SHA": "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
-    }
+    expected_ratchet_base_env = {"RATCHET_BASE_SHA": "${{ github.event.pull_request.base.sha }}"}
     assert frontend_unit_step["env"] == expected_ratchet_base_env
     frontend_unit_script = frontend_unit_step["run"]
     assert 'BASE_SHA="$RATCHET_BASE_SHA"' in frontend_unit_script
@@ -1419,13 +1417,12 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         if step.get("name") == "Dependency review (high/critical)"
     ]
     assert len(pull_request_only_steps) == 1
-    # The second arm is a diagnostic dispatch of the orchestrator, whose base_sha reaches the lane
-    # (TASK-13462, TASK-15788): without it a dispatched run would pass without the dependency review
-    # every pull_request run gets.
-    assert pull_request_only_steps[0]["if"] == "github.event_name == 'pull_request' || inputs.base_sha != ''"
+    # The orchestrator calls the lane only for pull requests (TASK-15788, review C1), so the review
+    # needs no event guard; the plan decides when the lane runs.
+    assert "if" not in pull_request_only_steps[0]
     assert pull_request_only_steps[0]["with"] == {
-        "base-ref": "${{ inputs.base_sha || github.event.pull_request.base.sha }}",
-        "head-ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+        "base-ref": "${{ github.event.pull_request.base.sha }}",
+        "head-ref": "${{ github.event.pull_request.head.sha }}",
         "fail-on-severity": "high",
     }
 
@@ -1871,7 +1868,7 @@ def test_backend_required_enforces_size_ratchets(ratchet: str) -> None:
     # Shell words, as bash reads them: a commented-out path is not an argument.
     assert ratchet in shlex.split(gate["run"].replace("\\\n", " "), comments=True)  # nosec B101
     # A rename on either side would quietly drop the bump-with-reason check to its local fallback.
-    assert "base_sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101 - regression assertion
+    assert "github.event.pull_request.base.sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101
 
 
 @pytest.mark.unit
@@ -1897,7 +1894,7 @@ def test_backend_required_enforces_layering_ratchets(ratchet: str) -> None:
     # Shell words, as bash reads them: a commented-out path is not an argument.
     assert ratchet in shlex.split(gate["run"].replace("\\\n", " "), comments=True)  # nosec B101
     # The layering baseline's bump-with-reason check reads the PR base from this variable.
-    assert "base_sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101 - regression assertion
+    assert "github.event.pull_request.base.sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101
 
 
 @pytest.mark.unit
@@ -1934,7 +1931,7 @@ def test_backend_required_enforces_llm_gateway_guards(guard: str) -> None:
     # Shell words, as bash reads them: a commented-out path is not an argument.
     assert guard in shlex.split(gate["run"].replace("\\\n", " "), comments=True)  # nosec B101
     # A rename on either side would quietly drop the bump-with-reason check to its local fallback.
-    assert "base_sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101 - regression assertion
+    assert "github.event.pull_request.base.sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101
 
 
 @pytest.mark.parametrize(
@@ -1980,7 +1977,7 @@ def test_backend_required_enforces_config_ratchets(ratchet: str) -> None:
     # Shell words, as bash reads them: a commented-out path is not an argument.
     assert ratchet in shlex.split(gate["run"].replace("\\\n", " "), comments=True)  # nosec B101
     # A rename on either side would quietly drop the bump-with-reason check to its local fallback.
-    assert "base_sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101 - regression assertion
+    assert "github.event.pull_request.base.sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101
 
 
 def test_backend_required_enforces_isolation_ratchets():
@@ -2483,16 +2480,18 @@ def test_frontend_critical_always_reports_so_it_can_be_a_required_check() -> Non
     """A workflow that never triggers never reports its required check, blocking the PR forever.
 
     Since TASK-15788 the browser tiers are a lane of required-checks.yml, whose pull_request trigger
-    has no `paths:` filter. Its plan is the path scope (backend_changed or e2e_changed, on main PRs,
-    pushes to dev and `run-e2e`-labelled dev PRs), and its aggregate never skips. Whenever the lane is
-    called, `critical` runs.
+    has no `paths:` filter. Its plan is the path scope (backend_changed or e2e_changed, on main PRs and
+    `run-e2e`-labelled dev PRs), and its aggregate never skips. Whenever the lane is called, `critical`
+    runs. A direct dispatch (the nightly) names it differently, so its check is never the protected name.
     """
     orchestrator = yaml.safe_load((REPO_ROOT / ".github/workflows/required-checks.yml").read_text(encoding="utf-8"))
     assert "paths" not in _trigger(orchestrator)["pull_request"]
     assert orchestrator["jobs"]["e2e-critical"]["with"] == {"tier": "critical"}
     data = yaml.safe_load((REPO_ROOT / ".github/workflows/frontend-e2e-tiers.yml").read_text(encoding="utf-8"))
     critical = data["jobs"]["critical"]
-    assert critical["name"] == "E2E Critical (Tier 1 + Journeys)"
+    assert critical["name"] == (
+        "${{ github.event_name == 'workflow_dispatch' && 'E2E Critical (dispatch)' || 'E2E Critical (Tier 1 + Journeys)' }}"
+    )
     assert "needs" not in critical
     assert _normalized(critical["if"]) == _normalized("inputs.tier == 'critical' || inputs.tier == 'all-tiers'")
     assert _trigger(data)["workflow_call"]["outputs"]["verdict"]["value"] == "${{ jobs.critical.result }}"
@@ -3211,4 +3210,7 @@ def test_the_python_deps_action_restores_on_every_event_and_saves_only_on_push()
     assert by_name["Restore pre-commit hook environments"]["uses"] == "actions/cache/restore@v5"
     assert "if" not in by_name["Restore pre-commit hook environments"]
     assert by_name["Save pre-commit hook environments"]["uses"] == "actions/cache/save@v5"
-    assert by_name["Save pre-commit hook environments"]["if"] == "github.event_name == 'push'"
+    assert by_name["Restore pre-commit hook environments"]["id"] == "hook-cache"
+    assert by_name["Save pre-commit hook environments"]["if"] == (
+        "github.event_name == 'push' && steps.hook-cache.outputs.cache-hit != 'true'"
+    )

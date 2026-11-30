@@ -9,29 +9,23 @@ name: Required Checks
 # printed "No-op pass". Here one `detect` job classifies the change once and waits for the license
 # audit once, the lanes it selects run as reusable workflows, and `all-required` is the one check
 # branch protection requires, besides the separate, trusted license status.
+#
+# Pull requests only. A push or dispatch run would publish `All required checks pass (v1)` and the
+# legacy names (skipped counts as passing) on a commit that is also the head of a release or
+# back-merge PR, and release.py reads those names on main's tip. Push-time work (pre-commit, the
+# cache saves) is post-merge.yml's, whose job names no ruleset requires (review C1 of TASK-15788;
+# tldw_Server_API/tests/CI/test_required_checks_workflow.py pins it for every workflow).
 on:
   # No `paths:` filter: a required check from a workflow that never triggers never reports.
   pull_request:
     branches: [main, dev]
-  # Post-merge work: pre-commit, the E2E lanes (heavy E2E left required dev-PR CI) and the cache
-  # saves that pull requests only restore.
-  push:
-    branches: [dev, main]
-  # A diagnostic. Its checks never satisfy a required context (spec S5 of the 2026-10-11
-  # merge-queue redesign), and GitHub dispatches it only once this file is on main.
-  workflow_dispatch:
-    inputs:
-      base_sha:
-        description: Exact base commit for change detection (manual diagnostic dispatches)
-        required: false
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: required-checks-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  # A new push supersedes the run for the old head.
+  # A new push to the PR supersedes the run for its old head.
   cancel-in-progress: true
 
 jobs:
@@ -104,7 +98,6 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          REF: ${{ github.ref }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           CLASSIFY_OUTCOME: ${{ steps.detect.outcome }}
           CHANGED_FILES: ${{ runner.temp }}/required-gate-changed-files.txt
@@ -133,7 +126,6 @@ jobs:
       chacha_owner_scope_changed: ${{ needs.detect.outputs.chacha_owner_scope_changed }}
       rag_pipeline_changed: ${{ needs.detect.outputs.rag_pipeline_changed }}
       chat_executors_changed: ${{ needs.detect.outputs.chat_executors_changed }}
-      base_sha: ${{ inputs.base_sha }}
 
   frontend:
     name: Frontend
@@ -145,7 +137,6 @@ jobs:
       tldw_frontend_changed: ${{ needs.detect.outputs.tldw_frontend_changed }}
       family_guardrails_changed: ${{ needs.detect.outputs.family_guardrails_changed }}
       admin_ui_changed: ${{ needs.detect.outputs.admin_ui_changed }}
-      base_sha: ${{ inputs.base_sha }}
 
   security:
     name: Security
@@ -159,7 +150,6 @@ jobs:
     with:
       backend_changed: ${{ needs.detect.outputs.backend_changed }}
       security_relevant_changed: ${{ needs.detect.outputs.security_relevant_changed }}
-      base_sha: ${{ inputs.base_sha }}
 
   coverage:
     name: Coverage
@@ -216,7 +206,6 @@ jobs:
         name: Judge the lanes
         env:
           NEEDS: ${{ toJSON(needs) }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - <<'PY'
           import json
@@ -224,17 +213,19 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS"])
-          event = os.environ["EVENT_NAME"]
-          # The seven contexts the dev ruleset required before TASK-15788, and the lane each one
-          # now reports. Only for the ruleset transition: removed after the switch.
+          # The seven contexts the dev ruleset required before TASK-15788, and the lanes each one
+          # now reports. backend-required also reports pre-commit, which now holds the CI and
+          # backlog contract tests that used to fail backend-required's change detection. Any
+          # failure no legacy context covers fails all seven, so the legacy contexts are red
+          # whenever this check is. Only for the ruleset transition: removed after the switch.
           legacy = {
-              "legacy_backend_required": "backend",
-              "legacy_security_required": "security",
-              "legacy_coverage_required": "coverage",
-              "legacy_frontend_required": "frontend",
-              "legacy_e2e_required": "e2e",
-              "legacy_container_build_check": "container",
-              "legacy_e2e_critical": "e2e-critical",
+              "legacy_backend_required": ("backend", "pre-commit"),
+              "legacy_security_required": ("security",),
+              "legacy_coverage_required": ("coverage",),
+              "legacy_frontend_required": ("frontend",),
+              "legacy_e2e_required": ("e2e",),
+              "legacy_container_build_check": ("container",),
+              "legacy_e2e_critical": ("e2e-critical",),
           }
           errors = []
           failed = set()
@@ -248,7 +239,7 @@ jobs:
               )
           else:
               outputs = detect.get("outputs") or {}
-              if event == "pull_request" and outputs.get("license_passed") != "true":
+              if outputs.get("license_passed") != "true":
                   errors.append(
                       "License audit did not pass for this PR head, so the lanes were not run. "
                       "Fix the licence policy failure and re-run."
@@ -279,9 +270,11 @@ jobs:
                   if not ok:
                       failed.add(lane)
                       errors.append(f"Lane '{lane}' {why}.")
+          covered = {lane for lanes_of in legacy.values() for lane in lanes_of}
+          unmapped = plan is None or bool(failed - covered) or (bool(errors) and not failed)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              for key, lane in legacy.items():
-                  out.write(f"{key}={'fail' if plan is None or lane in failed else 'pass'}\n")
+              for key, lanes_of in legacy.items():
+                  out.write(f"{key}={'fail' if unmapped or failed.intersection(lanes_of) else 'pass'}\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("### All required checks\n\n| Lane | Verdict | Why |\n|---|---|---|\n")
               out.write("\n".join(rows) + "\n")
@@ -321,15 +314,18 @@ jobs:
   # ── Ruleset transition (section 7 of the design) ─────────────────────────────────────────────
   # The dev ruleset still requires the seven names below until the owner switches it to
   # `All required checks pass (v1)`. Each job is skipped (no runner, and GitHub counts it as
-  # passing) when its lane passed the aggregate, and runs and fails otherwise, so this workflow
-  # satisfies both rulesets. In a cancelled run they are cancelled, which never satisfies a
-  # required check, rather than started for nothing: every push cancels the previous run, and
-  # seven runners per superseded run would cost more than everything else here. Removed by a
-  # follow-up PR after the switch.
+  # passing) when its lanes passed the aggregate, and runs and fails otherwise; all seven fail when
+  # the aggregate fails for a reason no legacy name covers. So this workflow satisfies both rulesets
+  # and the legacy names are red exactly when the aggregate is. In a cancelled run they are
+  # cancelled, which never satisfies a required check, rather than started for nothing: every push
+  # to a PR cancels its previous run, and seven runners per superseded run would cost more than
+  # everything else here. Because a skipped one counts as passing, these jobs must never run outside
+  # a pull_request run, which is why this workflow has no other trigger. Removed by a follow-up PR
+  # after the switch.
   legacy-backend-required:
     name: backend-required
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_backend_required != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_backend_required != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -341,7 +337,7 @@ jobs:
   legacy-security-required:
     name: security-required
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_security_required != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_security_required != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -353,7 +349,7 @@ jobs:
   legacy-coverage-required:
     name: coverage-required
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_coverage_required != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_coverage_required != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -365,7 +361,7 @@ jobs:
   legacy-frontend-required:
     name: frontend-required
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_frontend_required != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_frontend_required != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -377,7 +373,7 @@ jobs:
   legacy-e2e-required:
     name: e2e-required
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_e2e_required != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_e2e_required != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -389,7 +385,7 @@ jobs:
   legacy-container-build-check:
     name: container-build-check
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_container_build_check != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_container_build_check != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -401,7 +397,7 @@ jobs:
   legacy-e2e-critical:
     name: E2E Critical (Tier 1 + Journeys)
     needs: [all-required]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.all-required.outputs.legacy_e2e_critical != 'pass'
+    if: always() && !cancelled() && needs.all-required.outputs.legacy_e2e_critical != 'pass'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

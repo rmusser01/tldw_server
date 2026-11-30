@@ -24,10 +24,6 @@ on:
         description: Whether paths that run the chat executors job changed.
         type: string
         required: true
-      base_sha:
-        description: The comparison base of a diagnostic dispatch; empty on pull requests.
-        type: string
-        default: ''
     outputs:
       verdict:
         description: The backend-required job's result, which the orchestrator's aggregate requires to be success.
@@ -835,19 +831,12 @@ jobs:
         id: mypy_changed
         continue-on-error: true
         shell: bash
-        env:
-          DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: |
           set -euo pipefail
+          # The orchestrator calls this lane only for pull requests (TASK-15788), so the base is
+          # the PR's; HEAD^ remains the fallback for an event that carries none.
           BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
-          # A dispatch carries no pull_request payload, so without this the base
-          # would be HEAD^ and only the last commit would be type-checked. The
-          # merge queue passes dev's tip. Empty on every other event, and already
-          # checked to be a 40-character SHA by the `changes` job.
-          if [[ -n "${DISPATCH_BASE_SHA:-}" ]]; then
-            BASE_SHA="$DISPATCH_BASE_SHA"
-          fi
           if [[ -z "${BASE_SHA:-}" || "${BASE_SHA:-}" == "0000000000000000000000000000000000000000" ]]; then
             BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
           fi
@@ -912,11 +901,10 @@ jobs:
       # The delegated-caller ratchet (TASK-13950.22) does the same for its per-file call counts.
       # The ChaCha split tool and structure pins (TASK-13950.22) guard each move PR.
       # The RAG split tool and structure pins (TASK-13950.24) guard each move PR.
-      # inputs.base_sha is set only on a dispatch (the merge queue passes dev's tip).
       - name: Enforce CI contracts and code ratchets
         if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
-          BACKLOG_TASK_FORMAT_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           TEST_MODE: "true"
@@ -931,6 +919,8 @@ jobs:
             tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py \
             tldw_Server_API/tests/CI/test_merge_queue_frontend_required.py \
             tldw_Server_API/tests/CI/test_merge_queue_license_dispatch.py \
+            tldw_Server_API/tests/CI/test_merge_queue_single_gate.py \
+            tldw_Server_API/tests/CI/test_required_checks_workflow.py \
             tldw_Server_API/tests/lint/test_function_size_ratchet.py \
             tldw_Server_API/tests/lint/test_charactersragdb_surface_ratchet.py \
             tldw_Server_API/tests/lint/test_http_usage_guard.py \

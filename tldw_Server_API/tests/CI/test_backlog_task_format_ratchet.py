@@ -92,7 +92,7 @@ def test_backend_required_gives_the_ratchet_the_pr_base() -> None:
     for workflow, job_id, base in (
         ("pre-commit.yml", "run-pre-commit", "${{ github.event.pull_request.base.sha }}"),
         ("backend-required.yml", "backend-required",
-         "${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}"),
+         "${{ github.event.pull_request.base.sha || github.event.before }}"),
     ):
         jobs = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))["jobs"]
         (step,) = [

@@ -31,14 +31,9 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
-    # A lane of required-checks.yml (TASK-15788): a diagnostic dispatch of the orchestrator passes
-    # its base here. The ratchet steps refuse an empty one, so a dispatch without it fails loudly.
-    dispatch_input = triggers["workflow_call"]["inputs"]["base_sha"]
-    assert dispatch_input == {
-        "description": "The comparison base of a diagnostic dispatch; empty on pull requests.",
-        "type": "string",
-        "default": "",
-    }
+    # A lane of required-checks.yml (TASK-15788), which runs only for pull requests: the base is
+    # the PR's, and the ratchet steps refuse an empty one, so a run without it fails loudly.
+    assert "base_sha" not in triggers["workflow_call"]["inputs"]
 
     steps = workflow["jobs"]["frontend-required"]["steps"]
     named_steps = {step.get("name"): step for step in steps}
@@ -50,9 +45,7 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
     assert unit_step["shell"] == "bash"
     assert unit_step.get("continue-on-error") is not True
     assert "working-directory" not in unit_step
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
 
     run_script = str(unit_step["run"])
     required_contracts = (
@@ -229,9 +222,7 @@ def test_package_ratchet_uses_required_base_and_trusted_helper() -> None:
     )
     run_script = str(unit_step["run"])
 
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
     assert 'BASE_SHA="$RATCHET_BASE_SHA"' in run_script
     assert "${{ inputs.base_sha }}" not in run_script
     assert "HEAD^" not in run_script

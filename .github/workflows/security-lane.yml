@@ -17,10 +17,6 @@ on:
         description: Whether security-relevant paths changed (bandit runs).
         type: string
         required: true
-      base_sha:
-        description: The comparison base of a diagnostic dispatch; empty on pull requests.
-        type: string
-        default: ''
     outputs:
       verdict:
         description: The security-required job's result, which the orchestrator's aggregate requires to be success.
@@ -57,16 +53,14 @@ jobs:
         if: inputs.security_relevant_changed != 'true'
         run: echo "No security-relevant paths changed; bandit scan skipped by policy."
 
-      # The second arm is a diagnostic dispatch of the orchestrator with base_sha (the merge queue
-      # never dispatches gates; a dispatched check would not count): without it a dispatched run
-      # skipped this step and passed without a dependency review. A dispatch has no pull_request
-      # payload, so the action is given both refs: inputs.base_sha and github.sha.
+      # The orchestrator calls this lane only for pull requests (TASK-15788), and only when a
+      # security-relevant path or a dependency manifest changed (DEPENDENCY_MANIFESTS in
+      # Helper_Scripts/ci/required_checks_plan.py). The refs are given explicitly.
       - name: Dependency review (high/critical)
-        if: github.event_name == 'pull_request' || inputs.base_sha != ''
         uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
         with:
-          base-ref: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
-          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
           fail-on-severity: high
 
       - name: Run Bandit scan

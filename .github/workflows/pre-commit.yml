@@ -1,9 +1,11 @@
 name: pre-commit
 
-# A lane of required-checks.yml (TASK-15788), run on every pull request and on every push to dev
-# or main. The orchestrator holds the license wait, so this job no longer waits itself. It also
-# runs the dev-only CI and backlog contract tests that used to sit in backend-required's change
-# detection, where they delayed the backend gate; here every PR runs them without delaying anything.
+# A lane of required-checks.yml (TASK-15788), run on every pull request into dev or main, and called
+# by post-merge.yml on every push to dev or main, which is the run that saves the hook cache. A pull
+# request into any other branch no longer runs it (it used to trigger on every pull request). The
+# orchestrator holds the license wait, so this job no longer waits itself. It also runs the dev-only
+# CI and backlog contract tests that used to sit in backend-required's change detection, where they
+# delayed the backend gate; here every PR runs them without delaying anything.
 on:
   workflow_call:
     outputs:
@@ -27,8 +29,9 @@ jobs:
           persist-credentials: false
       # The hook environments (ruff, black, pre-commit-hooks) are built on every run otherwise. Pull
       # requests restore and never save: a PR-scoped cache no other PR can read only evicts useful
-      # entries. Pushes to dev and main, which run this lane too, save it.
+      # entries. Pushes to dev and main (post-merge.yml) save it, unless it was restored exactly.
       - name: Restore pre-commit hook environments
+        id: hook-cache
         uses: actions/cache/restore@v5
         with:
           path: ~/.cache/pre-commit
@@ -93,6 +96,7 @@ jobs:
               tldw_Server_API/tests/CI/test_license_first_workflow_contracts.py
               tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py
               tldw_Server_API/tests/CI/test_required_checks_workflow.py
+              tldw_Server_API/tests/CI/test_merge_queue_single_gate.py
             )
           fi
           task_changes=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD -- ':(glob)backlog/tasks/*.md' tools/backlog-py/)
@@ -108,7 +112,7 @@ jobs:
           PATH="$contract_venv/bin:$PATH" python -m pytest -q --confcutdir=tldw_Server_API/tests/CI "${tests[@]}"
 
       - name: Save pre-commit hook environments
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && steps.hook-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ~/.cache/pre-commit

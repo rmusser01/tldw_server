@@ -188,25 +188,20 @@ def test_dev_backend_does_not_start_postgres():
     assert _evaluate(predicate, {**values, "github.base_ref": "main"})  # nosec B101
 
 
-# --- 4.3: the comparison base on a dispatched run ---------------------------------------------
+# --- 4.3: the comparison base ------------------------------------------------------------------
+# The orchestrator runs only for pull requests (review C1 of TASK-15788): a dispatched or pushed run
+# would publish its required names on a commit that is also a PR head. So the dispatch-only
+# `base_sha` input went with its trigger, and every lane compares against the PR's base.
 
 
-def test_a_dispatch_base_reaches_the_lanes_that_compare_against_it():
-    """Without the input a dispatch compares against HEAD^ and can no-op with nothing tested. The
-    orchestrator's dispatch takes it and passes it to the lanes that compare against a base."""
-    inputs = _triggers(ORCHESTRATOR)["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"base_sha"}
-    assert inputs["base_sha"]["type"] == "string" and inputs["base_sha"]["required"] is False
-    jobs = _wf(ORCHESTRATOR)["jobs"]
-    for name in ("backend-required.yml", "frontend-required.yml", "security-lane.yml"):
-        declared = _triggers(name)["workflow_call"]["inputs"]["base_sha"]
-        assert declared == {
-            "description": "The comparison base of a diagnostic dispatch; empty on pull requests.",
-            "type": "string",
-            "default": "",
-        }, name
-        (caller,) = [job for job in jobs.values() if job.get("uses") == f"./.github/workflows/{name}"]
-        assert caller["with"]["base_sha"] == "${{ inputs.base_sha }}", name
+def test_no_lane_or_orchestrator_takes_a_dispatch_base():
+    assert set(_triggers(ORCHESTRATOR)) == {"pull_request"}
+    for name in LANES:
+        inputs = (_triggers(name).get("workflow_call") or {}).get("inputs") or {}
+        assert "base_sha" not in inputs, name
+        assert "inputs.base_sha" not in _text(name), name
+    for job in _wf(ORCHESTRATOR)["jobs"].values():
+        assert "base_sha" not in (job.get("with") or {}), job.get("name")
 
 
 def test_container_build_check_declares_no_input():
@@ -222,52 +217,33 @@ def test_no_dispatch_input_is_interpolated_into_a_shell_script(name):
             assert "inputs." not in step.get("run", ""), (name, job_id, step.get("name"))
 
 
-
-
-@pytest.mark.parametrize(
-    ("dispatch_base", "event_base", "expected"),
-    [
-        ("a" * 40, "", "a" * 40),  # queue dispatch: dev's tip
-        ("", "b" * 40, "b" * 40),  # pull_request supplies the base
-        ("", "", ""),  # hand dispatch without a base: falls through to the HEAD^ fallback
-    ],
-)
-def test_backend_type_check_prefers_the_dispatch_base(dispatch_base, event_base, expected):
+@pytest.mark.parametrize(("event_base", "expected"), [("b" * 40, "b" * 40), ("", "")])
+def test_backend_type_check_compares_against_the_pr_base(event_base, expected):
     """Run the step's own base resolution, up to its HEAD^ fallback."""
     step = _step(_gate("backend-required.yml"), "Type check changed backend modules")
-    assert step["env"] == {"DISPATCH_BASE_SHA": "${{ inputs.base_sha }}"}
+    assert "env" not in step
     resolution, fallback = step["run"].split('if [[ -z "${BASE_SHA:-}"', 1)
     assert "git rev-parse HEAD^" in fallback
     script = re.sub(r"\$\{\{[^}]*\}\}", event_base, resolution) + '\nprintf %s "$BASE_SHA"'
     result = subprocess.run(  # the workflow's own script, in a scratch shell
-        ["bash", "-c", script],
-        env={**os.environ, "DISPATCH_BASE_SHA": dispatch_base},
-        capture_output=True, text=True, timeout=10, check=True,
+        ["bash", "-c", script], env=dict(os.environ), capture_output=True, text=True, timeout=10, check=True,
     )
     assert result.stdout == expected
 
 
-def test_backlog_ratchet_base_prefers_the_dispatch_base():
+def test_backlog_ratchet_base_is_the_pr_base():
     step = _step(_gate("backend-required.yml"), "Enforce CI contracts and code ratchets")
-    assert step["env"]["BACKLOG_TASK_FORMAT_BASE"] == (
-        "${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}"
-    )
+    assert step["env"]["BACKLOG_TASK_FORMAT_BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
 
 
-def test_dependency_review_runs_on_a_dispatch_with_a_base():
-    """It used to admit only pull_request and workflow_run, so a dispatched gate passed without it."""
+def test_dependency_review_runs_whenever_the_lane_does():
+    """The lane runs only for pull requests, so the review needs no event guard of its own; the
+    plan decides when it runs (DEPENDENCY_MANIFESTS)."""
     step = _step(_gate("security-lane.yml"), "Dependency review (high/critical)")
-    for event, base, runs in [
-        ("pull_request", "", True),
-        ("workflow_dispatch", "a" * 40, True),
-        ("workflow_dispatch", "", False),  # no base to compare against
-        ("push", "", False),
-    ]:
-        assert _evaluate(step["if"], {"github.event_name": event, "inputs.base_sha": base}) is runs, (event, base)
+    assert "if" not in step
     assert step["with"] == {
-        "base-ref": "${{ inputs.base_sha || github.event.pull_request.base.sha }}",
-        # On a dispatch the first is empty and github.sha is the dispatched branch's head.
-        "head-ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+        "base-ref": "${{ github.event.pull_request.base.sha }}",
+        "head-ref": "${{ github.event.pull_request.head.sha }}",
         "fail-on-severity": "high",
     }
     assert "continue-on-error" not in step
@@ -275,10 +251,7 @@ def test_dependency_review_runs_on_a_dispatch_with_a_base():
 
 @pytest.mark.parametrize("name", ["coverage-required.yml", "e2e-required.yml", "container-build-check.yml"])
 def test_gate_resolves_no_comparison_base_of_its_own(name):
-    """These reach a base only through detect-required-gate-changes, which reads the input.
-
-    A step added here that resolves its own base must take `inputs.base_sha` first (spec 4.3).
-    """
+    """These reach a base only through the orchestrator's detect job."""
     text = _text(name)
     for marker in ("github.event.pull_request.base", "github.event.before", "HEAD^"):
         assert marker not in text, marker
