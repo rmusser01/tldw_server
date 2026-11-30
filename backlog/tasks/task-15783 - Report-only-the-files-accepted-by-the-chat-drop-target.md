@@ -5,6 +5,8 @@ status: Done
 labels:
 - webui
 - chat
+references:
+- https://github.com/rmusser01/tldw_server/pull/3795
 ---
 
 ## Description
@@ -27,6 +29,7 @@ Plan: reproduce through mounted controls on receiving dev; correct the composer 
 On dev 99bb66c1ae five red behavioral tests exposed the misleading drop count, replacement of an explicitly chosen image, and submission before decode settled. A sixth failing ownership check showed that a new account needed immediate access to Send while the old decoder was pending. The census covered 139 open PRs and 8,064 changed paths. Overlapping #3269 retains last-image replacement and the original pre-decode status.
 The composer admits one successfully decoded image and eligible documents from the first five entries. It returns actual retained filenames and named omissions to the drop target. A current image, rejected documents and RAG restrictions use the existing form/provider contracts. The picker still permits deliberate replacement. Submit waits for the current drop result, and a replaced owner can start a new batch immediately.
 Verification: 253/253 passing across 13 shared UI and Sidepanel Vitest suites. Chromium 145.0.7632.6 used real DataTransfer/File and PNG decoding with the shipped drop and submit hooks, an isolated network sink and synthetic data. The preview and outgoing red PNG agreed byte-for-byte and blue was named before sending. Mixed six-file, existing chooser, document and RAG controls passed. Production and test TypeScript passed. ESLint had zero errors and 100 inherited warnings (101 on dev). Bandit found no Python in the touched scope. git diff --check, canonical task formatting and unique task ID checks passed.
+Published for review against dev in https://github.com/rmusser01/tldw_server/pull/3795.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
