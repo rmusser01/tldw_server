@@ -45,7 +45,7 @@ import yt_dlp
 from loguru import logger
 
 # Import Local
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 
 
@@ -1222,6 +1222,7 @@ def process_videos(
                 warnings_accum.append(warning_msg)
             else:
                 confab_results = []
+                confab_heading = "Confabulation checks completed"
                 user_identifier = str(user_id) if user_id is not None else None
                 for url, transcript in all_transcripts_for_confab.items():
                     safe_url = redact_url_for_log(url)
@@ -1237,13 +1238,17 @@ def process_videos(
                             api_name,
                             user_identifier=user_identifier,
                         )
+                    except (ChatAPIError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as exc:
+                        logger.warning("Confabulation check failed for {} ({})", safe_url, type(exc).__name__)
+                        pair_result = None
+                    if pair_result is None or pair_result.get("status") == "error":
+                        confab_heading = "Confabulation check results"
+                        confab_results.append(f"URL: {safe_url} - Confabulation check unavailable.")
+                    else:
                         confab_results.append(f"URL: {url} - {pair_result}")
-                    except _VIDEO_NONCRITICAL_EXCEPTIONS as confab_err:
-                        logging.exception(f"Confabulation check failed for {safe_url}: {confab_err}")
-                        confab_results.append(f"URL: {url} - Confabulation error: {confab_err}")
 
                 if confab_results:
-                    confabulation_results = "Confabulation checks completed:\n" + "\n".join(confab_results)
+                    confabulation_results = f"{confab_heading}:\n" + "\n".join(confab_results)
                 else:
                     confabulation_results = "Confabulation check completed: no valid transcript/summary pairs to evaluate."
 

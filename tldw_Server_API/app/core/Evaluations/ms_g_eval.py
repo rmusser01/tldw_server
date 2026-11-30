@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.custom_openai_providers import custom_openai_provider_number
+from tldw_Server_API.app.core.Evaluations.scoring import geval_scale_max
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -364,7 +365,7 @@ def run_geval(
         try:
             score = geval_summarization(
                 full_prompt,
-                5 if metric != "fluency" else 3,
+                geval_scale_max(metric),
                 api_name,
                 api_key,
                 user_identifier=user_identifier,
@@ -416,7 +417,7 @@ def _is_transient_judge_error(error: BaseException) -> bool:
     """Only temporary transport and upstream service errors qualify for a retry."""
     if isinstance(error, (ChatAuthenticationError, ChatConfigurationError, ChatBadRequestError)):
         return False
-    return isinstance(error, ChatAPIError) and (error.status_code in (408, 425, 429) or error.status_code >= 500)
+    return isinstance(error, ChatAPIError) and error.status_code in (408, 425, 429, 500, 502, 503, 504)
 
 
 def parse_output(output: str, max: float) -> float:

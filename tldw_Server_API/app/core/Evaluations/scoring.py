@@ -28,7 +28,7 @@ at 1, so it is taken as already normalized. Historical G-Eval records also used
 three ways at 1: two returned 1.0 (the worst rating reported as perfect), the rest 0.2.
 """
 
-__all__ = ["normalize_geval_metric", "normalize_judge_score", "normalize_likert", "parse_judge_score"]
+__all__ = ["geval_scale_max", "normalize_geval_metric", "normalize_judge_score", "normalize_likert", "parse_judge_score"]
 
 # ms_g_eval.run_geval asks for fluency on 1-3 and every other metric on 1-5.
 _GEVAL_FLUENCY_MAX = 3.0
@@ -65,10 +65,14 @@ def normalize_judge_score(
     return normalize_likert(value, scale_min=scale_min, scale_max=scale_max)
 
 
+def geval_scale_max(metric: str) -> float:
+    """Return the upper bound of the metric's 1-based G-Eval rubric."""
+    return _GEVAL_FLUENCY_MAX if metric == "fluency" else _GEVAL_DEFAULT_MAX
+
+
 def normalize_geval_metric(metric: str, raw: float) -> float:
     """Normalize one run_geval metric on its own scale (fluency 1-3, others 1-5)."""
-    scale_max = _GEVAL_FLUENCY_MAX if metric == "fluency" else _GEVAL_DEFAULT_MAX
-    return normalize_judge_score(raw, scale_max=scale_max)
+    return normalize_judge_score(raw, scale_max=geval_scale_max(metric))
 
 
 def parse_judge_score(

@@ -497,6 +497,8 @@ class EvaluationRunner:
                 eval_metrics,
                 eval_spec.get("threshold", 0.7)
             )
+            if aggregate["mean_score"] is None and eval_fn == self._eval_summarization:
+                raise RuntimeError("G-Eval could not score any dataset sample.")
 
             # Calculate token usage
             usage = self._calculate_usage(sample_results)
