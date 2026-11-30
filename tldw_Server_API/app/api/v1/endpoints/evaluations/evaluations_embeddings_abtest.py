@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     abtest_jobs_idempotency_key,
     abtest_jobs_queue,
 )
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import SignificanceMetric
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
     EmbeddingsABTestPolicyError,
     compute_significance,
@@ -464,7 +465,7 @@ async def get_embeddings_abtest_results(
 @abtest_router.get("/embeddings/abtest/{test_id}/significance")
 async def get_embeddings_abtest_significance(
     test_id: str,
-    metric: str = Query("ndcg"),
+    metric: SignificanceMetric = Query("ndcg"),
     user_ctx: str = Depends(verify_api_key),
     _: None = Depends(check_evaluation_rate_limit),
     current_user: User = Depends(get_eval_request_user),  # noqa: B008

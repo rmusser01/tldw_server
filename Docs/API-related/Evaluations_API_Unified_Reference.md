@@ -313,7 +313,7 @@ Summary: `{ "test_id": "...", "status": "...", "arms": [ {"arm_id":"...","provid
 Paginated results. Response `{ "summary": {...}, "results": [ { "result_id": "...", "test_id": "...", "arm_id": "...", "query_id": "...", "ranked_ids": ["..."], "scores": [0.9], "metrics": {"ndcg": 0.72}, "latency_ms": 12.3, "ranked_distances": [0.1], "ranked_metadatas": [{"source": "..."}], "ranked_documents": ["..."], "rerank_scores": [0.7], "created_at": "2026-01-12T00:00:00Z" } ], "page": 1, "page_size": 50, "total": 120 }`.
 
 `GET /api/v1/evaluations/embeddings/abtest/{test_id}/significance?metric=ndcg`
-Statistical significance for chosen metric.
+The paired two-sided sign test supports `ndcg` (default), `recall_at_k`, `mrr` and `hit_at_k`. Each arm pair uses every query with a finite value for both arms. Ties do not contribute to the count. The response is a symmetric matrix of p-values with `1.0` on the diagonal. Other metric names return HTTP 422.
 
 `GET /api/v1/evaluations/embeddings/abtest/{test_id}/events`
 SSE event stream of progress/updates.
