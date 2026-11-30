@@ -261,10 +261,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   },
 }))
 
-vi.mock("@/components/Common/QuickIngest/IngestWizardStepper", () => ({
-  IngestWizardStepper: () => <div data-testid="wizard-stepper" />,
-}))
-
 vi.mock("@/components/Common/QuickIngest/AddContentStep", async () => {
   const { AddContentStep: ActualAddContentStep } = await vi.importActual<typeof import("@/components/Common/QuickIngest/AddContentStep")>("@/components/Common/QuickIngest/AddContentStep")
   const actual = await vi.importActual<
@@ -574,6 +570,68 @@ function CatalogueProbe() {
 }
 
 describe("QuickIngestWizardModal session runtime", () => {
+  it("keeps a submitted extension preset and source queue bound to the running session", async () => {
+    const user = userEvent.setup()
+    mocks.useActualAddContentStep = true
+    mocks.useActualConfigureStep = true
+    mocks.useActualProcessingStep = true
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-runtime-preset" })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+
+    const snapshot = () => JSON.parse(sessionStorage.getItem("tldw-quick-ingest-session")!).state.session
+    const file = new NodeFile(["Source"], "source.txt", { type: "text/plain" })
+    fireEvent.change(await screen.findByTestId("qi-file-input"), { target: { files: [file] } })
+    await user.click(screen.getByRole("button", { name: /^Configure / }))
+    await user.click(screen.getByRole("button", { name: /Deep preset/ }))
+    expect(snapshot()).toMatchObject({ lifecycle: "draft", selectedPreset: "deep", presetConfig: { reviewBeforeStorage: true } })
+    await user.click(screen.getByRole("button", { name: /Standard preset/ }))
+    const stepper = within(screen.getByRole("navigation", { name: "Ingest wizard progress" }))
+    stepper.getByRole("button", { name: /Step 1: Add/ }).focus()
+    await user.keyboard("{Enter}")
+    await user.click(screen.getByRole("button", { name: "Use defaults & process" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledOnce())
+    expect(mocks.startQuickIngestSession.mock.calls[0][0]).toMatchObject({
+      processOnly: false, common: { overwrite_existing: false },
+    })
+    for (const label of ["Add", "Configure", "Review"]) {
+      const step = stepper.getByRole("button", { name: new RegExp(label) })
+      expect(step).toBeDisabled()
+      await user.click(step)
+    }
+    expect(snapshot()).toMatchObject({
+      currentStep: 4, lifecycle: "processing", selectedPreset: "standard",
+      presetConfig: { reviewBeforeStorage: false }, queueItems: [{ fileName: "source.txt" }],
+    })
+    await user.click(screen.getByRole("button", { name: "Cancel All" }))
+    await waitFor(() => expect(snapshot()).toMatchObject({
+      currentStep: 5, lifecycle: "cancelled", selectedPreset: "standard",
+      presetConfig: { reviewBeforeStorage: false },
+    }))
+    expect(mocks.cancelQuickIngestSession).toHaveBeenCalledOnce()
+  })
+
+  it("reopens a tracked running extension import saved on Configure at its processing step", async () => {
+    useQuickIngestSessionStore.getState().createDraftSession()
+    const stored = JSON.parse(sessionStorage.getItem("tldw-quick-ingest-session")!)
+    Object.assign(stored.state.session, {
+      currentStep: 2, lifecycle: "processing",
+      processingState: { status: "running", perItemProgress: [], elapsed: 2, estimatedRemaining: 0 },
+      tracking: { mode: "extension-runtime", sessionId: "qi-runtime-restored" },
+    })
+    useQuickIngestSessionStore.setState({ session: null })
+    sessionStorage.setItem("tldw-quick-ingest-session", JSON.stringify(stored))
+    await useQuickIngestSessionStore.persist.rehydrate()
+    mocks.reattachQuickIngestSession.mockReturnValue(deferred().promise)
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+
+    expect(screen.getByRole("button", { name: /Step 4: Processing/ })).toHaveAttribute("aria-current", "step")
+    expect(screen.getByRole("button", { name: /Step 2: Configure/ })).toBeDisabled()
+    expect(useQuickIngestSessionStore.getState().session).toMatchObject({
+      currentStep: 4, selectedPreset: "standard", tracking: { sessionId: "qi-runtime-restored" },
+    })
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+  })
+
   it("restores unsent source text and focus after replacement review", async () => {
     mocks.useActualAddContentStep = true
     const quick = resolvePresetMap().quick
