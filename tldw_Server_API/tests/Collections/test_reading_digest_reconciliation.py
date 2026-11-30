@@ -436,3 +436,52 @@ async def test_stop_cancels_a_periodic_scan_waiting_for_storage(stores, monkeypa
     finally:
         release.set()
         await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_sqlite_file_does_not_hide_healthy_owner(tmp_path, monkeypatch):
+    directory = tmp_path / "owners"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(directory))
+    monkeypatch.setitem(digests.core_settings, "USER_DB_BASE_DIR", str(directory))
+    monkeypatch.setitem(digests.core_settings, "SINGLE_USER_FIXED_ID", 1)
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    digests.DatabasePaths.get_media_db_path(1).write_bytes(b"unreadable local database" * 256)
+    db = CollectionsDatabase.for_user(22)
+    seed(db, [("healthy", "work", True)])
+    scheduler = digests._ReadingDigestScheduler()
+    try:
+        await scheduler.start()
+        assert set(registered(scheduler)) == {(22, "healthy")}
+    finally:
+        await scheduler.stop()
+        for cached in scheduler._db_cache.values():
+            cached.close()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_postgres_pool_timeout_keeps_existing_timers(pg_restricted_backend, monkeypatch, tmp_path):
+    from psycopg_pool import PoolTimeout
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgres")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    db = CollectionsDatabase.from_backend(1, pg_restricted_backend)
+    seed(db, [("active", "other", True)])
+    scheduler = digests._ReadingDigestScheduler()
+    monkeypatch.setattr(scheduler, "_get_db", lambda owner: db)
+    await scheduler.start()
+    original = registered(scheduler)
+    try:
+
+        def pool_timeout():
+            raise PoolTimeout("shared pool temporarily unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_restricted_backend.get_pool(), "get_connection", pool_timeout)
+            await scheduler._rescan_once()
+        assert registered(scheduler) == original
+        await scheduler._rescan_once()
+        assert set(registered(scheduler)) == {(1, "active")}
+    finally:
+        await scheduler.stop()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -39,6 +40,13 @@ from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
+try:
+    from psycopg import Error as PsycopgError
+except ImportError:
+    _DRIVER_ERRORS: tuple[type[Exception], ...] = (sqlite3.Error,)
+else:
+    _DRIVER_ERRORS = (sqlite3.Error, PsycopgError)
+
 _PAGE_SIZE = 250
 _READING_DIGEST_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -50,7 +58,12 @@ _READING_DIGEST_NONCRITICAL_EXCEPTIONS = (
     ConnectionError,
     TimeoutError,
 )
-_INVENTORY_ERRORS = (*_READING_DIGEST_NONCRITICAL_EXCEPTIONS, DatabaseError, StoragePathValidationError)
+_INVENTORY_ERRORS = (
+    *_READING_DIGEST_NONCRITICAL_EXCEPTIONS,
+    DatabaseError,
+    StoragePathValidationError,
+    *_DRIVER_ERRORS,
+)
 _READING_DIGEST_RUN_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 
 
