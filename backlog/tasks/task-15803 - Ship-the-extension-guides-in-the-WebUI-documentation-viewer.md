@@ -26,6 +26,7 @@ The extension tab lists a generated README even though the repository ships a vi
 Read 161 open PRs and found no current owner for the documentation helper or its tests. Repair the documented existing filesystem lookup and packaged source paths. No new architecture decision is required.
 Three of 13 documentation library tests failed before the correction. All 13 passed with both repository guides, published server docs, an empty extension directory and an isolated standalone fixture. Six shared UI and template guard checks passed, including both real Vite-bundled guides and the explicit empty-host fallback. ESLint and git diff --check passed. Markdown, TypeScript and Next/Docker packaging only, so no Python scope for Bandit. The README documents the actual bundle paths.
 Built the actual Next standalone App, Document, documentation page and API routes. The manifest and content trace each included both extension files, byte-identical to the tracked originals. Chromium read both topics through the packaged APIs, activated the second guide by keyboard and repeated both selections after reload. The native run also verified that a wrong file extension returns 400 and a POST to the manifest returns 405. The server guide count remained above 100.
+Published against dev in https://github.com/rmusser01/tldw_server/pull/3813. The full WebUI tsc --noEmit --incremental false and all repository hooks passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
