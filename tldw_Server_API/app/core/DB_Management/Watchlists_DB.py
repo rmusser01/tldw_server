@@ -1572,7 +1572,6 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
         self.backend.create_tables(ddl)
-        self._ensure_preference_default_indexes()
         # Backfill columns in case tables existed (guarded to avoid noisy duplicate-column errors)
         def _col_exists(table: str, col: str) -> bool:
             try:
@@ -1616,6 +1615,8 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        self._ensure_preference_default_indexes()
+
     def _ensure_preference_default_indexes(self) -> None:
         """Keep the first listed historical default per scope and enforce that choice on future writes."""
         backend = self.backend
