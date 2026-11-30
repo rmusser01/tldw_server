@@ -293,8 +293,10 @@ class RecipeRunsService:
         if not force_rerun:
             reusable = self._get_reusable_completed_run(reuse_hash)
             if reusable is not None:
-                self._record_reuse_mapping(reusable.run_id, reuse_hash)
-                return self.get_run(reusable.run_id)
+                report = reusable.metadata.get("recipe_report")
+                if not isinstance(report, dict) or not report.get("unavailable_judgments"):
+                    self._record_reuse_mapping(reusable.run_id, reuse_hash)
+                    return self.get_run(reusable.run_id)
 
         run_metadata = {
             "run_config": self._sanitize_run_config_for_metadata(normalized_run_config),
@@ -332,7 +334,16 @@ class RecipeRunsService:
         raise RecipeDefinitionNotLaunchableError(manifest.recipe_id)
 
     def get_run(self, run_id: str) -> RecipeRunRecord:
-        """Fetch one persisted recipe run."""
+        """Fetch a run, recomputing older reference recommendations from their evidence."""
+        record = self._get_owned_run(run_id)
+        if (
+            record.status is RunStatus.COMPLETED and record.recipe_version == "1"
+            and record.recipe_id in {"rag_answer_quality", "summarization_quality"}
+        ):
+            return self._build_report(record).run
+        return record
+
+    def _get_owned_run(self, run_id: str) -> RecipeRunRecord:
         record = self.db.get_recipe_run(run_id)
         if record is None:
             raise RecipeRunNotFoundError(run_id)
@@ -346,15 +357,20 @@ class RecipeRunsService:
 
     def get_report(self, run_id: str) -> RecipeRunReport:
         """Fetch a normalized report shell for a recipe run."""
-        record = self.get_run(run_id)
+        return self._build_report(self._get_owned_run(run_id))
+
+    def _build_report(self, record: RecipeRunRecord) -> RecipeRunReport:
         recipe = self.recipe_registry.get_recipe(record.recipe_id)
         report_builder = getattr(recipe, "build_report", None)
         report_inputs = self._extract_recipe_report_inputs(record)
         if callable(report_builder) and report_inputs is not None:
+            if record.recipe_id == "rag_answer_quality":
+                run_config = record.metadata.get("run_config")
+                if isinstance(run_config, dict):
+                    report_inputs.setdefault("supervision_mode", run_config.get("supervision_mode"))
             built_report = dict(report_builder(**report_inputs))
             report_metadata = dict(record.metadata)
             report_metadata["recipe_report"] = built_report
-            report_record = record.model_copy(update={"metadata": report_metadata})
             confidence_summary = None
             confidence_payload = built_report.get("confidence_summary")
             if confidence_payload is not None:
@@ -363,16 +379,14 @@ class RecipeRunsService:
                 except PydanticValidationError as exc:
                     logger.warning(
                         "Ignoring invalid recipe confidence_summary for run {}: {}",
-                        run_id,
+                        record.run_id,
                         exc,
                     )
-            return RecipeRunReport(
-                run=report_record,
-                confidence_summary=confidence_summary,
-                recommendation_slots=self._normalize_report_slots(
-                    built_report.get("recommendation_slots") or {}
-                ),
-            )
+            slots = self._normalize_report_slots(built_report.get("recommendation_slots") or {})
+            report_record = record.model_copy(update={
+                "metadata": report_metadata, "confidence_summary": confidence_summary, "recommendation_slots": slots,
+            })
+            return RecipeRunReport(run=report_record, confidence_summary=confidence_summary, recommendation_slots=slots)
         return RecipeRunReport(
             run=record,
             confidence_summary=record.confidence_summary,

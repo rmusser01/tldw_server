@@ -32,7 +32,7 @@ try:
 except ImportError:
     aiohttp = None
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
 from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
@@ -497,6 +497,8 @@ class EvaluationRunner:
                 eval_metrics,
                 eval_spec.get("threshold", 0.7)
             )
+            if aggregate["mean_score"] is None and eval_fn == self._eval_summarization:
+                raise RuntimeError("G-Eval could not score any dataset sample.")
 
             # Calculate token usage
             usage = self._calculate_usage(sample_results)
@@ -1495,6 +1497,9 @@ class EvaluationRunner:
             # Run G-Eval with controlled thread pool usage
             loop = asyncio.get_event_loop()
             from functools import partial
+            metrics_list = self._normalize_metrics(
+                eval_spec.get("metrics"), default=["fluency", "consistency", "relevance", "coherence"],
+            )
             call_geval = partial(
                 run_geval,
                 transcript=source_text,
@@ -1503,25 +1508,26 @@ class EvaluationRunner:
                 api_name=api_name,
                 model=model_override,
                 save=False,
+                metrics=metrics_list,
                 provider_credentials=config.get("provider_credentials"),
             )
             result = await loop.run_in_executor(None, call_geval)
 
             # Parse results
             scores: dict[str, float] = {}
-            metrics_list = self._normalize_metrics(
-                eval_spec.get("metrics"),
-                default=["fluency", "consistency", "relevance", "coherence"],
-            )
-
             if isinstance(result, dict):
+                if result.get("status") == "error":
+                    return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
                 metric_blob = result.get("metrics") or result.get("scores") or {}
                 for metric in metrics_list:
                     raw_val = metric_blob.get(metric)
                     if raw_val is None:
                         continue
                     if isinstance(raw_val, dict):
-                        raw_val = raw_val.get("score") or raw_val.get("raw_score")
+                        structured = raw_val
+                        raw_val = structured.get("score")
+                        if raw_val is None:
+                            raw_val = structured.get("raw_score")
                     try:
                         raw = float(raw_val)
                     except (TypeError, ValueError):
@@ -1536,8 +1542,10 @@ class EvaluationRunner:
                     if match:
                         scores[metric] = normalize_geval_metric(metric, float(match.group(1)))
 
+            if not scores:
+                return {"sample_id": sample_id, "error": "G-Eval returned no scores."}
             # Calculate pass/fail
-            avg_score = statistics.mean(scores.values()) if scores else 0
+            avg_score = statistics.mean(scores.values())
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1547,6 +1555,8 @@ class EvaluationRunner:
                 "avg_score": avg_score
             }
 
+        except ChatAPIError:
+            return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Summarization eval failed for {sample_id}: {e}")
             return {"sample_id": sample_id, "error": str(e)}

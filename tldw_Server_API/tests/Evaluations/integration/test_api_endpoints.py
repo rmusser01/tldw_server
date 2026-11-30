@@ -27,8 +27,12 @@ from tldw_Server_API.tests.Evaluations.fixtures.database import create_test_data
 def _offline_provider_credentials(
     monkeypatch, healthy_no_override_tts_credential_snapshot
 ):
-    """Use trusted server credentials with the existing mocked LLM calls."""
+    """Exercise the credential runtime and mock only the external judge provider."""
     monkeypatch.setenv("OPENAI_API_KEY", "test_api_key_for_mocked_calls")
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.ms_g_eval.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "2"}}]},
+    )
 
 
 @pytest.mark.asyncio
@@ -498,10 +502,10 @@ class TestWebhookEndpoints:
     """Integration tests for webhook functionality."""
 
     @pytest.mark.asyncio
-    async def test_webhook_registration(self, async_api_client, auth_headers):
+    async def test_webhook_registration(self, async_api_client, auth_headers, offline_webhook_validation):
         """Test webhook registration and retrieval."""
-        import uuid
         import sqlite3
+        import uuid
         from pathlib import Path
 
         db_env = os.environ.get("EVALUATIONS_TEST_DB_PATH")
@@ -523,7 +527,6 @@ class TestWebhookEndpoints:
             "events": ["evaluation.completed", "evaluation.failed"]
         }
 
-        # Register webhook
         response = await async_api_client.post(
             "/api/v1/evaluations/webhooks",
             json=webhook_data,
