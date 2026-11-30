@@ -1282,6 +1282,8 @@
       "export": {
         "label": "Export Chat History, Knowledge Base, and Prompts",
         "button": "Export Data",
+        "description": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models.",
+        "error": "Backup failed. Select Export Data to try again.",
         "success": "Export Success"
       },
       "import": {
