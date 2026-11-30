@@ -42,6 +42,12 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/admin/usage` | Admin/operator | Inspect usage state. | Quota and usage review. |
 | `/admin/watchlists-items`, `/admin/watchlists-runs` | Admin/operator | Inspect watchlist item and run administration. | Watchlist operations. |
 
+## Recurring backups
+
+An active backup schedule that falls behind during downtime queues one catch-up backup for its recorded slot. It then resumes at the next future slot. Paused and deleted schedules stay idle.
+
+Weekly and monthly schedules use the weekday or day of the month in the configured timezone when you create the schedule or change its frequency. Later edits keep that calendar anchor. A monthly schedule set for the 31st runs on the last day of shorter months.
+
 ## Recovering an interrupted scheduled executor
 
 Scheduled question/agent Jobs hold a durable execution claim for their schedule
