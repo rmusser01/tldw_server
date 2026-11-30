@@ -662,6 +662,20 @@ async def test_take_back_revokes_workspace_shares_made_in_its_window(lock_db):  
     assert [s["id"] for s in await shares.list_shares_for_workspace("ws-1", other)] == [theirs]
 
 
+async def test_a_workspace_attached_from_a_link_follows_its_link(lock_db):
+    """The row an attachment creates (scope "token") is not a share of its own: the link's revocation decides it."""
+    other = await _other_user(lock_db)
+    shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
+    old_token, new_token = await _share_token(shares, lock_db.user_id, "old"), await _share_token(shares, lock_db.user_id, "new")
+    await lock_db.age("share_tokens", "created_at", old_token, timedelta(days=30))
+    assert [await shares.redeem_library_token(token, other) for token in (old_token, new_token)] == ["created", "created"]
+
+    report = await _take_back(lock_db)
+
+    assert (report.removed["share_link"], report.removed.get("workspace_share", 0), report.not_checked) == (1, 0, set())
+    assert [s["workspace_id"] for s in await shares.list_active_shares_for_user(other)] == ["ws-old"]
+
+
 async def test_a_row_with_an_unparseable_created_at_is_revoked(lock_db):
     shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
     token = await _share_token(shares, lock_db.user_id, "blank")

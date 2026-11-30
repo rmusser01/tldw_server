@@ -389,13 +389,17 @@ class SharedWorkspaceRepo:
         return [self._normalize_share_row(self._row_to_dict(r)) or {} for r in rows]
 
     async def list_active_shares_for_owner(self, owner_user_id: int) -> list[dict[str, Any]]:
-        """Every unrevoked share of the user's workspaces, whatever the workspace."""
+        """Every unrevoked share of the user's workspaces to a team or an organisation, whatever the workspace.
+
+        A row of scope "token" is a recipient's attachment of a share link, not a share the owner made: the link's
+        own revocation decides it, and a revoked row is never created again for that recipient.
+        """
         rows = await self.db_pool.fetchall(
             """
             SELECT id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
                    access_level, allow_clone, created_by, created_at, updated_at, revoked_at
             FROM shared_workspaces
-            WHERE owner_user_id = ? AND revoked_at IS NULL
+            WHERE owner_user_id = ? AND share_scope_type <> 'token' AND revoked_at IS NULL
             ORDER BY created_at DESC
             """,
             (int(owner_user_id),),
