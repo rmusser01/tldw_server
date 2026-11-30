@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
@@ -16,6 +18,25 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+
+
+@contextmanager
+def _reprocess_transaction(db: Any) -> Iterator[Any]:
+    """Keep a failed publication isolated if the caller owns the surrounding transaction."""
+    conn = db._get_txn_conn()
+    if conn is None:
+        with db.transaction() as conn:
+            yield conn
+        return
+
+    db._execute_with_connection(conn, "SAVEPOINT media_reprocess")
+    try:
+        yield conn
+    except BaseException:
+        db._execute_with_connection(conn, "ROLLBACK TO SAVEPOINT media_reprocess")
+        db._execute_with_connection(conn, "RELEASE SAVEPOINT media_reprocess")
+        raise
+    db._execute_with_connection(conn, "RELEASE SAVEPOINT media_reprocess")
 
 
 def update_media_reprocess_state(
@@ -45,12 +66,12 @@ def update_media_reprocess_state(
                 raise InputError("Each replacement chunk requires text and an integer index.")  # noqa: TRY003
 
     try:
-        with self.transaction() as conn:
+        with _reprocess_transaction(self) as conn:
             select_media = (
                 "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
                 "AND is_trash = 0 AND system_operation_id IS NULL"
             )
-            # SQLite already holds BEGIN IMMEDIATE. PostgreSQL needs the parent row
+            # SQLite writers use BEGIN IMMEDIATE. PostgreSQL needs the parent row
             # lock before deleting children so competing publishers check the winner's revision.
             if source_revision is not None and self.backend_type == BackendType.POSTGRESQL:
                 select_media += " FOR UPDATE"

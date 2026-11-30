@@ -306,6 +306,68 @@ def test_replaced_source_identity_cannot_publish_matching_version(stores):
     assert snapshot(writer, media_id) == prior  # nosec B101
 
 
+@pytest.mark.parametrize("failure", ["native-constraint", "after-state-write"])
+def test_caller_can_catch_failed_publication_and_commit_other_work(stores, monkeypatch, failure):
+    writer, reader, media_id = stores
+    original = snapshot(reader, media_id)
+    source = writer.get_media_by_id(media_id)
+    chunks = [{"chunk_text": "First", "chunk_index": 0, "chunk_type": "body"}]
+    if failure == "native-constraint":
+        chunks.append({"chunk_text": "Duplicate", "chunk_index": 0, "chunk_type": "body"})
+    else:
+        log = writer._log_sync_event
+
+        def fail_after_update(conn, entity, *args):
+            log(conn, entity, *args)
+            if entity == "Media":
+                raise DatabaseError("Injected failure after writing the state")
+
+        monkeypatch.setattr(writer, "_log_sync_event", fail_after_update)
+
+    writer.execute_query("CREATE TABLE caller_work (value TEXT PRIMARY KEY)", commit=True)
+    with writer.transaction() as conn:
+        writer.execute_query("INSERT INTO caller_work VALUES (?)", ("before",), connection=conn)
+        with pytest.raises(DatabaseError):
+            writer.update_media_reprocess_state(
+                media_id,
+                source_revision=(source["uuid"], source["version"]),
+                replacement_chunks=chunks,
+                chunking_status="completed",
+                reset_vector_processing=True,
+            )
+        writer.execute_query("INSERT INTO caller_work VALUES (?)", ("after",), connection=conn)
+        inside = snapshot(writer, media_id)
+
+    assert inside == original == snapshot(reader, media_id)  # nosec B101
+    markers = reader.execute_query("SELECT value FROM caller_work ORDER BY value").fetchall()
+    assert [row["value"] for row in markers] == ["after", "before"]  # nosec B101
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["rollback", "commit"])
+def test_successful_publication_waits_for_caller_commit(stores, commit):
+    writer, reader, media_id = stores
+    original = snapshot(reader, media_id)
+    source = writer.get_media_by_id(media_id)
+    try:
+        with writer.transaction():
+            writer.update_media_reprocess_state(
+                media_id,
+                source_revision=(source["uuid"], source["version"]),
+                replacement_chunks=[{"chunk_text": "Replacement", "chunk_index": 0}],
+                chunking_status="completed",
+                reset_vector_processing=True,
+            )
+            candidate = snapshot(writer, media_id)
+            assert snapshot(reader, media_id) == original  # nosec B101
+            if not commit:
+                raise ValueError("Caller rolls back")
+    except ValueError as exc:
+        assert str(exc) == "Caller rolls back"  # nosec B101
+
+    assert texts(candidate) == ["Replacement"]  # nosec B101
+    assert snapshot(reader, media_id) == (candidate if commit else original)  # nosec B101
+
+
 def test_embeddings_only_do_not_reset_or_schedule_for_a_stale_source(stores, endpoint, monkeypatch):
     writer, reader, media_id = stores
     get_source = writer.get_media_by_id
