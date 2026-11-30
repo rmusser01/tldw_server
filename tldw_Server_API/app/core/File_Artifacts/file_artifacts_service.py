@@ -139,18 +139,19 @@ class FileArtifactsService:
 
         try:
             self._enforce_limits(request.file_type, structured, options)
+            if request.export is not None:
+                self._validate_export_request(adapter=adapter, export_req=request.export)
+                validate_export = getattr(adapter, "validate_export", None)
+                if callable(validate_export):
+                    export_errors = validate_export(structured, format=request.export.format)
+                    if export_errors:
+                        raise FileArtifactsValidationError(
+                            "validation_errors", detail={"errors": [self._issue_to_payload(item) for item in export_errors]},
+                        )
         except FileArtifactsValidationError as exc:
             self._log_validation_failure(request_id, request.file_type, exc.code)
             self._emit_metric("create", "failure", file_type=request.file_type, reason="validation")
             raise
-
-        if request.export is not None:
-            try:
-                self._validate_export_request(adapter=adapter, export_req=request.export)
-            except FileArtifactsValidationError as exc:
-                self._log_validation_failure(request_id, request.file_type, exc.code)
-                self._emit_metric("create", "failure", file_type=request.file_type, reason="validation")
-                raise
 
         validation = FileValidationResult(
             ok=True,
