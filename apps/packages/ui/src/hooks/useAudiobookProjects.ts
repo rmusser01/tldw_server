@@ -18,6 +18,27 @@ import { useAudiobookStudioStore, type AudioChapter } from "@/store/audiobook-st
 const PROJECTS_QUERY_KEY = ["audiobook-projects"]
 const PROJECT_QUERY_KEY = (id: string) => ["audiobook-project", id]
 
+// The project picker loads one studio book and the page autosaves it from a
+// different hook instance. Immutable Blob identity distinguishes a new clip
+// even when its type and byte length match the previous recording.
+let savedBookAudio: { id: string; byBlob: WeakMap<Blob, Map<string, string>> } | undefined
+
+function rememberBookAudio(
+  id: string,
+  chapters: AudioChapter[],
+  assetIds: Record<string, string>
+) {
+  const byBlob = new WeakMap<Blob, Map<string, string>>()
+  for (const { id: chapterId, audioBlob } of chapters) {
+    const assetId = assetIds[chapterId]
+    if (!audioBlob || !assetId) continue
+    const ids = byBlob.get(audioBlob) ?? new Map<string, string>()
+    ids.set(chapterId, assetId)
+    byBlob.set(audioBlob, ids)
+  }
+  savedBookAudio = { id, byBlob }
+}
+
 /**
  * Hook for managing audiobook projects list
  */
@@ -136,6 +157,7 @@ export function useCurrentProject() {
         }
       })
 
+      rememberBookAudio(id, chaptersWithAudio, project.chapterAudioAssetIds ?? {})
       setChapters(chaptersWithAudio)
 
       // Mark as opened
@@ -162,12 +184,17 @@ export function useCurrentProject() {
       const targetId = id || projectId || crypto.randomUUID()
       const now = Date.now()
       const audio = new Map<string, Blob>()
+      const unchanged = new Map<string, string>()
       for (const chapter of chapters) {
         if (chapter.status === "completed" && chapter.audioBlob) {
           audio.set(chapter.id, chapter.audioBlob)
+          const savedId = savedBookAudio?.id === targetId
+            ? savedBookAudio.byBlob.get(chapter.audioBlob)?.get(chapter.id)
+            : undefined
+          if (savedId) unchanged.set(chapter.id, savedId)
         }
       }
-      await saveAudiobookProjectWithAudio({
+      const assetIds = await saveAudiobookProjectWithAudio({
         id: targetId,
         title: projectTitle,
         author: projectAuthor,
@@ -179,7 +206,8 @@ export function useCurrentProject() {
         totalDuration: getTotalDuration(),
         createdAt: now,
         updatedAt: now
-      }, audio)
+      }, audio, unchanged)
+      rememberBookAudio(targetId, chapters, assetIds)
       setCurrentProjectId(targetId)
 
       // Invalidate queries

@@ -397,13 +397,33 @@ export async function storeChapterAudio(
 /** Publish the metadata and every chapter's audio together, or leave the previous save intact. */
 export async function saveAudiobookProjectWithAudio(
   project: Omit<AudiobookProject, "status" | "chapterAudioAssetIds">,
-  blobs: ReadonlyMap<string, Blob>
-): Promise<void> {
-  await db.transaction("rw", [db.audiobookProjects, db.audiobookChapterAssets], async () => {
+  blobs: ReadonlyMap<string, Blob>,
+  unchanged: ReadonlyMap<string, string> = new Map()
+): Promise<Record<string, string>> {
+  return db.transaction("rw", [db.audiobookProjects, db.audiobookChapterAssets], async () => {
     const previous = await getAudiobookProjectById(project.id)
-    const previousAssets = await getChapterAssetsByProject(project.id)
-    const previousById = new Map(previousAssets.map((asset) => [asset.id, asset]))
-    const saved = await writeChapterAudio(project.id, blobs, previousAssets)
+    const previousIds = previous?.chapterAudioAssetIds ?? {}
+    const changed = new Map(blobs)
+    const retained = new Map<string, string>()
+    if (unchanged.size) {
+      // Check durable keys without materializing any recording bodies. An asset
+      // removed since the reader loaded it can be restored from its live Blob.
+      const present = new Set(
+        await db.audiobookChapterAssets.where("projectId").equals(project.id).primaryKeys()
+      )
+      for (const [chapterId, id] of unchanged) {
+        if (id === previousIds[chapterId] && present.has(id)) {
+          retained.set(chapterId, id)
+          changed.delete(chapterId)
+        }
+      }
+    }
+    const previousAssets = changed.size
+      ? await db.audiobookChapterAssets
+          .where("chapterId").anyOf([...changed.keys()])
+          .filter((asset) => asset.projectId === project.id).toArray()
+      : []
+    const saved = await writeChapterAudio(project.id, changed, previousAssets)
     if (!saved) {
       throw new DOMException(
         "The 200 MiB audiobook storage limit was reached. Free space and save again.",
@@ -411,14 +431,20 @@ export async function saveAudiobookProjectWithAudio(
       )
     }
     const chapterAudioAssetIds: Record<string, string> = {}
-    for (const chapter of project.chapters) {
-      if (chapter.status !== "completed") continue
-      const writtenId = saved.get(chapter.id)
-      if (writtenId) {
-        chapterAudioAssetIds[chapter.id] = writtenId
-      } else {
-        const asset = previousById.get(previous?.chapterAudioAssetIds?.[chapter.id] ?? "")
-        if (!hasPlayableAudio(asset, chapter.id)) {
+    const completed = project.chapters.filter((chapter) => chapter.status === "completed")
+    for (const chapter of completed) {
+      const id = saved.get(chapter.id) ?? retained.get(chapter.id)
+      if (id) chapterAudioAssetIds[chapter.id] = id
+    }
+    // Older or detached snapshots can reference audio without carrying a Blob.
+    const unverified = completed.filter((chapter) => !chapterAudioAssetIds[chapter.id])
+    if (unverified.length) {
+      const assets = await db.audiobookChapterAssets.bulkGet(
+        unverified.map((chapter) => previousIds[chapter.id] ?? "")
+      )
+      for (const [index, chapter] of unverified.entries()) {
+        const asset = assets[index]
+        if (asset?.projectId !== project.id || !hasPlayableAudio(asset, chapter.id)) {
           throw new DOMException(
             `Audio for "${chapter.title}" is missing. Regenerate the chapter and save again.`,
             "NotReadableError"
@@ -434,6 +460,7 @@ export async function saveAudiobookProjectWithAudio(
       status: completionStatus(project.chapters),
       createdAt: previous?.createdAt ?? project.createdAt
     })
+    return chapterAudioAssetIds
   })
 }
 

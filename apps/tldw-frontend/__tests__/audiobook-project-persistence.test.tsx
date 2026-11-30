@@ -90,6 +90,141 @@ describe('audiobook project persistence', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([3, 64])(
+    'a title-only save writes and reads no audio bodies across %i restored chapters',
+    async (count) => {
+      const chapters = Array.from({ length: count }, (_, i) =>
+        chapter('chapter-' + i, 'recording-' + i)
+      );
+      const view = openProject('book', chapters);
+      await act(async () => {
+        await view.result.current.saveProject();
+        await view.result.current.loadProject('book');
+      });
+      const original = await db.audiobookProjects.get('book');
+      const core = db.audiobookChapterAssets.core;
+      const writes = vi.spyOn(core, 'mutate');
+      const fetchRows = vi.spyOn(core, 'query');
+      const fetchOne = vi.spyOn(core, 'get');
+      const fetchMany = vi.spyOn(core, 'getMany');
+      const fullScans = vi.spyOn(db.audiobookChapterAssets, 'toArray');
+      act(() => useAudiobookStudioStore.getState().setProjectTitle('Edited title'));
+      await act(async () => {
+        await view.result.current.saveProject();
+      });
+      expect(writes.mock.calls).toHaveLength(0);
+      expect(fullScans).not.toHaveBeenCalled();
+      expect(fetchRows.mock.calls.filter(([request]) => request.values)).toHaveLength(0);
+      expect(fetchOne).not.toHaveBeenCalled();
+      expect(fetchMany).not.toHaveBeenCalled();
+      expect((await db.audiobookProjects.get('book'))?.chapterAudioAssetIds).toEqual(
+        original?.chapterAudioAssetIds
+      );
+      await act(async () => {
+        await view.result.current.loadProject('book');
+      });
+      expect(
+        await Promise.all(
+          useAudiobookStudioStore.getState().chapters.map((item) => item.audioBlob!.text())
+        )
+      ).toEqual(chapters.map((_, i) => 'recording-' + i));
+    }
+  );
+  it('writes just the replaced chapter once, including a replacement with the same byte length', async () => {
+    const view = openProject('book', [
+      chapter('one', 'one'),
+      chapter('two', 'two'),
+      chapter('three', 'three'),
+    ]);
+    await act(async () => {
+      await view.result.current.saveProject();
+      await view.result.current.loadProject('book');
+    });
+    const ids = (await db.audiobookProjects.get('book'))!.chapterAudioAssetIds;
+    const writes = vi.spyOn(db.audiobookChapterAssets.core, 'mutate');
+    act(() => useAudiobookStudioStore.getState().updateChapter('two', { audioBlob: audio('TWO') }));
+    await act(async () => {
+      await view.result.current.saveProject();
+    });
+    const rows = writes.mock.calls.flatMap(([r]) =>
+      r.type === 'put' || r.type === 'add' ? r.values : []
+    );
+    expect(rows.map((row) => row.id)).toEqual([ids.two]);
+    writes.mockClear();
+    await act(async () => {
+      await view.result.current.saveProject();
+    });
+    expect(writes).not.toHaveBeenCalled();
+    await act(async () => {
+      await view.result.current.loadProject('book');
+    });
+    expect(
+      await Promise.all(useAudiobookStudioStore.getState().chapters.map((c) => c.audioBlob!.text()))
+    ).toEqual(['one', 'TWO', 'three']);
+  });
+  it('repairs a vanished stored asset from the loaded audio without rewriting its neighbors', async () => {
+    const view = openProject('book', [chapter('first', 'one'), chapter('second', 'two')]);
+    await act(async () => {
+      await view.result.current.saveProject();
+      await view.result.current.loadProject('book');
+    });
+    const ids = (await db.audiobookProjects.get('book'))!.chapterAudioAssetIds;
+    await db.audiobookChapterAssets.delete(ids.second);
+    const writes = vi.spyOn(db.audiobookChapterAssets.core, 'mutate');
+    await act(async () => {
+      await view.result.current.saveProject();
+    });
+    const rows = writes.mock.calls.flatMap(([r]) =>
+      r.type === 'put' || r.type === 'add' ? r.values : []
+    );
+    expect(rows.map((row) => row.chapterId)).toEqual(['second']);
+    expect(await savedAudio('book', 'first')).toBe('one');
+    expect(await savedAudio('book', 'second')).toBe('two');
+  });
+
+  it('keeps the independent replacement when a stale reader autosaves only project metadata', async () => {
+    const view = openProject('book', [chapter('one', 'old')]);
+    await act(async () => {
+      await view.result.current.saveProject();
+      await view.result.current.loadProject('book');
+    });
+    const original = (await db.audiobookProjects.get('book'))!.chapterAudioAssetIds.one;
+    act(() => useAudiobookStudioStore.getState().setProjectTitle('Concurrent title'));
+    await act(async () => {
+      await Promise.all([
+        storeChapterAudio('book', 'one', audio('NEW')),
+        view.result.current.saveProject(),
+      ]);
+    });
+    expect((await db.audiobookProjects.get('book'))?.chapterAudioAssetIds.one).toBe(original);
+    expect(await savedAudio('book', 'one')).toBe('NEW');
+  });
+  it.each([undefined, null])(
+    'opens legacy pending chapters with an absent (%s) asset map',
+    async (map) => {
+      const project = {
+        ...createEmptyProject(),
+        id: 'legacy-unlinked',
+        chapters: [{ ...serializeChapters([chapter('one')])[0], status: 'pending' as const }],
+      };
+      if (map === undefined) delete (project as Partial<typeof project>).chapterAudioAssetIds;
+      else Object.assign(project, { chapterAudioAssetIds: map });
+      await db.audiobookProjects.put(project);
+      const view = openProject(null, []);
+      await act(async () => {
+        expect(await view.result.current.loadProject(project.id)).toBe(true);
+      });
+      expect(useAudiobookStudioStore.getState().chapters[0]).toMatchObject({
+        id: 'one',
+        status: 'pending',
+      });
+      await act(async () => {
+        await view.result.current.saveProject();
+      });
+      expect((await db.audiobookProjects.get(project.id))?.chapterAudioAssetIds).toEqual({});
+    }
+  );
+
   it('retains generated audio on quota failure and saves playable chapters after space is freed', async () => {
     await occupyBytes(AUDIOBOOK_STORAGE_CAP_BYTES - 3);
     const chapters = [chapter('first', 'one'), chapter('second', 'two')];
@@ -234,6 +369,10 @@ describe('audiobook project persistence', () => {
     );
     await expect(view.result.current.saveProject()).rejects.toThrow('IndexedDB write failed');
     expect(await savedAudio('book', 'one')).toBe('original');
+    await act(async () => {
+      await view.result.current.saveProject();
+    });
+    expect(await savedAudio('book', 'one')).toBe('replacement');
   });
 
   it('serializes concurrent saves against the shared capacity', async () => {
