@@ -390,6 +390,12 @@ class PromptVersionResponse(BaseModel):
     system_prompt: Optional[str] = None
     user_prompt: Optional[str] = None
 
+    prompt_format: Literal["legacy", "structured"] = "legacy"
+    prompt_schema_version: int | None = None
+    prompt_definition: dict[str, Any] | None = None
+    keywords: list[str] | None = Field(None, description="Recorded keyword membership, or null when unknown.")
+    restorable: bool = Field(False, description="Whether the authored content and keyword membership can be restored.")
+
     model_config = ConfigDict(from_attributes=True)
 
 
