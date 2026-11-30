@@ -689,7 +689,7 @@ class SharedWorkspaceChatService:
             or not isinstance(share_scope_id, int)
             or isinstance(share_scope_id, bool)
             or share_scope_id <= 0
-            or share_scope_type not in {"team", "org"}
+            or share_scope_type not in {"team", "org", "token"}
         ):
             raise SharedWorkspaceNoProviderConfigured()
 
