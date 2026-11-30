@@ -8952,6 +8952,8 @@ class CollectionsDatabase:
         return ref
 
     def _queue_export_file(self, conn: Any, ref: FileExportRef, due_at: str) -> None:
+        deadline = self._export_instant(due_at) or datetime.now(timezone.utc)
+        due_at = deadline.isoformat()
         self.backend.execute(
             "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
@@ -8971,10 +8973,13 @@ class CollectionsDatabase:
                 self._queue_export_file(conn, ref, _utcnow_iso())
 
     def list_pending_export_cleanup(self, now_iso: str) -> list[FileExportRef]:
+        cutoff = self._export_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("invalid export cleanup cutoff")
         rows = self.backend.execute(
             "SELECT file_id AS id, storage_path AS export_storage_path, generation AS export_generation, "
             "expected_expires_at AS export_expires_at FROM file_artifact_export_cleanup WHERE user_id = ? AND due_at <= ?",
-            (self.user_id, now_iso),
+            (self.user_id, cutoff.isoformat()),
         ).rows
         return [FileExportRef.from_record(row) for row in rows]
 
@@ -9031,7 +9036,8 @@ class CollectionsDatabase:
             current = self._locked_file_export(conn, file_id)
             if not current or (expected is not None and FileExportRef.from_record(current) != expected):
                 return False
-            if self._export_has_expired(current["export_expires_at"], datetime.now(timezone.utc)):
+            expires = self._export_instant(current["export_expires_at"])
+            if expires and expires <= datetime.now(timezone.utc):
                 return False
             result = self.backend.execute(
                 "UPDATE file_artifacts SET export_consumed_at = ?, updated_at = ? "
@@ -9045,16 +9051,16 @@ class CollectionsDatabase:
             return result.rowcount > 0
 
     @staticmethod
-    def _export_has_expired(value: str | None, now: datetime) -> bool:
+    def _export_instant(value: str | None) -> datetime | None:
         if not value:
-            return False
+            return None
         try:
-            expires = datetime.fromisoformat(value)
+            instant = datetime.fromisoformat(value)
         except ValueError:
-            return False
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        return expires <= now
+            return None
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        return instant.astimezone(timezone.utc)
 
     def retire_file_artifact(self, ref: FileExportRef) -> bool:
         """Remove the observed artifact, retaining its requested disk cleanup after hard deletion."""
@@ -9151,7 +9157,7 @@ class CollectionsDatabase:
             "AND export_storage_path IS NOT NULL AND export_expires_at IS NOT NULL AND export_expires_at < ?",
             (self.user_id, upper),
         ).rows
-        return [row for row in rows if self._export_has_expired(row["export_expires_at"], now)]
+        return [row for row in rows if (expires := self._export_instant(row["export_expires_at"])) and expires <= now]
 
     def delete_file_artifacts_by_ids(self, ids: list[int]) -> int:
         """Delete file artifacts by id list for the current user."""

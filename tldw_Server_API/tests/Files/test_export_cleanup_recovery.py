@@ -425,3 +425,15 @@ async def test_interrupted_historical_download_without_expiry_can_be_collected(s
     assert not snapshot.exists()
     assert db.get_file_artifact(row.id).export_consumed_at
     assert await gc._purge_expired_exports_for_user(USER_ID, future) == (0, 0)
+
+
+async def test_historical_offset_does_not_collect_an_active_response(stores):
+    db, outputs = stores
+    deadline = (NOW + timedelta(hours=2)).astimezone(timezone(-timedelta(hours=8))).isoformat()
+    row, path = create_export(db, outputs, expires=deadline)
+    response = await download(db, row)
+    assert await collect() == (0, 0)
+    assert path.exists()
+    assert Path(response.path).read_bytes() == b"old"
+    await response.background()
+    assert not path.exists()
