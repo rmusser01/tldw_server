@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Slides.presentation_rendering import (
     PresentationRenderError,
+    finish_render_registration,
     load_presentation_render_snapshot,
     render_presentation_video,
 )
@@ -128,6 +129,54 @@ def _create_slides_db(user_id: int) -> SlidesDatabase:
     )
 
 
+def _existing_render(
+    user_id: int,
+    job_id: int,
+    key: str,
+    presentation_id: str,
+    version: int,
+    output_format: str,
+    *,
+    check_legacy: bool,
+) -> tuple[int, str] | None:
+    """Recover a committed render, including rows written before render idempotency keys."""
+    with CollectionsDatabase.for_user(str(user_id)) as db:
+        try:
+            artifact = db.get_output_artifact_by_idempotency_key(key)
+        except KeyError:
+            if not check_legacy:
+                return None
+            rows, _ = db.list_output_artifacts(job_id=job_id, type_="presentation_render", limit=1)
+            if not rows or rows[0].idempotency_key is not None:
+                return None
+            artifact = rows[0]
+            try:
+                metadata = json.loads(artifact.metadata_json or "{}")
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(metadata, dict) or (
+                artifact.format != output_format
+                or metadata.get("presentation_id") != presentation_id
+                or metadata.get("presentation_version") != version
+            ):
+                return None
+        filename = db.resolve_output_storage_path(artifact.storage_path)
+        if not (DatabasePaths.get_user_outputs_dir(user_id) / filename).is_file():
+            raise PresentationRenderJobError("presentation_render_output_missing", retryable=False)
+        return artifact.id, filename
+
+
+def _render_receipt(presentation_id: str, version: int, output_format: str, output_id: int) -> dict[str, Any]:
+    """Return the same downloadable output receipt on publication and redelivery."""
+    return {
+        "presentation_id": presentation_id,
+        "presentation_version": version,
+        "format": output_format,
+        "output_id": output_id,
+        "download_url": f"/api/v1/outputs/{output_id}/download",
+    }
+
+
 async def process_presentation_render_job(
     job: dict[str, Any],
     *,
@@ -152,6 +201,22 @@ async def process_presentation_render_job(
     output_format = str(payload.get("format") or "").strip().lower()
     if not output_format:
         raise PresentationRenderJobError("presentation_render_format_invalid", retryable=False)
+
+    job_id = int(job["id"])
+    render_identity = str(job.get("uuid") or job_id)
+    key = f"presentation-render:{render_identity}:{presentation_id}:{presentation_version}:{output_format}"
+    previous = await asyncio.to_thread(
+        _existing_render, user_id, job_id, key, presentation_id, presentation_version, output_format,
+        check_legacy=payload.get("render_artifact_version") != 1,
+    )
+    outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
+    if previous is not None:
+        output_id, filename = previous
+        await asyncio.to_thread(
+            finish_render_registration, outputs_dir, presentation_id, presentation_version, output_format,
+            render_identity, filename,
+        )
+        return _render_receipt(presentation_id, presentation_version, output_format, output_id)
 
     if progress is not None:
         progress.percent = 10.0
@@ -187,7 +252,6 @@ async def process_presentation_render_job(
         progress.message = "render_video"
     job_manager.update_job_progress(int(job["id"]), progress_percent=60.0, progress_message="render_video")
 
-    outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
     try:
         render_result = await asyncio.to_thread(
             render_presentation_video,
@@ -197,6 +261,7 @@ async def process_presentation_render_job(
             slides=snapshot.slides,
             output_format=output_format,
             output_dir=outputs_dir,
+            job_id=render_identity,
             user_id=user_id,
         )
     except PresentationRenderError as exc:
@@ -221,7 +286,9 @@ async def process_presentation_render_job(
     )
     with CollectionsDatabase.for_user(user_id=str(user_id)) as collections_db:
         artifact = collections_db.create_output_artifact(
-            job_id=int(job["id"]),
+            job_id=job_id,
+            idempotency_key=key,
+            disambiguate_title=True,
             type_="presentation_render",
             title=f"{snapshot.title} ({render_result.output_format})",
             format_=render_result.output_format,
@@ -229,13 +296,11 @@ async def process_presentation_render_job(
             metadata_json=metadata_json,
         )
 
-    return {
-        "presentation_id": snapshot.presentation_id,
-        "presentation_version": snapshot.presentation_version,
-        "format": render_result.output_format,
-        "output_id": artifact.id,
-        "download_url": f"/api/v1/outputs/{artifact.id}/download",
-    }
+    await asyncio.to_thread(
+        finish_render_registration, outputs_dir, presentation_id, presentation_version, output_format,
+        render_identity, artifact.storage_path,
+    )
+    return _render_receipt(snapshot.presentation_id, snapshot.presentation_version, render_result.output_format, artifact.id)
 
 
 async def run_presentation_render_jobs_worker(stop_event: asyncio.Event | None = None) -> None:

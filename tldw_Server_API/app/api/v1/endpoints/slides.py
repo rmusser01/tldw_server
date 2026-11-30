@@ -82,6 +82,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
 from tldw_Server_API.app.core.Slides.generation_disconnect import generation_disconnected
+from tldw_Server_API.app.core.Slides.presentation_rendering import PresentationRenderError, validate_render_duration_ms
 from tldw_Server_API.app.core.Slides.presentation_service import (
     CONTENT_KIND_HEADER,
     STANDALONE_HTML,
@@ -430,18 +431,6 @@ def _normalize_presentation_studio_transition(value: Any) -> str:
     return normalized if normalized in _PRESENTATION_STUDIO_TRANSITIONS else "fade"
 
 
-def _normalize_presentation_studio_manual_duration_ms(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        numeric_value = float(value)
-    except (TypeError, ValueError):
-        return None
-    if numeric_value <= 0:
-        return None
-    return int(round(numeric_value))
-
-
 def _normalize_presentation_studio_timing_mode(value: Any, *, has_manual_duration: bool) -> str:
     normalized = str(value or "").strip().lower()
     if normalized not in _PRESENTATION_STUDIO_TIMING_MODES:
@@ -458,9 +447,15 @@ def _normalize_slide_studio_metadata(metadata: dict[str, Any]) -> None:
     if not isinstance(studio, dict):
         raise HTTPException(status_code=422, detail="slide_studio_metadata_invalid")
 
-    manual_duration_ms = _normalize_presentation_studio_manual_duration_ms(studio.get("manual_duration_ms"))
+    try:
+        manual_duration_ms = validate_render_duration_ms(studio.get("manual_duration_ms"))
+        audio = studio.get("audio")
+        if isinstance(audio, dict):
+            validate_render_duration_ms(audio.get("duration_ms"))
+    except PresentationRenderError as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from exc
     studio["transition"] = _normalize_presentation_studio_transition(studio.get("transition"))
-    studio["manual_duration_ms"] = manual_duration_ms
+    studio["manual_duration_ms"] = round(manual_duration_ms) if manual_duration_ms is not None else None
     studio["timing_mode"] = _normalize_presentation_studio_timing_mode(
         studio.get("timing_mode"),
         has_manual_duration=manual_duration_ms is not None,
@@ -2462,6 +2457,7 @@ async def submit_presentation_render_job(
         "presentation_id": presentation_id,
         "presentation_version": int(row.version),
         "format": render_format,
+        "render_artifact_version": 1,
         "theme": row.theme,
         "title": row.title,
     }

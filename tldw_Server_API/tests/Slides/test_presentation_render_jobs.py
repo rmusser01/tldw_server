@@ -1,4 +1,6 @@
+import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,6 +110,221 @@ def _create_presentation(client: TestClient) -> tuple[str, str]:
     )
     assert response.status_code == 201, response.text
     return response.json()["id"], response.headers["ETag"]
+
+
+@pytest.mark.parametrize("field", ["manual_duration_ms", "audio_duration_ms"])
+@pytest.mark.parametrize("value", ["NaN", "Infinity", -1, True, 300001, "invalid", 10**400])
+def test_slide_writes_reject_invalid_render_timing(render_jobs_client, field, value):
+    client, _, _ = render_jobs_client
+    metadata = {"manual_duration_ms": value} if field == "manual_duration_ms" else {"audio": {"duration_ms": value}}
+    payload = {"title": "Deck", "slides": [{"order": 0, "layout": "title", "metadata": {"studio": metadata}}]}
+    response = client.post("/api/v1/slides/presentations", json=payload)
+    assert response.status_code == 422
+    assert response.json()["detail"] in {
+        "presentation_render_duration_invalid",
+        "presentation_render_duration_too_long",
+    }
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def render_jobs_store(request, tmp_path, monkeypatch, render_jobs_client):
+    """Use native output storage, mounted Jobs submissions and the real render worker."""
+    from tldw_Server_API.app.api.v1.endpoints.outputs import router as outputs_router
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.Slides import presentation_rendering as renderer
+
+    client, jobs_db_path, _ = render_jobs_client
+    # pytest may reuse a temp directory name after deleting a passed case. Give
+    # each parametrization its own database identity for long-lived pool workers.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / request.node.name / "users"))
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        request.addfinalizer(lambda: backend.get_pool().close_all())
+        monkeypatch.setattr(
+            CollectionsDatabase,
+            "for_user",
+            lambda user_id: CollectionsDatabase.from_backend(user_id, backend),
+        )
+
+    def outputs_db():
+        return CollectionsDatabase.for_user("1")
+
+    # These workers serve a provisioned content store. Cold owner-schema
+    # creation across workers is covered separately by TASK-15721.1345.
+    with outputs_db():
+        pass
+
+    async def get_outputs():
+        with outputs_db() as db:
+            yield db
+
+    client.app.include_router(outputs_router, prefix="/api/v1")
+    client.app.dependency_overrides[get_collections_db_for_user] = get_outputs
+    presentation_id, etag = _create_presentation(client)
+    monkeypatch.setattr(
+        presentation_render_jobs_worker,
+        "_create_slides_db",
+        lambda user_id: SlidesDatabase(db_path=tmp_path / "Slides.db", client_id=str(user_id)),
+    )
+    monkeypatch.setattr(renderer, "_render_slide_frame", lambda *args, **kwargs: None)
+    monkeypatch.setattr(renderer, "_resolve_ffmpeg_path", lambda: "ffmpeg")
+    encodes = []
+
+    def encode(command, *, output_path, timeout_seconds):
+        if "concat" in command:
+            encodes.append(output_path)
+        output_path.write_bytes(f"render {len(encodes)}".encode())
+
+    monkeypatch.setattr(renderer, "_run_ffmpeg_command", encode)
+
+    def enqueue(*, legacy=False):
+        response = client.post(
+            f"/api/v1/slides/presentations/{presentation_id}/render-jobs",
+            json={"format": "mp4"},
+            headers={"If-Match": etag},
+        )
+        assert response.status_code == 202
+        manager = JobManager(Path(jobs_db_path))
+        job = manager.get_job(int(response.json()["job_id"]))
+        if legacy:
+            payload = dict(job["payload"])
+            payload.pop("render_artifact_version", None)
+            created = manager.create_job(
+                domain="presentation_render",
+                queue="default",
+                job_type="presentation_render",
+                payload=payload,
+                owner_user_id="1",
+            )
+            return manager.get_job(int(created["id"]))
+        return job
+
+    async def process(job):
+        return await presentation_render_jobs_worker.process_presentation_render_job(
+            job,
+            job_manager=JobManager(Path(jobs_db_path)),
+        )
+
+    return SimpleNamespace(
+        client=client,
+        db=outputs_db,
+        enqueue=enqueue,
+        process=process,
+        encodes=encodes,
+        out=DatabasePaths.get_user_outputs_dir(1),
+        renderer=renderer,
+        presentation_id=presentation_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_registration_retry_reuses_completed_bytes_and_distinct_downloads(render_jobs_store, monkeypatch):
+    case = render_jobs_store
+    first, second = case.enqueue(), case.enqueue()
+    first_receipt = await case.process(first)
+    with monkeypatch.context() as failure:
+
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("registration temporarily unavailable")
+
+        failure.setattr(CollectionsDatabase, "create_output_artifact", unavailable)
+        with pytest.raises(RuntimeError, match="registration temporarily unavailable"):
+            await case.process(second)
+    second_receipt = await case.process(second)
+    assert await case.process(first) == first_receipt
+    assert len(case.encodes) == 2
+    assert second_receipt["output_id"] != first_receipt["output_id"]
+    assert [case.client.get(r["download_url"]).content for r in (first_receipt, second_receipt)] == [
+        b"render 1",
+        b"render 2",
+    ]
+    with case.db() as db:
+        rows, total = db.list_output_artifacts(type_="presentation_render")
+        assert total == 2
+        assert len({row.title for row in rows}) == 2
+
+
+@pytest.mark.asyncio
+async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store):
+    case = render_jobs_store
+    job = case.enqueue(legacy=True)
+    (case.out / "legacy.mp4").write_bytes(b"older completed output")
+    with case.db() as db:
+        row = db.create_output_artifact(
+            type_="presentation_render",
+            title="Old",
+            format_="mp4",
+            storage_path="legacy.mp4",
+            job_id=job["id"],
+            metadata_json=json.dumps(
+                {
+                    "presentation_id": case.presentation_id,
+                    "presentation_version": 1,
+                }
+            ),
+        )
+    receipt = await case.process(job)
+    assert receipt["output_id"] == row.id
+    assert case.client.get(receipt["download_url"]).content == b"older completed output"
+    assert not case.encodes
+
+
+@pytest.mark.asyncio
+async def test_committed_registration_with_lost_acknowledgement_recovers(render_jobs_store, monkeypatch):
+    case = render_jobs_store
+    job = case.enqueue()
+    create_row = CollectionsDatabase.create_output_artifact
+    with monkeypatch.context() as failure:
+
+        def committed_then_raised(db, **kwargs):
+            create_row(db, **kwargs)
+            raise RuntimeError("acknowledgement lost")
+
+        failure.setattr(CollectionsDatabase, "create_output_artifact", committed_then_raised)
+        with pytest.raises(RuntimeError, match="acknowledgement lost"):
+            await case.process(job)
+    assert len(list(case.out.glob(".presentation-render/*.pending"))) == 1
+    receipt = await case.process(job)
+    assert not list(case.out.glob(".presentation-render/*.pending"))
+    assert len(case.encodes) == 1
+    with case.db() as db:
+        assert db.get_output_artifact(receipt["output_id"]).job_id == job["id"]
+
+
+@pytest.mark.parametrize("same_job", [False, True])
+def test_concurrent_render_workers_publish_independent_or_idempotent_receipts(
+    render_jobs_store,
+    same_job,
+    monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    case = render_jobs_store
+    left = case.enqueue()
+    right = left if same_job else case.enqueue()
+    barrier = threading.Barrier(2)
+
+    def concurrent_encode(command, *, output_path, timeout_seconds):
+        if "concat" in command:
+            barrier.wait(20)
+        output_path.write_bytes(b"complete concurrent video")
+
+    def process(job):
+        return asyncio.run(case.process(job))
+
+    monkeypatch.setattr(case.renderer, "_run_ffmpeg_command", concurrent_encode)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = list(pool.map(process, [left, right]))
+    assert (a["output_id"] == b["output_id"]) == same_job
+    with case.db() as db:
+        rows, total = db.list_output_artifacts(type_="presentation_render")
+        assert total == (1 if same_job else 2)
+        assert {p.name for p in case.out.glob("*.mp4")} == {row.storage_path for row in rows}
+    assert not list(case.out.glob(".presentation-render/*.pending"))
+    for receipt in (a, b):
+        response = case.client.get(receipt["download_url"])
+        assert response.status_code == 200
+        assert response.content == b"complete concurrent video"
 
 
 def test_submit_render_job_snapshots_current_presentation_version(render_jobs_client):
@@ -380,9 +597,15 @@ async def test_render_worker_persists_output_artifact(monkeypatch, tmp_path):
         def __exit__(self, exc_type, exc, tb):
             return False
 
+        def get_output_artifact_by_idempotency_key(self, key):
+            raise KeyError(key)
+
+        def list_output_artifacts(self, **filters):
+            return [], 0
+
         def create_output_artifact(self, **kwargs):
             recorded.update(kwargs)
-            return SimpleNamespace(id=99)
+            return SimpleNamespace(id=99, storage_path=kwargs["storage_path"])
 
     monkeypatch.setattr(
         presentation_render_jobs_worker.CollectionsDatabase,
