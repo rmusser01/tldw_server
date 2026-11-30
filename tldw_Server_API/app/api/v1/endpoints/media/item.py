@@ -320,7 +320,7 @@ async def restore_media_item(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     summary="Permanently delete a trashed media item",
-    description="Hard-delete a trashed media item. This cannot be undone. A concurrent restore returns 409.",
+    description="Hard-delete a trashed media item. This cannot be undone.",
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Media not found or already deleted"},
         status.HTTP_409_CONFLICT: {"description": "Media is not in trash"},

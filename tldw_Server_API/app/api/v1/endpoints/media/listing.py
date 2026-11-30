@@ -547,8 +547,7 @@ async def empty_media_trash_endpoint(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """
-    Permanently delete items that are still in trash. An item restored during the request
-    survives and appears in `failed_ids`.
+    Permanently delete all items currently in trash.
     """
     try:
         media_ids = list_trashed_media_ids(db)
