@@ -363,12 +363,37 @@ def test_clearing_during_a_load_does_not_restore_its_old_generation(probe, monke
 
 
 @pytest.mark.parametrize("strategy", ["flashrank", "cross_encoder"])
-async def test_offline_preinstalled_models_match_both_public_aliases(client, monkeypatch, tmp_path, strategy):
+async def test_offline_preinstalled_models_match_both_public_aliases(client, monkeypatch, tmp_path, strategy, request):
     import os
     from pathlib import Path
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    # Other suites install process-wide ML stubs at collection. Exercise the
+    # installed classifier in a fresh interpreter when this process has a stub.
+    if strategy == "cross_encoder" and any(
+        name in sys.modules and not getattr(sys.modules[name], "__file__", None)
+        for name in ("transformers", "torch", "sentence_transformers")
+    ):
+        import subprocess  # nosec B404 - isolated native test interpreter
+
+        from defusedxml import ElementTree
+
+        if os.environ.get("TLDW_TEST_ISOLATED_RERANK_MODEL"):
+            pytest.fail("The isolated classifier test still has a stubbed ML dependency")
+        report = tmp_path / "native-result.xml"
+        result = await asyncio.to_thread(
+            subprocess.run,  # nosec B603 - run this exact pytest node without a shell
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", request.node.nodeid],
+            cwd=request.config.rootpath,
+            env={**os.environ, "TLDW_TEST_ISOLATED_RERANK_MODEL": "1"},
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr  # nosec B101
+        (case,) = ElementTree.parse(report).iter("testcase")
+        if (skipped := case.find("skipped")) is not None:
+            pytest.skip(skipped.get("message", "Optional native model dependency is unavailable"))
+        return
     fields = {}
     if strategy == "flashrank":
         pytest.importorskip("flashrank")
@@ -382,6 +407,7 @@ async def test_offline_preinstalled_models_match_both_public_aliases(client, mon
         transformers = pytest.importorskip("transformers")
         tokenizers = pytest.importorskip("tokenizers")
         torch = pytest.importorskip("torch")
+        pytest.importorskip("sentence_transformers")
         # Exercise a real tokenizer, classifier, and native inference without downloading weights.
         pad, unk, cls, sep = "[PAD]", "[UNK]", "[CLS]", "[SEP]"
         vocab = {word: i for i, word in enumerate([pad, unk, cls, sep, "[MASK]", "bear", "panda", "tree"])}
