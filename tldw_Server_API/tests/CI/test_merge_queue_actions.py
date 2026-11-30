@@ -72,11 +72,13 @@ def _node(number, *, head=OLD, armed="2026-10-04T10:00:00Z", state="BEHIND", rep
     }
 
 
-def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None):
+def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None, cid=None):
     check = {"name": name, "status": "completed", "conclusion": conclusion, "completed_at": completed,
              "html_url": url or f"https://check/{name}"}
     if suite is not None:
         check["check_suite"] = {"id": suite}
+    if cid is not None:
+        check["id"] = cid
     return check
 
 
@@ -157,6 +159,10 @@ class FakeGh:
     `late_nodes`, if given, replaces the line from its second read on: what another queue run
     or the author did between this run's decision and its action.
 
+    `jobs[check_run_id]` is the Actions job behind a check run (`run_id`, `run_attempt`), and
+    `attempts[(run_id, attempt)]` that attempt's run, as GitHub's jobs and attempts endpoints
+    serve them.
+
     `late_runs[sha]` joins the head's runs from its second unfiltered runs read on, and
     `late_statuses[sha]` its statuses from the second statuses read on: a run another queue run
     started after this one decided. A dispatch of a `dispatch_refused` workflow fails with
@@ -167,8 +173,11 @@ class FakeGh:
                  reread=None, dispatch_refused=(), rebase_lag=1, disarm_error=False, line_page_size=None,
                  late_runs=None, late_statuses=None, dispatch_status=422,
                  late_nodes=None, rebase_error_text="gh: rebase refused (HTTP 422)", approve_error=None, rerun_error=None,
-                 run_status=None, behind_by=None, license_runs=None):
+                 run_status=None, behind_by=None, license_runs=None, jobs=None, attempts=None):
         self.nodes = {n["number"]: n for n in nodes}
+        self.jobs = jobs or {}
+        self.attempts = attempts or {}
+        self.attempt_reads = []
         self.checks = checks or {}
         self.statuses = statuses or {}
         self.runs = runs or {}
@@ -353,6 +362,12 @@ class FakeGh:
                 return {"id": rid, **entry} if isinstance(entry, dict) else {"id": rid, "status": entry}
             run = next((r for runs in self.runs.values() for r in runs if r.get("id") == rid), {"status": "completed"})
             return dict(run)
+        if method == "GET" and re.search(r"/actions/jobs/\d+$", path):
+            return dict(self.jobs.get(int(path.rsplit("/", 1)[1]), {}))
+        if method == "GET" and re.search(r"/actions/runs/\d+/attempts/\d+$", path):
+            rid, attempt = (int(part) for part in re.findall(r"\d+", path.split("/actions/runs/")[1]))
+            self.attempt_reads.append((rid, attempt))
+            return dict(self.attempts.get((rid, attempt), {}))
         if method == "GET" and "/compare/" in path:
             self.reads += 1
             behind = self.behind_by.get(path.split("...")[1].split("?")[0], 0)

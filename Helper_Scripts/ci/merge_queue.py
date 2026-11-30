@@ -129,8 +129,11 @@ class Context:
 
 
 # The one required check and the workflow that reports it (TASK-15788). The seven per-gate contexts
-# it replaced are still reported during the ruleset transition, by jobs of the same workflow that fail
-# exactly when their lane fails the aggregate, so judging the aggregate is the same decision.
+# it replaced are still reported during the ruleset transition, by jobs of the same workflow: each
+# fails when one of its lanes fails the aggregate (backend-required also for the pre-commit lane),
+# and all seven fail when the failure is one no legacy context covers (detection, the license, the
+# plan). So the legacy contexts are red exactly when the aggregate is, and judging the aggregate
+# alone is the same decision. The dev ruleset can name other versions (`_configure_server_ci_gate`).
 AGGREGATE_PREFIX = "All required checks pass (v"
 ORCHESTRATOR = "required-checks.yml"
 CONTEXTS = (
@@ -581,9 +584,10 @@ def _configure_server_ci_gate(gh: GhApi) -> None:
     """Use the same active dev rule for queue approval and branch protection.
 
     The aggregate's name carries a version that changes with its definition, together with the
-    ruleset: when the dev rule requires a different `All required checks pass (v…)`, the queue
-    judges that one. A rule that still lists the seven legacy contexts keeps the built-in version.
-    `Server CI verdict` becomes a gate only when the rule requires it.
+    ruleset: the queue judges every `All required checks pass (v…)` the dev rule requires, as
+    GitHub does, so a rule that names two versions during a bump is judged on both. A rule that
+    still lists the seven legacy contexts keeps the built-in version. `Server CI verdict` becomes a
+    gate only when the rule requires it.
     """
     global CONTEXTS, ALL_CONTEXTS, BY_NAME, GATE_WORKFLOWS
 
@@ -594,10 +598,10 @@ def _configure_server_ci_gate(gh: GhApi) -> None:
         if rule["type"] == "required_status_checks"
         for check in rule["parameters"]["required_status_checks"]
     ]
-    aggregates = sorted({name for name in required if name.startswith(AGGREGATE_PREFIX)})
-    if len(aggregates) == 1 and aggregates[0] not in BY_NAME:
-        gate = next(c for c in CONTEXTS if c.workflow == ORCHESTRATOR)
-        CONTEXTS = tuple(replace(c, name=aggregates[0]) if c is gate else c for c in CONTEXTS)
+    aggregates = tuple(sorted({name for name in required if name.startswith(AGGREGATE_PREFIX)}))
+    if aggregates and aggregates != tuple(c.name for c in CONTEXTS if c.workflow == ORCHESTRATOR):
+        others = tuple(c for c in CONTEXTS if c.workflow != ORCHESTRATOR)
+        CONTEXTS = tuple(Context(name, ORCHESTRATOR) for name in aggregates) + others
         ALL_CONTEXTS = tuple(c.name for c in CONTEXTS)
         BY_NAME = {c.name: c for c in CONTEXTS}
     if SERVER_CI.name not in required:
@@ -621,6 +625,11 @@ def read_checks(gh: GhApi, sha: str) -> tuple[CheckRun, ...]:
         gh: The GitHub client.
         sha: The commit.
 
+    The aggregate runs in a cancelled run too (`if: always()`, so that it never skips) and fails
+    there. Such a failure says nothing about the PR, and the queue restarts the run, so it must not
+    count as the first of two failures: once an aggregate has failed twice on the head, each failure
+    whose run attempt was cancelled is read as `cancelled` (`_cancelled_attempt`).
+
     Returns:
         The check-run contexts' runs, all pages.
 
@@ -632,12 +641,35 @@ def read_checks(gh: GhApi, sha: str) -> tuple[CheckRun, ...]:
         if ctx.kind != "check":
             continue
         path = f"repos/{REPO}/commits/{sha}/check-runs?check_name={quote(ctx.name, safe='')}&filter=all"
-        runs += [
-            CheckRun(ctx.name, c["status"], c.get("conclusion"), _ts(c.get("completed_at")), c["html_url"],
-                     (c.get("check_suite") or {}).get("id"))
-            for c in _rest_pages(gh, path, "check_runs")
-        ]
+        found = _rest_pages(gh, path, "check_runs")
+        failed = [c for c in found if c["status"] == "completed" and c.get("conclusion") != "success"]
+        attempts: dict[tuple[int, int], bool] = {}
+        for c in found:
+            conclusion = c.get("conclusion")
+            if (ctx.workflow == ORCHESTRATOR and len(failed) >= 2 and c in failed and c.get("id") is not None
+                    and _cancelled_attempt(gh, int(c["id"]), attempts)):
+                conclusion = "cancelled"
+            runs.append(CheckRun(ctx.name, c["status"], conclusion, _ts(c.get("completed_at")), c["html_url"],
+                                 (c.get("check_suite") or {}).get("id")))
     return tuple(runs)
+
+
+def _cancelled_attempt(gh: GhApi, check_run_id: int, seen: dict[tuple[int, int], bool]) -> bool:
+    """Whether the run attempt that produced an Actions check run ended cancelled.
+
+    An Actions check run's id is its job's id. The job names its run and attempt, and the attempt
+    its conclusion; `seen` caches attempts already read. A job or attempt GitHub does not describe
+    is not cancelled, so its failure still counts.
+    """
+    job = gh.rest("GET", f"repos/{REPO}/actions/jobs/{check_run_id}") or {}
+    run_id, attempt = job.get("run_id"), job.get("run_attempt")
+    if run_id is None or attempt is None:
+        return False
+    key = (int(run_id), int(attempt))
+    if key not in seen:
+        run = gh.rest("GET", f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}") or {}
+        seen[key] = run.get("conclusion") == "cancelled"
+    return seen[key]
 
 
 def read_statuses(gh: GhApi, sha: str) -> tuple[CheckRun, ...]:
@@ -751,19 +783,23 @@ def required_run_stand_ins(runs: list[dict], checks: tuple[CheckRun, ...]) -> tu
     Returns:
         One stand-in per live run and per completed run that reported no check.
     """
-    by_workflow = {c.workflow: c for c in CONTEXTS if c.kind == "check"}
+    # One workflow can report several contexts: two aggregate versions while the ruleset names both.
+    by_workflow: dict[str, list[Context]] = {}
+    for c in CONTEXTS:
+        if c.kind == "check":
+            by_workflow.setdefault(c.workflow, []).append(c)
     reported = {(c.context, c.suite_id) for c in checks if c.suite_id is not None}
     stand_ins = []
     for run in runs:
-        ctx = by_workflow.get(_workflow_name(run))
-        if ctx is None or run.get("event") != "pull_request":
+        if run.get("event") != "pull_request":
             continue
         url = run.get("html_url", "")
-        if run.get("status") in LIVE_RUN_STATUSES:
-            stand_ins.append(CheckRun(ctx.name, run["status"], None, None, url))
-        elif (run.get("status") == "completed" and run.get("conclusion") not in NO_RESULT_CONCLUSIONS
-              and (ctx.name, run.get("check_suite_id")) not in reported):
-            stand_ins.append(CheckRun(ctx.name, "completed", "failure", _ts(run.get("updated_at")), url))
+        for ctx in by_workflow.get(_workflow_name(run), ()):
+            if run.get("status") in LIVE_RUN_STATUSES:
+                stand_ins.append(CheckRun(ctx.name, run["status"], None, None, url))
+            elif (run.get("status") == "completed" and run.get("conclusion") not in NO_RESULT_CONCLUSIONS
+                  and (ctx.name, run.get("check_suite_id")) not in reported):
+                stand_ins.append(CheckRun(ctx.name, "completed", "failure", _ts(run.get("updated_at")), url))
     return tuple(stand_ins)
 
 
@@ -1475,7 +1511,12 @@ def _start(gh: GhApi, pr: PrState, names: tuple[str, ...], log: Callable[[str], 
     """
     if any(BY_NAME[n].kind == "status" for n in names):
         dispatch_license(gh, pr, log)
-    pending = {BY_NAME[n].workflow: n for n in names if BY_NAME[n].kind == "check"}
+    # Keyed by workflow: one run reports every context of its workflow (two aggregate versions
+    # while the ruleset names both), so it is approved or restarted once for all of them.
+    pending: dict[str, list[str]] = {}
+    for n in names:
+        if BY_NAME[n].kind == "check":
+            pending.setdefault(BY_NAME[n].workflow, []).append(n)
     for attempt in range(HELD_RUN_POLLS):
         if not pending:
             return False
@@ -1487,7 +1528,8 @@ def _start(gh: GhApi, pr: PrState, names: tuple[str, ...], log: Callable[[str], 
                     return True
                 pending.pop(_workflow_name(run), None)
         runs = _gate_runs(gh, pr.head_sha)
-        for workflow, name in list(pending.items()):
+        for workflow, missing in list(pending.items()):
+            name = missing[0]
             mine = [r for r in runs if _workflow_name(r) == workflow]
             if any(r.get("status") in LIVE_RUN_STATUSES for r in mine):
                 log(f"  #{pr.number}: a {name} run appeared on {pr.head_sha[:10]}; standing down for it")
@@ -1498,7 +1540,7 @@ def _start(gh: GhApi, pr: PrState, names: tuple[str, ...], log: Callable[[str], 
             # not be restarted. Never a held run: a re-run keeps its check suite, so a held re-run of
             # a run whose gate job was cancelled would match; one held for someone else is theirs.
             cancelled_suites = {c.suite_id for c in pr.checks
-                                if c.context == name and c.conclusion == "cancelled" and c.suite_id is not None}
+                                if c.context in missing and c.conclusion == "cancelled" and c.suite_id is not None}
             redo = next((r for r in mine if r.get("status") == "completed" and not _is_held(r)
                          and (r.get("conclusion") == "cancelled" or r.get("check_suite_id") in cancelled_suites)), None)
             if redo is None:
@@ -1507,7 +1549,8 @@ def _start(gh: GhApi, pr: PrState, names: tuple[str, ...], log: Callable[[str], 
                 return True
             del pending[workflow]
     runs = _gate_runs(gh, pr.head_sha) if pending else []
-    for workflow, name in sorted(pending.items(), key=lambda item: item[1]):
+    for workflow, missing in sorted(pending.items(), key=lambda item: item[1]):
+        name = missing[0]
         # One strike per gate: a warning about one gate must never evict on another's first one.
         if any(_is_held(r) and not _queue_held(r) for r in runs if _workflow_name(r) == workflow):
             evicted = _strike(
@@ -1615,7 +1658,7 @@ def _retry(gh: GhApi, pr: PrState, action: Action, log: Callable[[str], None], s
     # The license first, as on a start (spec 4.4): with LICENSE_FIRST_CI_ENABLED each gate's license
     # wait polls for it. (Re-enabling license-first also needs a gate the license refused to be
     # re-run in full: a failed-jobs re-run keeps the old verdict, because the job that waited, the
-    # `changes` job or an await_license job (TASK-15735), succeeded with a negative one.)
+    # orchestrator's `detect` job (TASK-15788), succeeded with a negative one.)
     for name in sorted(action.contexts, key=lambda n: BY_NAME[n].kind != "status"):
         ctx = BY_NAME[name]
         if ctx.kind == "status":

@@ -124,3 +124,89 @@ def test_a_dispatched_orchestrator_runs_aggregate_does_not_count():
                 statuses=_license())
     decision = _run(gh, "dry")[0][1]
     assert (decision.kind, decision.contexts) == ("start", (GATE,))
+
+
+# --- review M6: a cancelled run's aggregate failure is no failure ----------------------------------
+
+
+def _after_restart(attempt_one: str):
+    """The aggregate failed in attempt 1 (which ended `attempt_one`), the queue restarted the run in
+    full, and attempt 2's aggregate failed too."""
+    run = _run_of(ORCHESTRATOR, 70, "completed", "failure", check_suite_id=700, run_attempt=2)
+    checks = [_check(GATE, "failure", completed="2026-10-04T11:30:00Z", suite=700, cid=901),
+              _check(GATE, "failure", completed="2026-10-04T11:58:00Z", suite=700, cid=902)]
+    return FakeGh([_node(1, state="BLOCKED")], runs={OLD: [run]}, checks={OLD: checks}, statuses=_license(),
+                  run_status={70: ["in_progress"]},
+                  jobs={901: {"run_id": 70, "run_attempt": 1}, 902: {"run_id": 70, "run_attempt": 2}},
+                  attempts={(70, 1): {"conclusion": attempt_one}, (70, 2): {"conclusion": "failure"}})
+
+
+def test_a_failure_from_a_cancelled_attempt_is_not_the_first_of_two():
+    """The aggregate runs in a cancelled run too (`if: always()`) and fails there. The queue restarts
+    that run; if the restarted attempt then fails, that is the first real failure: it is retried,
+    not evicted as failed twice."""
+    gh = _after_restart("cancelled")
+    decision = _run(gh)[0][1]
+    assert decision.kind == "retry"
+    assert ("rerun", "70", "failed") in gh.calls
+    assert not any(c[0] == "disarm" for c in gh.calls)
+    assert (70, 1) in gh.attempt_reads
+
+
+def test_two_real_failures_still_evict():
+    gh = _after_restart("failure")
+    _run(gh)
+    assert [c[0] for c in gh.calls] == ["comment", "disarm"]
+    assert f"merge-queue:evict-failed-twice:{OLD}" in gh.calls[0][2]
+
+
+def test_a_single_failure_reads_no_attempt():
+    """Only a second failure needs the attempts: one failure is a retry either way."""
+    failed = _run_of(ORCHESTRATOR, 70, "completed", "failure", check_suite_id=700)
+    gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [failed]},
+                checks={OLD: [_check(GATE, "failure", suite=700, cid=901)]}, statuses=_license(),
+                run_status={70: ["in_progress"]}, jobs={901: {"run_id": 70, "run_attempt": 1}})
+    assert _run(gh)[0][1].kind == "retry"
+    assert gh.attempt_reads == []
+
+
+# --- review M7: every aggregate version the ruleset names ------------------------------------------
+
+
+@pytest.fixture
+def two_versions(monkeypatch):
+    """The dev ruleset names v1 and v2, as it would around a version bump."""
+    for attribute in ("CONTEXTS", "ALL_CONTEXTS", "BY_NAME", "GATE_WORKFLOWS"):
+        monkeypatch.setattr(mq, attribute, getattr(mq, attribute))
+
+    class BranchRules:
+        def rest(self, method, path):
+            names = ["All required checks pass (v1)", "All required checks pass (v2)", "frontend-license-policy/trusted/dev"]
+            return [{"type": "required_status_checks",
+                     "parameters": {"required_status_checks": [{"context": n} for n in names]}}]
+
+    mq._configure_server_ci_gate(BranchRules())
+    return "All required checks pass (v2)"
+
+
+def test_a_head_missing_one_listed_version_is_not_green(two_versions):
+    """The orchestrator's run reported v1 only: v2 has no check in its suite, so the run stands in
+    as a v2 failure instead of the queue calling the head green while GitHub blocks it."""
+    run = _run_of(ORCHESTRATOR, 70, "completed", "success", check_suite_id=700)
+    gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [run]}, checks={OLD: [_check(GATE, "success", suite=700)]},
+                statuses=_license())
+    decision = _run(gh, "dry")[0][1]
+    assert (decision.kind, decision.contexts) == ("retry", (two_versions,))
+    assert set(gh.check_names_read) == {GATE, two_versions}
+
+
+def test_one_live_run_stands_in_for_every_listed_version(two_versions):
+    gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_run_of(ORCHESTRATOR, 70)]}, statuses=_license())
+    decision = _run(gh, "dry")[0][1]
+    assert (decision.kind, decision.contexts) == ("wait", (GATE, two_versions))
+
+
+def test_a_rebase_approves_the_one_run_for_both_versions(two_versions):
+    gh = FakeGh([_node(1)], runs={NEW: [_held(31, ORCHESTRATOR)]})
+    assert _run(gh)[0][1].kind == "rebase"
+    assert [c[1] for c in gh.calls if c[0] == "approve"] == ["31"]

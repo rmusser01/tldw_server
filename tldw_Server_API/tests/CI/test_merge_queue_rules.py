@@ -269,12 +269,13 @@ def test_the_aggregate_requires_success(conclusion):
     [
         # The ruleset before the switch: the seven legacy names, reported by the same workflow.
         (["backend-required", "security-required", "coverage-required", "frontend-required", "e2e-required",
-          "container-build-check", "E2E Critical (Tier 1 + Journeys)"], "All required checks pass (v1)"),
-        (["All required checks pass (v1)"], "All required checks pass (v1)"),
+          "container-build-check", "E2E Critical (Tier 1 + Journeys)"], ("All required checks pass (v1)",)),
+        (["All required checks pass (v1)"], ("All required checks pass (v1)",)),
         # A version bump goes with a ruleset update: the queue judges the version the ruleset names.
-        (["All required checks pass (v2)"], "All required checks pass (v2)"),
-        # Two versions at once is ambiguous: keep the built-in one.
-        (["All required checks pass (v1)", "All required checks pass (v2)"], "All required checks pass (v1)"),
+        (["All required checks pass (v2)"], ("All required checks pass (v2)",)),
+        # Two versions at once (review M7): GitHub requires both, so the queue judges both.
+        (["All required checks pass (v2)", "All required checks pass (v1)"],
+         ("All required checks pass (v1)", "All required checks pass (v2)")),
     ],
     ids=["legacy-ruleset", "v1", "v2", "two-versions"],
 )
@@ -289,6 +290,6 @@ def test_the_aggregate_name_follows_the_dev_ruleset(monkeypatch, required, judge
     for attribute in ("CONTEXTS", "ALL_CONTEXTS", "BY_NAME", "GATE_WORKFLOWS"):
         monkeypatch.setattr(mq, attribute, getattr(mq, attribute))
     mq._configure_server_ci_gate(BranchRules())
-    assert (judged, LICENSE) == mq.ALL_CONTEXTS
-    assert mq.BY_NAME[judged].workflow == "required-checks.yml"
+    assert (*judged, LICENSE) == mq.ALL_CONTEXTS
+    assert all(mq.BY_NAME[name].workflow == "required-checks.yml" for name in judged)
     assert {"required-checks.yml"} == mq.GATE_WORKFLOWS
