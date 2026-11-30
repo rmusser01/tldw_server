@@ -109,7 +109,11 @@ def improved_chunking_process(text: str,
     }
     align_text_to_source = options.get('align_text_to_source')
     if align_text_to_source is None:
-        align_text_to_source = True
+        # An XML text range can contain tags between its selected fields.
+        is_xml = chunker._normalize_method_argument(method) == ChunkingMethod.XML.value
+        align_text_to_source = not is_xml
+        if is_xml:
+            filtered_options.setdefault('include_paths', False)
     chunks = chunker.chunk_text_with_metadata(
         text=text,
         method=method,
