@@ -36,6 +36,7 @@ ADR assessment: the existing HTTP list and private database are unchanged in str
 Final verification passed on the complete Kanban API suite (138/138), the DB suite (128/128), and all 85 UI/service cases. The final route test used uninstrumented production components and native Chromium against 402 synthetic boards. The activated, missing and retry states use actual FastAPI response shapes; controlled 403/503/404 responses in the browser exercise unavailable and denied outcomes. The API test also verified a real 404 for a deleted board, separate per-owner databases, and escaping-free literal matching for % and _. Runtime versions included React 18.3.1, Next 16.1.4, Ant Design 6.2.1, and Vitest 4.0.18. No external data was used.
 Submitted against dev in https://github.com/rmusser01/tldw_server/pull/3771. The source audit is PR #3732. The four Backlog format tests, canonical task check and unique-ID check passed.
 Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced e971915a7a1e and confirmed the committed path union. The focused checks passed 1 backend cases and 12 mounted UI cases.
+When selected for the dev merge queue, integrated dev ac9a723585eb and verified the generated OpenAPI fingerprint 70ade16cb49b and its committed path list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
