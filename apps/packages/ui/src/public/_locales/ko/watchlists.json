@@ -36,7 +36,7 @@
     "message": "이 실행에서 대기열 항목을 찾을 수 없습니다."
   },
   "items_queue_generated": {
-    "message": "대기열 항목 {{count}}개{{plural}}로 보고서를 생성했습니다."
+    "message": "대기열 항목 {{count}}개로 보고서를 생성했습니다."
   },
   "items_queue_generateError": {
     "message": "대기열 항목으로 보고서를 생성하지 못했습니다."
@@ -51,10 +51,10 @@
     "message": "관심 목록 만들기"
   },
   "setupWizard_containerHelp": {
-    "message": "이름을 정한 다음 소스, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다."
+    "message": "이름을 정한 다음 피드, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다."
   },
   "setupWizard_actions_continue": {
-    "message": "소스로 계속"
+    "message": "피드로 계속"
   },
   "setupWizard_sections_preset": {
     "message": "분야 사전 설정"
@@ -96,7 +96,7 @@
     "message": "빈 관심 목록으로 시작하여 세부 정보를 직접 구성합니다."
   },
   "setupWizard_startModes_sources_label": {
-    "message": "소스에서 시작"
+    "message": "피드에서 시작"
   },
   "setupWizard_startModes_sources_description": {
     "message": "초기 피드와 선택적 모니터가 있는 관심 목록을 만듭니다."
@@ -111,7 +111,7 @@
     "message": "보고서 목표에서 시작"
   },
   "setupWizard_startModes_report_goal_description": {
-    "message": "먼저 브리핑 목표를 정의한 다음 소스와 템플릿을 연결합니다."
+    "message": "먼저 브리핑 목표를 정의한 다음 피드와 템플릿을 연결합니다."
   },
   "setupWizard_boundaries_alerts": {
     "message": "콘텐츠 일치 알림은 나중에 설정합니다. 이 설정에서는 관심 목록과 초기 수집 범위를 정의합니다."
@@ -126,7 +126,7 @@
     "message": "브리핑 설정 단계"
   },
   "overview_pipelineSetup_steps_sources": {
-    "message": "소스"
+    "message": "피드"
   },
   "overview_pipelineSetup_steps_cadence": {
     "message": "주기"
@@ -144,34 +144,34 @@
     "message": "{{step}} 단계로 계속"
   },
   "overview_pipelineSetup_source_existing": {
-    "message": "기존 소스 사용"
+    "message": "기존 피드 사용"
   },
   "overview_pipelineSetup_source_new": {
-    "message": "새 소스 추가"
+    "message": "새 피드 추가"
   },
   "overview_pipelineSetup_source_fallback": {
-    "message": "소스 {{id}}"
+    "message": "피드 {{id}}"
   },
   "overview_pipelineSetup_sources_help": {
-    "message": "기존 소스를 선택하거나 새 소스를 추가한 다음 연결을 테스트하세요."
+    "message": "기존 피드를 선택하거나 새 피드를 추가한 다음 연결을 테스트하세요."
   },
   "overview_pipelineSetup_sourcesLoading": {
-    "message": "소스 불러오는 중..."
+    "message": "피드 불러오는 중..."
   },
   "overview_pipelineSetup_sourcesError": {
     "message": "설정 도구에 사용할 피드를 불러오지 못했습니다."
   },
   "overview_pipelineSetup_sourceTest_action": {
-    "message": "소스 테스트"
+    "message": "피드 테스트"
   },
   "overview_pipelineSetup_sourceTest_ready": {
-    "message": "소스가 준비되었습니다."
+    "message": "피드가 준비되었습니다."
   },
   "overview_pipelineSetup_sourceTest_cancelled": {
-    "message": "소스 테스트가 취소되었습니다."
+    "message": "피드 테스트가 취소되었습니다."
   },
   "overview_pipelineSetup_sourceTest_failed": {
-    "message": "소스 테스트에 실패했습니다. {{message}}"
+    "message": "피드 테스트에 실패했습니다. {{message}}"
   },
   "overview_pipelineSetup_sourceTest_summary": {
     "message": "준비 {{ready}}개, 필터링 {{filtered}}개"
@@ -189,13 +189,13 @@
     "message": "제목 없는 항목"
   },
   "overview_pipelineSetup_fields_sources": {
-    "message": "소스"
+    "message": "피드"
   },
   "overview_pipelineSetup_fields_sourceName": {
-    "message": "소스 이름"
+    "message": "피드 이름"
   },
   "overview_pipelineSetup_fields_sourceUrl": {
-    "message": "소스 URL"
+    "message": "피드 URL"
   },
   "overview_pipelineSetup_fields_monitorName": {
     "message": "모니터 이름"
@@ -327,7 +327,7 @@
     "message": "무엇을 만들고 있나요?"
   },
   "overview_pipelineSetup_briefing_help": {
-    "message": "편집 형식을 선택하세요. 모든 옵션은 선택한 소스를 근거로 합니다."
+    "message": "편집 형식을 선택하세요. 모든 옵션은 선택한 피드를 근거로 합니다."
   },
   "overview_pipelineSetup_briefing_advanced": {
     "message": "고급 브리핑 설정"
@@ -408,7 +408,7 @@
     "message": "일정"
   },
   "overview_pipelineSetup_receipt_labels_sources": {
-    "message": "소스"
+    "message": "피드"
   },
   "overview_pipelineSetup_receipt_labels_artifacts": {
     "message": "결과물"
@@ -435,7 +435,7 @@
     "message": "{{date}} ({{timezone}})"
   },
   "overview_pipelineSetup_receipt_sources": {
-    "message": "소스 {{count}}개"
+    "message": "피드 {{count}}개"
   },
   "overview_pipelineSetup_receipt_artifacts_textReport": {
     "message": "텍스트 보고서"
@@ -513,7 +513,7 @@
     "message": "테스트 진행률"
   },
   "overview_pipelineSetup_test_stages_collection": {
-    "message": "소스 수집"
+    "message": "피드 수집"
   },
   "overview_pipelineSetup_test_stages_selection": {
     "message": "업데이트 선택"
@@ -597,13 +597,13 @@
     "message": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}"
   },
   "overview_pipelineSetup_validation_sourcesRequired": {
-    "message": "계속하기 전에 소스를 하나 이상 선택하세요."
+    "message": "계속하기 전에 피드를 하나 이상 선택하세요."
   },
   "overview_pipelineSetup_validation_sourceNameRequired": {
-    "message": "소스 이름을 입력하세요."
+    "message": "피드 이름을 입력하세요."
   },
   "overview_pipelineSetup_validation_sourceUrlInvalid": {
-    "message": "유효한 HTTP 또는 HTTPS 소스 URL을 입력하세요."
+    "message": "유효한 HTTP 또는 HTTPS 피드 URL을 입력하세요."
   },
   "overview_pipelineSetup_validation_monitorNameRequired": {
     "message": "모니터 이름을 입력하세요."
@@ -648,10 +648,10 @@
     "message": "계속하기 전에 강조 표시된 필드를 확인하세요."
   },
   "overview_pipelineSetup_receipt_sources_one": {
-    "message": "소스 {{count}}개"
+    "message": "피드 {{count}}개"
   },
   "overview_pipelineSetup_receipt_sources_other": {
-    "message": "소스 {{count}}개"
+    "message": "피드 {{count}}개"
   },
   "overview_pipelineSetup_receipt_cast_one": {
     "message": "출연자 {{count}}명"
@@ -702,10 +702,10 @@
     "message": "생성됨 {{date}}"
   },
   "overview_latest_untitled": {
-    "message": "브리핑 {{runId}}"
+    "message": "실행 {{runId}}"
   },
   "overview_latest_artifacts": {
-    "message": "보고서 / 오디오"
+    "message": "결과물 상태"
   },
   "overview_latest_audio": {
     "message": "오디오"
@@ -723,10 +723,10 @@
     "message": "대기 중"
   },
   "overview_latest_script": {
-    "message": "오디오 보고서"
+    "message": "오디오 대본"
   },
   "overview_latest_stageWithStatus": {
-    "message": "{{stage}}: {{status}}"
+    "message": "{{stage}} 상태: {{status}}"
   },
   "overview_latest_noUpdates": {
     "message": "조건에 맞는 업데이트를 찾지 못했습니다. 상태 {{noun}}을(를) 저장했습니다."
@@ -735,10 +735,10 @@
     "message": "다음 실행: {{date}}"
   },
   "overview_latest_nextRunRelative": {
-    "message": "다음 실행: {{relative}}"
+    "message": "시작: {{relative}}"
   },
   "overview_latest_counts": {
-    "message": "브리핑: 포함, 읽지 않음, 신규"
+    "message": "브리핑 항목 수"
   },
   "overview_latest_count_included": {
     "message": "포함 {{count}}"
@@ -771,13 +771,13 @@
     "message": "{{count}} 추적 소스"
   },
   "overview_latest_delivery_reports": {
-    "message": "모든 보고서 보기"
+    "message": "보고서"
   },
   "overview_latest_delivery_retryAria": {
-    "message": "다시 시도 {{adapter}}: {{name}}"
+    "message": "{{name}}의 {{adapter}} 전달 다시 시도"
   },
   "overview_latest_delivery_retryUnknownAria": {
-    "message": "결과 알 수 없음. 다시 시도 {{adapter}}: {{name}}"
+    "message": "{{name}}의 {{adapter}} 전달 검토 후 다시 시도"
   },
   "overview_latest_delivery_reviewRetry": {
     "message": "검토 후 다시 시도"
@@ -786,7 +786,7 @@
     "message": "제공자가 {{adapter}} 전달을 확인하지 않았습니다. 다시 시도하면 중복 전송될 수 있습니다. 대상을 검토하고 이 위험을 감수할 수 있을 때만 계속하세요. ({{destination}})"
   },
   "overview_latest_playback_region": {
-    "message": "오디오: {{name}}"
+    "message": "{{name}} 오디오 재생"
   },
   "overview_latest_playback_playAria": {
     "message": "{{name}} 재생"
@@ -798,13 +798,13 @@
     "message": "{{name}} 다시 재생"
   },
   "overview_latest_playback_seekAria": {
-    "message": "오디오: {{name}}"
+    "message": "{{name}} 재생 위치"
   },
   "overview_latest_playback_loading": {
     "message": "오디오 로드 중"
   },
   "overview_latest_playback_error": {
-    "message": "오디오 실패. 열기 보고서 / 재생성 오디오."
+    "message": "오디오를 재생할 수 없습니다. 보고서를 열거나 오디오를 다시 생성하세요."
   },
   "overview_latest_playback_play": {
     "message": "재생"
@@ -816,19 +816,19 @@
     "message": "계속"
   },
   "overview_latest_actions_label": {
-    "message": "최신 브리핑"
+    "message": "최신 브리핑 작업"
   },
   "overview_latest_actions_openReport": {
     "message": "열기 {{report}}"
   },
   "overview_latest_actions_openReportAria": {
-    "message": "열기 {{report}}: {{name}}"
+    "message": "{{name}}의 {{report}} 열기"
   },
   "overview_latest_actions_regenerateAudio": {
     "message": "재생성 오디오"
   },
   "overview_latest_actions_regenerateAudioAria": {
-    "message": "재생성 {{style}} {{noun}} 오디오: {{name}}"
+    "message": "{{name}}의 {{style}} {{noun}} 오디오 다시 생성"
   },
   "overview_latest_actions_retry": {
     "message": "다시 시도"
@@ -840,13 +840,13 @@
     "message": "다시 시도 보고서: {{name}}"
   },
   "overview_latest_actions_retryStage": {
-    "message": "다시 시도: {{stage}}"
+    "message": "{{stage}} 다시 시도"
   },
   "overview_latest_actions_inspect": {
     "message": "실행 검사"
   },
   "overview_latest_actions_inspectAria": {
-    "message": "실행 검사 {{runId}}: {{name}}"
+    "message": "{{name}}의 실행 {{runId}} 검사"
   },
   "overview_latest_actions_viewReports": {
     "message": "모든 보고서 보기"
@@ -855,34 +855,34 @@
     "message": "지금 실행"
   },
   "overview_latest_announcements_blockingFailure": {
-    "message": "{{name}} 실패. 실행 검사 {{runId}}."
+    "message": "{{name}} 실패. 복구하려면 실행 {{runId}}을(를) 검사하세요."
   },
   "overview_latest_announcements_delivered": {
-    "message": "{{name}}: 전달됨."
+    "message": "{{name}}이(가) 전달되었습니다."
   },
   "overview_latest_announcements_nextRunUpdated": {
-    "message": "{{name}}: 다음 실행."
+    "message": "{{name}}의 다음 실행이 업데이트되었습니다."
   },
   "overview_latest_announcements_partialAudioFailure": {
-    "message": "{{name}}: 쇼 노트 준비됨, 오디오 실패."
+    "message": "{{name}}의 쇼 노트는 준비되었지만 오디오는 실패했습니다."
   },
   "overview_latest_announcements_readyText": {
-    "message": "{{name}}: 보고서 준비됨."
+    "message": "{{name}}이(가) 준비되었습니다. 보고서를 볼 수 있습니다."
   },
   "overview_latest_announcements_readyWithAudio": {
-    "message": "{{name}}: 준비됨. 오디오 / 쇼 노트."
+    "message": "{{name}}이(가) 준비되었습니다. 오디오와 쇼 노트를 이용할 수 있습니다."
   },
   "overview_latest_announcements_stageProgress": {
-    "message": "{{name}}: {{stage}} {{status}}."
+    "message": "{{name}}: {{stage}} 상태는 {{status}}입니다."
   },
   "overview_latest_announcements_testQueued": {
     "message": "실행이 대기열에 추가되었습니다. 진행 상황은 최신 브리핑에 표시됩니다."
   },
   "overview_latest_retryError": {
-    "message": "다시 시도 실패. 실행 검사."
+    "message": "이 브리핑 단계를 다시 시도하지 못했습니다. 자세한 내용은 실행을 검사하세요."
   },
   "overview_latest_regenerateError": {
-    "message": "재생성 오디오: 실패."
+    "message": "오디오를 다시 생성하지 못했습니다. 자세한 내용은 실행을 검사하세요."
   },
   "overview_latest_testError": {
     "message": "실행을 시작할 수 없습니다."
@@ -924,22 +924,22 @@
     "message": "전송 중"
   },
   "overview_latest_stages_renderText": {
-    "message": "보고서"
+    "message": "텍스트 보고서"
   },
   "overview_latest_stages_persistText": {
-    "message": "저장됨 보고서"
+    "message": "보고서에 저장"
   },
   "overview_latest_stages_composeScript": {
-    "message": "오디오 보고서"
+    "message": "오디오 대본"
   },
   "overview_latest_stages_persistScript": {
-    "message": "저장됨 오디오 보고서"
+    "message": "오디오 대본 저장"
   },
   "overview_latest_stages_generateAudio": {
     "message": "오디오"
   },
   "overview_latest_stages_persistAudio": {
-    "message": "저장됨 오디오"
+    "message": "오디오 저장"
   },
   "overview_latest_nouns_briefing": {
     "message": "브리핑"
@@ -1017,19 +1017,19 @@
     "message": "다시 시도 {{stage}}: {{name}}"
   },
   "overview_latest_actions_reviewScript": {
-    "message": "검토 오디오 보고서"
+    "message": "대본 검토"
   },
   "overview_latest_actions_reviewScriptAria": {
-    "message": "검토 오디오 보고서: {{name}}"
+    "message": "{{name}} 대본 검토"
   },
   "overview_latest_scriptAccessError": {
-    "message": "오디오 보고서: 접근 실패. 로그인과 서버 연결을 확인하세요."
+    "message": "대본에 접근하지 못했습니다. 로그인과 서버 연결을 확인하세요."
   },
   "overview_latest_scriptLoading": {
-    "message": "불러오는 중 오디오 보고서"
+    "message": "대본 불러오는 중"
   },
   "overview_latest_scriptMissing": {
-    "message": "오디오 보고서 은(는) 더 이상 사용할 수 없습니다."
+    "message": "이 대본은 더 이상 사용할 수 없습니다."
   },
   "overview_latest_recovery_renderText": {
     "message": "생성 중 보고서"
@@ -1038,10 +1038,10 @@
     "message": "저장 중 보고서"
   },
   "overview_latest_recovery_composeScript": {
-    "message": "작성 중 오디오 보고서"
+    "message": "오디오 대본 작성 중"
   },
   "overview_latest_recovery_persistScript": {
-    "message": "저장 중 오디오 보고서"
+    "message": "오디오 대본 저장 중"
   },
   "overview_latest_recovery_generateAudio": {
     "message": "생성 중 오디오"
@@ -1077,16 +1077,16 @@
     "message": "지금 확인: {{name}}"
   },
   "accessibilityHardening_source_openWebsite": {
-    "message": "소스 웹사이트 열기: {{name}}"
+    "message": "피드 웹사이트 열기: {{name}}"
   },
   "accessibilityHardening_source_openHealth": {
-    "message": "소스 상태 열기: {{name}}"
+    "message": "피드 상태 열기: {{name}}"
   },
   "accessibilityHardening_source_edit": {
-    "message": "소스 편집: {{name}}"
+    "message": "피드 편집: {{name}}"
   },
   "accessibilityHardening_source_delete": {
-    "message": "소스 삭제: {{name}}"
+    "message": "피드 삭제: {{name}}"
   },
   "accessibilityHardening_item_open": {
     "message": "업데이트 열기: {{title}}"
@@ -1140,7 +1140,7 @@
     "message": "활성화하기 전에 오디오 샘플이나 전체 테스트를 성공적으로 생성하세요."
   },
   "overview_pipelineSetup_sourceTest_empty": {
-    "message": "소스에 연결할 수 있지만 업데이트가 없습니다. URL이 피드 또는 목록 페이지를 가리키는지 확인하세요."
+    "message": "피드에 연결할 수 있지만 업데이트가 없습니다. 주소가 피드 또는 목록 페이지를 가리키는지 확인하세요."
   },
   "overview_pipelineSetup_sources_urlsHelp": {
     "message": "한 줄에 하나씩. 피드 주소를 붙여넣거나 사이트 홈페이지를 붙여넣고 테스트하여 피드를 찾으세요."
@@ -1149,7 +1149,7 @@
     "message": "선택 사항"
   },
   "overview_pipelineSetup_sourceTest_results": {
-    "message": "소스 테스트 결과"
+    "message": "피드 테스트 결과"
   },
   "overview_pipelineSetup_sourceTest_useFeed": {
     "message": "{{url}} 사용"
@@ -1159,5 +1159,1010 @@
   },
   "setupWizard_actions_createOnly": {
     "message": "브리핑 없이 만들기"
+  },
+  "tabs_itemsTooltip": {
+    "message": "피드에서 수집한 업데이트"
+  },
+  "mobileNav_sourcesDescription": {
+    "message": "피드, 그룹, 태그 및 가져오기"
+  },
+  "overview_noWatchlist_description": {
+    "message": "피드, 모니터 또는 보고서를 추가하기 전에 위의 관심 목록 설정으로 프로젝트 컨테이너를 만드세요."
+  },
+  "overview_attention_runs": {
+    "message": "검토가 필요한 실행 ({{count}})"
+  },
+  "overview_attention_outputs": {
+    "message": "검토가 필요한 보고서 ({{count}})"
+  },
+  "overview_attention_heading": {
+    "message": "확인 필요"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_summary": {
+    "message": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+  },
+  "overview_failedRuns_title": {
+    "message": "최근 실패한 실행"
+  },
+  "overview_failedRuns_viewRunAria": {
+    "message": "실행 보기: {{monitor}}"
+  },
+  "overview_firstBriefing_help": {
+    "message": "피드, 일정, 형식을 선택해 첫 브리핑을 받아 보세요."
+  },
+  "overview_nextRunReaderTime": {
+    "message": "내 시간대 기준 {{time}}"
+  },
+  "overview_runNow_confirmTitle": {
+    "message": "이 브리핑을 실행하고 전달하시겠습니까?"
+  },
+  "overview_runNow_confirmBody": {
+    "message": "이 실행은 다음으로도 전송됩니다:"
+  },
+  "overview_runNow_confirm": {
+    "message": "실행 및 전달"
+  },
+  "overview_firstRun_other": {
+    "message": "또는 피드부터 시작하고 브리핑은 나중에 설정하세요."
+  },
+  "overview_firstRun_addFeed": {
+    "message": "피드 추가"
+  },
+  "overview_firstRun_importFeeds": {
+    "message": "피드 가져오기"
+  },
+  "overview_allClear_scheduled": {
+    "message": "문제가 없습니다. {{nextRun}}."
+  },
+  "overview_allClear_manual": {
+    "message": "문제가 없습니다. 실행 예정인 모니터가 없습니다."
+  },
+  "overview_stats_feedProblems": {
+    "message": "문제 {{count}}개"
+  },
+  "overview_stats_monitorsActive": {
+    "message": "{{total}}개 중 {{active}}개 활성"
+  },
+  "overview_stats_unread": {
+    "message": "읽지 않음 {{count}}개"
+  },
+  "overview_stats_running": {
+    "message": "실행 중 {{count}}개"
+  },
+  "notifications_failureHints_auth": {
+    "message": "피드에 인증이 필요할 수 있습니다. 자격 증명이나 액세스 규칙을 확인하세요."
+  },
+  "notifications_failureHints_rateLimit": {
+    "message": "피드가 요청을 제한하고 있습니다. 일정 빈도를 줄이고 다시 시도하세요."
+  },
+  "notifications_failureHints_timeout": {
+    "message": "피드 요청 시간이 초과되었습니다. 다시 시도하거나 이 피드의 동시 요청 수를 줄이세요."
+  },
+  "notifications_failureHints_dns": {
+    "message": "피드 호스트를 확인할 수 없습니다. 피드 URL과 DNS 상태를 확인하세요."
+  },
+  "notifications_failureHints_network": {
+    "message": "피드에 연결할 수 없습니다. 네트워크 연결과 엔드포인트 상태를 확인하세요."
+  },
+  "notifications_failureHints_unknown": {
+    "message": "실행 세부정보를 열어 로그를 검사하고 피드 또는 필터 설정을 조정하세요."
+  },
+  "notifications_stalledHint": {
+    "message": "활동에서 로그를 검사한 다음 취소하거나 다시 시도하세요."
+  },
+  "notifications_runPartialTitle": {
+    "message": "실행이 끝났지만 문제가 있습니다"
+  },
+  "notifications_runPartialDescription": {
+    "message": "실행 #{{id}}: {{hint}}"
+  },
+  "notifications_runPartialGroupedTitle": {
+    "message": "여러 실행이 끝났지만 문제가 있습니다"
+  },
+  "notifications_runPartialGroupedDescription": {
+    "message": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다."
+  },
+  "notifications_runCompletedGroupedDescription_one": {
+    "message": "실행 {{count}}개가 정상적으로 완료되었습니다."
+  },
+  "notifications_runCompletedGroupedDescription_other": {
+    "message": "실행 {{count}}개가 정상적으로 완료되었습니다."
+  },
+  "notifications_runFailedGroupedDescription_one": {
+    "message": "실행 {{count}}개가 실패했습니다. {{hint}}"
+  },
+  "notifications_runFailedGroupedDescription_other": {
+    "message": "실행 {{count}}개가 실패했습니다. {{hint}}"
+  },
+  "notifications_runStalledDescription_one": {
+    "message": "실행 {{count}}개가 멈춘 것 같습니다. {{hint}}"
+  },
+  "notifications_runStalledDescription_other": {
+    "message": "실행 {{count}}개가 멈춘 것 같습니다. {{hint}}"
+  },
+  "notifications_runPartialGroupedDescription_one": {
+    "message": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다."
+  },
+  "notifications_runPartialGroupedDescription_other": {
+    "message": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다."
+  },
+  "errors_next_dns": {
+    "message": "피드 호스트 이름이 올바르게 확인되는지 점검하고 다시 시도하세요."
+  },
+  "commandPalette_commands_createFeed": {
+    "message": "피드 추가"
+  },
+  "commandPalette_commands_createMonitor": {
+    "message": "모니터 추가"
+  },
+  "commandPalette_commands_openOverview": {
+    "message": "개요 열기"
+  },
+  "commandPalette_commands_openAlerts": {
+    "message": "알림 열기"
+  },
+  "commandPalette_keyHint": {
+    "message": "이 페이지에서 . 키를 누르면 명령이 열립니다."
+  },
+  "commandPalette_categories_navigate": {
+    "message": "이동"
+  },
+  "commandPalette_categories_create": {
+    "message": "만들기"
+  },
+  "commandPalette_categories_action": {
+    "message": "작업"
+  },
+  "keyboardShortcuts_switchTab": {
+    "message": "탭 전환"
+  },
+  "keyboardShortcuts_newEntity": {
+    "message": "피드 추가(모니터 화면에서는 모니터 추가)"
+  },
+  "alerts_rulesDescription": {
+    "message": "새 업데이트가 키워드, 설명어, 분류, 개체 또는 소스와 일치하면 알려 드립니다. 실패한 실행과 피드 문제는 활동에 표시됩니다."
+  },
+  "alerts_form_sourceTags": {
+    "message": "피드 태그"
+  },
+  "alerts_filters_feed": {
+    "message": "피드"
+  },
+  "alerts_filters_allFeeds": {
+    "message": "모든 피드"
+  },
+  "alerts_emptyInboxNoRules": {
+    "message": "업데이트가 규칙과 일치하면 여기에 알림이 표시됩니다."
+  },
+  "alerts_totalItems_one": {
+    "message": "알림 {{total}}개"
+  },
+  "alerts_totalItems_other": {
+    "message": "알림 {{total}}개"
+  },
+  "healthBar_showAllViewsTooltip": {
+    "message": "모든 보기를 별도 탭으로 표시"
+  },
+  "healthBar_feedsSummary_one": {
+    "message": "피드 {{count}}개"
+  },
+  "healthBar_feedsSummary_other": {
+    "message": "피드 {{count}}개"
+  },
+  "healthBar_monitorsActive_one": {
+    "message": "활성 모니터 {{count}}개"
+  },
+  "healthBar_monitorsActive_other": {
+    "message": "활성 모니터 {{count}}개"
+  },
+  "healthBar_articlesPending_one": {
+    "message": "대기 중인 업데이트 {{count}}개"
+  },
+  "healthBar_articlesPending_other": {
+    "message": "대기 중인 업데이트 {{count}}개"
+  },
+  "healthBar_attentionTooltip_one": {
+    "message": "확인이 필요한 항목 {{count}}개"
+  },
+  "healthBar_attentionTooltip_other": {
+    "message": "확인이 필요한 항목 {{count}}개"
+  },
+  "sources_bulkDeleteConfirm": {
+    "message": "선택한 피드를 삭제하시겠습니까?"
+  },
+  "sources_bulkUpdated": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_bulkDeleted": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_seenInfo": {
+    "message": "피드 상태"
+  },
+  "sources_seenInfoForSourceAria": {
+    "message": "{{name}} 피드 상태"
+  },
+  "sources_columns_lastScraped": {
+    "message": "마지막 확인"
+  },
+  "sources_form_testSourceError": {
+    "message": "피드 테스트에 실패했습니다"
+  },
+  "sources_form_testSourceSummaryDescription": {
+    "message": "미리보기 항목 {{count}}개, 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+  },
+  "sources_form_tagsHelp": {
+    "message": "태그를 추가해 피드를 정리하고 필터링하세요"
+  },
+  "sources_unchangedChecks": {
+    "message": "{{count}}회 확인에서 새 항목 없음"
+  },
+  "sources_nextCheck": {
+    "message": "다음 확인 {{time}}"
+  },
+  "sources_setUpBriefingCta": {
+    "message": "또는 브리핑을 한 번에 설정"
+  },
+  "sources_selectAllAria": {
+    "message": "이 페이지의 모든 피드 선택"
+  },
+  "sources_showAdvancedDetails": {
+    "message": "태그 표시"
+  },
+  "sources_hideAdvancedDetails": {
+    "message": "태그 숨기기"
+  },
+  "sources_totalItems_one": {
+    "message": "피드 {{total}}개"
+  },
+  "sources_totalItems_other": {
+    "message": "피드 {{total}}개"
+  },
+  "sources_undoBulkDeleteTitle_one": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_undoBulkDeleteTitle_other": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_bulkUpdated_one": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_bulkUpdated_other": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_bulkDeleted_one": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_bulkDeleted_other": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_undoBulkMoveTitle_one": {
+    "message": "피드 {{count}}개를 이동했습니다"
+  },
+  "sources_undoBulkMoveTitle_other": {
+    "message": "피드 {{count}}개를 이동했습니다"
+  },
+  "sources_undoBulkToggleTitle_one": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_undoBulkToggleTitle_other": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_statusLabels_healthy": {
+    "message": "정상"
+  },
+  "sources_statusLabels_unchanged": {
+    "message": "변경 없음"
+  },
+  "sources_statusLabels_running": {
+    "message": "실행 중"
+  },
+  "sources_statusLabels_pending": {
+    "message": "대기 중"
+  },
+  "sources_statusLabels_queued": {
+    "message": "대기열"
+  },
+  "sources_statusLabels_backoff": {
+    "message": "재시도 대기"
+  },
+  "sources_statusLabels_deferred": {
+    "message": "연기됨"
+  },
+  "sources_statusLabels_stale": {
+    "message": "오래됨"
+  },
+  "sources_statusLabels_warning": {
+    "message": "경고"
+  },
+  "sources_statusLabels_error": {
+    "message": "오류"
+  },
+  "sources_statusLabels_failed": {
+    "message": "실패"
+  },
+  "sources_statusLabels_unreachable": {
+    "message": "연결할 수 없음"
+  },
+  "sources_statusLabels_forumsOff": {
+    "message": "포럼 꺼짐"
+  },
+  "sources_statusLabels_partial": {
+    "message": "일부 기사를 읽을 수 없음"
+  },
+  "sources_statusLabels_skipped": {
+    "message": "건너뜀"
+  },
+  "sources_statusLabels_unreadable": {
+    "message": "기사를 읽지 못함"
+  },
+  "sources_statusLabels_notFound": {
+    "message": "찾을 수 없음({{code}})"
+  },
+  "sources_statusLabels_denied": {
+    "message": "액세스 거부됨({{code}})"
+  },
+  "sources_statusLabels_tooManyRequests": {
+    "message": "요청이 너무 많음({{code}})"
+  },
+  "sources_statusLabels_serverError": {
+    "message": "서버 오류({{code}})"
+  },
+  "sources_statusLabels_errorCode": {
+    "message": "오류({{code}})"
+  },
+  "sources_statusLabels_paused": {
+    "message": "오류로 일시 중지됨"
+  },
+  "sources_statusLabels_pausedReason": {
+    "message": "일시 중지됨: {{reason}}"
+  },
+  "sources_statusLabels_inactive": {
+    "message": "비활성"
+  },
+  "sources_statusLabels_unknown": {
+    "message": "알 수 없음"
+  },
+  "sources_health_lastSuccess": {
+    "message": "마지막 확인 성공"
+  },
+  "sources_health_lastChecked": {
+    "message": "마지막 확인"
+  },
+  "sources_health_failedChecks": {
+    "message": "연속 확인 실패"
+  },
+  "sources_health_nextCheck": {
+    "message": "다음 확인"
+  },
+  "sources_health_titleNamed": {
+    "message": "피드 상태: {{name}}"
+  },
+  "sources_health_pausedHelp": {
+    "message": "이 피드는 확인에 {{count}}회 연속 실패하여 일시 중지되었습니다. 주소를 수정하거나 재개하여 다시 시도하세요."
+  },
+  "sources_health_pausedHelp_one": {
+    "message": "이 피드는 확인에 {{count}}회 실패하여 일시 중지되었습니다. 주소를 수정하거나 재개하여 다시 시도하세요."
+  },
+  "sources_resume": {
+    "message": "피드 재개"
+  },
+  "sources_resumeAria": {
+    "message": "피드 재개: {{name}}"
+  },
+  "groups_all": {
+    "message": "모든 피드"
+  },
+  "groups_namePlaceholder": {
+    "message": "뉴스 피드"
+  },
+  "groups_emptyHint": {
+    "message": "피드를 그룹으로 나누면 함께 필터링할 수 있습니다."
+  },
+  "jobs_showAdvancedDetails": {
+    "message": "모든 열 표시"
+  },
+  "jobs_hideAdvancedDetails": {
+    "message": "일부 열만 표시"
+  },
+  "jobs_form_previewSummary": {
+    "message": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+  },
+  "jobs_preview_summary": {
+    "message": "샘플 항목 {{total}}개: 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개"
+  },
+  "jobs_outputLinkage_label": {
+    "message": "출력"
+  },
+  "jobs_outputLinkage_reportsTabOnly": {
+    "message": "보고서에 보관"
+  },
+  "jobs_outputLinkage_templateDefault": {
+    "message": "표준 레이아웃"
+  },
+  "jobs_outputLinkage_templateNamed": {
+    "message": "레이아웃: {{name}}"
+  },
+  "jobs_totalItems_one": {
+    "message": "모니터 {{total}}개"
+  },
+  "jobs_totalItems_other": {
+    "message": "모니터 {{total}}개"
+  },
+  "filters_preview_summary": {
+    "message": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+  },
+  "schedule_overdue": {
+    "message": "지연됨, 예정: {{time}}"
+  },
+  "runs_showAdvancedFilters": {
+    "message": "필터 더 보기"
+  },
+  "runs_hideAdvancedFilters": {
+    "message": "필터 간단히"
+  },
+  "runs_attention_title": {
+    "message": "확인이 필요한 실행이 있습니다"
+  },
+  "runs_attention_failed": {
+    "message": "{{count}}개 실패."
+  },
+  "runs_attention_stalled": {
+    "message": "{{count}}개 멈춤."
+  },
+  "runs_statusLabels_partial": {
+    "message": "일부 완료"
+  },
+  "runs_progressAria": {
+    "message": "실행 수집 진행률 {{percent}}퍼센트"
+  },
+  "runs_live_statusChangedMultiple_one": {
+    "message": "실행 {{count}}개의 상태가 변경되었습니다."
+  },
+  "runs_live_statusChangedMultiple_other": {
+    "message": "실행 {{count}}개의 상태가 변경되었습니다."
+  },
+  "runs_detail_statsLabels_itemsIngested": {
+    "message": "수집됨"
+  },
+  "runs_detail_statsLabels_sourceErrors": {
+    "message": "문제가 있는 피드"
+  },
+  "runs_detail_toggleReviewedAria": {
+    "message": "읽음/읽지 않음 전환: {{title}}"
+  },
+  "runs_detail_reviewed": {
+    "message": "읽음"
+  },
+  "runs_detail_needsReview": {
+    "message": "읽지 않음"
+  },
+  "runs_detail_remediationFallback": {
+    "message": "로그를 열고 피드 또는 모니터 설정을 조정한 다음 다시 시도하세요."
+  },
+  "runs_detail_openSources": {
+    "message": "피드 설정 검토"
+  },
+  "runs_detail_commonCauses_auth1": {
+    "message": "피드에 인증 또는 API 키가 필요함"
+  },
+  "runs_detail_commonCauses_rateLimit1": {
+    "message": "이 피드에 비해 모니터 일정이 너무 잦음"
+  },
+  "runs_detail_commonCauses_rateLimit2": {
+    "message": "피드에 IP별 요청 제한이 있음"
+  },
+  "runs_detail_commonCauses_timeout1": {
+    "message": "피드 응답이 느리거나 일시적으로 사용할 수 없음"
+  },
+  "runs_detail_commonCauses_network1": {
+    "message": "피드 호스트에 연결할 수 없거나 호스트가 변경됨"
+  },
+  "runs_detail_itemsColumns_reviewed": {
+    "message": "읽음"
+  },
+  "runs_detail_itemsColumns_created": {
+    "message": "수집 시각"
+  },
+  "runs_detail_reportsProduced": {
+    "message": "이 실행에서 생성된 보고서: {{count}}"
+  },
+  "runs_detail_reportsTitle": {
+    "message": "보고서 및 설정"
+  },
+  "runs_detail_remediationSources": {
+    "message": "위에 표시된 피드를 편집하거나 제거한 다음 다시 시도하세요. 이미 수집한 업데이트는 유지됩니다."
+  },
+  "runs_detail_noLogsKept": {
+    "message": "이 실행은 로그를 남기지 않았습니다. 피드별 결과는 통계를 확인하세요."
+  },
+  "runs_detail_itemsStatusCollected": {
+    "message": "수집됨"
+  },
+  "runs_detail_itemsStatusFiltered": {
+    "message": "필터로 제외됨"
+  },
+  "runs_detail_itemsStatusSummaryOnly": {
+    "message": "요약만"
+  },
+  "runs_detail_titleForMonitor": {
+    "message": "{{monitor}}, 실행 #{{id}}"
+  },
+  "runs_detail_titleForRun": {
+    "message": "실행 #{{id}}"
+  },
+  "runs_detail_itemsTotal_one": {
+    "message": "항목 {{total}}개"
+  },
+  "runs_detail_itemsTotal_other": {
+    "message": "항목 {{total}}개"
+  },
+  "runs_sources_title": {
+    "message": "이 실행의 피드"
+  },
+  "runs_sources_summary": {
+    "message": "피드 {{total}}개 중 {{working}}개에서 업데이트 {{items}}개."
+  },
+  "runs_sources_feed": {
+    "message": "피드"
+  },
+  "runs_sources_result": {
+    "message": "결과"
+  },
+  "runs_sources_collected": {
+    "message": "수집됨"
+  },
+  "runs_sources_actions": {
+    "message": "작업"
+  },
+  "runs_sources_unknown": {
+    "message": "알 수 없는 피드"
+  },
+  "runs_sources_count": {
+    "message": "{{found}}개 중 {{ingested}}개"
+  },
+  "runs_sources_edit": {
+    "message": "피드 편집"
+  },
+  "runs_sources_editAria": {
+    "message": "피드 편집: {{name}}"
+  },
+  "runs_totalItems_one": {
+    "message": "실행 {{total}}개"
+  },
+  "runs_totalItems_other": {
+    "message": "실행 {{total}}개"
+  },
+  "items_sourcesError": {
+    "message": "피드를 불러오지 못했습니다"
+  },
+  "items_unreadToday": {
+    "message": "오늘의 새 항목"
+  },
+  "items_today": {
+    "message": "오늘 수집됨"
+  },
+  "items_reviewedOnly": {
+    "message": "읽음"
+  },
+  "items_sourceCatalogCapHint": {
+    "message": "처음 {{count}}개 피드를 표시합니다. 피드 화면의 필터로 목록을 좁히세요."
+  },
+  "items_allFeedsHint": {
+    "message": "모든 피드의 항목 둘러보기"
+  },
+  "items_filters_ingested": {
+    "message": "전체 텍스트"
+  },
+  "items_filters_filtered": {
+    "message": "필터로 제외됨"
+  },
+  "items_filters_error": {
+    "message": "요약만"
+  },
+  "items_filters_label": {
+    "message": "수집된 텍스트"
+  },
+  "items_filters_summary": {
+    "message": "요약"
+  },
+  "items_unknownSource": {
+    "message": "알 수 없는 피드"
+  },
+  "items_reviewed": {
+    "message": "읽음"
+  },
+  "items_rowStatusReviewed": {
+    "message": "읽음"
+  },
+  "items_markReviewed": {
+    "message": "읽음으로 표시"
+  },
+  "items_markUnreviewed": {
+    "message": "읽지 않음으로 표시"
+  },
+  "items_markedReviewed": {
+    "message": "읽음으로 표시했습니다"
+  },
+  "items_markedUnreviewed": {
+    "message": "읽지 않음으로 표시했습니다"
+  },
+  "items_batch_markSelected": {
+    "message": "선택 항목을 읽음으로 표시"
+  },
+  "items_batch_markPage": {
+    "message": "페이지를 읽음으로 표시"
+  },
+  "items_batch_markAllFiltered": {
+    "message": "일치하는 항목 모두 읽음으로 표시"
+  },
+  "items_batch_noSelected": {
+    "message": "읽지 않은 업데이트를 하나 이상 선택하세요."
+  },
+  "items_batch_noPage": {
+    "message": "이 페이지의 업데이트를 모두 읽었습니다."
+  },
+  "items_batch_noFiltered": {
+    "message": "일치하는 읽지 않은 업데이트가 없습니다."
+  },
+  "items_batch_confirmSelectedTitle": {
+    "message": "선택한 업데이트를 읽음으로 표시하시겠습니까?"
+  },
+  "items_batch_confirmPageTitle": {
+    "message": "이 페이지의 업데이트를 읽음으로 표시하시겠습니까?"
+  },
+  "items_batch_confirmAllFilteredTitle": {
+    "message": "필터링된 업데이트를 모두 읽음으로 표시하시겠습니까?"
+  },
+  "items_batch_confirmDescriptionScoped": {
+    "message": "범위: {{scope}}. 업데이트 {{count}}개를 읽음으로 표시합니다."
+  },
+  "items_batch_completedScoped": {
+    "message": "{{scope}} {{count}}개를 읽음으로 표시했습니다."
+  },
+  "items_batch_incompleteScoped": {
+    "message": "{{scope}} {{success}}개를 읽음으로 표시했습니다. 일치하는 업데이트가 더 남아 있을 수 있습니다."
+  },
+  "items_batch_partialScoped": {
+    "message": "{{scope}} {{success}}개를 읽음으로 표시했습니다. {{failed}}개는 실패했습니다."
+  },
+  "items_batch_failedScoped": {
+    "message": "{{scope}}를 읽음으로 표시하지 못했습니다."
+  },
+  "items_batch_progressLabel": {
+    "message": "업데이트를 읽음으로 표시하는 중"
+  },
+  "items_batch_progressComplete": {
+    "message": "완료: {{succeeded}}개 읽음으로 표시, {{failed}}개 실패."
+  },
+  "items_batch_progressIncomplete": {
+    "message": "{{succeeded}}개를 읽음으로 표시했습니다. 일치하는 업데이트가 더 남아 있을 수 있습니다."
+  },
+  "items_batch_progressPartial": {
+    "message": "완료: {{succeeded}}개 읽음으로 표시, {{failed}}개 실패."
+  },
+  "items_batch_progressFailed": {
+    "message": "업데이트 {{failed}}개를 읽음으로 표시하지 못했습니다."
+  },
+  "items_batch_failed": {
+    "message": "업데이트를 읽음으로 표시하지 못했습니다."
+  },
+  "items_savedViews_saveDescription": {
+    "message": "현재 피드, 스마트 피드, 상태, 검색 필터를 저장합니다."
+  },
+  "items_savedViews_defaults_needsReview": {
+    "message": "읽지 않은 항목 모두"
+  },
+  "items_shortcuts_hintStrip": {
+    "message": "단축키: j/k 이동, space 읽음/읽지 않음 전환, o 원본 업데이트 열기, ? 도움말 표시."
+  },
+  "items_shortcuts_toggleReviewed": {
+    "message": "선택한 업데이트를 읽음 또는 읽지 않음으로 표시합니다."
+  },
+  "items_shortcuts_newFlow": {
+    "message": "피드 추가를 열어 새 피드를 등록합니다."
+  },
+  "items_filtersToggle": {
+    "message": "피드 및 필터: {{feed}}"
+  },
+  "items_toolsToggle": {
+    "message": "저장된 보기 및 일괄 작업"
+  },
+  "items_backToList": {
+    "message": "목록으로 돌아가기"
+  },
+  "items_summaryOnly_explain": {
+    "message": "기사 전문을 읽을 수 없어 피드의 요약을 표시합니다. 사이트에서 자동 읽기를 차단했을 수 있습니다."
+  },
+  "items_summaryOnly_retry": {
+    "message": "{{feed}} 다시 확인"
+  },
+  "items_summaryOnly_retried": {
+    "message": "피드를 확인했습니다. 텍스트를 읽은 경우 새 텍스트가 표시됩니다."
+  },
+  "items_summaryOnly_retryError": {
+    "message": "이 피드를 확인하지 못했습니다. 나중에 다시 시도하세요."
+  },
+  "items_totalItems_one": {
+    "message": "항목 {{total}}개"
+  },
+  "items_totalItems_other": {
+    "message": "항목 {{total}}개"
+  },
+  "items_stories_group": {
+    "message": "기사별로 묶기"
+  },
+  "items_stories_error": {
+    "message": "기사별로 묶지 못했습니다. 모든 업데이트를 표시합니다."
+  },
+  "items_stories_none": {
+    "message": "이 페이지에는 둘 이상의 피드에 실린 기사가 없습니다."
+  },
+  "items_stories_heading": {
+    "message": "피드 {{count}}개에 실린 같은 기사"
+  },
+  "reports_builder_includeExcluded": {
+    "message": "제외된 항목 나열"
+  },
+  "reports_builder_generate": {
+    "message": "보고서 생성"
+  },
+  "reports_builder_created": {
+    "message": "보고서가 생성되었습니다."
+  },
+  "reports_builder_excludedTrail": {
+    "message": "제외됨"
+  },
+  "reports_builder_noExcluded": {
+    "message": "이 실행에서 제외된 항목이 없습니다."
+  },
+  "reports_builder_runLabel": {
+    "message": "{{monitor}}, {{time}} (실행 #{{id}})"
+  },
+  "reports_builder_notStarted": {
+    "message": "시작 안 함"
+  },
+  "reports_builder_templateDefault": {
+    "message": "표준 레이아웃"
+  },
+  "reports_builder_openUpdates": {
+    "message": "포함할 업데이트 선택"
+  },
+  "reports_readiness_legacyLiveOnly": {
+    "message": "저장된 근거 없음"
+  },
+  "reports_table_sourceCount_one": {
+    "message": "소스 {{count}}개"
+  },
+  "reports_table_sourceCount_other": {
+    "message": "소스 {{count}}개"
+  },
+  "reports_table_alertCount_one": {
+    "message": "알림 {{count}}개"
+  },
+  "reports_table_alertCount_other": {
+    "message": "알림 {{count}}개"
+  },
+  "reports_evidence_legacyTitle": {
+    "message": "저장된 근거 없음"
+  },
+  "reports_evidence_reviewed": {
+    "message": "읽음"
+  },
+  "reports_evidence_needsReview": {
+    "message": "읽지 않음"
+  },
+  "reports_evidence_columns_state": {
+    "message": "읽음 및 대기열"
+  },
+  "outputs_totalItems": {
+    "message": "보고서 {{total}}개"
+  },
+  "outputs_showAdvancedFilters": {
+    "message": "필터 더 보기"
+  },
+  "outputs_hideAdvancedFilters": {
+    "message": "필터 간단히"
+  },
+  "outputs_untitled": {
+    "message": "보고서 #{{id}}"
+  },
+  "outputs_totalItems_one": {
+    "message": "보고서 {{total}}개"
+  },
+  "outputs_totalItems_other": {
+    "message": "보고서 {{total}}개"
+  },
+  "templates_description": {
+    "message": "템플릿은 브리핑과 보고서의 모양을 정합니다."
+  },
+  "templates_versionOption": {
+    "message": "v{{version}}"
+  },
+  "templates_builtIn_briefing_markdown_name": {
+    "message": "브리핑"
+  },
+  "templates_builtIn_briefing_markdown_description": {
+    "message": "업데이트의 번호 매긴 목록과 짧은 요약."
+  },
+  "templates_builtIn_cti_osint_report_markdown_name": {
+    "message": "위협 인텔리전스 보고서"
+  },
+  "templates_builtIn_cti_osint_report_markdown_description": {
+    "message": "핵심 요약, 조사 결과, 알림 일치 항목 및 근거."
+  },
+  "templates_builtIn_daily_md_name": {
+    "message": "간단한 목록"
+  },
+  "templates_builtIn_daily_md_description": {
+    "message": "번호가 매겨진 제목만."
+  },
+  "templates_builtIn_grouped_briefing_markdown_name": {
+    "message": "그룹별 브리핑"
+  },
+  "templates_builtIn_grouped_briefing_markdown_description": {
+    "message": "업데이트를 그룹으로 묶고, 가능한 경우 핵심 요약을 포함합니다."
+  },
+  "templates_builtIn_mece_markdown_name": {
+    "message": "태그별 브리핑"
+  },
+  "templates_builtIn_mece_markdown_description": {
+    "message": "모든 업데이트를 첫 번째 태그 아래에 한 번씩 나열합니다."
+  },
+  "templates_builtIn_news_briefing_markdown_name": {
+    "message": "뉴스 브리핑"
+  },
+  "templates_builtIn_news_briefing_markdown_description": {
+    "message": "변경된 내용에 이어 타임라인과 사용된 소스를 표시합니다."
+  },
+  "templates_builtIn_newsletter_html_name": {
+    "message": "뉴스레터(HTML)"
+  },
+  "templates_builtIn_newsletter_html_description": {
+    "message": "업데이트마다 한 섹션, 바로 이메일로 보낼 수 있습니다."
+  },
+  "templates_builtIn_newsletter_markdown_name": {
+    "message": "뉴스레터(Markdown)"
+  },
+  "templates_builtIn_newsletter_markdown_description": {
+    "message": "업데이트마다 한 섹션, 기사 전문 링크를 포함합니다."
+  },
+  "templates_builtIn_reading_digest_suggestions_name": {
+    "message": "읽을거리 다이제스트"
+  },
+  "templates_builtIn_reading_digest_suggestions_description": {
+    "message": "다이제스트 항목과 추천 읽을거리."
+  },
+  "settings_description": {
+    "message": "보고서 보관 기간과 브리핑에서 다룰 주제를 설정합니다."
+  },
+  "settings_ttl_title": {
+    "message": "보고서 보관 기간"
+  },
+  "settings_ttl_defaultOutput": {
+    "message": "보고서"
+  },
+  "settings_ttl_temporaryOutput": {
+    "message": "임시 보고서 및 미리보기"
+  },
+  "settings_ttl_note": {
+    "message": "서버 관리자가 설정합니다."
+  },
+  "settings_ttl_keepForever": {
+    "message": "삭제할 때까지"
+  },
+  "settings_clusters_title": {
+    "message": "관련 주제"
+  },
+  "settings_clusters_help": {
+    "message": "주제는 여러 피드에서 발견된 비슷한 진술을 묶은 것입니다. 모니터에서 주제를 켜면 해당 모니터의 브리핑에 포함됩니다."
+  },
+  "settings_clusters_searchPlaceholder": {
+    "message": "주제 검색"
+  },
+  "settings_clusters_selectJob": {
+    "message": "주제를 켜거나 끌 모니터를 선택하세요."
+  },
+  "settings_clusters_fetchError": {
+    "message": "주제를 불러오지 못했습니다"
+  },
+  "settings_clusters_updateError": {
+    "message": "주제를 업데이트하지 못했습니다"
+  },
+  "settings_clusters_empty": {
+    "message": "아직 주제가 없습니다. 모니터가 업데이트를 수집하면 표시됩니다."
+  },
+  "settings_clusters_columns_cluster": {
+    "message": "주제"
+  },
+  "settings_clusters_columns_members": {
+    "message": "진술"
+  },
+  "settings_clusters_columns_subscribed": {
+    "message": "포함"
+  },
+  "documentTitle": {
+    "message": "{{name}} | 관심 목록"
+  },
+  "subViews_collect": {
+    "message": "피드 및 모니터"
+  },
+  "subViews_review": {
+    "message": "업데이트 및 활동"
+  },
+  "subViews_reports": {
+    "message": "보고서 및 템플릿"
+  },
+  "containers_delete": {
+    "message": "관심 목록 삭제"
+  },
+  "containers_deleteTitle": {
+    "message": "{{name}}을(를) 삭제하시겠습니까?"
+  },
+  "containers_deleteBody": {
+    "message": "모니터 실행이 중지되고 이 목록에서 사라집니다. 피드, 업데이트, 보고서는 유지되며 삭제 직후 실행 취소할 수 있습니다."
+  },
+  "containers_deleted": {
+    "message": "{{name}}을(를) 삭제했습니다"
+  },
+  "containers_undoDelete": {
+    "message": "실행 취소"
+  },
+  "containers_deleteError": {
+    "message": "관심 목록을 삭제할 수 없습니다"
+  },
+  "containers_restoreError": {
+    "message": "관심 목록을 복원할 수 없습니다"
+  },
+  "containers_all": {
+    "message": "모든 관심 목록"
+  },
+  "containers_problems": {
+    "message": "문제 {{count}}개"
+  },
+  "containers_problems_one": {
+    "message": "문제 {{count}}개"
+  },
+  "containers_unread": {
+    "message": "읽지 않음 {{count}}개"
+  },
+  "containers_feedProblems": {
+    "message": "문제가 있는 피드: {{count}}"
+  },
+  "containers_failingMonitors": {
+    "message": "실패 중인 모니터: {{count}}"
+  },
+  "containers_noNextRun": {
+    "message": "예정된 실행 없음"
+  },
+  "audioProvider_title": {
+    "message": "준비된 음성 제공자가 없습니다"
+  },
+  "audioProvider_action": {
+    "message": "음성 설정 열기"
+  },
+  "audioProvider_description": {
+    "message": "이 서버에 작동하는 음성 제공자가 없으면 오디오 생성이 실패합니다. 텍스트 브리핑에는 영향이 없습니다."
+  },
+  "items_batch_scope_selected": {
+    "message": "선택한 업데이트"
+  },
+  "items_batch_scope_selected_one": {
+    "message": "선택한 업데이트"
+  },
+  "items_batch_scope_page": {
+    "message": "이 페이지의 업데이트"
+  },
+  "items_batch_scope_allFiltered": {
+    "message": "필터링된 모든 업데이트"
+  },
+  "items_batch_confirmDescriptionScoped_one": {
+    "message": "범위: {{scope}}. 업데이트 {{count}}개를 읽음으로 표시합니다."
+  },
+  "sources_form_testSourceSummaryDescription_one": {
+    "message": "미리보기 항목 {{count}}개, 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+  },
+  "items_queue_generated_one": {
+    "message": "대기열 항목 {{count}}개로 보고서를 생성했습니다."
   }
 }

@@ -47,7 +47,9 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({ statuses, on
 
   const results = statuses.map(toResult).sort((left, right) => severity(left) - severity(right))
   const ingested = results.reduce((total, result) => total + result.ingested, 0)
-  const working = results.filter((result) => severity(result) > 0).length
+  const working = results.filter(
+    (result) => severity(result) > 0 && !result.status.startsWith("paused")
+  ).length
 
   return (
     <section className="space-y-2" data-testid="watchlists-run-source-results">
@@ -81,7 +83,7 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({ statuses, on
           </thead>
           <tbody>
             {results.map((result, index) => {
-              const visual = getSourceStatusVisual(result.status, true)
+              const visual = getSourceStatusVisual(result.status, true, t)
               const name = result.name ?? t("watchlists:runs.sources.unknown", "Unknown feed")
               const sourceId = result.id
               return (

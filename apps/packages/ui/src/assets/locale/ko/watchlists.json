@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "활성 상태 전환: {{name}}", "checkNow": "지금 확인: {{name}}", "openWebsite": "소스 웹사이트 열기: {{name}}", "openHealth": "소스 상태 열기: {{name}}", "edit": "소스 편집: {{name}}", "delete": "소스 삭제: {{name}}" },
-    "item": { "open": "업데이트 열기: {{title}}", "select": "업데이트 선택: {{title}}", "description": "{{state}}. 소스: {{source}}." },
-    "output": { "openNewTab": "{{title}} 새 탭에서 열기", "chat": "{{title}}에 대해 채팅", "download": "{{title}} 다운로드", "close": "미리보기 닫기: {{title}}" },
-    "health": { "show": "관심 목록 상태 세부정보 표시", "hide": "관심 목록 상태 세부정보 숨기기", "refresh": "관심 목록 상태 새로고침", "settings": "관심 목록 설정 열기" },
-    "delivery": { "email": "사용 설정하면 각 보고서를 지정된 수신자에게 보냅니다.", "chatbook": "사용 설정하면 각 보고서를 Chatbook에 게시합니다." },
-    "help": { "open": "관심 목록 도움말 열기", "title": "관심 목록 도움말" }
-  },
-  "items": {
-    "queuedForBriefing": "브리핑 대기열",
-    "includeInNextBriefing": "다음 브리핑에 포함",
-    "removeFromBriefingQueue": "브리핑 대기열에서 제거",
-    "briefingAlreadyIncluded": "이 항목은 이미 브리핑 출력에 포함되어 있습니다.",
-    "briefingIncluded": "다음 브리핑 대기열에 추가되었습니다.",
-    "briefingRemoved": "브리핑 대기열에서 제거되었습니다.",
-    "briefingIncludeError": "항목을 브리핑에 포함하지 못했습니다.",
-    "queuedTag": "대기열",
-    "queue": {
-      "runPlaceholder": "실행 선택",
-      "runOption": "실행 #{{id}}",
-      "runRequired": "대기열 보고서를 생성하려면 실행을 선택하세요.",
-      "empty": "이 실행에서 대기열 항목을 찾을 수 없습니다.",
-      "generated": "대기열 항목 {{count}}개{{plural}}로 보고서를 생성했습니다.",
-      "generateError": "대기열 항목으로 보고서를 생성하지 못했습니다.",
-      "generateReport": "대기열에서 보고서 생성"
+    "source": {
+      "toggleActive": "활성 상태 전환: {{name}}",
+      "checkNow": "지금 확인: {{name}}",
+      "openWebsite": "피드 웹사이트 열기: {{name}}",
+      "openHealth": "피드 상태 열기: {{name}}",
+      "edit": "피드 편집: {{name}}",
+      "delete": "피드 삭제: {{name}}"
+    },
+    "item": {
+      "open": "업데이트 열기: {{title}}",
+      "select": "업데이트 선택: {{title}}",
+      "description": "{{state}}. 소스: {{source}}."
+    },
+    "output": {
+      "openNewTab": "{{title}} 새 탭에서 열기",
+      "chat": "{{title}}에 대해 채팅",
+      "download": "{{title}} 다운로드",
+      "close": "미리보기 닫기: {{title}}"
+    },
+    "health": {
+      "show": "관심 목록 상태 세부정보 표시",
+      "hide": "관심 목록 상태 세부정보 숨기기",
+      "refresh": "관심 목록 상태 새로고침",
+      "settings": "관심 목록 설정 열기"
+    },
+    "delivery": {
+      "email": "사용 설정하면 각 보고서를 지정된 수신자에게 보냅니다.",
+      "chatbook": "사용 설정하면 각 보고서를 Chatbook에 게시합니다."
+    },
+    "help": {
+      "open": "관심 목록 도움말 열기",
+      "title": "관심 목록 도움말"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "피드에서 수집한 업데이트"
+  },
+  "mobileNav": {
+    "sourcesDescription": "피드, 그룹, 태그 및 가져오기"
   },
   "setupWizard": {
     "title": "관심 목록 만들기",
     "containerTitle": "관심 목록 만들기",
-    "containerHelp": "이름을 정한 다음 소스, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다.",
+    "containerHelp": "이름을 정한 다음 피드, 일정, 형식, 전달을 선택하세요. 테스트하거나 활성화하기 전에는 저장되지 않습니다.",
     "actions": {
-      "continue": "소스로 계속",
+      "continue": "피드로 계속",
       "createOnly": "브리핑 없이 만들기"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "소스에서 시작",
+        "label": "피드에서 시작",
         "description": "초기 피드와 선택적 모니터가 있는 관심 목록을 만듭니다."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "보고서 목표에서 시작",
-        "description": "먼저 브리핑 목표를 정의한 다음 소스와 템플릿을 연결합니다."
+        "description": "먼저 브리핑 목표를 정의한 다음 피드와 템플릿을 연결합니다."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "피드, 모니터 또는 보고서를 추가하기 전에 위의 관심 목록 설정으로 프로젝트 컨테이너를 만드세요."
+    },
+    "attention": {
+      "runs": "검토가 필요한 실행 ({{count}})",
+      "outputs": "검토가 필요한 보고서 ({{count}})",
+      "heading": "확인 필요"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "브리핑 설정",
       "open": "브리핑 설정",
       "progress": "브리핑 설정 단계",
       "steps": {
-        "sources": "소스",
+        "sources": "피드",
         "cadence": "주기",
         "briefing": "브리핑",
         "delivery": "전송",
@@ -99,35 +128,35 @@
         "next": "{{step}} 단계로 계속"
       },
       "source": {
-        "existing": "기존 소스 사용",
-        "new": "새 소스 추가",
-        "fallback": "소스 {{id}}"
+        "existing": "기존 피드 사용",
+        "new": "새 피드 추가",
+        "fallback": "피드 {{id}}"
       },
       "sources": {
-        "help": "기존 소스를 선택하거나 새 소스를 추가한 다음 연결을 테스트하세요.",
+        "help": "기존 피드를 선택하거나 새 피드를 추가한 다음 연결을 테스트하세요.",
         "urlsHelp": "한 줄에 하나씩. 피드 주소를 붙여넣거나 사이트 홈페이지를 붙여넣고 테스트하여 피드를 찾으세요.",
         "nameOptional": "선택 사항"
       },
-      "sourcesLoading": "소스 불러오는 중...",
+      "sourcesLoading": "피드 불러오는 중...",
       "sourcesError": "설정 도구에 사용할 피드를 불러오지 못했습니다.",
       "sourceTest": {
-        "action": "소스 테스트",
-        "ready": "소스가 준비되었습니다.",
-        "cancelled": "소스 테스트가 취소되었습니다.",
-        "failed": "소스 테스트에 실패했습니다. {{message}}",
+        "action": "피드 테스트",
+        "ready": "피드가 준비되었습니다.",
+        "cancelled": "피드 테스트가 취소되었습니다.",
+        "failed": "피드 테스트에 실패했습니다. {{message}}",
         "summary": "준비 {{ready}}개, 필터링 {{filtered}}개",
         "sample": "샘플 항목",
         "readyItem": "준비됨",
         "filteredItem": "필터링됨",
         "untitled": "제목 없는 항목",
-        "empty": "소스에 연결할 수 있지만 업데이트가 없습니다. URL이 피드 또는 목록 페이지를 가리키는지 확인하세요.",
-        "results": "소스 테스트 결과",
+        "empty": "피드에 연결할 수 있지만 업데이트가 없습니다. 주소가 피드 또는 목록 페이지를 가리키는지 확인하세요.",
+        "results": "피드 테스트 결과",
         "useFeed": "{{url}} 사용"
       },
       "fields": {
-        "sources": "소스",
-        "sourceName": "소스 이름",
-        "sourceUrl": "소스 URL",
+        "sources": "피드",
+        "sourceName": "피드 이름",
+        "sourceUrl": "피드 URL",
         "monitorName": "모니터 이름",
         "schedule": "일정",
         "timezone": "시간대",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "무엇을 만들고 있나요?",
-        "help": "편집 형식을 선택하세요. 모든 옵션은 선택한 소스를 근거로 합니다.",
+        "help": "편집 형식을 선택하세요. 모든 옵션은 선택한 피드를 근거로 합니다.",
         "advanced": "고급 브리핑 설정"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "일정",
-          "sources": "소스",
+          "sources": "피드",
           "artifacts": "결과물",
           "format": "형식",
           "showName": "프로그램 이름",
@@ -233,9 +262,9 @@
           "manual": "수동 전용",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "소스 {{count}}개",
-        "sources_one": "소스 {{count}}개",
-        "sources_other": "소스 {{count}}개",
+        "sources": "피드 {{count}}개",
+        "sources_one": "피드 {{count}}개",
+        "sources_other": "피드 {{count}}개",
         "artifacts": {
           "textReport": "텍스트 보고서",
           "showNotes": "프로그램 노트",
@@ -278,7 +307,7 @@
         "audioTestRequired": "활성화하기 전에 오디오 샘플이나 전체 테스트를 성공적으로 생성하세요.",
         "progress": "테스트 진행률",
         "stages": {
-          "collection": "소스 수집",
+          "collection": "피드 수집",
           "selection": "업데이트 선택",
           "text": "보고서 만들기",
           "audio": "오디오 만들기",
@@ -319,9 +348,9 @@
         "failed": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "계속하기 전에 소스를 하나 이상 선택하세요.",
-        "sourceNameRequired": "소스 이름을 입력하세요.",
-        "sourceUrlInvalid": "유효한 HTTP 또는 HTTPS 소스 URL을 입력하세요.",
+        "sourcesRequired": "계속하기 전에 피드를 하나 이상 선택하세요.",
+        "sourceNameRequired": "피드 이름을 입력하세요.",
+        "sourceUrlInvalid": "유효한 HTTP 또는 HTTPS 피드 URL을 입력하세요.",
         "monitorNameRequired": "모니터 이름을 입력하세요.",
         "timezoneInvalid": "유효한 IANA 시간대를 입력하세요.",
         "intervalInvalid": "지원되는 일정 간격을 입력하세요.",
@@ -338,6 +367,10 @@
       },
       "validationError": "계속하기 전에 강조 표시된 필드를 확인하세요."
     },
+    "failedRuns": {
+      "title": "최근 실패한 실행",
+      "viewRunAria": "실행 보기: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "최신 브리핑",
@@ -348,19 +381,19 @@
         "manual": "아직 생성된 브리핑이 없습니다. 준비되면 모니터를 실행하세요."
       },
       "generatedAt": "생성됨 {{date}}",
-      "untitled": "브리핑 {{runId}}",
-      "artifacts": "보고서 / 오디오",
+      "untitled": "실행 {{runId}}",
+      "artifacts": "결과물 상태",
       "audio": "오디오",
       "audioFailed": "오디오 실패",
       "ready": "준비됨",
       "saved": "저장됨",
       "waiting": "대기 중",
-      "script": "오디오 보고서",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "오디오 대본",
+      "stageWithStatus": "{{stage}} 상태: {{status}}",
       "noUpdates": "조건에 맞는 업데이트를 찾지 못했습니다. 상태 {{noun}}을(를) 저장했습니다.",
       "nextRun": "다음 실행: {{date}}",
-      "nextRunRelative": "다음 실행: {{relative}}",
-      "counts": "브리핑: 포함, 읽지 않음, 신규",
+      "nextRunRelative": "시작: {{relative}}",
+      "counts": "브리핑 항목 수",
       "count": {
         "included": "포함 {{count}}",
         "unread": "읽지 않음 {{count}}",
@@ -376,9 +409,9 @@
         "sources_other": "{{count}} 추적 소스"
       },
       "delivery": {
-        "reports": "모든 보고서 보기",
-        "retryAria": "다시 시도 {{adapter}}: {{name}}",
-        "retryUnknownAria": "결과 알 수 없음. 다시 시도 {{adapter}}: {{name}}",
+        "reports": "보고서",
+        "retryAria": "{{name}}의 {{adapter}} 전달 다시 시도",
+        "retryUnknownAria": "{{name}}의 {{adapter}} 전달 검토 후 다시 시도",
         "reviewRetry": "검토 후 다시 시도",
         "unknownConfirmation": "제공자가 {{adapter}} 전달을 확인하지 않았습니다. 다시 시도하면 중복 전송될 수 있습니다. 대상을 검토하고 이 위험을 감수할 수 있을 때만 계속하세요. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -396,13 +429,13 @@
         "reviewTitle": "검토 {{adapter}} 전달"
       },
       "playback": {
-        "region": "오디오: {{name}}",
+        "region": "{{name}} 오디오 재생",
         "playAria": "{{name}} 재생",
         "pauseAria": "{{name}} 일시 중지",
         "resumeAria": "{{name}} 다시 재생",
-        "seekAria": "오디오: {{name}}",
+        "seekAria": "{{name}} 재생 위치",
         "loading": "오디오 로드 중",
-        "error": "오디오 실패. 열기 보고서 / 재생성 오디오.",
+        "error": "오디오를 재생할 수 없습니다. 보고서를 열거나 오디오를 다시 생성하세요.",
         "play": "재생",
         "pause": "일시 중지",
         "resume": "계속",
@@ -410,37 +443,37 @@
         "missing": "오디오 은(는) 더 이상 사용할 수 없습니다."
       },
       "actions": {
-        "label": "최신 브리핑",
+        "label": "최신 브리핑 작업",
         "openReport": "열기 {{report}}",
-        "openReportAria": "열기 {{report}}: {{name}}",
+        "openReportAria": "{{name}}의 {{report}} 열기",
         "regenerateAudio": "재생성 오디오",
-        "regenerateAudioAria": "재생성 {{style}} {{noun}} 오디오: {{name}}",
+        "regenerateAudioAria": "{{name}}의 {{style}} {{noun}} 오디오 다시 생성",
         "retry": "다시 시도",
         "retrySaveAria": "다시 시도 저장됨 보고서: {{name}}",
         "retryTextAria": "다시 시도 보고서: {{name}}",
-        "retryStage": "다시 시도: {{stage}}",
+        "retryStage": "{{stage}} 다시 시도",
         "inspect": "실행 검사",
-        "inspectAria": "실행 검사 {{runId}}: {{name}}",
+        "inspectAria": "{{name}}의 실행 {{runId}} 검사",
         "viewReports": "모든 보고서 보기",
         "testNow": "지금 실행",
         "downloadAudio": "다운로드 오디오",
         "downloadAudioAria": "다운로드 오디오: {{name}}",
         "retryExactAria": "다시 시도 {{stage}}: {{name}}",
-        "reviewScript": "검토 오디오 보고서",
-        "reviewScriptAria": "검토 오디오 보고서: {{name}}"
+        "reviewScript": "대본 검토",
+        "reviewScriptAria": "{{name}} 대본 검토"
       },
       "announcements": {
-        "blockingFailure": "{{name}} 실패. 실행 검사 {{runId}}.",
-        "delivered": "{{name}}: 전달됨.",
-        "nextRunUpdated": "{{name}}: 다음 실행.",
-        "partialAudioFailure": "{{name}}: 쇼 노트 준비됨, 오디오 실패.",
-        "readyText": "{{name}}: 보고서 준비됨.",
-        "readyWithAudio": "{{name}}: 준비됨. 오디오 / 쇼 노트.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "{{name}} 실패. 복구하려면 실행 {{runId}}을(를) 검사하세요.",
+        "delivered": "{{name}}이(가) 전달되었습니다.",
+        "nextRunUpdated": "{{name}}의 다음 실행이 업데이트되었습니다.",
+        "partialAudioFailure": "{{name}}의 쇼 노트는 준비되었지만 오디오는 실패했습니다.",
+        "readyText": "{{name}}이(가) 준비되었습니다. 보고서를 볼 수 있습니다.",
+        "readyWithAudio": "{{name}}이(가) 준비되었습니다. 오디오와 쇼 노트를 이용할 수 있습니다.",
+        "stageProgress": "{{name}}: {{stage}} 상태는 {{status}}입니다.",
         "testQueued": "실행이 대기열에 추가되었습니다. 진행 상황은 최신 브리핑에 표시됩니다."
       },
-      "retryError": "다시 시도 실패. 실행 검사.",
-      "regenerateError": "재생성 오디오: 실패.",
+      "retryError": "이 브리핑 단계를 다시 시도하지 못했습니다. 자세한 내용은 실행을 검사하세요.",
+      "regenerateError": "오디오를 다시 생성하지 못했습니다. 자세한 내용은 실행을 검사하세요.",
       "testError": "실행을 시작할 수 없습니다.",
       "status": {
         "ready": "준비됨",
@@ -461,12 +494,12 @@
         "partial": "부분 완료"
       },
       "stages": {
-        "renderText": "보고서",
-        "persistText": "저장됨 보고서",
-        "composeScript": "오디오 보고서",
-        "persistScript": "저장됨 오디오 보고서",
+        "renderText": "텍스트 보고서",
+        "persistText": "보고서에 저장",
+        "composeScript": "오디오 대본",
+        "persistScript": "오디오 대본 저장",
         "generateAudio": "오디오",
-        "persistAudio": "저장됨 오디오"
+        "persistAudio": "오디오 저장"
       },
       "nouns": {
         "briefing": "브리핑",
@@ -474,25 +507,512 @@
         "report": "보고서",
         "showNotes": "쇼 노트"
       },
-      "scriptAccessError": "오디오 보고서: 접근 실패. 로그인과 서버 연결을 확인하세요.",
-      "scriptLoading": "불러오는 중 오디오 보고서",
-      "scriptMissing": "오디오 보고서 은(는) 더 이상 사용할 수 없습니다.",
+      "scriptAccessError": "대본에 접근하지 못했습니다. 로그인과 서버 연결을 확인하세요.",
+      "scriptLoading": "대본 불러오는 중",
+      "scriptMissing": "이 대본은 더 이상 사용할 수 없습니다.",
       "recovery": {
         "renderText": "생성 중 보고서",
         "persistText": "저장 중 보고서",
-        "composeScript": "작성 중 오디오 보고서",
-        "persistScript": "저장 중 오디오 보고서",
+        "composeScript": "오디오 대본 작성 중",
+        "persistScript": "오디오 대본 저장 중",
         "generateAudio": "생성 중 오디오",
         "persistAudio": "저장 중 오디오"
+      }
+    },
+    "firstBriefing": {
+      "help": "피드, 일정, 형식을 선택해 첫 브리핑을 받아 보세요."
+    },
+    "nextRunReaderTime": "내 시간대 기준 {{time}}",
+    "runNow": {
+      "confirmTitle": "이 브리핑을 실행하고 전달하시겠습니까?",
+      "confirmBody": "이 실행은 다음으로도 전송됩니다:",
+      "confirm": "실행 및 전달"
+    },
+    "firstRun": {
+      "other": "또는 피드부터 시작하고 브리핑은 나중에 설정하세요.",
+      "addFeed": "피드 추가",
+      "importFeeds": "피드 가져오기"
+    },
+    "allClear": {
+      "scheduled": "문제가 없습니다. {{nextRun}}.",
+      "manual": "문제가 없습니다. 실행 예정인 모니터가 없습니다."
+    },
+    "stats": {
+      "feedProblems": "문제 {{count}}개",
+      "monitorsActive": "{{total}}개 중 {{active}}개 활성",
+      "unread": "읽지 않음 {{count}}개",
+      "running": "실행 중 {{count}}개"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "피드에 인증이 필요할 수 있습니다. 자격 증명이나 액세스 규칙을 확인하세요.",
+      "rateLimit": "피드가 요청을 제한하고 있습니다. 일정 빈도를 줄이고 다시 시도하세요.",
+      "timeout": "피드 요청 시간이 초과되었습니다. 다시 시도하거나 이 피드의 동시 요청 수를 줄이세요.",
+      "dns": "피드 호스트를 확인할 수 없습니다. 피드 URL과 DNS 상태를 확인하세요.",
+      "network": "피드에 연결할 수 없습니다. 네트워크 연결과 엔드포인트 상태를 확인하세요.",
+      "unknown": "실행 세부정보를 열어 로그를 검사하고 피드 또는 필터 설정을 조정하세요."
+    },
+    "stalledHint": "활동에서 로그를 검사한 다음 취소하거나 다시 시도하세요.",
+    "runPartialTitle": "실행이 끝났지만 문제가 있습니다",
+    "runPartialDescription": "실행 #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "여러 실행이 끝났지만 문제가 있습니다",
+    "runPartialGroupedDescription": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다.",
+    "runCompletedGroupedDescription_one": "실행 {{count}}개가 정상적으로 완료되었습니다.",
+    "runCompletedGroupedDescription_other": "실행 {{count}}개가 정상적으로 완료되었습니다.",
+    "runFailedGroupedDescription_one": "실행 {{count}}개가 실패했습니다. {{hint}}",
+    "runFailedGroupedDescription_other": "실행 {{count}}개가 실패했습니다. {{hint}}",
+    "runStalledDescription_one": "실행 {{count}}개가 멈춘 것 같습니다. {{hint}}",
+    "runStalledDescription_other": "실행 {{count}}개가 멈춘 것 같습니다. {{hint}}",
+    "runPartialGroupedDescription_one": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다.",
+    "runPartialGroupedDescription_other": "실행 {{count}}개에서 문제가 있는 피드가 있었습니다."
+  },
+  "errors": {
+    "next": {
+      "dns": "피드 호스트 이름이 올바르게 확인되는지 점검하고 다시 시도하세요."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "피드 추가",
+      "createMonitor": "모니터 추가",
+      "openOverview": "개요 열기",
+      "openAlerts": "알림 열기"
+    },
+    "keyHint": "이 페이지에서 . 키를 누르면 명령이 열립니다.",
+    "categories": {
+      "navigate": "이동",
+      "create": "만들기",
+      "action": "작업"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "탭 전환",
+    "newEntity": "피드 추가(모니터 화면에서는 모니터 추가)"
+  },
+  "alerts": {
+    "rulesDescription": "새 업데이트가 키워드, 설명어, 분류, 개체 또는 소스와 일치하면 알려 드립니다. 실패한 실행과 피드 문제는 활동에 표시됩니다.",
+    "form": {
+      "sourceTags": "피드 태그"
+    },
+    "filters": {
+      "feed": "피드",
+      "allFeeds": "모든 피드"
+    },
+    "emptyInboxNoRules": "업데이트가 규칙과 일치하면 여기에 알림이 표시됩니다.",
+    "totalItems_one": "알림 {{total}}개",
+    "totalItems_other": "알림 {{total}}개"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "모든 보기를 별도 탭으로 표시",
+    "feedsSummary_one": "피드 {{count}}개",
+    "feedsSummary_other": "피드 {{count}}개",
+    "monitorsActive_one": "활성 모니터 {{count}}개",
+    "monitorsActive_other": "활성 모니터 {{count}}개",
+    "articlesPending_one": "대기 중인 업데이트 {{count}}개",
+    "articlesPending_other": "대기 중인 업데이트 {{count}}개",
+    "attentionTooltip_one": "확인이 필요한 항목 {{count}}개",
+    "attentionTooltip_other": "확인이 필요한 항목 {{count}}개"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "선택한 피드를 삭제하시겠습니까?",
+    "bulkUpdated": "피드 {{count}}개를 업데이트했습니다",
+    "bulkDeleted": "피드 {{count}}개를 삭제했습니다",
+    "seenInfo": "피드 상태",
+    "seenInfoForSourceAria": "{{name}} 피드 상태",
+    "columns": {
+      "lastScraped": "마지막 확인"
+    },
+    "form": {
+      "testSourceError": "피드 테스트에 실패했습니다",
+      "testSourceSummaryDescription": "미리보기 항목 {{count}}개, 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개.",
+      "tagsHelp": "태그를 추가해 피드를 정리하고 필터링하세요",
+      "testSourceSummaryDescription_one": "미리보기 항목 {{count}}개, 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+    },
+    "unchangedChecks": "{{count}}회 확인에서 새 항목 없음",
+    "nextCheck": "다음 확인 {{time}}",
+    "setUpBriefingCta": "또는 브리핑을 한 번에 설정",
+    "selectAllAria": "이 페이지의 모든 피드 선택",
+    "showAdvancedDetails": "태그 표시",
+    "hideAdvancedDetails": "태그 숨기기",
+    "totalItems_one": "피드 {{total}}개",
+    "totalItems_other": "피드 {{total}}개",
+    "undoBulkDeleteTitle_one": "피드 {{count}}개를 삭제했습니다",
+    "undoBulkDeleteTitle_other": "피드 {{count}}개를 삭제했습니다",
+    "bulkUpdated_one": "피드 {{count}}개를 업데이트했습니다",
+    "bulkUpdated_other": "피드 {{count}}개를 업데이트했습니다",
+    "bulkDeleted_one": "피드 {{count}}개를 삭제했습니다",
+    "bulkDeleted_other": "피드 {{count}}개를 삭제했습니다",
+    "undoBulkMoveTitle_one": "피드 {{count}}개를 이동했습니다",
+    "undoBulkMoveTitle_other": "피드 {{count}}개를 이동했습니다",
+    "undoBulkToggleTitle_one": "피드 {{count}}개를 업데이트했습니다",
+    "undoBulkToggleTitle_other": "피드 {{count}}개를 업데이트했습니다",
+    "statusLabels": {
+      "healthy": "정상",
+      "unchanged": "변경 없음",
+      "running": "실행 중",
+      "pending": "대기 중",
+      "queued": "대기열",
+      "backoff": "재시도 대기",
+      "deferred": "연기됨",
+      "stale": "오래됨",
+      "warning": "경고",
+      "error": "오류",
+      "failed": "실패",
+      "unreachable": "연결할 수 없음",
+      "forumsOff": "포럼 꺼짐",
+      "partial": "일부 기사를 읽을 수 없음",
+      "skipped": "건너뜀",
+      "unreadable": "기사를 읽지 못함",
+      "notFound": "찾을 수 없음({{code}})",
+      "denied": "액세스 거부됨({{code}})",
+      "tooManyRequests": "요청이 너무 많음({{code}})",
+      "serverError": "서버 오류({{code}})",
+      "errorCode": "오류({{code}})",
+      "paused": "오류로 일시 중지됨",
+      "pausedReason": "일시 중지됨: {{reason}}",
+      "inactive": "비활성",
+      "unknown": "알 수 없음"
+    },
+    "health": {
+      "lastSuccess": "마지막 확인 성공",
+      "lastChecked": "마지막 확인",
+      "failedChecks": "연속 확인 실패",
+      "nextCheck": "다음 확인",
+      "titleNamed": "피드 상태: {{name}}",
+      "pausedHelp": "이 피드는 확인에 {{count}}회 연속 실패하여 일시 중지되었습니다. 주소를 수정하거나 재개하여 다시 시도하세요.",
+      "pausedHelp_one": "이 피드는 확인에 {{count}}회 실패하여 일시 중지되었습니다. 주소를 수정하거나 재개하여 다시 시도하세요."
+    },
+    "resume": "피드 재개",
+    "resumeAria": "피드 재개: {{name}}"
+  },
+  "groups": {
+    "all": "모든 피드",
+    "namePlaceholder": "뉴스 피드",
+    "emptyHint": "피드를 그룹으로 나누면 함께 필터링할 수 있습니다."
+  },
+  "jobs": {
+    "showAdvancedDetails": "모든 열 표시",
+    "hideAdvancedDetails": "일부 열만 표시",
+    "form": {
+      "previewSummary": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+    },
+    "preview": {
+      "summary": "샘플 항목 {{total}}개: 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개"
+    },
+    "outputLinkage": {
+      "label": "출력",
+      "reportsTabOnly": "보고서에 보관",
+      "templateDefault": "표준 레이아웃",
+      "templateNamed": "레이아웃: {{name}}"
+    },
+    "totalItems_one": "모니터 {{total}}개",
+    "totalItems_other": "모니터 {{total}}개"
+  },
+  "filters": {
+    "preview": {
+      "summary": "샘플 항목 {{total}}개 중 수집 {{ingestable}}개, 필터로 제외 {{filtered}}개."
+    }
+  },
+  "schedule": {
+    "overdue": "지연됨, 예정: {{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "필터 더 보기",
+    "hideAdvancedFilters": "필터 간단히",
+    "attention": {
+      "title": "확인이 필요한 실행이 있습니다",
+      "failed": "{{count}}개 실패.",
+      "stalled": "{{count}}개 멈춤."
+    },
+    "statusLabels": {
+      "partial": "일부 완료"
+    },
+    "progressAria": "실행 수집 진행률 {{percent}}퍼센트",
+    "live": {
+      "statusChangedMultiple_one": "실행 {{count}}개의 상태가 변경되었습니다.",
+      "statusChangedMultiple_other": "실행 {{count}}개의 상태가 변경되었습니다."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "수집됨",
+        "sourceErrors": "문제가 있는 피드"
+      },
+      "toggleReviewedAria": "읽음/읽지 않음 전환: {{title}}",
+      "reviewed": "읽음",
+      "needsReview": "읽지 않음",
+      "remediationFallback": "로그를 열고 피드 또는 모니터 설정을 조정한 다음 다시 시도하세요.",
+      "openSources": "피드 설정 검토",
+      "commonCauses": {
+        "auth1": "피드에 인증 또는 API 키가 필요함",
+        "rateLimit1": "이 피드에 비해 모니터 일정이 너무 잦음",
+        "rateLimit2": "피드에 IP별 요청 제한이 있음",
+        "timeout1": "피드 응답이 느리거나 일시적으로 사용할 수 없음",
+        "network1": "피드 호스트에 연결할 수 없거나 호스트가 변경됨"
+      },
+      "itemsColumns": {
+        "reviewed": "읽음",
+        "created": "수집 시각"
+      },
+      "reportsProduced": "이 실행에서 생성된 보고서: {{count}}",
+      "reportsTitle": "보고서 및 설정",
+      "remediationSources": "위에 표시된 피드를 편집하거나 제거한 다음 다시 시도하세요. 이미 수집한 업데이트는 유지됩니다.",
+      "noLogsKept": "이 실행은 로그를 남기지 않았습니다. 피드별 결과는 통계를 확인하세요.",
+      "itemsStatusCollected": "수집됨",
+      "itemsStatusFiltered": "필터로 제외됨",
+      "itemsStatusSummaryOnly": "요약만",
+      "titleForMonitor": "{{monitor}}, 실행 #{{id}}",
+      "titleForRun": "실행 #{{id}}",
+      "itemsTotal_one": "항목 {{total}}개",
+      "itemsTotal_other": "항목 {{total}}개"
+    },
+    "sources": {
+      "title": "이 실행의 피드",
+      "summary": "피드 {{total}}개 중 {{working}}개에서 업데이트 {{items}}개.",
+      "feed": "피드",
+      "result": "결과",
+      "collected": "수집됨",
+      "actions": "작업",
+      "unknown": "알 수 없는 피드",
+      "count": "{{found}}개 중 {{ingested}}개",
+      "edit": "피드 편집",
+      "editAria": "피드 편집: {{name}}"
+    },
+    "totalItems_one": "실행 {{total}}개",
+    "totalItems_other": "실행 {{total}}개"
+  },
+  "items": {
+    "sourcesError": "피드를 불러오지 못했습니다",
+    "unreadToday": "오늘의 새 항목",
+    "today": "오늘 수집됨",
+    "reviewedOnly": "읽음",
+    "queuedForBriefing": "브리핑 대기열",
+    "sourceCatalogCapHint": "처음 {{count}}개 피드를 표시합니다. 피드 화면의 필터로 목록을 좁히세요.",
+    "allFeedsHint": "모든 피드의 항목 둘러보기",
+    "filters": {
+      "ingested": "전체 텍스트",
+      "filtered": "필터로 제외됨",
+      "error": "요약만",
+      "label": "수집된 텍스트",
+      "summary": "요약"
+    },
+    "unknownSource": "알 수 없는 피드",
+    "reviewed": "읽음",
+    "rowStatusReviewed": "읽음",
+    "includeInNextBriefing": "다음 브리핑에 포함",
+    "removeFromBriefingQueue": "브리핑 대기열에서 제거",
+    "briefingAlreadyIncluded": "이 항목은 이미 브리핑 출력에 포함되어 있습니다.",
+    "briefingIncluded": "다음 브리핑 대기열에 추가되었습니다.",
+    "briefingRemoved": "브리핑 대기열에서 제거되었습니다.",
+    "briefingIncludeError": "항목을 브리핑에 포함하지 못했습니다.",
+    "queuedTag": "대기열",
+    "queue": {
+      "runPlaceholder": "실행 선택",
+      "runOption": "실행 #{{id}}",
+      "runRequired": "대기열 보고서를 생성하려면 실행을 선택하세요.",
+      "empty": "이 실행에서 대기열 항목을 찾을 수 없습니다.",
+      "generated": "대기열 항목 {{count}}개로 보고서를 생성했습니다.",
+      "generateError": "대기열 항목으로 보고서를 생성하지 못했습니다.",
+      "generateReport": "대기열에서 보고서 생성",
+      "generated_one": "대기열 항목 {{count}}개로 보고서를 생성했습니다."
+    },
+    "markReviewed": "읽음으로 표시",
+    "markUnreviewed": "읽지 않음으로 표시",
+    "markedReviewed": "읽음으로 표시했습니다",
+    "markedUnreviewed": "읽지 않음으로 표시했습니다",
+    "batch": {
+      "markSelected": "선택 항목을 읽음으로 표시",
+      "markPage": "페이지를 읽음으로 표시",
+      "markAllFiltered": "일치하는 항목 모두 읽음으로 표시",
+      "scope": {
+        "selected": "선택한 업데이트",
+        "page": "이 페이지의 업데이트",
+        "allFiltered": "필터링된 모든 업데이트",
+        "selected_one": "선택한 업데이트"
+      },
+      "noSelected": "읽지 않은 업데이트를 하나 이상 선택하세요.",
+      "noPage": "이 페이지의 업데이트를 모두 읽었습니다.",
+      "noFiltered": "일치하는 읽지 않은 업데이트가 없습니다.",
+      "confirmSelectedTitle": "선택한 업데이트를 읽음으로 표시하시겠습니까?",
+      "confirmPageTitle": "이 페이지의 업데이트를 읽음으로 표시하시겠습니까?",
+      "confirmAllFilteredTitle": "필터링된 업데이트를 모두 읽음으로 표시하시겠습니까?",
+      "confirmDescriptionScoped": "범위: {{scope}}. 업데이트 {{count}}개를 읽음으로 표시합니다.",
+      "completedScoped": "{{scope}} {{count}}개를 읽음으로 표시했습니다.",
+      "incompleteScoped": "{{scope}} {{success}}개를 읽음으로 표시했습니다. 일치하는 업데이트가 더 남아 있을 수 있습니다.",
+      "partialScoped": "{{scope}} {{success}}개를 읽음으로 표시했습니다. {{failed}}개는 실패했습니다.",
+      "failedScoped": "{{scope}}를 읽음으로 표시하지 못했습니다.",
+      "progressLabel": "업데이트를 읽음으로 표시하는 중",
+      "progressComplete": "완료: {{succeeded}}개 읽음으로 표시, {{failed}}개 실패.",
+      "progressIncomplete": "{{succeeded}}개를 읽음으로 표시했습니다. 일치하는 업데이트가 더 남아 있을 수 있습니다.",
+      "progressPartial": "완료: {{succeeded}}개 읽음으로 표시, {{failed}}개 실패.",
+      "progressFailed": "업데이트 {{failed}}개를 읽음으로 표시하지 못했습니다.",
+      "failed": "업데이트를 읽음으로 표시하지 못했습니다.",
+      "confirmDescriptionScoped_one": "범위: {{scope}}. 업데이트 {{count}}개를 읽음으로 표시합니다."
+    },
+    "savedViews": {
+      "saveDescription": "현재 피드, 스마트 피드, 상태, 검색 필터를 저장합니다.",
+      "defaults": {
+        "needsReview": "읽지 않은 항목 모두"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "단축키: j/k 이동, space 읽음/읽지 않음 전환, o 원본 업데이트 열기, ? 도움말 표시.",
+      "toggleReviewed": "선택한 업데이트를 읽음 또는 읽지 않음으로 표시합니다.",
+      "newFlow": "피드 추가를 열어 새 피드를 등록합니다."
+    },
+    "filtersToggle": "피드 및 필터: {{feed}}",
+    "toolsToggle": "저장된 보기 및 일괄 작업",
+    "backToList": "목록으로 돌아가기",
+    "summaryOnly": {
+      "explain": "기사 전문을 읽을 수 없어 피드의 요약을 표시합니다. 사이트에서 자동 읽기를 차단했을 수 있습니다.",
+      "retry": "{{feed}} 다시 확인",
+      "retried": "피드를 확인했습니다. 텍스트를 읽은 경우 새 텍스트가 표시됩니다.",
+      "retryError": "이 피드를 확인하지 못했습니다. 나중에 다시 시도하세요."
+    },
+    "totalItems_one": "항목 {{total}}개",
+    "totalItems_other": "항목 {{total}}개",
+    "stories": {
+      "group": "기사별로 묶기",
+      "error": "기사별로 묶지 못했습니다. 모든 업데이트를 표시합니다.",
+      "none": "이 페이지에는 둘 이상의 피드에 실린 기사가 없습니다.",
+      "heading": "피드 {{count}}개에 실린 같은 기사"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "제외된 항목 나열",
+      "generate": "보고서 생성",
+      "created": "보고서가 생성되었습니다.",
+      "excludedTrail": "제외됨",
+      "noExcluded": "이 실행에서 제외된 항목이 없습니다.",
+      "runLabel": "{{monitor}}, {{time}} (실행 #{{id}})",
+      "notStarted": "시작 안 함",
+      "templateDefault": "표준 레이아웃",
+      "openUpdates": "포함할 업데이트 선택"
+    },
+    "readiness": {
+      "legacyLiveOnly": "저장된 근거 없음"
+    },
+    "table": {
+      "sourceCount_one": "소스 {{count}}개",
+      "sourceCount_other": "소스 {{count}}개",
+      "alertCount_one": "알림 {{count}}개",
+      "alertCount_other": "알림 {{count}}개"
+    },
+    "evidence": {
+      "legacyTitle": "저장된 근거 없음",
+      "reviewed": "읽음",
+      "needsReview": "읽지 않음",
+      "columns": {
+        "state": "읽음 및 대기열"
       }
     }
   },
   "outputs": {
+    "totalItems": "보고서 {{total}}개",
+    "showAdvancedFilters": "필터 더 보기",
+    "hideAdvancedFilters": "필터 간단히",
     "openInNewTabAria": "새 탭에서 열기: {{title}}",
     "chatAboutAria": "이 항목에 대해 채팅: {{title}}",
     "downloadAria": "다운로드: {{title}}",
     "artifactMissing": "이 아티팩트는 더 이상 사용할 수 없습니다.",
     "artifactAuthError": "접근이 거부되었습니다. 로그인을 확인하세요.",
-    "artifactAccessError": "접근 실패. 로그인과 서버 연결을 확인하세요."
+    "artifactAccessError": "접근 실패. 로그인과 서버 연결을 확인하세요.",
+    "untitled": "보고서 #{{id}}",
+    "totalItems_one": "보고서 {{total}}개",
+    "totalItems_other": "보고서 {{total}}개"
+  },
+  "templates": {
+    "description": "템플릿은 브리핑과 보고서의 모양을 정합니다.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "브리핑",
+        "description": "업데이트의 번호 매긴 목록과 짧은 요약."
+      },
+      "cti_osint_report_markdown": {
+        "name": "위협 인텔리전스 보고서",
+        "description": "핵심 요약, 조사 결과, 알림 일치 항목 및 근거."
+      },
+      "daily_md": {
+        "name": "간단한 목록",
+        "description": "번호가 매겨진 제목만."
+      },
+      "grouped_briefing_markdown": {
+        "name": "그룹별 브리핑",
+        "description": "업데이트를 그룹으로 묶고, 가능한 경우 핵심 요약을 포함합니다."
+      },
+      "mece_markdown": {
+        "name": "태그별 브리핑",
+        "description": "모든 업데이트를 첫 번째 태그 아래에 한 번씩 나열합니다."
+      },
+      "news_briefing_markdown": {
+        "name": "뉴스 브리핑",
+        "description": "변경된 내용에 이어 타임라인과 사용된 소스를 표시합니다."
+      },
+      "newsletter_html": {
+        "name": "뉴스레터(HTML)",
+        "description": "업데이트마다 한 섹션, 바로 이메일로 보낼 수 있습니다."
+      },
+      "newsletter_markdown": {
+        "name": "뉴스레터(Markdown)",
+        "description": "업데이트마다 한 섹션, 기사 전문 링크를 포함합니다."
+      },
+      "reading_digest_suggestions": {
+        "name": "읽을거리 다이제스트",
+        "description": "다이제스트 항목과 추천 읽을거리."
+      }
+    }
+  },
+  "settings": {
+    "description": "보고서 보관 기간과 브리핑에서 다룰 주제를 설정합니다.",
+    "ttl": {
+      "title": "보고서 보관 기간",
+      "defaultOutput": "보고서",
+      "temporaryOutput": "임시 보고서 및 미리보기",
+      "note": "서버 관리자가 설정합니다.",
+      "keepForever": "삭제할 때까지"
+    },
+    "clusters": {
+      "title": "관련 주제",
+      "help": "주제는 여러 피드에서 발견된 비슷한 진술을 묶은 것입니다. 모니터에서 주제를 켜면 해당 모니터의 브리핑에 포함됩니다.",
+      "searchPlaceholder": "주제 검색",
+      "selectJob": "주제를 켜거나 끌 모니터를 선택하세요.",
+      "fetchError": "주제를 불러오지 못했습니다",
+      "updateError": "주제를 업데이트하지 못했습니다",
+      "empty": "아직 주제가 없습니다. 모니터가 업데이트를 수집하면 표시됩니다.",
+      "columns": {
+        "cluster": "주제",
+        "members": "진술",
+        "subscribed": "포함"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | 관심 목록",
+  "subViews": {
+    "collect": "피드 및 모니터",
+    "review": "업데이트 및 활동",
+    "reports": "보고서 및 템플릿"
+  },
+  "containers": {
+    "delete": "관심 목록 삭제",
+    "deleteTitle": "{{name}}을(를) 삭제하시겠습니까?",
+    "deleteBody": "모니터 실행이 중지되고 이 목록에서 사라집니다. 피드, 업데이트, 보고서는 유지되며 삭제 직후 실행 취소할 수 있습니다.",
+    "deleted": "{{name}}을(를) 삭제했습니다",
+    "undoDelete": "실행 취소",
+    "deleteError": "관심 목록을 삭제할 수 없습니다",
+    "restoreError": "관심 목록을 복원할 수 없습니다",
+    "all": "모든 관심 목록",
+    "problems": "문제 {{count}}개",
+    "problems_one": "문제 {{count}}개",
+    "unread": "읽지 않음 {{count}}개",
+    "feedProblems": "문제가 있는 피드: {{count}}",
+    "failingMonitors": "실패 중인 모니터: {{count}}",
+    "noNextRun": "예정된 실행 없음"
+  },
+  "audioProvider": {
+    "title": "준비된 음성 제공자가 없습니다",
+    "action": "음성 설정 열기",
+    "description": "이 서버에 작동하는 음성 제공자가 없으면 오디오 생성이 실패합니다. 텍스트 브리핑에는 영향이 없습니다."
   }
 }

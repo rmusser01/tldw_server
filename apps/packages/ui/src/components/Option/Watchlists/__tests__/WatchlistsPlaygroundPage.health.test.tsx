@@ -74,7 +74,9 @@ vi.mock("antd", () => ({
     TextArea: () => <textarea />
   }),
   List: () => <div />,
-  Modal: ({ children, open }: any) => (open ? <div>{children}</div> : null),
+  Modal: Object.assign(({ children, open }: any) => (open ? <div>{children}</div> : null), {
+    useModal: () => [{ confirm: vi.fn() }, null]
+  }),
   Select: Object.assign(() => <select />, {
     Option: ({ children }: any) => <option>{children}</option>
   }),

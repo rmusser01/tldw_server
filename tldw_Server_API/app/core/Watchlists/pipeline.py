@@ -364,6 +364,51 @@ _FEED_RETENTION_MAX_ITEMS = int(os.getenv("COLLECTIONS_FEED_MAX_ITEMS", "0") or 
 _FEED_RETENTION_DAYS = int(os.getenv("COLLECTIONS_FEED_RETENTION_DAYS", "0") or "0")  # 0 = unlimited
 
 
+def _check_outcome(src: SourceRow, status: str) -> dict[str, Any]:
+    """Error count and last success after a check that reached the feed."""
+    if status.startswith("error"):
+        return {"consec_errors": int(getattr(src, "consec_errors", 0) or 0) + 1}
+    return {"consec_errors": 0, "last_success_at": _utcnow_iso()}
+
+
+def _record_failed_check(db: WatchlistsDatabase, src: SourceRow, status: str, error: str) -> str:
+    """Count a check that could not reach the feed, pausing the feed at the limit (ADR-116).
+
+    Returns the error for the run, which says so when the feed was paused.
+    """
+    errors = int(getattr(src, "consec_errors", 0) or 0) + 1
+    paused = errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
+    with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+        db.update_source_scrape_meta(
+            int(src.id),
+            last_scraped_at=_utcnow_iso(),
+            status=status.replace("error", "paused", 1) if paused else status,
+            consec_errors=errors,
+            defer_until=(datetime.now(timezone.utc) + _compute_feed_backoff(errors)).isoformat(),
+            active=0 if paused else None,
+        )
+    if not paused:
+        return error
+    logger.warning(f"watchlists.health: paused source {src.id} after {errors} consecutive errors")
+    return f"{error}. Paused after {errors} failed checks in a row."
+
+
+def _paused_source_statuses(sources: list[SourceRow]) -> list[dict[str, Any]]:
+    """Run entries for feeds in scope that were paused for repeated errors."""
+    return [
+        {
+            "source_id": int(src.id),
+            "name": src.name,
+            "status": src.status,
+            "error": "Paused after repeated failed checks",
+            "items_found": 0,
+            "items_ingested": 0,
+        }
+        for src in sources
+        if not src.active and str(src.status or "").startswith("paused")
+    ]
+
+
 def _deferred_source_outcome(src: SourceRow) -> tuple[str, str | None]:
     """Status and error for a source whose wait has not elapsed."""
     consec_errors = int(getattr(src, "consec_errors", 0) or 0)
@@ -388,7 +433,9 @@ def _run_outcome(source_statuses: list[dict[str, Any]], items_ingested: int) -> 
     statuses = [str(entry.get("status") or "") for entry in source_statuses]
     source_errors = sum(status.startswith(("error", "partial:")) for status in statuses)
     if not source_errors:
-        return "succeeded", 0
+        # Nothing was checked when every feed is paused, so it cannot be a success (ADR-116).
+        all_paused = bool(statuses) and all(status.startswith("paused") for status in statuses)
+        return ("failed", len(statuses)) if all_paused else ("succeeded", 0)
     # Failing sources still leave something to brief on when the run collected an item
     # or reached at least one source.
     usable = items_ingested > 0 or any(
@@ -546,7 +593,9 @@ def _maybe_promote_feed_schedule(
         logger.debug(f"collections schedule promote sync failed for job {getattr(job, 'id', '?')}: {exc}")
 
 
-def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> list[SourceRow]:
+def _select_sources_for_scope(
+    db: WatchlistsDatabase, scope: dict[str, Any], *, active_only: bool = True
+) -> list[SourceRow]:
     """Resolve sources given a job scope.
 
     Scope semantics (minimal):
@@ -560,7 +609,7 @@ def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> 
         try:
             sid = int(raw_sid)
             r = db.get_source(sid)
-            if int(r.active or 0) == 1:
+            if not active_only or int(r.active or 0) == 1:
                 selected[int(r.id)] = r
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
             continue
@@ -569,7 +618,7 @@ def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> 
     if tag_names:
         rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=10000, offset=0)
         for r in rows:
-            if int(r.active or 0) == 1:
+            if not active_only or int(r.active or 0) == 1:
                 selected[int(r.id)] = r
     # Groups
     group_ids: list[int] = []
@@ -582,9 +631,9 @@ def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> 
             group_ids.append(gid)
     if group_ids:
         try:
-            rows = db.list_sources_by_group_ids(group_ids)
+            rows = db.list_sources_by_group_ids(group_ids, active_only=active_only)
             for r in rows:
-                if int(r.active or 0) == 1:
+                if not active_only or int(r.active or 0) == 1:
                     selected[int(r.id)] = r
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
             pass
@@ -717,10 +766,10 @@ async def run_watchlist_job(
                 seen_override.add(source_id)
                 override_ids.append(source_id)
 
-        if override_ids:
-            sources = _select_sources_for_scope(db, {"sources": override_ids})
-        else:
-            sources = _select_sources_for_scope(db, scope or {})
+        in_scope = _select_sources_for_scope(
+            db, {"sources": override_ids} if override_ids else scope or {}, active_only=False
+        )
+        sources = [src for src in in_scope if src.active]
 
         items_found = 0
         items_ingested = 0
@@ -773,7 +822,7 @@ async def run_watchlist_job(
         history_pages_total = 0
         history_any_stop = False
         history_used = False
-        source_statuses: list[dict[str, Any]] = []
+        source_statuses = _paused_source_statuses(in_scope)
 
         for src in sources:
             source_companion_events: list[dict[str, Any]] = []
@@ -990,6 +1039,7 @@ async def run_watchlist_job(
                                 status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
                                 defer_until=defer_until_val,
                                 consec_not_modified=new_count,
+                                **_check_outcome(src, "not_modified"),
                             )
                         source_status = "not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"
                         continue
@@ -1007,22 +1057,7 @@ async def run_watchlist_job(
                         # error path — track consecutive errors and apply backoff
                         source_status = f"error:{status}"
                         source_error = _safe_source_error_text(res.get("error") or f"HTTP {status}")
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            prev_errors = int(getattr(src, "consec_errors", 0) or 0)
-                            new_errors = prev_errors + 1
-                            backoff_until = (datetime.utcnow().replace(tzinfo=timezone.utc) + _compute_feed_backoff(new_errors)).isoformat()
-                            health = _feed_health_status(new_errors, bool(getattr(src, "active", 1)))
-                            auto_disable = new_errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
-                            db.update_source_scrape_meta(
-                                int(src.id),
-                                last_scraped_at=_utcnow_iso(),
-                                status=f"error:{status}",
-                                consec_errors=new_errors,
-                                defer_until=backoff_until,
-                                active=0 if auto_disable else None,
-                            )
-                            if auto_disable:
-                                logger.warning(f"watchlists.health: auto-disabled source {src.id} after {new_errors} consecutive errors")
+                        source_error = _record_failed_check(db, src, source_status, source_error)
                         continue
 
                     processing_failure_count = 0
@@ -1305,7 +1340,7 @@ async def run_watchlist_job(
                                 etag=res.get("etag") if not processing_failure_count else None,
                                 last_modified=res.get("last_modified") if not processing_failure_count else None,
                                 consec_not_modified=0,
-                                consec_errors=(int(getattr(src, "consec_errors", 0) or 0) + 1 if processing_failure_count else 0),
+                                **_check_outcome(src, source_status),
                             )
 
                 elif src_type in {"site", "forum"}:
@@ -1639,7 +1674,7 @@ async def run_watchlist_job(
                             int(src.id),
                             last_scraped_at=_utcnow_iso(),
                             status=source_status,
-                            consec_errors=(int(getattr(src, "consec_errors", 0) or 0) + 1 if extraction_failure_count or persistence_failure_count else 0),
+                            **_check_outcome(src, source_status),
                         )
                     # Apply retention policy if configured
                     _apply_feed_retention(collections_db, collections_origin, src)
@@ -1655,21 +1690,7 @@ async def run_watchlist_job(
                 )
                 source_status = "error"
                 source_error = _safe_source_error_text(e) or type(e).__name__
-                with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                    prev_errors = int(getattr(src, "consec_errors", 0) or 0)
-                    new_errors = prev_errors + 1
-                    backoff_until = (datetime.utcnow().replace(tzinfo=timezone.utc) + _compute_feed_backoff(new_errors)).isoformat()
-                    auto_disable = new_errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
-                    db.update_source_scrape_meta(
-                        int(src.id),
-                        last_scraped_at=_utcnow_iso(),
-                        status="error",
-                        consec_errors=new_errors,
-                        defer_until=backoff_until,
-                        active=0 if auto_disable else None,
-                    )
-                    if auto_disable:
-                        logger.warning(f"watchlists.health: auto-disabled source {src.id} after {new_errors} consecutive errors")
+                source_error = _record_failed_check(db, src, source_status, source_error)
             finally:
                 source_statuses.append(
                     {

@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Переключить активность: {{name}}", "checkNow": "Проверить сейчас: {{name}}", "openWebsite": "Открыть сайт источника: {{name}}", "openHealth": "Открыть состояние источника: {{name}}", "edit": "Изменить источник: {{name}}", "delete": "Удалить источник: {{name}}" },
-    "item": { "open": "Открыть обновление: {{title}}", "select": "Выбрать обновление: {{title}}", "description": "{{state}}. Источник: {{source}}." },
-    "output": { "openNewTab": "Открыть {{title}} в новой вкладке", "chat": "Обсудить {{title}}", "download": "Скачать {{title}}", "close": "Закрыть предпросмотр: {{title}}" },
-    "health": { "show": "Показать сведения о состоянии списков наблюдения", "hide": "Скрыть сведения о состоянии списков наблюдения", "refresh": "Обновить состояние списков наблюдения", "settings": "Открыть настройки списков наблюдения" },
-    "delivery": { "email": "При включении отправлять каждый отчёт настроенным получателям.", "chatbook": "При включении публиковать каждый отчёт в Chatbook." },
-    "help": { "open": "Открыть справку по спискам наблюдения", "title": "Справка по спискам наблюдения" }
-  },
-  "items": {
-    "queuedForBriefing": "В очереди на брифинг",
-    "includeInNextBriefing": "Добавить в следующий брифинг",
-    "removeFromBriefingQueue": "Удалить из очереди брифинга",
-    "briefingAlreadyIncluded": "Этот элемент уже включен в материалы брифинга.",
-    "briefingIncluded": "Добавлено в очередь следующего брифинга.",
-    "briefingRemoved": "Удалено из очереди брифинга.",
-    "briefingIncludeError": "Не удалось включить элемент в брифинг.",
-    "queuedTag": "В очереди",
-    "queue": {
-      "runPlaceholder": "Выберите запуск",
-      "runOption": "Запуск #{{id}}",
-      "runRequired": "Выберите запуск, чтобы создать отчет из очереди.",
-      "empty": "Для этого запуска не найдено элементов в очереди.",
-      "generated": "Создан отчет из {{count}} элемент{{plural}} в очереди.",
-      "generateError": "Не удалось создать отчет из элементов в очереди.",
-      "generateReport": "Создать отчет из очереди"
+    "source": {
+      "toggleActive": "Переключить активность: {{name}}",
+      "checkNow": "Проверить сейчас: {{name}}",
+      "openWebsite": "Открыть сайт ленты: {{name}}",
+      "openHealth": "Открыть состояние ленты: {{name}}",
+      "edit": "Изменить ленту: {{name}}",
+      "delete": "Удалить ленту: {{name}}"
+    },
+    "item": {
+      "open": "Открыть обновление: {{title}}",
+      "select": "Выбрать обновление: {{title}}",
+      "description": "{{state}}. Источник: {{source}}."
+    },
+    "output": {
+      "openNewTab": "Открыть {{title}} в новой вкладке",
+      "chat": "Обсудить {{title}}",
+      "download": "Скачать {{title}}",
+      "close": "Закрыть предпросмотр: {{title}}"
+    },
+    "health": {
+      "show": "Показать сведения о состоянии списков наблюдения",
+      "hide": "Скрыть сведения о состоянии списков наблюдения",
+      "refresh": "Обновить состояние списков наблюдения",
+      "settings": "Открыть настройки списков наблюдения"
+    },
+    "delivery": {
+      "email": "При включении отправлять каждый отчёт настроенным получателям.",
+      "chatbook": "При включении публиковать каждый отчёт в Chatbook."
+    },
+    "help": {
+      "open": "Открыть справку по спискам наблюдения",
+      "title": "Справка по спискам наблюдения"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Обновления, собранные из ваших лент"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Ленты, группы, теги и импорт"
   },
   "setupWizard": {
     "title": "Создать список наблюдения",
     "containerTitle": "Создать список наблюдения",
-    "containerHelp": "Задайте название, затем выберите источники, расписание, формат и доставку. Ничего не сохраняется до проверки или активации.",
+    "containerHelp": "Задайте название, затем выберите ленты, расписание, формат и доставку. Ничего не сохраняется до проверки или активации.",
     "actions": {
-      "continue": "Перейти к источникам",
+      "continue": "Перейти к лентам",
       "createOnly": "Создать без сводки"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "Начать с источников",
+        "label": "Начать с лент",
         "description": "Создайте список наблюдения с начальными лентами и необязательным монитором."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "Начать с цели отчёта",
-        "description": "Сначала задайте цель сводки, затем подключите источники и шаблоны."
+        "description": "Сначала задайте цель сводки, затем подключите ленты и шаблоны."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Сначала создайте список наблюдения с помощью кнопки настройки выше, затем добавляйте ленты, мониторы и отчёты."
+    },
+    "attention": {
+      "runs": "Запуски требуют проверки ({{count}})",
+      "outputs": "Отчёты требуют проверки ({{count}})",
+      "heading": "Требует внимания"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "Примеров материалов: {{total}}. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Настроить сводку",
       "open": "Настроить сводку",
       "progress": "Этапы настройки сводки",
       "steps": {
-        "sources": "Источники",
+        "sources": "Ленты",
         "cadence": "Периодичность",
         "briefing": "Сводка",
         "delivery": "Доставка",
@@ -99,35 +128,35 @@
         "next": "Перейти к этапу «{{step}}»"
       },
       "source": {
-        "existing": "Использовать существующие источники",
-        "new": "Добавить новый источник",
-        "fallback": "Источник {{id}}"
+        "existing": "Использовать существующие ленты",
+        "new": "Добавить новую ленту",
+        "fallback": "Лента {{id}}"
       },
       "sources": {
-        "help": "Выберите существующие источники или добавьте новый, затем проверьте подключение.",
+        "help": "Выберите существующие ленты или добавьте новую, затем проверьте подключение.",
         "urlsHelp": "По одному в строке. Вставьте адреса лент или главную страницу сайта и проверьте её, чтобы найти ленту.",
         "nameOptional": "Необязательно"
       },
-      "sourcesLoading": "Загрузка источников...",
+      "sourcesLoading": "Загрузка лент...",
       "sourcesError": "Не удалось загрузить ленты для настройки.",
       "sourceTest": {
-        "action": "Проверить источник",
-        "ready": "Источник готов.",
-        "cancelled": "Проверка источника отменена.",
-        "failed": "Не удалось проверить источник. {{message}}",
+        "action": "Проверить ленту",
+        "ready": "Лента готова.",
+        "cancelled": "Проверка ленты отменена.",
+        "failed": "Не удалось проверить ленту. {{message}}",
         "summary": "готово: {{ready}}, отфильтровано: {{filtered}}",
         "sample": "Примеры материалов",
         "readyItem": "Готово",
         "filteredItem": "Отфильтровано",
         "untitled": "Материал без названия",
-        "empty": "Источник доступен, но не вернул обновлений. Убедитесь, что URL указывает на ленту или страницу со списком.",
-        "results": "Результаты проверки источников",
+        "empty": "Лента доступна, но не вернула обновлений. Убедитесь, что URL указывает на ленту или страницу со списком.",
+        "results": "Результаты проверки лент",
         "useFeed": "Использовать {{url}}"
       },
       "fields": {
-        "sources": "Источники",
-        "sourceName": "Название источника",
-        "sourceUrl": "URL источника",
+        "sources": "Ленты",
+        "sourceName": "Название ленты",
+        "sourceUrl": "URL ленты",
         "monitorName": "Название монитора",
         "schedule": "Расписание",
         "timezone": "Часовой пояс",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "Что вы создаёте?",
-        "help": "Выберите редакционный формат. Все варианты основаны на выбранных источниках.",
+        "help": "Выберите редакционный формат. Все варианты основаны на выбранных лентах.",
         "advanced": "Расширенные настройки сводки"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "Расписание",
-          "sources": "Источники",
+          "sources": "Ленты",
           "artifacts": "Артефакты",
           "format": "Формат",
           "showName": "Название программы",
@@ -233,11 +262,11 @@
           "manual": "Только вручную",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "Источников: {{count}}",
-        "sources_one": "{{count}} источник",
-        "sources_few": "{{count}} источника",
-        "sources_many": "{{count}} источников",
-        "sources_other": "{{count}} источника",
+        "sources": "Лент: {{count}}",
+        "sources_few": "{{count}} ленты",
+        "sources_many": "{{count}} лент",
+        "sources_one": "{{count}} лента",
+        "sources_other": "{{count}} ленты",
         "artifacts": {
           "textReport": "текстовый отчёт",
           "showNotes": "заметки программы",
@@ -259,14 +288,14 @@
         },
         "programWithSpeakers": "{{format}}, {{speakers}}",
         "cast": "Участников: {{count}}",
-        "cast_one": "{{count}} участник",
         "cast_few": "{{count}} участника",
         "cast_many": "{{count}} участников",
+        "cast_one": "{{count}} участник",
         "cast_other": "{{count}} участника",
         "duration": "цель — {{count}} мин.",
-        "duration_one": "цель — {{count}} минута",
         "duration_few": "цель — {{count}} минуты",
         "duration_many": "цель — {{count}} минут",
+        "duration_one": "цель — {{count}} минута",
         "duration_other": "цель — {{count}} минуты",
         "destinations": {
           "email": "Почта: {{recipients}}",
@@ -284,7 +313,7 @@
         "audioTestRequired": "Перед активацией успешно создайте аудиообразец или полный тест.",
         "progress": "Ход теста",
         "stages": {
-          "collection": "Собрать источники",
+          "collection": "Собрать ленты",
           "selection": "Выбрать обновления",
           "text": "Создать отчёт",
           "audio": "Создать аудио",
@@ -325,9 +354,9 @@
         "failed": "Не удалось активировать расписание. Черновик сохранён. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Выберите хотя бы один источник.",
-        "sourceNameRequired": "Введите название источника.",
-        "sourceUrlInvalid": "Введите допустимый HTTP- или HTTPS-адрес источника.",
+        "sourcesRequired": "Выберите хотя бы одну ленту.",
+        "sourceNameRequired": "Введите название ленты.",
+        "sourceUrlInvalid": "Введите допустимый HTTP- или HTTPS-адрес ленты.",
         "monitorNameRequired": "Введите название монитора.",
         "timezoneInvalid": "Введите допустимый часовой пояс IANA.",
         "intervalInvalid": "Введите поддерживаемый интервал расписания.",
@@ -344,6 +373,10 @@
       },
       "validationError": "Проверьте выделенные поля перед продолжением."
     },
+    "failedRuns": {
+      "title": "Недавние неудачные запуски",
+      "viewRunAria": "Открыть запуск: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Последний дайджест",
@@ -354,19 +387,19 @@
         "manual": "Сводка ещё не создана. Запустите монитор, когда будете готовы."
       },
       "generatedAt": "Создано {{date}}",
-      "untitled": "дайджест {{runId}}",
-      "artifacts": "отчёт / аудио",
-      "audio": "аудио",
-      "audioFailed": "аудио ошибка",
+      "untitled": "Запуск {{runId}}",
+      "artifacts": "Состояние артефактов",
+      "audio": "Аудио",
+      "audioFailed": "Ошибка аудио",
       "ready": "Готово",
       "saved": "Сохранено",
       "waiting": "Ожидание",
-      "script": "аудио отчёт",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "Аудиосценарий",
+      "stageWithStatus": "Этап «{{stage}}»: {{status}}",
       "noUpdates": "Подходящих обновлений не найдено. Сохранён статусный материал «{{noun}}».",
       "nextRun": "Следующий запуск: {{date}}",
-      "nextRunRelative": "Следующий запуск: {{relative}}",
-      "counts": "дайджест: Включено, Непрочитано, Новое",
+      "nextRunRelative": "Запуск {{relative}}",
+      "counts": "Показатели дайджеста",
       "count": {
         "included": "Включено {{count}}",
         "unread": "Непрочитано {{count}}",
@@ -382,9 +415,9 @@
         "sources_other": "{{count}} отслеживаемых источника"
       },
       "delivery": {
-        "reports": "Все отчёты",
-        "retryAria": "Повторить {{adapter}}: {{name}}",
-        "retryUnknownAria": "Результат неизвестен. Повторить {{adapter}}: {{name}}",
+        "reports": "Отчёты",
+        "retryAria": "Повторить доставку через {{adapter}}: {{name}}",
+        "retryUnknownAria": "Проверить и повторить доставку через {{adapter}}: {{name}}",
         "reviewRetry": "Проверить и повторить",
         "unknownConfirmation": "Провайдер не подтвердил доставку через {{adapter}}. Повторная попытка может отправить дубликат. Проверьте адрес назначения и продолжайте, только если этот риск приемлем. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -402,13 +435,13 @@
         "reviewTitle": "Проверить {{adapter}} доставку"
       },
       "playback": {
-        "region": "аудио: {{name}}",
+        "region": "Воспроизведение аудио: {{name}}",
         "playAria": "Воспроизвести {{name}}",
         "pauseAria": "Приостановить {{name}}",
         "resumeAria": "Продолжить {{name}}",
-        "seekAria": "аудио: {{name}}",
+        "seekAria": "Перемотка: {{name}}",
         "loading": "Загрузка аудио",
-        "error": "аудио ошибка. Открыть отчёт / Создать заново аудио.",
+        "error": "Не удалось воспроизвести аудио. Откройте отчёт или создайте аудио заново.",
         "play": "Воспроизвести",
         "pause": "Пауза",
         "resume": "Продолжить",
@@ -416,11 +449,11 @@
         "missing": "аудио больше недоступен."
       },
       "actions": {
-        "label": "Последний дайджест",
+        "label": "Действия с последним дайджестом",
         "openReport": "Открыть {{report}}",
         "openReportAria": "Открыть {{report}}: {{name}}",
         "regenerateAudio": "Создать заново аудио",
-        "regenerateAudioAria": "Создать заново {{style}} {{noun}} аудио: {{name}}",
+        "regenerateAudioAria": "Создать аудио заново ({{style}} {{noun}}): {{name}}",
         "retry": "Повторить",
         "retrySaveAria": "Повторить сохранено отчёт: {{name}}",
         "retryTextAria": "Повторить отчёт: {{name}}",
@@ -436,17 +469,17 @@
         "reviewScriptAria": "Проверить аудио отчёт: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} ошибка. Проверить запуск {{runId}}.",
+        "blockingFailure": "{{name}}: ошибка. Проверьте запуск {{runId}}, чтобы исправить её.",
         "delivered": "{{name}}: доставлено.",
-        "nextRunUpdated": "{{name}}: следующий запуск.",
-        "partialAudioFailure": "{{name}}: заметки к выпуску готово, аудио ошибка.",
-        "readyText": "{{name}}: отчёт готово.",
-        "readyWithAudio": "{{name}}: Готово. аудио / заметки к выпуску.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "nextRunUpdated": "{{name}}: следующий запуск обновлён.",
+        "partialAudioFailure": "{{name}}: заметки к выпуску готовы, но аудио создать не удалось.",
+        "readyText": "{{name}}: готово. Отчёт доступен.",
+        "readyWithAudio": "{{name}}: готово. Доступны аудио и заметки к выпуску.",
+        "stageProgress": "{{name}}: этап «{{stage}}» — {{status}}.",
         "testQueued": "Запуск поставлен в очередь. Ход выполнения появится в последней сводке."
       },
-      "retryError": "Повторить ошибка. Проверить запуск.",
-      "regenerateError": "Создать заново аудио: ошибка.",
+      "retryError": "Не удалось повторить этот этап дайджеста. Подробности смотрите в запуске.",
+      "regenerateError": "Не удалось создать аудио заново. Подробности смотрите в запуске.",
       "testError": "Не удалось начать запуск.",
       "status": {
         "ready": "Готово",
@@ -467,12 +500,12 @@
         "partial": "Частично"
       },
       "stages": {
-        "renderText": "отчёт",
-        "persistText": "Сохранено отчёт",
-        "composeScript": "аудио отчёт",
-        "persistScript": "Сохранено аудио отчёт",
-        "generateAudio": "аудио",
-        "persistAudio": "Сохранено аудио"
+        "renderText": "Текстовый отчёт",
+        "persistText": "Сохранение отчёта в разделе «Отчёты»",
+        "composeScript": "Аудиосценарий",
+        "persistScript": "Сохранение аудиосценария",
+        "generateAudio": "Аудио",
+        "persistAudio": "Сохранение аудио"
       },
       "nouns": {
         "briefing": "дайджест",
@@ -491,14 +524,559 @@
         "generateAudio": "Создание аудио",
         "persistAudio": "Сохранение аудио"
       }
+    },
+    "firstBriefing": {
+      "help": "Выберите ленты, расписание и формат, чтобы получить первую сводку."
+    },
+    "nextRunReaderTime": "{{time}} по вашему времени",
+    "runNow": {
+      "confirmTitle": "Запустить и доставить эту сводку?",
+      "confirmBody": "Результат этого запуска также будет отправлен сюда:",
+      "confirm": "Запустить и доставить"
+    },
+    "firstRun": {
+      "other": "Или начните с лент, а сводку настройте позже.",
+      "addFeed": "Добавить ленту",
+      "importFeeds": "Импортировать ленты"
+    },
+    "allClear": {
+      "scheduled": "Проблем не найдено. {{nextRun}}.",
+      "manual": "Проблем не найдено. Запланированных мониторов нет."
+    },
+    "stats": {
+      "feedProblems": "С проблемами: {{count}}",
+      "monitorsActive": "Активно: {{active}} из {{total}}",
+      "unread": "Непрочитанных: {{count}}",
+      "running": "Выполняется: {{count}}"
+    }
+  },
+  "notifications": {
+    "runCompletedGroupedDescription_few": "{{count}} запуска успешно завершены.",
+    "runCompletedGroupedDescription_many": "{{count}} запусков успешно завершены.",
+    "runFailedGroupedDescription_few": "{{count}} запуска завершились ошибкой. {{hint}}",
+    "runFailedGroupedDescription_many": "{{count}} запусков завершились ошибкой. {{hint}}",
+    "runStalledDescription_few": "{{count}} запуска, похоже, зависли. {{hint}}",
+    "runStalledDescription_many": "{{count}} запусков, похоже, зависли. {{hint}}",
+    "failureHints": {
+      "auth": "Возможно, лента требует авторизации. Проверьте учётные данные или правила доступа.",
+      "rateLimit": "Лента ограничивает частоту запросов. Сделайте расписание реже и повторите попытку.",
+      "timeout": "Время ожидания ответа ленты истекло. Повторите попытку или уменьшите число параллельных запросов к ней.",
+      "dns": "Не удалось определить адрес узла ленты. Проверьте URL ленты и работу DNS.",
+      "network": "Лента недоступна. Проверьте подключение и доступность адреса.",
+      "unknown": "Откройте сведения о запуске, изучите журнал и измените настройки ленты или фильтров."
+    },
+    "stalledHint": "Откройте «Активность», изучите журнал, затем отмените или повторите запуск.",
+    "runPartialTitle": "Запуск завершён с проблемами",
+    "runPartialDescription": "Запуск #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Запуски завершены с проблемами",
+    "runPartialGroupedDescription": "Запусков, где у лент были проблемы: {{count}}.",
+    "runPartialGroupedDescription_few": "В {{count}} запусках у лент были проблемы.",
+    "runPartialGroupedDescription_many": "В {{count}} запусках у лент были проблемы.",
+    "runCompletedGroupedDescription_one": "{{count}} запуск успешно завершён.",
+    "runCompletedGroupedDescription_other": "{{count}} запуска успешно завершено.",
+    "runFailedGroupedDescription_one": "{{count}} запуск завершился ошибкой. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} запуска завершилось ошибкой. {{hint}}",
+    "runStalledDescription_one": "{{count}} запуск, похоже, завис. {{hint}}",
+    "runStalledDescription_other": "{{count}} запуска, похоже, зависло. {{hint}}",
+    "runPartialGroupedDescription_one": "В {{count}} запуске у лент были проблемы.",
+    "runPartialGroupedDescription_other": "В {{count}} запуска у лент были проблемы."
+  },
+  "errors": {
+    "next": {
+      "dns": "Проверьте, что адрес узла ленты определяется правильно, и повторите попытку."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Добавить ленту",
+      "createMonitor": "Добавить монитор",
+      "openOverview": "Открыть «Обзор»",
+      "openAlerts": "Открыть «Оповещения»"
+    },
+    "keyHint": "Нажмите . на этой странице, чтобы открыть команды.",
+    "categories": {
+      "navigate": "Переход",
+      "create": "Создание",
+      "action": "Действия"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Переключить вкладку",
+    "newEntity": "Добавить ленту (или монитор в разделе «Мониторы»)"
+  },
+  "alerts": {
+    "rulesDescription": "Получайте уведомления, когда новое обновление совпадает с ключевым словом, дескриптором, классификацией, сущностью или источником. Неудачные запуски и проблемы лент показаны в разделе «Активность».",
+    "totalItems_few": "{{total}} оповещения",
+    "totalItems_many": "{{total}} оповещений",
+    "form": {
+      "sourceTags": "Теги лент"
+    },
+    "filters": {
+      "feed": "Лента",
+      "allFeeds": "Все ленты"
+    },
+    "emptyInboxNoRules": "Оповещения появятся здесь, когда обновление совпадёт с одним из ваших правил.",
+    "totalItems_one": "{{total}} оповещение",
+    "totalItems_other": "{{total}} оповещения"
+  },
+  "healthBar": {
+    "feedsSummary_few": "{{count}} ленты",
+    "feedsSummary_many": "{{count}} лент",
+    "monitorsActive_few": "{{count}} монитора активны",
+    "monitorsActive_many": "{{count}} мониторов активны",
+    "articlesPending_few": "{{count}} обновления ожидают",
+    "articlesPending_many": "{{count}} обновлений ожидают",
+    "attentionTooltip_few": "{{count}} элемента требуют внимания",
+    "attentionTooltip_many": "{{count}} элементов требуют внимания",
+    "showAllViewsTooltip": "Показать каждый раздел на отдельной вкладке",
+    "feedsSummary_one": "{{count}} лента",
+    "feedsSummary_other": "{{count}} ленты",
+    "monitorsActive_one": "{{count}} монитор активен",
+    "monitorsActive_other": "{{count}} монитора активно",
+    "articlesPending_one": "{{count}} обновление ожидает",
+    "articlesPending_other": "{{count}} обновления ожидает",
+    "attentionTooltip_one": "{{count}} элемент требует внимания",
+    "attentionTooltip_other": "{{count}} элемента требует внимания"
+  },
+  "sources": {
+    "totalItems_few": "{{total}} ленты",
+    "totalItems_many": "{{total}} лент",
+    "undoBulkDeleteTitle_few": "Удалены {{count}} ленты",
+    "undoBulkDeleteTitle_many": "Удалено {{count}} лент",
+    "undoBulkMoveTitle_few": "Перемещены {{count}} ленты",
+    "undoBulkMoveTitle_many": "Перемещено {{count}} лент",
+    "bulkDeleteConfirm": "Удалить выбранные ленты?",
+    "bulkUpdated": "Обновлено лент: {{count}}",
+    "bulkUpdated_few": "Обновлены {{count}} ленты",
+    "bulkUpdated_many": "Обновлено {{count}} лент",
+    "bulkDeleted": "Удалено лент: {{count}}",
+    "bulkDeleted_few": "Удалены {{count}} ленты",
+    "bulkDeleted_many": "Удалено {{count}} лент",
+    "undoBulkToggleTitle_few": "Обновлены {{count}} ленты",
+    "undoBulkToggleTitle_many": "Обновлено {{count}} лент",
+    "seenInfo": "Состояние ленты",
+    "seenInfoForSourceAria": "Состояние ленты {{name}}",
+    "columns": {
+      "lastScraped": "Последняя проверка"
+    },
+    "form": {
+      "testSourceError": "Не удалось проверить ленту",
+      "testSourceSummaryDescription": "Материалов в предпросмотре: {{count}}. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}.",
+      "testSourceSummaryDescription_few": "{{count}} материала в предпросмотре. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}.",
+      "testSourceSummaryDescription_many": "{{count}} материалов в предпросмотре. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}.",
+      "tagsHelp": "Добавьте теги, чтобы упорядочивать и фильтровать ленты",
+      "testSourceSummaryDescription_one": "{{count}} материал в предпросмотре. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}."
+    },
+    "unchangedChecks": "Проверок без новых материалов: {{count}}",
+    "nextCheck": "Следующая проверка {{time}}",
+    "setUpBriefingCta": "Или сразу настройте сводку целиком",
+    "selectAllAria": "Выбрать все ленты на этой странице",
+    "showAdvancedDetails": "Показать теги",
+    "hideAdvancedDetails": "Скрыть теги",
+    "totalItems_one": "{{total}} лента",
+    "totalItems_other": "{{total}} ленты",
+    "undoBulkDeleteTitle_one": "Удалена {{count}} лента",
+    "undoBulkDeleteTitle_other": "Удалено {{count}} ленты",
+    "bulkUpdated_one": "Обновлена {{count}} лента",
+    "bulkUpdated_other": "Обновлено {{count}} ленты",
+    "bulkDeleted_one": "Удалена {{count}} лента",
+    "bulkDeleted_other": "Удалено {{count}} ленты",
+    "undoBulkMoveTitle_one": "Перемещена {{count}} лента",
+    "undoBulkMoveTitle_other": "Перемещено {{count}} ленты",
+    "undoBulkToggleTitle_one": "Обновлена {{count}} лента",
+    "undoBulkToggleTitle_other": "Обновлено {{count}} ленты",
+    "statusLabels": {
+      "healthy": "В порядке",
+      "unchanged": "Без изменений",
+      "running": "Выполняется",
+      "pending": "Ожидание",
+      "queued": "В очереди",
+      "backoff": "Пауза перед повтором",
+      "deferred": "Отложено",
+      "stale": "Устарело",
+      "warning": "Предупреждение",
+      "error": "Ошибка",
+      "failed": "Сбой",
+      "unreachable": "Недоступно",
+      "forumsOff": "Форумы отключены",
+      "partial": "Часть статей не прочитана",
+      "skipped": "Пропущено",
+      "unreadable": "Не удалось прочитать статьи",
+      "notFound": "Не найдено ({{code}})",
+      "denied": "Доступ запрещён ({{code}})",
+      "tooManyRequests": "Слишком много запросов ({{code}})",
+      "serverError": "Ошибка сервера ({{code}})",
+      "errorCode": "Ошибка ({{code}})",
+      "paused": "Приостановлено из-за ошибок",
+      "pausedReason": "Приостановлено: {{reason}}",
+      "inactive": "Неактивно",
+      "unknown": "Неизвестно"
+    },
+    "health": {
+      "lastSuccess": "Последняя успешная проверка",
+      "lastChecked": "Последняя проверка",
+      "failedChecks": "Неудачных проверок подряд",
+      "nextCheck": "Следующая проверка",
+      "titleNamed": "Состояние ленты: {{name}}",
+      "pausedHelp": "Лента приостановлена после {{count}} неудачных проверок подряд. Исправьте адрес или возобновите её, чтобы попробовать снова.",
+      "pausedHelp_few": "Лента приостановлена после {{count}} неудачных проверок подряд. Исправьте адрес или возобновите её, чтобы попробовать снова.",
+      "pausedHelp_many": "Лента приостановлена после {{count}} неудачных проверок подряд. Исправьте адрес или возобновите её, чтобы попробовать снова.",
+      "pausedHelp_one": "Лента приостановлена после {{count}} неудачной проверки подряд. Исправьте адрес или возобновите её, чтобы попробовать снова."
+    },
+    "resume": "Возобновить ленту",
+    "resumeAria": "Возобновить ленту: {{name}}"
+  },
+  "groups": {
+    "all": "Все ленты",
+    "namePlaceholder": "Новостные ленты",
+    "emptyHint": "Объединяйте ленты в группы, чтобы фильтровать их вместе."
+  },
+  "jobs": {
+    "totalItems_few": "{{total}} монитора",
+    "totalItems_many": "{{total}} мониторов",
+    "showAdvancedDetails": "Показать все столбцы",
+    "hideAdvancedDetails": "Показать меньше столбцов",
+    "form": {
+      "previewSummary": "Примеров материалов: {{total}}. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}."
+    },
+    "preview": {
+      "summary": "Примеров материалов: {{total}}. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}"
+    },
+    "outputLinkage": {
+      "label": "Результат",
+      "reportsTabOnly": "Хранится в «Отчётах»",
+      "templateDefault": "Стандартный макет",
+      "templateNamed": "Макет: {{name}}"
+    },
+    "totalItems_one": "{{total}} монитор",
+    "totalItems_other": "{{total}} монитора"
+  },
+  "filters": {
+    "preview": {
+      "summary": "Примеров материалов: {{total}}. Будет собрано: {{ingestable}}, исключено фильтрами: {{filtered}}."
+    }
+  },
+  "schedule": {
+    "overdue": "Просрочено, ожидалось {{time}}"
+  },
+  "runs": {
+    "totalItems_few": "{{total}} запуска",
+    "totalItems_many": "{{total}} запусков",
+    "showAdvancedFilters": "Больше фильтров",
+    "hideAdvancedFilters": "Меньше фильтров",
+    "attention": {
+      "title": "Некоторые запуски требуют внимания",
+      "failed": "С ошибкой: {{count}}.",
+      "stalled": "Зависло: {{count}}."
+    },
+    "statusLabels": {
+      "partial": "Завершено частично"
+    },
+    "progressAria": "Ход сбора: {{percent}} процентов",
+    "live": {
+      "statusChangedMultiple_few": "{{count}} запуска сменили статус.",
+      "statusChangedMultiple_many": "{{count}} запусков сменили статус.",
+      "statusChangedMultiple_one": "{{count}} запуск сменил статус.",
+      "statusChangedMultiple_other": "{{count}} запуска сменило статус."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Собрано",
+        "sourceErrors": "Ленты с проблемами"
+      },
+      "itemsTotal_few": "{{total}} материала",
+      "itemsTotal_many": "{{total}} материалов",
+      "toggleReviewedAria": "Отметить прочитанным или непрочитанным: {{title}}",
+      "reviewed": "Прочитано",
+      "needsReview": "Не прочитано",
+      "remediationFallback": "Откройте журнал, измените настройки ленты или монитора и повторите попытку.",
+      "openSources": "Проверить настройки ленты",
+      "commonCauses": {
+        "auth1": "Лента требует авторизации или ключа API",
+        "rateLimit1": "Слишком частое расписание монитора для этой ленты",
+        "rateLimit2": "Лента ограничивает число запросов с одного IP",
+        "timeout1": "Лента медленно отвечает или временно недоступна",
+        "network1": "Узел ленты недоступен или изменился"
+      },
+      "itemsColumns": {
+        "reviewed": "Прочитано",
+        "created": "Собрано"
+      },
+      "reportsProduced": "Отчётов создано этим запуском: {{count}}",
+      "reportsTitle": "Отчёты и настройки",
+      "remediationSources": "Измените или удалите отмеченные выше ленты и повторите попытку. Уже собранные обновления сохранятся.",
+      "noLogsKept": "Журнал этого запуска не сохранился. Результаты каждой ленты смотрите в статистике.",
+      "itemsStatusCollected": "Собрано",
+      "itemsStatusFiltered": "Исключено фильтрами",
+      "itemsStatusSummaryOnly": "Только анонс",
+      "titleForMonitor": "{{monitor}}, запуск #{{id}}",
+      "titleForRun": "Запуск #{{id}}",
+      "itemsTotal_one": "{{total}} материал",
+      "itemsTotal_other": "{{total}} материала"
+    },
+    "sources": {
+      "title": "Ленты в этом запуске",
+      "summary": "Обновлений: {{items}}. Сработало лент: {{working}} из {{total}}.",
+      "feed": "Лента",
+      "result": "Результат",
+      "collected": "Собрано",
+      "actions": "Действия",
+      "unknown": "Неизвестная лента",
+      "count": "{{ingested}} из {{found}}",
+      "edit": "Изменить ленту",
+      "editAria": "Изменить ленту: {{name}}"
+    },
+    "totalItems_one": "{{total}} запуск",
+    "totalItems_other": "{{total}} запуска"
+  },
+  "items": {
+    "sourcesError": "Не удалось загрузить ленты",
+    "unreadToday": "Новое за сегодня",
+    "today": "Собрано сегодня",
+    "reviewedOnly": "Прочитанные",
+    "queuedForBriefing": "В очереди на брифинг",
+    "sourceCatalogCapHint": "Показаны первые ленты: {{count}}. Чтобы сузить список, используйте фильтры в разделе «Ленты».",
+    "allFeedsHint": "Просматривайте материалы из всех лент",
+    "filters": {
+      "ingested": "Полный текст",
+      "filtered": "Отфильтровано",
+      "error": "Только анонс",
+      "label": "Собранный текст",
+      "summary": "Анонс"
+    },
+    "unknownSource": "Неизвестная лента",
+    "totalItems_few": "{{total}} материала",
+    "totalItems_many": "{{total}} материалов",
+    "reviewed": "Прочитано",
+    "rowStatusReviewed": "Прочитано",
+    "includeInNextBriefing": "Добавить в следующий брифинг",
+    "removeFromBriefingQueue": "Удалить из очереди брифинга",
+    "briefingAlreadyIncluded": "Этот элемент уже включен в материалы брифинга.",
+    "briefingIncluded": "Добавлено в очередь следующего брифинга.",
+    "briefingRemoved": "Удалено из очереди брифинга.",
+    "briefingIncludeError": "Не удалось включить элемент в брифинг.",
+    "queuedTag": "В очереди",
+    "queue": {
+      "runPlaceholder": "Выберите запуск",
+      "runOption": "Запуск #{{id}}",
+      "runRequired": "Выберите запуск, чтобы создать отчет из очереди.",
+      "empty": "Для этого запуска не найдено элементов в очереди.",
+      "generated": "Отчет создан из очереди. Обновлений: {{count}}.",
+      "generated_few": "Отчет создан из очереди. Обновлений: {{count}}.",
+      "generated_many": "Отчет создан из очереди. Обновлений: {{count}}.",
+      "generateError": "Не удалось создать отчет из элементов в очереди.",
+      "generateReport": "Создать отчет из очереди",
+      "generated_one": "Отчет создан из очереди. Обновлений: {{count}}."
+    },
+    "markReviewed": "Отметить как прочитанное",
+    "markUnreviewed": "Отметить как непрочитанное",
+    "markedReviewed": "Отмечено как прочитанное",
+    "markedUnreviewed": "Отмечено как непрочитанное",
+    "batch": {
+      "markSelected": "Отметить выбранные как прочитанные",
+      "markPage": "Отметить страницу как прочитанную",
+      "markAllFiltered": "Отметить все подходящие как прочитанные",
+      "scope": {
+        "selected": "выбранные обновления",
+        "selected_few": "выбранные обновления",
+        "selected_many": "выбранные обновления",
+        "page": "обновления на этой странице",
+        "allFiltered": "все отфильтрованные обновления",
+        "selected_one": "выбранное"
+      },
+      "noSelected": "Выберите хотя бы одно непрочитанное обновление.",
+      "noPage": "Все обновления на этой странице уже прочитаны.",
+      "noFiltered": "Подходящих непрочитанных обновлений нет.",
+      "confirmSelectedTitle": "Отметить выбранные обновления как прочитанные?",
+      "confirmPageTitle": "Отметить обновления на этой странице как прочитанные?",
+      "confirmAllFilteredTitle": "Отметить все отфильтрованные обновления как прочитанные?",
+      "confirmDescriptionScoped": "Область: {{scope}}. Будет отмечено прочитанными: {{count}}.",
+      "confirmDescriptionScoped_few": "Область: {{scope}}. {{count}} обновления будут отмечены как прочитанные.",
+      "confirmDescriptionScoped_many": "Область: {{scope}}. {{count}} обновлений будут отмечены как прочитанные.",
+      "completedScoped": "Отмечено прочитанными: {{count}} ({{scope}}).",
+      "incompleteScoped": "Отмечено прочитанными: {{success}} ({{scope}}). Могли остаться ещё подходящие обновления.",
+      "partialScoped": "Отмечено прочитанными: {{success}} ({{scope}}). Не удалось: {{failed}}.",
+      "failedScoped": "Не удалось отметить прочитанными: {{scope}}.",
+      "progressLabel": "Обновления отмечаются как прочитанные",
+      "progressComplete": "Готово. Отмечено прочитанными: {{succeeded}}, не удалось: {{failed}}.",
+      "progressIncomplete": "Отмечено прочитанными: {{succeeded}}. Могли остаться ещё подходящие обновления.",
+      "progressPartial": "Готово. Отмечено прочитанными: {{succeeded}}, не удалось: {{failed}}.",
+      "progressFailed": "Не удалось отметить прочитанными обновлений: {{failed}}.",
+      "failed": "Не удалось отметить обновления как прочитанные.",
+      "confirmDescriptionScoped_one": "Область: {{scope}}. {{count}} обновление будет отмечено как прочитанное."
+    },
+    "savedViews": {
+      "saveDescription": "Сохранить текущие фильтры по ленте, умной ленте, статусу и поиску.",
+      "defaults": {
+        "needsReview": "Все непрочитанные"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Клавиши: j/k — переход, пробел — прочитано или не прочитано, o — открыть оригинал, ? — справка.",
+      "toggleReviewed": "Отметить выбранное обновление прочитанным или непрочитанным.",
+      "newFlow": "Открыть окно добавления новой ленты."
+    },
+    "filtersToggle": "Ленты и фильтры: {{feed}}",
+    "toolsToggle": "Сохранённые виды и массовые действия",
+    "backToList": "Назад к списку",
+    "summaryOnly": {
+      "explain": "Не удалось прочитать статью целиком, поэтому показан анонс из ленты. Возможно, сайт блокирует автоматическое чтение.",
+      "retry": "Проверить {{feed}} ещё раз",
+      "retried": "Лента проверена. Если текст удалось прочитать, он появится.",
+      "retryError": "Не удалось проверить эту ленту. Повторите попытку позже."
+    },
+    "totalItems_one": "{{total}} материал",
+    "totalItems_other": "{{total}} материала",
+    "stories": {
+      "group": "Группировать по сюжетам",
+      "error": "Не удалось сгруппировать сюжеты. Показаны все обновления.",
+      "none": "На этой странице нет сюжетов, которые встречаются в нескольких лентах.",
+      "heading": "Тот же сюжет, лент: {{count}}"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Перечислить то, что не вошло",
+      "generate": "Создать отчёт",
+      "created": "Отчёт создан.",
+      "excludedTrail": "Не вошло",
+      "noExcluded": "В этом запуске ничего не исключено.",
+      "runLabel": "{{monitor}}, {{time}} (запуск #{{id}})",
+      "notStarted": "не начат",
+      "templateDefault": "Стандартный макет",
+      "openUpdates": "Выбрать обновления для включения"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Нет сохранённых подтверждений"
+    },
+    "table": {
+      "sourceCount_few": "{{count}} источника",
+      "sourceCount_many": "{{count}} источников",
+      "alertCount_few": "{{count}} оповещения",
+      "alertCount_many": "{{count}} оповещений",
+      "sourceCount_one": "{{count}} источник",
+      "sourceCount_other": "{{count}} источника",
+      "alertCount_one": "{{count}} оповещение",
+      "alertCount_other": "{{count}} оповещения"
+    },
+    "evidence": {
+      "legacyTitle": "Нет сохранённых подтверждений",
+      "reviewed": "Прочитано",
+      "needsReview": "Не прочитано",
+      "columns": {
+        "state": "Прочтение и очередь"
+      }
     }
   },
   "outputs": {
+    "totalItems": "Отчётов: {{total}}",
+    "totalItems_few": "{{total}} отчёта",
+    "totalItems_many": "{{total}} отчётов",
+    "showAdvancedFilters": "Больше фильтров",
+    "hideAdvancedFilters": "Меньше фильтров",
     "openInNewTabAria": "Открыть в новой вкладке: {{title}}",
     "chatAboutAria": "Обсудить: {{title}}",
     "downloadAria": "Скачать: {{title}}",
     "artifactMissing": "больше недоступен.",
     "artifactAuthError": "Доступ запрещён. Проверьте вход в систему.",
-    "artifactAccessError": "Ошибка доступа. Проверьте вход и подключение к серверу."
+    "artifactAccessError": "Ошибка доступа. Проверьте вход и подключение к серверу.",
+    "untitled": "Отчёт #{{id}}",
+    "totalItems_one": "{{total}} отчёт",
+    "totalItems_other": "{{total}} отчёта"
+  },
+  "templates": {
+    "description": "Шаблоны определяют вид сводок и отчётов.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Сводка",
+        "description": "Нумерованный список обновлений с краткими изложениями."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Отчёт об угрозах",
+        "description": "Резюме, выводы, совпадения оповещений и подтверждения."
+      },
+      "daily_md": {
+        "name": "Простой список",
+        "description": "Только нумерованные заголовки."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Сгруппированная сводка",
+        "description": "Обновления по группам и общее резюме, если оно доступно."
+      },
+      "mece_markdown": {
+        "name": "Сводка по тегам",
+        "description": "Каждое обновление указано один раз, под своим первым тегом."
+      },
+      "news_briefing_markdown": {
+        "name": "Новостная сводка",
+        "description": "Что изменилось, затем хронология и использованные источники."
+      },
+      "newsletter_html": {
+        "name": "Рассылка (HTML)",
+        "description": "Отдельный раздел для каждого обновления, готово к отправке по почте."
+      },
+      "newsletter_markdown": {
+        "name": "Рассылка (Markdown)",
+        "description": "Отдельный раздел для каждого обновления со ссылкой на полную статью."
+      },
+      "reading_digest_suggestions": {
+        "name": "Дайджест для чтения",
+        "description": "Материалы дайджеста, затем рекомендации для чтения."
+      }
+    }
+  },
+  "settings": {
+    "description": "Сколько хранятся отчёты и какие темы отслеживают ваши сводки.",
+    "ttl": {
+      "title": "Срок хранения отчётов",
+      "defaultOutput": "Отчёты",
+      "temporaryOutput": "Временные отчёты и предпросмотры",
+      "note": "Задаётся на сервере администратором.",
+      "keepForever": "Пока вы их не удалите"
+    },
+    "clusters": {
+      "title": "Связанные темы",
+      "help": "Тема объединяет похожие утверждения из ваших лент. Включите тему для монитора, чтобы она попадала в его сводки.",
+      "searchPlaceholder": "Поиск тем",
+      "selectJob": "Выберите монитор, чтобы включать и отключать темы.",
+      "fetchError": "Не удалось загрузить темы",
+      "updateError": "Не удалось обновить тему",
+      "empty": "Тем пока нет. Они появятся, когда мониторы соберут обновления.",
+      "columns": {
+        "cluster": "Тема",
+        "members": "Утверждения",
+        "subscribed": "Включено"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Списки наблюдения",
+  "subViews": {
+    "collect": "Ленты и мониторы",
+    "review": "Обновления и активность",
+    "reports": "Отчёты и шаблоны"
+  },
+  "containers": {
+    "delete": "Удалить список наблюдения",
+    "deleteTitle": "Удалить «{{name}}»?",
+    "deleteBody": "Его мониторы перестанут запускаться, и он исчезнет из этого перечня. Ленты, обновления и отчёты сохранятся, а удаление можно сразу отменить.",
+    "deleted": "Удалено: {{name}}",
+    "undoDelete": "Отменить",
+    "deleteError": "Не удалось удалить список наблюдения",
+    "restoreError": "Не удалось восстановить список наблюдения",
+    "all": "Все списки наблюдения",
+    "problems": "Проблем: {{count}}",
+    "problems_few": "{{count}} проблемы",
+    "problems_many": "{{count}} проблем",
+    "problems_one": "{{count}} проблема",
+    "unread": "Непрочитанных: {{count}}",
+    "feedProblems": "Ленты с проблемами: {{count}}",
+    "failingMonitors": "Мониторы с ошибками: {{count}}",
+    "noNextRun": "Нет запланированных запусков"
+  },
+  "audioProvider": {
+    "title": "Нет готового поставщика синтеза речи",
+    "action": "Открыть настройки речи",
+    "description": "Аудио не будет создаваться, пока на этом сервере не появится рабочий поставщик синтеза речи. На текстовые сводки это не влияет."
   }
 }

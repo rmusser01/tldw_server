@@ -36,7 +36,7 @@
     "message": "Nenhum item na fila encontrado para esta execução."
   },
   "items_queue_generated": {
-    "message": "Relatório criado a partir de {{count}} item{{plural}} na fila."
+    "message": "Relatório criado a partir de {{count}} itens na fila."
   },
   "items_queue_generateError": {
     "message": "Falha ao gerar relatório a partir dos itens na fila."
@@ -51,10 +51,10 @@
     "message": "Criar lista de monitoramento"
   },
   "setupWizard_containerHelp": {
-    "message": "Dê um nome e escolha fontes, agenda, formato e entrega. Nada é salvo até você testar ou ativar."
+    "message": "Dê um nome e escolha feeds, agenda, formato e entrega. Nada é salvo até você testar ou ativar."
   },
   "setupWizard_actions_continue": {
-    "message": "Continuar para Fontes"
+    "message": "Continuar para feeds"
   },
   "setupWizard_sections_preset": {
     "message": "Predefinição de domínio"
@@ -96,7 +96,7 @@
     "message": "Comece com uma lista de monitoramento vazia e configure os detalhes."
   },
   "setupWizard_startModes_sources_label": {
-    "message": "Começar pelas fontes"
+    "message": "Começar pelos feeds"
   },
   "setupWizard_startModes_sources_description": {
     "message": "Crie uma lista de monitoramento com feeds iniciais e um monitor opcional."
@@ -111,7 +111,7 @@
     "message": "Começar pelo objetivo do relatório"
   },
   "setupWizard_startModes_report_goal_description": {
-    "message": "Defina primeiro o objetivo do briefing e depois conecte fontes e modelos."
+    "message": "Defina primeiro o objetivo do briefing e depois conecte feeds e modelos."
   },
   "setupWizard_boundaries_alerts": {
     "message": "Os alertas por correspondência de conteúdo vêm depois. Esta configuração define a lista de monitoramento e o escopo inicial de coleta."
@@ -126,7 +126,7 @@
     "message": "Etapas de configuração do briefing"
   },
   "overview_pipelineSetup_steps_sources": {
-    "message": "Fontes"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_steps_cadence": {
     "message": "Frequência"
@@ -144,34 +144,34 @@
     "message": "Continuar para {{step}}"
   },
   "overview_pipelineSetup_source_existing": {
-    "message": "Usar fontes existentes"
+    "message": "Usar feeds existentes"
   },
   "overview_pipelineSetup_source_new": {
-    "message": "Adicionar nova fonte"
+    "message": "Adicionar novo feed"
   },
   "overview_pipelineSetup_source_fallback": {
-    "message": "Fonte {{id}}"
+    "message": "Feed {{id}}"
   },
   "overview_pipelineSetup_sources_help": {
-    "message": "Escolha fontes existentes ou adicione uma e teste a conexão."
+    "message": "Escolha feeds existentes ou adicione um e teste a conexão."
   },
   "overview_pipelineSetup_sourcesLoading": {
-    "message": "Carregando fontes..."
+    "message": "Carregando feeds..."
   },
   "overview_pipelineSetup_sourcesError": {
     "message": "Não foi possível carregar os feeds para a configuração."
   },
   "overview_pipelineSetup_sourceTest_action": {
-    "message": "Testar fonte"
+    "message": "Testar feed"
   },
   "overview_pipelineSetup_sourceTest_ready": {
-    "message": "A fonte está pronta."
+    "message": "O feed está pronto."
   },
   "overview_pipelineSetup_sourceTest_cancelled": {
-    "message": "Teste da fonte cancelado."
+    "message": "Teste do feed cancelado."
   },
   "overview_pipelineSetup_sourceTest_failed": {
-    "message": "Falha no teste da fonte. {{message}}"
+    "message": "Falha no teste do feed. {{message}}"
   },
   "overview_pipelineSetup_sourceTest_summary": {
     "message": "{{ready}} prontas, {{filtered}} filtradas"
@@ -189,13 +189,13 @@
     "message": "Item sem título"
   },
   "overview_pipelineSetup_fields_sources": {
-    "message": "Fontes"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_fields_sourceName": {
-    "message": "Nome da fonte"
+    "message": "Nome do feed"
   },
   "overview_pipelineSetup_fields_sourceUrl": {
-    "message": "URL da fonte"
+    "message": "URL do feed"
   },
   "overview_pipelineSetup_fields_monitorName": {
     "message": "Nome do monitor"
@@ -327,7 +327,7 @@
     "message": "O que você está criando?"
   },
   "overview_pipelineSetup_briefing_help": {
-    "message": "Escolha o formato editorial. Todas as opções permanecem baseadas nas fontes selecionadas."
+    "message": "Escolha o formato editorial. Todas as opções permanecem baseadas nos feeds selecionados."
   },
   "overview_pipelineSetup_briefing_advanced": {
     "message": "Configurações avançadas do briefing"
@@ -408,7 +408,7 @@
     "message": "Agendamento"
   },
   "overview_pipelineSetup_receipt_labels_sources": {
-    "message": "Fontes"
+    "message": "Feeds"
   },
   "overview_pipelineSetup_receipt_labels_artifacts": {
     "message": "Artefatos"
@@ -435,7 +435,7 @@
     "message": "{{date}} ({{timezone}})"
   },
   "overview_pipelineSetup_receipt_sources": {
-    "message": "{{count}} fontes"
+    "message": "{{count}} feeds"
   },
   "overview_pipelineSetup_receipt_artifacts_textReport": {
     "message": "relatório de texto"
@@ -513,7 +513,7 @@
     "message": "Progresso do teste"
   },
   "overview_pipelineSetup_test_stages_collection": {
-    "message": "Coletar fontes"
+    "message": "Coletar feeds"
   },
   "overview_pipelineSetup_test_stages_selection": {
     "message": "Selecionar atualizações"
@@ -597,13 +597,13 @@
     "message": "Não foi possível ativar o agendamento. Seu rascunho foi salvo. {{message}}"
   },
   "overview_pipelineSetup_validation_sourcesRequired": {
-    "message": "Escolha pelo menos uma fonte antes de continuar."
+    "message": "Escolha pelo menos um feed antes de continuar."
   },
   "overview_pipelineSetup_validation_sourceNameRequired": {
-    "message": "Informe um nome para a fonte."
+    "message": "Informe um nome para o feed."
   },
   "overview_pipelineSetup_validation_sourceUrlInvalid": {
-    "message": "Informe uma URL HTTP ou HTTPS válida para a fonte."
+    "message": "Informe uma URL HTTP ou HTTPS válida para o feed."
   },
   "overview_pipelineSetup_validation_monitorNameRequired": {
     "message": "Informe um nome para o monitor."
@@ -648,13 +648,13 @@
     "message": "Revise os campos destacados antes de continuar."
   },
   "overview_pipelineSetup_receipt_sources_one": {
-    "message": "{{count}} fonte"
+    "message": "{{count}} feed"
   },
   "overview_pipelineSetup_receipt_sources_many": {
-    "message": "{{count}} fontes"
+    "message": "{{count}} feeds"
   },
   "overview_pipelineSetup_receipt_sources_other": {
-    "message": "{{count}} fontes"
+    "message": "{{count}} feeds"
   },
   "overview_pipelineSetup_receipt_cast_one": {
     "message": "{{count}} participante"
@@ -711,16 +711,16 @@
     "message": "Gerado {{date}}"
   },
   "overview_latest_untitled": {
-    "message": "resumo {{runId}}"
+    "message": "Execução {{runId}}"
   },
   "overview_latest_artifacts": {
-    "message": "relatório / áudio"
+    "message": "Status dos artefatos"
   },
   "overview_latest_audio": {
-    "message": "áudio"
+    "message": "Áudio"
   },
   "overview_latest_audioFailed": {
-    "message": "áudio falhou"
+    "message": "Falha no áudio"
   },
   "overview_latest_ready": {
     "message": "Pronto"
@@ -732,7 +732,7 @@
     "message": "Aguardando"
   },
   "overview_latest_script": {
-    "message": "áudio relatório"
+    "message": "Roteiro de áudio"
   },
   "overview_latest_stageWithStatus": {
     "message": "{{stage}}: {{status}}"
@@ -744,10 +744,10 @@
     "message": "Próxima execução: {{date}}"
   },
   "overview_latest_nextRunRelative": {
-    "message": "Próxima execução: {{relative}}"
+    "message": "Começa {{relative}}"
   },
   "overview_latest_counts": {
-    "message": "resumo: Incluídos, Não lidos, Novos"
+    "message": "Contagens do briefing"
   },
   "overview_latest_count_included": {
     "message": "Incluídos {{count}}"
@@ -780,13 +780,13 @@
     "message": "{{count}} fontes acompanhadas"
   },
   "overview_latest_delivery_reports": {
-    "message": "Ver todos os relatórios"
+    "message": "Relatórios"
   },
   "overview_latest_delivery_retryAria": {
-    "message": "Tentar novamente {{adapter}}: {{name}}"
+    "message": "Tentar novamente a entrega por {{adapter}} de {{name}}"
   },
   "overview_latest_delivery_retryUnknownAria": {
-    "message": "Resultado desconhecido. Tentar novamente {{adapter}}: {{name}}"
+    "message": "Revisar e tentar novamente a entrega por {{adapter}} de {{name}}"
   },
   "overview_latest_delivery_reviewRetry": {
     "message": "Revisar e tentar novamente"
@@ -795,7 +795,7 @@
     "message": "O provedor não confirmou a entrega por {{adapter}}. Tentar novamente pode enviar uma duplicata. Revise o destino e continue apenas se aceitar esse risco. ({{destination}})"
   },
   "overview_latest_playback_region": {
-    "message": "áudio: {{name}}"
+    "message": "Reprodução do áudio de {{name}}"
   },
   "overview_latest_playback_playAria": {
     "message": "Reproduzir {{name}}"
@@ -807,13 +807,13 @@
     "message": "Retomar {{name}}"
   },
   "overview_latest_playback_seekAria": {
-    "message": "áudio: {{name}}"
+    "message": "Avançar ou retroceder {{name}}"
   },
   "overview_latest_playback_loading": {
     "message": "Carregando áudio"
   },
   "overview_latest_playback_error": {
-    "message": "áudio falhou. Abrir relatório / Regenerar áudio."
+    "message": "Não foi possível reproduzir o áudio. Abra o relatório ou regenere o áudio."
   },
   "overview_latest_playback_play": {
     "message": "Reproduzir"
@@ -825,19 +825,19 @@
     "message": "Retomar"
   },
   "overview_latest_actions_label": {
-    "message": "Mais recente resumo"
+    "message": "Ações do briefing mais recente"
   },
   "overview_latest_actions_openReport": {
     "message": "Abrir {{report}}"
   },
   "overview_latest_actions_openReportAria": {
-    "message": "Abrir {{report}}: {{name}}"
+    "message": "Abrir {{report}} de {{name}}"
   },
   "overview_latest_actions_regenerateAudio": {
     "message": "Regenerar áudio"
   },
   "overview_latest_actions_regenerateAudioAria": {
-    "message": "Regenerar {{style}} {{noun}} áudio: {{name}}"
+    "message": "Regenerar áudio de {{name}} ({{noun}} {{style}})"
   },
   "overview_latest_actions_retry": {
     "message": "Tentar novamente"
@@ -855,7 +855,7 @@
     "message": "Inspecionar execução"
   },
   "overview_latest_actions_inspectAria": {
-    "message": "Inspecionar execução {{runId}}: {{name}}"
+    "message": "Inspecionar execução {{runId}} de {{name}}"
   },
   "overview_latest_actions_viewReports": {
     "message": "Ver todos os relatórios"
@@ -864,34 +864,34 @@
     "message": "Executar agora"
   },
   "overview_latest_announcements_blockingFailure": {
-    "message": "{{name}} falhou. Inspecionar execução {{runId}}."
+    "message": "{{name}} falhou. Inspecione a execução {{runId}} para recuperar."
   },
   "overview_latest_announcements_delivered": {
-    "message": "{{name}}: entregue."
+    "message": "{{name}}: entrega concluída."
   },
   "overview_latest_announcements_nextRunUpdated": {
-    "message": "{{name}}: próxima execução."
+    "message": "{{name}}: próxima execução atualizada."
   },
   "overview_latest_announcements_partialAudioFailure": {
-    "message": "{{name}}: notas do programa pronto, áudio falhou."
+    "message": "{{name}}: as notas do programa estão prontas, mas o áudio falhou."
   },
   "overview_latest_announcements_readyText": {
-    "message": "{{name}}: relatório pronto."
+    "message": "{{name}}: tudo pronto. O relatório está disponível."
   },
   "overview_latest_announcements_readyWithAudio": {
-    "message": "{{name}}: Pronto. áudio / notas do programa."
+    "message": "{{name}}: tudo pronto. Áudio e notas do programa estão disponíveis."
   },
   "overview_latest_announcements_stageProgress": {
-    "message": "{{name}}: {{stage}} {{status}}."
+    "message": "{{name}}, {{stage}}: {{status}}."
   },
   "overview_latest_announcements_testQueued": {
     "message": "Execução na fila. O progresso aparecerá no briefing mais recente."
   },
   "overview_latest_retryError": {
-    "message": "Tentar novamente falhou. Inspecionar execução."
+    "message": "Não foi possível repetir esta etapa do briefing. Inspecione a execução para ver os detalhes."
   },
   "overview_latest_regenerateError": {
-    "message": "Regenerar áudio: falhou."
+    "message": "Não foi possível regenerar o áudio. Inspecione a execução para ver os detalhes."
   },
   "overview_latest_testError": {
     "message": "Não foi possível iniciar a execução."
@@ -933,22 +933,22 @@
     "message": "Enviando"
   },
   "overview_latest_stages_renderText": {
-    "message": "relatório"
+    "message": "Relatório de texto"
   },
   "overview_latest_stages_persistText": {
-    "message": "Salvo relatório"
+    "message": "Salvar relatório em Relatórios"
   },
   "overview_latest_stages_composeScript": {
-    "message": "áudio relatório"
+    "message": "Roteiro de áudio"
   },
   "overview_latest_stages_persistScript": {
-    "message": "Salvo áudio relatório"
+    "message": "Salvar roteiro de áudio"
   },
   "overview_latest_stages_generateAudio": {
-    "message": "áudio"
+    "message": "Áudio"
   },
   "overview_latest_stages_persistAudio": {
-    "message": "Salvo áudio"
+    "message": "Salvar áudio"
   },
   "overview_latest_nouns_briefing": {
     "message": "resumo"
@@ -1086,16 +1086,16 @@
     "message": "Verificar agora: {{name}}"
   },
   "accessibilityHardening_source_openWebsite": {
-    "message": "Abrir site da fonte: {{name}}"
+    "message": "Abrir site do feed: {{name}}"
   },
   "accessibilityHardening_source_openHealth": {
-    "message": "Abrir estado da fonte: {{name}}"
+    "message": "Abrir estado do feed: {{name}}"
   },
   "accessibilityHardening_source_edit": {
-    "message": "Editar fonte: {{name}}"
+    "message": "Editar feed: {{name}}"
   },
   "accessibilityHardening_source_delete": {
-    "message": "Excluir fonte: {{name}}"
+    "message": "Excluir feed: {{name}}"
   },
   "accessibilityHardening_item_open": {
     "message": "Abrir atualização: {{title}}"
@@ -1149,7 +1149,7 @@
     "message": "Gere com sucesso uma amostra de áudio ou um teste completo antes de ativar."
   },
   "overview_pipelineSetup_sourceTest_empty": {
-    "message": "A fonte está acessível, mas não retornou atualizações. Verifique se a URL aponta para um feed ou uma página de lista."
+    "message": "O feed está acessível, mas não retornou atualizações. Verifique se o endereço aponta para um feed ou uma página de lista."
   },
   "overview_pipelineSetup_sources_urlsHelp": {
     "message": "Uma por linha. Cole endereços de feeds ou a página inicial de um site e teste para encontrar o feed."
@@ -1158,7 +1158,7 @@
     "message": "Opcional"
   },
   "overview_pipelineSetup_sourceTest_results": {
-    "message": "Resultados do teste de fontes"
+    "message": "Resultados do teste de feeds"
   },
   "overview_pipelineSetup_sourceTest_useFeed": {
     "message": "Usar {{url}}"
@@ -1168,5 +1168,1010 @@
   },
   "setupWizard_actions_createOnly": {
     "message": "Criar sem briefing"
+  },
+  "tabs_itemsTooltip": {
+    "message": "Atualizações coletadas dos seus feeds"
+  },
+  "mobileNav_sourcesDescription": {
+    "message": "Feeds, grupos, tags e importações"
+  },
+  "overview_noWatchlist_description": {
+    "message": "Use a ação de configuração da lista de monitoramento acima para criar o projeto antes de adicionar feeds, monitores ou relatórios."
+  },
+  "overview_attention_runs": {
+    "message": "Execuções a revisar ({{count}})"
+  },
+  "overview_attention_outputs": {
+    "message": "Relatórios a revisar ({{count}})"
+  },
+  "overview_attention_heading": {
+    "message": "Requer atenção"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_summary": {
+    "message": "{{ingestable}} a coletar, {{filtered}} excluídos pelos filtros, de {{total}} itens de exemplo."
+  },
+  "overview_failedRuns_title": {
+    "message": "Falhas de execução recentes"
+  },
+  "overview_failedRuns_viewRunAria": {
+    "message": "Ver execução: {{monitor}}"
+  },
+  "overview_firstBriefing_help": {
+    "message": "Escolha feeds, um agendamento e um formato para receber seu primeiro briefing."
+  },
+  "overview_nextRunReaderTime": {
+    "message": "{{time}} no seu horário"
+  },
+  "overview_runNow_confirmTitle": {
+    "message": "Executar e entregar este briefing?"
+  },
+  "overview_runNow_confirmBody": {
+    "message": "Esta execução também será enviada para:"
+  },
+  "overview_runNow_confirm": {
+    "message": "Executar e entregar"
+  },
+  "overview_firstRun_other": {
+    "message": "Ou comece pelos feeds e configure o briefing depois."
+  },
+  "overview_firstRun_addFeed": {
+    "message": "Adicionar feed"
+  },
+  "overview_firstRun_importFeeds": {
+    "message": "Importar feeds"
+  },
+  "overview_allClear_scheduled": {
+    "message": "Nenhum problema encontrado. {{nextRun}}."
+  },
+  "overview_allClear_manual": {
+    "message": "Nenhum problema encontrado. Nenhum monitor está agendado."
+  },
+  "overview_stats_feedProblems": {
+    "message": "{{count}} com problemas"
+  },
+  "overview_stats_monitorsActive": {
+    "message": "{{active}} de {{total}} ativos"
+  },
+  "overview_stats_unread": {
+    "message": "{{count}} não lidas"
+  },
+  "overview_stats_running": {
+    "message": "{{count}} em execução"
+  },
+  "notifications_failureHints_auth": {
+    "message": "O feed pode exigir autenticação. Verifique as credenciais ou as regras de acesso."
+  },
+  "notifications_failureHints_rateLimit": {
+    "message": "O feed está limitando as solicitações. Reduza a frequência do agendamento e tente novamente."
+  },
+  "notifications_failureHints_timeout": {
+    "message": "A solicitação ao feed expirou. Tente novamente ou reduza a simultaneidade deste feed."
+  },
+  "notifications_failureHints_dns": {
+    "message": "Não foi possível resolver o host do feed. Verifique a URL do feed e a disponibilidade do DNS."
+  },
+  "notifications_failureHints_network": {
+    "message": "Não foi possível acessar o feed. Verifique a conexão e a disponibilidade do endereço."
+  },
+  "notifications_failureHints_unknown": {
+    "message": "Abra os detalhes da execução para ver os logs e ajuste o feed ou os filtros."
+  },
+  "notifications_stalledHint": {
+    "message": "Abra Atividade para ver os logs e depois cancele ou tente novamente."
+  },
+  "notifications_runPartialTitle": {
+    "message": "Execução concluída com problemas"
+  },
+  "notifications_runPartialDescription": {
+    "message": "Execução #{{id}}: {{hint}}"
+  },
+  "notifications_runPartialGroupedTitle": {
+    "message": "Execuções concluídas com problemas"
+  },
+  "notifications_runPartialGroupedDescription": {
+    "message": "{{count}} execuções tiveram feeds com problemas."
+  },
+  "notifications_runCompletedGroupedDescription_one": {
+    "message": "{{count}} execução concluída com sucesso."
+  },
+  "notifications_runCompletedGroupedDescription_other": {
+    "message": "{{count}} execuções concluídas com sucesso."
+  },
+  "notifications_runFailedGroupedDescription_one": {
+    "message": "{{count}} execução falhou. {{hint}}"
+  },
+  "notifications_runFailedGroupedDescription_other": {
+    "message": "{{count}} execuções falharam. {{hint}}"
+  },
+  "notifications_runStalledDescription_one": {
+    "message": "{{count}} execução parece travada. {{hint}}"
+  },
+  "notifications_runStalledDescription_other": {
+    "message": "{{count}} execuções parecem travadas. {{hint}}"
+  },
+  "notifications_runPartialGroupedDescription_one": {
+    "message": "{{count}} execução teve feeds com problemas."
+  },
+  "notifications_runPartialGroupedDescription_other": {
+    "message": "{{count}} execuções tiveram feeds com problemas."
+  },
+  "errors_next_dns": {
+    "message": "Verifique se o host do feed é resolvido corretamente e tente novamente."
+  },
+  "commandPalette_commands_createFeed": {
+    "message": "Adicionar feed"
+  },
+  "commandPalette_commands_createMonitor": {
+    "message": "Adicionar monitor"
+  },
+  "commandPalette_commands_openOverview": {
+    "message": "Abrir Visão geral"
+  },
+  "commandPalette_commands_openAlerts": {
+    "message": "Abrir Alertas"
+  },
+  "commandPalette_keyHint": {
+    "message": "Pressione . nesta página para abrir os comandos."
+  },
+  "commandPalette_categories_navigate": {
+    "message": "Navegar"
+  },
+  "commandPalette_categories_create": {
+    "message": "Criar"
+  },
+  "commandPalette_categories_action": {
+    "message": "Ações"
+  },
+  "keyboardShortcuts_switchTab": {
+    "message": "Trocar de guia"
+  },
+  "keyboardShortcuts_newEntity": {
+    "message": "Adicionar feed (ou monitor, em Monitores)"
+  },
+  "alerts_rulesDescription": {
+    "message": "Receba um aviso quando uma nova atualização corresponder a uma palavra-chave, descritor, classificação, entidade ou fonte. Falhas de execução e problemas nos feeds aparecem em Atividade."
+  },
+  "alerts_form_sourceTags": {
+    "message": "Tags do feed"
+  },
+  "alerts_filters_feed": {
+    "message": "Feed"
+  },
+  "alerts_filters_allFeeds": {
+    "message": "Todos os feeds"
+  },
+  "alerts_emptyInboxNoRules": {
+    "message": "Os alertas aparecem aqui quando uma atualização corresponde a uma das suas regras."
+  },
+  "alerts_totalItems_one": {
+    "message": "{{total}} alerta"
+  },
+  "alerts_totalItems_other": {
+    "message": "{{total}} alertas"
+  },
+  "healthBar_showAllViewsTooltip": {
+    "message": "Mostrar cada visualização em sua própria guia"
+  },
+  "healthBar_feedsSummary_one": {
+    "message": "{{count}} feed"
+  },
+  "healthBar_feedsSummary_other": {
+    "message": "{{count}} feeds"
+  },
+  "healthBar_monitorsActive_one": {
+    "message": "{{count}} monitor ativo"
+  },
+  "healthBar_monitorsActive_other": {
+    "message": "{{count}} monitores ativos"
+  },
+  "healthBar_articlesPending_one": {
+    "message": "{{count}} atualização pendente"
+  },
+  "healthBar_articlesPending_other": {
+    "message": "{{count}} atualizações pendentes"
+  },
+  "healthBar_attentionTooltip_one": {
+    "message": "{{count}} item requer atenção"
+  },
+  "healthBar_attentionTooltip_other": {
+    "message": "{{count}} itens requerem atenção"
+  },
+  "sources_bulkDeleteConfirm": {
+    "message": "Excluir os feeds selecionados?"
+  },
+  "sources_bulkUpdated": {
+    "message": "{{count}} feeds atualizados"
+  },
+  "sources_bulkDeleted": {
+    "message": "{{count}} feeds excluídos"
+  },
+  "sources_seenInfo": {
+    "message": "Estado do feed"
+  },
+  "sources_seenInfoForSourceAria": {
+    "message": "Estado do feed {{name}}"
+  },
+  "sources_columns_lastScraped": {
+    "message": "Última verificação"
+  },
+  "sources_form_testSourceError": {
+    "message": "Falha no teste do feed"
+  },
+  "sources_form_testSourceSummaryDescription": {
+    "message": "{{count}} itens na prévia, {{ingestable}} a coletar, {{filtered}} excluídos pelos filtros."
+  },
+  "sources_form_tagsHelp": {
+    "message": "Adicione tags para organizar e filtrar seus feeds"
+  },
+  "sources_unchangedChecks": {
+    "message": "Nenhum item novo em {{count}} verificações"
+  },
+  "sources_nextCheck": {
+    "message": "Próxima verificação: {{time}}"
+  },
+  "sources_setUpBriefingCta": {
+    "message": "Ou configure um briefing de uma só vez"
+  },
+  "sources_selectAllAria": {
+    "message": "Selecionar todos os feeds desta página"
+  },
+  "sources_showAdvancedDetails": {
+    "message": "Mostrar tags"
+  },
+  "sources_hideAdvancedDetails": {
+    "message": "Ocultar tags"
+  },
+  "sources_totalItems_one": {
+    "message": "{{total}} feed"
+  },
+  "sources_totalItems_other": {
+    "message": "{{total}} feeds"
+  },
+  "sources_undoBulkDeleteTitle_one": {
+    "message": "{{count}} feed excluído"
+  },
+  "sources_undoBulkDeleteTitle_other": {
+    "message": "{{count}} feeds excluídos"
+  },
+  "sources_bulkUpdated_one": {
+    "message": "{{count}} feed atualizado"
+  },
+  "sources_bulkUpdated_other": {
+    "message": "{{count}} feeds atualizados"
+  },
+  "sources_bulkDeleted_one": {
+    "message": "{{count}} feed excluído"
+  },
+  "sources_bulkDeleted_other": {
+    "message": "{{count}} feeds excluídos"
+  },
+  "sources_undoBulkMoveTitle_one": {
+    "message": "{{count}} feed movido"
+  },
+  "sources_undoBulkMoveTitle_other": {
+    "message": "{{count}} feeds movidos"
+  },
+  "sources_undoBulkToggleTitle_one": {
+    "message": "{{count}} feed atualizado"
+  },
+  "sources_undoBulkToggleTitle_other": {
+    "message": "{{count}} feeds atualizados"
+  },
+  "sources_statusLabels_healthy": {
+    "message": "Funcionando"
+  },
+  "sources_statusLabels_unchanged": {
+    "message": "Sem alterações"
+  },
+  "sources_statusLabels_running": {
+    "message": "Em execução"
+  },
+  "sources_statusLabels_pending": {
+    "message": "Pendente"
+  },
+  "sources_statusLabels_queued": {
+    "message": "Na fila"
+  },
+  "sources_statusLabels_backoff": {
+    "message": "Aguardando nova tentativa"
+  },
+  "sources_statusLabels_deferred": {
+    "message": "Adiado"
+  },
+  "sources_statusLabels_stale": {
+    "message": "Desatualizado"
+  },
+  "sources_statusLabels_warning": {
+    "message": "Aviso"
+  },
+  "sources_statusLabels_error": {
+    "message": "Erro"
+  },
+  "sources_statusLabels_failed": {
+    "message": "Falhou"
+  },
+  "sources_statusLabels_unreachable": {
+    "message": "Inacessível"
+  },
+  "sources_statusLabels_forumsOff": {
+    "message": "Fóruns desativados"
+  },
+  "sources_statusLabels_partial": {
+    "message": "Alguns artigos ilegíveis"
+  },
+  "sources_statusLabels_skipped": {
+    "message": "Ignorado"
+  },
+  "sources_statusLabels_unreadable": {
+    "message": "Não foi possível ler os artigos"
+  },
+  "sources_statusLabels_notFound": {
+    "message": "Não encontrado ({{code}})"
+  },
+  "sources_statusLabels_denied": {
+    "message": "Acesso negado ({{code}})"
+  },
+  "sources_statusLabels_tooManyRequests": {
+    "message": "Solicitações demais ({{code}})"
+  },
+  "sources_statusLabels_serverError": {
+    "message": "Erro do servidor ({{code}})"
+  },
+  "sources_statusLabels_errorCode": {
+    "message": "Erro ({{code}})"
+  },
+  "sources_statusLabels_paused": {
+    "message": "Pausado após erros"
+  },
+  "sources_statusLabels_pausedReason": {
+    "message": "Pausado: {{reason}}"
+  },
+  "sources_statusLabels_inactive": {
+    "message": "Inativo"
+  },
+  "sources_statusLabels_unknown": {
+    "message": "Desconhecido"
+  },
+  "sources_health_lastSuccess": {
+    "message": "Última verificação bem-sucedida"
+  },
+  "sources_health_lastChecked": {
+    "message": "Última verificação"
+  },
+  "sources_health_failedChecks": {
+    "message": "Verificações com falha seguidas"
+  },
+  "sources_health_nextCheck": {
+    "message": "Próxima verificação"
+  },
+  "sources_health_titleNamed": {
+    "message": "Estado do feed: {{name}}"
+  },
+  "sources_health_pausedHelp": {
+    "message": "Este feed falhou em {{count}} verificações seguidas e foi pausado. Corrija o endereço ou retome para tentar de novo."
+  },
+  "sources_health_pausedHelp_one": {
+    "message": "Este feed falhou em {{count}} verificação e foi pausado. Corrija o endereço ou retome para tentar de novo."
+  },
+  "sources_resume": {
+    "message": "Retomar feed"
+  },
+  "sources_resumeAria": {
+    "message": "Retomar feed: {{name}}"
+  },
+  "groups_all": {
+    "message": "Todos os feeds"
+  },
+  "groups_namePlaceholder": {
+    "message": "Feeds de notícias"
+  },
+  "groups_emptyHint": {
+    "message": "Organize os feeds em grupos para filtrá-los juntos."
+  },
+  "jobs_showAdvancedDetails": {
+    "message": "Mostrar todas as colunas"
+  },
+  "jobs_hideAdvancedDetails": {
+    "message": "Mostrar menos colunas"
+  },
+  "jobs_form_previewSummary": {
+    "message": "{{ingestable}} a coletar, {{filtered}} excluídos pelos filtros, de {{total}} itens de exemplo."
+  },
+  "jobs_preview_summary": {
+    "message": "{{total}} itens de exemplo: {{ingestable}} a coletar, {{filtered}} excluídos pelos filtros"
+  },
+  "jobs_outputLinkage_label": {
+    "message": "Saída"
+  },
+  "jobs_outputLinkage_reportsTabOnly": {
+    "message": "Mantido em Relatórios"
+  },
+  "jobs_outputLinkage_templateDefault": {
+    "message": "Layout padrão"
+  },
+  "jobs_outputLinkage_templateNamed": {
+    "message": "Layout: {{name}}"
+  },
+  "jobs_totalItems_one": {
+    "message": "{{total}} monitor"
+  },
+  "jobs_totalItems_other": {
+    "message": "{{total}} monitores"
+  },
+  "filters_preview_summary": {
+    "message": "{{ingestable}} a coletar, {{filtered}} excluídos pelos filtros, de {{total}} itens de exemplo."
+  },
+  "schedule_overdue": {
+    "message": "Em atraso, previsto: {{time}}"
+  },
+  "runs_showAdvancedFilters": {
+    "message": "Mais filtros"
+  },
+  "runs_hideAdvancedFilters": {
+    "message": "Menos filtros"
+  },
+  "runs_attention_title": {
+    "message": "Algumas execuções requerem atenção"
+  },
+  "runs_attention_failed": {
+    "message": "{{count}} com falha."
+  },
+  "runs_attention_stalled": {
+    "message": "{{count}} sem progresso."
+  },
+  "runs_statusLabels_partial": {
+    "message": "Parcialmente concluída"
+  },
+  "runs_progressAria": {
+    "message": "Progresso da coleta da execução: {{percent}} por cento"
+  },
+  "runs_live_statusChangedMultiple_one": {
+    "message": "{{count}} execução mudou de status."
+  },
+  "runs_live_statusChangedMultiple_other": {
+    "message": "{{count}} execuções mudaram de status."
+  },
+  "runs_detail_statsLabels_itemsIngested": {
+    "message": "Coletados"
+  },
+  "runs_detail_statsLabels_sourceErrors": {
+    "message": "Feeds com problemas"
+  },
+  "runs_detail_toggleReviewedAria": {
+    "message": "Marcar como lida ou não lida: {{title}}"
+  },
+  "runs_detail_reviewed": {
+    "message": "Lida"
+  },
+  "runs_detail_needsReview": {
+    "message": "Não lida"
+  },
+  "runs_detail_remediationFallback": {
+    "message": "Abra os logs, ajuste as configurações do feed ou do monitor e tente novamente."
+  },
+  "runs_detail_openSources": {
+    "message": "Revisar configurações do feed"
+  },
+  "runs_detail_commonCauses_auth1": {
+    "message": "O feed exige autenticação ou chave de API"
+  },
+  "runs_detail_commonCauses_rateLimit1": {
+    "message": "O agendamento do monitor é frequente demais para este feed"
+  },
+  "runs_detail_commonCauses_rateLimit2": {
+    "message": "O feed tem limites de solicitações por IP"
+  },
+  "runs_detail_commonCauses_timeout1": {
+    "message": "O feed responde devagar ou está temporariamente indisponível"
+  },
+  "runs_detail_commonCauses_network1": {
+    "message": "O host do feed está inacessível ou mudou"
+  },
+  "runs_detail_itemsColumns_reviewed": {
+    "message": "Lida"
+  },
+  "runs_detail_itemsColumns_created": {
+    "message": "Coletado em"
+  },
+  "runs_detail_reportsProduced": {
+    "message": "Relatórios gerados por esta execução: {{count}}"
+  },
+  "runs_detail_reportsTitle": {
+    "message": "Relatórios e configurações"
+  },
+  "runs_detail_remediationSources": {
+    "message": "Edite ou remova os feeds marcados acima e tente novamente. As atualizações já coletadas são mantidas."
+  },
+  "runs_detail_noLogsKept": {
+    "message": "Esta execução não guardou um log. Veja em Estatísticas o que cada feed fez."
+  },
+  "runs_detail_itemsStatusCollected": {
+    "message": "Coletado"
+  },
+  "runs_detail_itemsStatusFiltered": {
+    "message": "Excluído pelos filtros"
+  },
+  "runs_detail_itemsStatusSummaryOnly": {
+    "message": "Somente resumo"
+  },
+  "runs_detail_titleForMonitor": {
+    "message": "{{monitor}}, execução #{{id}}"
+  },
+  "runs_detail_titleForRun": {
+    "message": "Execução #{{id}}"
+  },
+  "runs_detail_itemsTotal_one": {
+    "message": "{{total}} item"
+  },
+  "runs_detail_itemsTotal_other": {
+    "message": "{{total}} itens"
+  },
+  "runs_sources_title": {
+    "message": "Feeds nesta execução"
+  },
+  "runs_sources_summary": {
+    "message": "{{items}} atualizações de {{working}} dos {{total}} feeds."
+  },
+  "runs_sources_feed": {
+    "message": "Feed"
+  },
+  "runs_sources_result": {
+    "message": "Resultado"
+  },
+  "runs_sources_collected": {
+    "message": "Coletados"
+  },
+  "runs_sources_actions": {
+    "message": "Ações"
+  },
+  "runs_sources_unknown": {
+    "message": "Feed desconhecido"
+  },
+  "runs_sources_count": {
+    "message": "{{ingested}} de {{found}}"
+  },
+  "runs_sources_edit": {
+    "message": "Editar feed"
+  },
+  "runs_sources_editAria": {
+    "message": "Editar feed: {{name}}"
+  },
+  "runs_totalItems_one": {
+    "message": "{{total}} execução"
+  },
+  "runs_totalItems_other": {
+    "message": "{{total}} execuções"
+  },
+  "items_sourcesError": {
+    "message": "Falha ao carregar feeds"
+  },
+  "items_unreadToday": {
+    "message": "Novas hoje"
+  },
+  "items_today": {
+    "message": "Coletadas hoje"
+  },
+  "items_reviewedOnly": {
+    "message": "Lidas"
+  },
+  "items_sourceCatalogCapHint": {
+    "message": "Mostrando os primeiros {{count}} feeds. Use os filtros em Feeds para refinar a lista."
+  },
+  "items_allFeedsHint": {
+    "message": "Veja itens de todos os feeds"
+  },
+  "items_filters_ingested": {
+    "message": "Texto completo"
+  },
+  "items_filters_filtered": {
+    "message": "Excluídas pelos filtros"
+  },
+  "items_filters_error": {
+    "message": "Somente resumo"
+  },
+  "items_filters_label": {
+    "message": "Texto coletado"
+  },
+  "items_filters_summary": {
+    "message": "Resumo"
+  },
+  "items_unknownSource": {
+    "message": "Feed desconhecido"
+  },
+  "items_reviewed": {
+    "message": "Lida"
+  },
+  "items_rowStatusReviewed": {
+    "message": "Lida"
+  },
+  "items_markReviewed": {
+    "message": "Marcar como lida"
+  },
+  "items_markUnreviewed": {
+    "message": "Marcar como não lida"
+  },
+  "items_markedReviewed": {
+    "message": "Marcada como lida"
+  },
+  "items_markedUnreviewed": {
+    "message": "Marcada como não lida"
+  },
+  "items_batch_markSelected": {
+    "message": "Marcar selecionadas como lidas"
+  },
+  "items_batch_markPage": {
+    "message": "Marcar página como lida"
+  },
+  "items_batch_markAllFiltered": {
+    "message": "Marcar todas as correspondentes como lidas"
+  },
+  "items_batch_noSelected": {
+    "message": "Selecione uma ou mais atualizações não lidas."
+  },
+  "items_batch_noPage": {
+    "message": "Todas as atualizações desta página já foram lidas."
+  },
+  "items_batch_noFiltered": {
+    "message": "Nenhuma atualização não lida corresponde."
+  },
+  "items_batch_confirmSelectedTitle": {
+    "message": "Marcar as atualizações selecionadas como lidas?"
+  },
+  "items_batch_confirmPageTitle": {
+    "message": "Marcar as atualizações desta página como lidas?"
+  },
+  "items_batch_confirmAllFilteredTitle": {
+    "message": "Marcar todas as atualizações filtradas como lidas?"
+  },
+  "items_batch_confirmDescriptionScoped": {
+    "message": "Escopo: {{scope}}. Isso marcará {{count}} atualizações como lidas."
+  },
+  "items_batch_completedScoped": {
+    "message": "Marcadas como lidas: {{count}} ({{scope}})."
+  },
+  "items_batch_incompleteScoped": {
+    "message": "Marcadas como lidas: {{success}} ({{scope}}); pode haver mais atualizações correspondentes."
+  },
+  "items_batch_partialScoped": {
+    "message": "Marcadas como lidas: {{success}} ({{scope}}); {{failed}} com falha."
+  },
+  "items_batch_failedScoped": {
+    "message": "Falha ao marcar como lido: {{scope}}."
+  },
+  "items_batch_progressLabel": {
+    "message": "Marcando atualizações como lidas"
+  },
+  "items_batch_progressComplete": {
+    "message": "Concluído: {{succeeded}} marcadas como lidas, {{failed}} com falha."
+  },
+  "items_batch_progressIncomplete": {
+    "message": "{{succeeded}} marcadas como lidas; pode haver mais atualizações correspondentes."
+  },
+  "items_batch_progressPartial": {
+    "message": "Concluído: {{succeeded}} marcadas como lidas, {{failed}} com falha."
+  },
+  "items_batch_progressFailed": {
+    "message": "Não foi possível marcar {{failed}} atualizações como lidas."
+  },
+  "items_batch_failed": {
+    "message": "Falha ao marcar atualizações como lidas."
+  },
+  "items_savedViews_saveDescription": {
+    "message": "Salve os filtros atuais de feed, feed inteligente, status e busca."
+  },
+  "items_savedViews_defaults_needsReview": {
+    "message": "Todas as não lidas"
+  },
+  "items_shortcuts_hintStrip": {
+    "message": "Atalhos: j/k navegam, espaço marca como lida ou não lida, o abre a atualização original, ? mostra a ajuda."
+  },
+  "items_shortcuts_toggleReviewed": {
+    "message": "Marcar a atualização selecionada como lida ou não lida."
+  },
+  "items_shortcuts_newFlow": {
+    "message": "Iniciar um novo feed abrindo Adicionar feed."
+  },
+  "items_filtersToggle": {
+    "message": "Feeds e filtros: {{feed}}"
+  },
+  "items_toolsToggle": {
+    "message": "Visualizações salvas e ações em massa"
+  },
+  "items_backToList": {
+    "message": "Voltar à lista"
+  },
+  "items_summaryOnly_explain": {
+    "message": "Não foi possível ler o artigo completo, então este é o resumo do feed. O site pode bloquear a leitura automatizada."
+  },
+  "items_summaryOnly_retry": {
+    "message": "Verificar {{feed}} novamente"
+  },
+  "items_summaryOnly_retried": {
+    "message": "Feed verificado. O novo texto aparece se a leitura tiver sido possível."
+  },
+  "items_summaryOnly_retryError": {
+    "message": "Não foi possível verificar este feed. Tente novamente mais tarde."
+  },
+  "items_totalItems_one": {
+    "message": "{{total}} item"
+  },
+  "items_totalItems_other": {
+    "message": "{{total}} itens"
+  },
+  "items_stories_group": {
+    "message": "Agrupar por notícia"
+  },
+  "items_stories_error": {
+    "message": "Não foi possível agrupar as notícias. Mostrando todas as atualizações."
+  },
+  "items_stories_none": {
+    "message": "Nenhuma notícia desta página aparece em mais de um feed."
+  },
+  "items_stories_heading": {
+    "message": "Mesma notícia em {{count}} feeds"
+  },
+  "reports_builder_includeExcluded": {
+    "message": "Listar o que ficou de fora"
+  },
+  "reports_builder_generate": {
+    "message": "Gerar relatório"
+  },
+  "reports_builder_created": {
+    "message": "Relatório gerado."
+  },
+  "reports_builder_excludedTrail": {
+    "message": "Deixadas de fora"
+  },
+  "reports_builder_noExcluded": {
+    "message": "Nada desta execução ficou de fora."
+  },
+  "reports_builder_runLabel": {
+    "message": "{{monitor}}, {{time}} (execução #{{id}})"
+  },
+  "reports_builder_notStarted": {
+    "message": "não iniciada"
+  },
+  "reports_builder_templateDefault": {
+    "message": "Layout padrão"
+  },
+  "reports_builder_openUpdates": {
+    "message": "Escolher atualizações a incluir"
+  },
+  "reports_readiness_legacyLiveOnly": {
+    "message": "Sem evidências salvas"
+  },
+  "reports_table_sourceCount_one": {
+    "message": "{{count}} fonte"
+  },
+  "reports_table_sourceCount_other": {
+    "message": "{{count}} fontes"
+  },
+  "reports_table_alertCount_one": {
+    "message": "{{count}} alerta"
+  },
+  "reports_table_alertCount_other": {
+    "message": "{{count}} alertas"
+  },
+  "reports_evidence_legacyTitle": {
+    "message": "Sem evidências salvas"
+  },
+  "reports_evidence_reviewed": {
+    "message": "Lida"
+  },
+  "reports_evidence_needsReview": {
+    "message": "Não lida"
+  },
+  "reports_evidence_columns_state": {
+    "message": "Leitura e fila"
+  },
+  "outputs_totalItems": {
+    "message": "{{total}} relatórios"
+  },
+  "outputs_showAdvancedFilters": {
+    "message": "Mais filtros"
+  },
+  "outputs_hideAdvancedFilters": {
+    "message": "Menos filtros"
+  },
+  "outputs_untitled": {
+    "message": "Relatório #{{id}}"
+  },
+  "outputs_totalItems_one": {
+    "message": "{{total}} relatório"
+  },
+  "outputs_totalItems_other": {
+    "message": "{{total}} relatórios"
+  },
+  "templates_description": {
+    "message": "Os modelos definem a aparência dos briefings e relatórios."
+  },
+  "templates_versionOption": {
+    "message": "v{{version}}"
+  },
+  "templates_builtIn_briefing_markdown_name": {
+    "message": "Briefing"
+  },
+  "templates_builtIn_briefing_markdown_description": {
+    "message": "Lista numerada de atualizações com resumos curtos."
+  },
+  "templates_builtIn_cti_osint_report_markdown_name": {
+    "message": "Relatório de inteligência de ameaças"
+  },
+  "templates_builtIn_cti_osint_report_markdown_description": {
+    "message": "Resumo executivo, descobertas, correspondências de alertas e evidências."
+  },
+  "templates_builtIn_daily_md_name": {
+    "message": "Lista simples"
+  },
+  "templates_builtIn_daily_md_description": {
+    "message": "Somente títulos numerados."
+  },
+  "templates_builtIn_grouped_briefing_markdown_name": {
+    "message": "Briefing agrupado"
+  },
+  "templates_builtIn_grouped_briefing_markdown_description": {
+    "message": "Atualizações agrupadas, com um resumo executivo quando disponível."
+  },
+  "templates_builtIn_mece_markdown_name": {
+    "message": "Briefing por tag"
+  },
+  "templates_builtIn_mece_markdown_description": {
+    "message": "Cada atualização listada uma vez, em sua primeira tag."
+  },
+  "templates_builtIn_news_briefing_markdown_name": {
+    "message": "Briefing de notícias"
+  },
+  "templates_builtIn_news_briefing_markdown_description": {
+    "message": "O que mudou, seguido de uma linha do tempo e das fontes usadas."
+  },
+  "templates_builtIn_newsletter_html_name": {
+    "message": "Newsletter (HTML)"
+  },
+  "templates_builtIn_newsletter_html_description": {
+    "message": "Uma seção por atualização, pronta para enviar por e-mail."
+  },
+  "templates_builtIn_newsletter_markdown_name": {
+    "message": "Newsletter (Markdown)"
+  },
+  "templates_builtIn_newsletter_markdown_description": {
+    "message": "Uma seção por atualização, com link para o artigo completo."
+  },
+  "templates_builtIn_reading_digest_suggestions_name": {
+    "message": "Seleção de leituras"
+  },
+  "templates_builtIn_reading_digest_suggestions_description": {
+    "message": "Itens da seleção, seguidos de sugestões de leitura."
+  },
+  "settings_description": {
+    "message": "Por quanto tempo os relatórios são mantidos e quais temas seus briefings acompanham."
+  },
+  "settings_ttl_title": {
+    "message": "Por quanto tempo os relatórios são mantidos"
+  },
+  "settings_ttl_defaultOutput": {
+    "message": "Relatórios"
+  },
+  "settings_ttl_temporaryOutput": {
+    "message": "Relatórios temporários e visualizações"
+  },
+  "settings_ttl_note": {
+    "message": "Definido no servidor por um administrador."
+  },
+  "settings_ttl_keepForever": {
+    "message": "Até você excluí-los"
+  },
+  "settings_clusters_title": {
+    "message": "Temas relacionados"
+  },
+  "settings_clusters_help": {
+    "message": "Um tema agrupa afirmações semelhantes encontradas nos seus feeds. Ative um tema em um monitor para incluí-lo nos briefings desse monitor."
+  },
+  "settings_clusters_searchPlaceholder": {
+    "message": "Buscar temas"
+  },
+  "settings_clusters_selectJob": {
+    "message": "Escolha um monitor para ativar ou desativar temas."
+  },
+  "settings_clusters_fetchError": {
+    "message": "Falha ao carregar temas"
+  },
+  "settings_clusters_updateError": {
+    "message": "Falha ao atualizar tema"
+  },
+  "settings_clusters_empty": {
+    "message": "Ainda não há temas. Eles aparecem conforme seus monitores coletam atualizações."
+  },
+  "settings_clusters_columns_cluster": {
+    "message": "Tema"
+  },
+  "settings_clusters_columns_members": {
+    "message": "Afirmações"
+  },
+  "settings_clusters_columns_subscribed": {
+    "message": "Incluído"
+  },
+  "documentTitle": {
+    "message": "{{name}} | Listas de monitoramento"
+  },
+  "subViews_collect": {
+    "message": "Feeds e monitores"
+  },
+  "subViews_review": {
+    "message": "Atualizações e atividade"
+  },
+  "subViews_reports": {
+    "message": "Relatórios e modelos"
+  },
+  "containers_delete": {
+    "message": "Excluir lista de monitoramento"
+  },
+  "containers_deleteTitle": {
+    "message": "Excluir {{name}}?"
+  },
+  "containers_deleteBody": {
+    "message": "Os monitores param de ser executados e a lista sai daqui. Feeds, atualizações e relatórios são mantidos, e você pode desfazer logo após excluir."
+  },
+  "containers_deleted": {
+    "message": "Lista excluída: {{name}}"
+  },
+  "containers_undoDelete": {
+    "message": "Desfazer"
+  },
+  "containers_deleteError": {
+    "message": "Não foi possível excluir a lista de monitoramento"
+  },
+  "containers_restoreError": {
+    "message": "Não foi possível restaurar a lista de monitoramento"
+  },
+  "containers_all": {
+    "message": "Todas as listas de monitoramento"
+  },
+  "containers_problems": {
+    "message": "{{count}} problemas"
+  },
+  "containers_problems_one": {
+    "message": "{{count}} problema"
+  },
+  "containers_unread": {
+    "message": "{{count}} não lidas"
+  },
+  "containers_feedProblems": {
+    "message": "Feeds com problemas: {{count}}"
+  },
+  "containers_failingMonitors": {
+    "message": "Monitores com falha: {{count}}"
+  },
+  "containers_noNextRun": {
+    "message": "Nenhuma execução agendada"
+  },
+  "audioProvider_title": {
+    "message": "Nenhum provedor de fala está pronto"
+  },
+  "audioProvider_action": {
+    "message": "Abrir configurações de fala"
+  },
+  "audioProvider_description": {
+    "message": "O áudio falhará até que este servidor tenha um provedor de fala funcionando. Os briefings escritos não são afetados."
+  },
+  "items_batch_scope_selected": {
+    "message": "atualizações selecionadas"
+  },
+  "items_batch_scope_selected_one": {
+    "message": "atualização selecionada"
+  },
+  "items_batch_scope_page": {
+    "message": "atualizações desta página"
+  },
+  "items_batch_scope_allFiltered": {
+    "message": "todas as atualizações filtradas"
+  },
+  "items_batch_confirmDescriptionScoped_one": {
+    "message": "Escopo: {{scope}}. Isso marcará {{count}} atualização como lida."
+  },
+  "sources_form_testSourceSummaryDescription_one": {
+    "message": "{{count}} item na prévia, {{ingestable}} a coletar, {{filtered}} excluídos pelos filtros."
+  },
+  "items_queue_generated_one": {
+    "message": "Relatório criado a partir de {{count}} item na fila."
   }
 }

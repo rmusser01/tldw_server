@@ -287,27 +287,14 @@ const EXPECTED_NO_BRIEFING_404_CONSOLE =
 const EXPECTED_OUTPUT_CREATE_400_CONSOLE =
   /Failed to load resource: the server responded with a status of 400 \(Bad Request\)/
 
-const fillGuidedQuickSetup = async (page: Page) => {
-  const quickSetupDialog = page.getByRole("dialog", { name: "Add initial collection" })
-  const openedAutomatically = await quickSetupDialog
-    .waitFor({ state: "visible", timeout: 2000 })
-    .then(() => true)
-    .catch(() => false)
-  if (!openedAutomatically) {
-    await page.getByTestId("watchlists-overview-cta-guided-setup").click()
-  }
-  await expect(quickSetupDialog).toBeVisible()
-  await quickSetupDialog.getByLabel("Feed name").fill("Demo Feed")
-  await quickSetupDialog.getByRole("textbox", { name: "* Feed URL" }).fill("https://example.com/feed.xml")
-  await quickSetupDialog.getByRole("button", { name: "Next" }).click()
-
-  await quickSetupDialog.getByLabel("Monitor name").fill("Demo Briefing")
-  await quickSetupDialog.getByRole("button", { name: "Next" }).click()
-
-  await expect(quickSetupDialog.getByTestId("watchlists-overview-quick-setup-candidate-summary"))
-    .toContainText("1 ingestable")
-  await quickSetupDialog.getByRole("button", { name: /Create collection/i }).click()
+const openBriefingSetup = async (page: Page) => {
+  await page.getByRole("button", { name: "Set up briefing" }).click()
+  const wizard = page.getByRole("dialog", { name: "Set up briefing" })
+  await expect(wizard).toBeVisible()
+  return wizard
 }
+
+const nextSetupStep = (page: Page) => page.getByTestId("watchlists-pipeline-next-step").click()
 
 const setupWatchlistsReadinessRoutes = async (
   page: Page,
@@ -449,6 +436,12 @@ const setupWatchlistsReadinessRoutes = async (
     }
 
     const jobUpdateMatch = pathname.match(/^\/api\/v1\/watchlists\/jobs\/(\d+)$/)
+    if (method === "GET" && jobUpdateMatch) {
+      const found = state.jobs.find((entry) => Number(entry.id) === Number(jobUpdateMatch[1]))
+      await jsonResponse(route, found ?? { detail: "job_not_found" }, found ? 200 : 404)
+      return
+    }
+
     if (method === "PATCH" && jobUpdateMatch) {
       const payload = request.postDataJSON() as Record<string, unknown>
       state.updatedJobs.push({ id: Number(jobUpdateMatch[1]), ...payload })
@@ -697,35 +690,47 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect(page.getByRole("heading", { name: "Watchlists" })).toBeVisible()
     await assertNoRuntimeOverlay(page)
 
-    await fillGuidedQuickSetup(page)
+    const wizard = await openBriefingSetup(page)
+    await wizard.getByRole("radio", { name: "Add a new feed" }).check()
+    await wizard.getByLabel("Feed URL").fill("https://example.com/feed.xml")
+    await wizard.getByLabel("Feed name").fill("Demo Feed")
+    await wizard.getByRole("button", { name: "Test feed" }).click()
+    await expect(wizard.getByText("1 ready, 0 filtered")).toBeVisible()
+    // A preflight tests the address without saving anything.
+    expect(state.sourceTests).toMatchObject([{ url: "https://example.com/feed.xml", source_type: "rss" }])
+    expect(state.createdSources).toEqual([])
+    await nextSetupStep(page)
 
-    await expect.poll(() => state.sourceTests.length).toBe(1)
-    expect(state.sourceTests[0]).toMatchObject({
-      url: "https://example.com/feed.xml",
-      source_type: "rss"
+    await wizard.getByLabel("Monitor name").fill("Demo Briefing")
+    await nextSetupStep(page)
+    await expect(wizard.getByRole("switch", { name: "Audio" })).not.toBeChecked()
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+
+    await wizard.getByRole("button", { name: "Generate test report" }).click()
+    await expect(wizard.getByText(/Test completed\. Your briefing is ready\./)).toBeVisible()
+    expect(state.createdSources).toMatchObject([
+      { name: "Demo Feed", url: "https://example.com/feed.xml", source_type: "rss", active: true }
+    ])
+    expect(state.createdJobs).toMatchObject([
+      { name: "Demo Briefing", active: false, scope: { sources: [501] } }
+    ])
+    expect(state.createdJobs[0].output_prefs).toMatchObject({
+      briefing_pipeline: { text: { enabled: true, template_name: "briefing_markdown" }, audio: { enabled: false } }
     })
-    await expect.poll(() => state.createdSources.length).toBe(1)
-    expect(state.createdSources[0]).toMatchObject({
-      name: "Demo Feed",
-      url: "https://example.com/feed.xml",
-      source_type: "rss",
-      active: true
-    })
-    await expect.poll(() => state.createdJobs.length).toBe(1)
-    expect(state.createdJobs[0]).toMatchObject({
-      name: "Demo Briefing",
-      scope: { sources: [501] },
-      output_prefs: {
-        template_name: "briefing_markdown",
-        template: { default_name: "briefing_markdown" },
-        generate_audio: true
-      }
-    })
-    await expect.poll(() => state.runs.length).toBe(1)
+    expect(state.runTriggers).toEqual([303])
+
+    await wizard.getByRole("button", { name: "Activate schedule" }).click()
+    await expect(wizard).toBeHidden()
+    expect(state.updatedJobs.some((entry) => entry.active === true)).toBe(true)
+    expect(state.createdSources).toHaveLength(1)
+    expect(state.createdJobs).toHaveLength(1)
 
     assertNoUnmatchedWatchlistsRequests(state)
     await assertNoRuntimeOverlay(page)
-    await assertNoUnexpectedCriticalErrors(diagnostics)
+    await assertNoUnexpectedCriticalErrors(diagnostics, {
+      allowedConsoleErrorPatterns: [EXPECTED_NO_BRIEFING_404_CONSOLE]
+    })
   })
 
   test("loads /watchlists and creates the demo briefing monitor with backend template names", async ({
@@ -742,48 +747,39 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect(page.getByRole("heading", { name: "Watchlists" })).toBeVisible()
     await assertNoRuntimeOverlay(page)
 
-    await page.getByTestId("watchlists-overview-cta-pipeline-builder").click()
-    const pipelineDialog = page.getByRole("dialog", { name: "Briefing pipeline builder" })
-    await expect(pipelineDialog).toBeVisible()
-    const demoFeedCheckbox = pipelineDialog.getByRole("checkbox", { name: "Demo Feed" })
-    await expect(demoFeedCheckbox).toBeVisible()
+    const wizard = await openBriefingSetup(page)
+    const demoFeedCheckbox = wizard.getByRole("checkbox", { name: "Demo Feed" })
     await demoFeedCheckbox.check()
-    await expect(demoFeedCheckbox).toBeChecked()
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await nextSetupStep(page)
 
-    await pipelineDialog.getByLabel("Monitor name").fill("Demo Briefing")
-    await expect(pipelineDialog.getByLabel("Monitor name")).toHaveValue("Demo Briefing")
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await wizard.getByLabel("Monitor name").fill("Demo Briefing")
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+    await nextSetupStep(page)
 
-    await expect(pipelineDialog.getByLabel("Template")).toHaveValue("briefing_md")
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await expect(wizard.getByTestId("watchlists-pipeline-receipt")).toContainText("1 feed")
+    await wizard.getByRole("button", { name: "Activate schedule" }).click()
+    await expect(wizard).toBeHidden()
 
-    await expect(pipelineDialog.getByLabel("Audio briefing")).toBeVisible()
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
-
-    await expect(pipelineDialog.getByTestId("watchlists-pipeline-review-summary")).toBeVisible()
-    await pipelineDialog.getByRole("button", { name: "Create pipeline" }).click()
-
-    await expect.poll(() => state.createdJobs.length).toBe(1)
-    expect(state.createdJobs[0]).toMatchObject({
-      name: "Demo Briefing",
-      scope: { sources: [101] },
-      output_prefs: {
-        template_name: "briefing_markdown",
-        template: { default_name: "briefing_markdown" },
-        generate_audio: true
+    // The monitor is saved inactive, then activated.
+    expect(state.createdJobs).toMatchObject([
+      { name: "Demo Briefing", active: false, scope: { sources: [101] } }
+    ])
+    expect(state.updatedJobs.at(-1)).toMatchObject({ id: 303, active: true })
+    expect(state.createdJobs[0].output_prefs).toMatchObject({
+      briefing_pipeline: {
+        text: { enabled: true, template_name: "briefing_markdown" },
+        audio: { enabled: false },
+        delivery: { reports: { enabled: true } }
       }
     })
-    await expect.poll(() => state.outputCreates.length).toBe(1)
-    expect(state.outputCreates[0]).toMatchObject({
-      run_id: 404,
-      template_name: "briefing_markdown",
-      generate_audio: true
-    })
+    expect(state.createdSources).toEqual([])
 
     assertNoUnmatchedWatchlistsRequests(state)
     await assertNoRuntimeOverlay(page)
-    await assertNoUnexpectedCriticalErrors(diagnostics)
+    await assertNoUnexpectedCriticalErrors(diagnostics, {
+      allowedConsoleErrorPatterns: [EXPECTED_NO_BRIEFING_404_CONSOLE]
+    })
   })
 
   test("renders output creation failure in-app and keeps audio status truthful", async ({
@@ -870,10 +866,7 @@ test.describe("Watchlists demo readiness gate", () => {
     await page.goto("/watchlists?tab=overview", { waitUntil: "domcontentloaded" })
     await waitForConnection(page)
 
-    await page.getByRole("button", { name: "Set up briefing" }).click()
-    const wizard = page.getByRole("dialog", { name: "Set up briefing" })
-    await expect(wizard).toBeVisible()
-
+    const wizard = await openBriefingSetup(page)
     await expect(wizard.getByRole("navigation", { name: "Briefing setup steps" })).toContainText("Feeds")
     for (const fixtureSource of deterministicSources) {
       await wizard.getByText(fixtureSource.name, { exact: true }).click()
@@ -960,9 +953,22 @@ test.describe("Watchlists demo readiness gate", () => {
     expect(state.createdJobs[0].output_prefs).not.toHaveProperty("target_audio_minutes")
     expect(state.runTriggers).toEqual([303])
 
-    await wizard.getByRole("button", { name: "Activate schedule" }).click()
+    // A failed sample blocks activation; a good one allows it and reuses the same monitor.
+    const activate = wizard.getByRole("button", { name: "Activate schedule" })
+    await expect(activate).toBeDisabled()
+    await expect(wizard.getByRole("button", { name: "Turn off audio" })).toBeVisible()
+    state.briefingByRun = readyBriefingProjection()
+    await wizard.getByRole("button", { name: "Generate 60-second sample" }).click()
+    await expect(activate).toBeEnabled()
+    expect(state.createdJobs).toHaveLength(1)
+    expect(state.runTriggers).toEqual([303, 303])
+
+    // The first scheduled episode then fails on audio.
+    state.briefingByRun = failedAudioProjection
+    state.latestBriefing = failedAudioProjection
+    await activate.click()
     await expect.poll(() => state.updatedJobs.some((entry) => entry.active === true)).toBe(true)
-    const scheduledJobUpdate = state.updatedJobs.find((entry) => entry.output_prefs)
+    const scheduledJobUpdate = state.updatedJobs.findLast((entry) => entry.output_prefs)
     expect(scheduledJobUpdate?.output_prefs).toMatchObject({
       briefing_pipeline: {
         audio: { enabled: true, target_minutes: 15, cast: { speaker_count: 2 } },
@@ -975,10 +981,10 @@ test.describe("Watchlists demo readiness gate", () => {
     })
     await expect(wizard).toBeHidden()
 
-    const latestBriefing = page.getByRole("region", { name: "Latest episode" })
-    await expect(latestBriefing.getByRole("heading", { name: "Latest episode" })).toBeVisible()
+    const latestBriefing = page.getByRole("region", { name: "Latest briefing" })
+    await expect(latestBriefing.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
     await expect(latestBriefing.getByText("Demo Sports Desk")).toBeVisible()
-    await expect(latestBriefing.getByText("audio failed")).toBeVisible()
+    await expect(latestBriefing.getByText("Audio failed")).toBeVisible()
     await page.getByRole("button", { name: "Retry generating audio for Demo Sports Desk" }).click()
     await expect.poll(() => state.briefingRetries).toHaveLength(1)
     expect(state.briefingRetries[0]).toMatchObject({ stage: "generate_audio" })
@@ -995,10 +1001,16 @@ test.describe("Watchlists demo readiness gate", () => {
     const scriptDialog = page.getByRole("dialog", { name: "Demo Sports Desk script" })
     await expect(scriptDialog).toContainText("Show notes text")
     await scriptDialog.getByRole("button", { name: "Close" }).click()
-    await expect(page.getByRole("button", { name: "Open show notes: Demo Sports Desk" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Inspect run 404: Demo Sports Desk" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Open show notes for Demo Sports Desk" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()
     await page.getByRole("button", { name: "Run now: Demo Sports Desk" }).click()
-    await expect.poll(() => state.runTriggers.length).toBeGreaterThanOrEqual(2)
+    // This monitor sends outside the app, so a run is confirmed first.
+    const confirmRun = page.getByRole("dialog", { name: "Run and deliver this briefing?" })
+    await expect(confirmRun).toContainText("demo@example.com")
+    await expect(confirmRun.getByText("Chatbook", { exact: true })).toBeVisible()
+    expect(state.runTriggers).toHaveLength(2)
+    await confirmRun.getByRole("button", { name: "Run and deliver" }).click()
+    await expect.poll(() => state.runTriggers.length).toBe(3)
 
     assertNoUnmatchedWatchlistsRequests(state)
     await assertNoRuntimeOverlay(page)

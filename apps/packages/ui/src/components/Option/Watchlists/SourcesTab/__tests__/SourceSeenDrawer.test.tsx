@@ -317,17 +317,32 @@ describe("SourceSeenDrawer", () => {
     expect(screen.getByTestId("load-target-btn")).toBeInTheDocument()
   })
 
-  it("shows source name in title when provided", async () => {
+  it("shows the feed's health and resumes it when it is paused", async () => {
+    const onResume = vi.fn()
+    const paused = {
+      id: 42,
+      name: "My Feed",
+      url: "https://feed.example",
+      source_type: "rss" as const,
+      active: false,
+      tags: [],
+      status: "paused:404",
+      consec_errors: 10,
+      created_at: "2026-01-01T00:00:00Z"
+    }
     render(
       <SourceSeenDrawer
         open={true}
         onClose={vi.fn()}
         sourceId={42}
-        sourceName="My Feed"
+        source={paused}
+        onResume={onResume}
       />
     )
     await waitFor(() => {
-      expect(screen.getByTestId("drawer-title")).toHaveTextContent("My Feed")
+      expect(screen.getByTestId("drawer-title")).toHaveTextContent("Feed health: My Feed")
     })
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed" }))
+    expect(onResume).toHaveBeenCalledWith(paused)
   })
 })

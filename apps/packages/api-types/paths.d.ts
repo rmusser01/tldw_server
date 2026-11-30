@@ -1948,6 +1948,7 @@ export type ApiPath =
   | "/api/v1/watchlists/items"
   | "/api/v1/watchlists/items/batch-update"
   | "/api/v1/watchlists/items/smart-counts"
+  | "/api/v1/watchlists/items/stories"
   | "/api/v1/watchlists/items/{item_id}"
   | "/api/v1/watchlists/job-output-presets"
   | "/api/v1/watchlists/job-output-presets/{preset_id}"
