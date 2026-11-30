@@ -6,6 +6,8 @@ labels:
 - webui
 - acp
 - privacy
+references:
+- https://github.com/rmusser01/tldw_server/pull/3799
 ---
 
 ## Description
@@ -29,6 +31,7 @@ Reproduced on dev 99bb66c1ae using the real logout and Zustand selector. The old
 Verified 336 passing Vitest checks across 26 suites with Vitest 4.0.18 and jsdom 28.1.0. Tests cover rejected identity and successful retry, manual JWT/profile mismatch, hosted and Quickstart cookie principals, effective single-user keys, two servers and accounts, late REST and socket results across a return visit, empty/offline list recovery, the last 50 updates, selection, 24-hour expiry, and transient-field redaction. Scoped production and test TypeScript passed. ESLint reported the same three pre-existing warnings as dev. Bandit scanned the changed TypeScript directories and reported zero Python lines and no findings. Backlog task IDs and whitespace verified.
 Chromium 145.0.7632.6 mounted the public playground with its real session list, transcript and browser localStorage. Two synthetic users selected the same backend ID, logged out, reloaded, changed server and returned to an empty session-list response. Only the verified original owner recovered its transcript. The initial signed-out state refuses restoration. A fully unavailable ACP service retains the existing health recovery screen. Old unowned cache contents are left untouched and are never attributed to a new login.
 ADR assessment: Docs/ADR/016-acp-session-and-orchestration-persistence.md governs backend storage. This repair qualifies the browser cache by the existing verified connection identity and changes no server contract.
+Submitted for review in https://github.com/rmusser01/tldw_server/pull/3799 against dev. Implementation commit 15b110a9d3.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
