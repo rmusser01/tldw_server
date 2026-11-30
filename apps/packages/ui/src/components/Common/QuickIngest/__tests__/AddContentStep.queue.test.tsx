@@ -11,6 +11,18 @@ import { IngestWizardProvider, useIngestWizard } from "../IngestWizardContext";
 import { useQuickIngestSessionStore } from "@/store/quick-ingest-session";
 import { AddContentStep } from "../AddContentStep";
 import type { WizardQueueItem } from "../types";
+const work = vi.hoisted(() => ({ normalizations: 0 }))
+vi.mock("@/entries/shared/ingest-payloads", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/entries/shared/ingest-payloads")>()
+  return {
+    ...original,
+    normalizeUrlForDedupe(url: string) {
+      work.normalizations++
+      return original.normalizeUrlForDedupe(url)
+    }
+  }
+})
+
 const DOCUMENT_LIMIT = 250 * 1024 ** 2;
 
 vi.mock("react-i18next", async () => {
@@ -384,3 +396,18 @@ describe("file rejection feedback", () => {
     ]);
   });
 });
+
+it.each([false, true])("adds a multiline paste with linear normalization in the wizard (one screen: %s)", (oneScreen) => {
+  const urls = Array.from({ length: 32 }, (_, i) => `https://example.org/queue/${i}`)
+  if (oneScreen) {
+    mountOneScreen()
+    fireEvent.click(screen.getByRole("button", { name: "Links" }))
+  } else {
+    mount()
+  }
+  work.normalizations = 0
+  add(urls.join("\n"))
+  expect(JSON.parse(screen.getByTestId("urls").textContent || "[]")).toEqual(urls)
+  // The source step and submission preview can each classify the same revision.
+  expect(work.normalizations).toBeLessThanOrEqual(2 * urls.length)
+})
