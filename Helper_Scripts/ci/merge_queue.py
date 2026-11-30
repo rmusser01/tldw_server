@@ -51,6 +51,16 @@ REBASE_POLL_S = 3
 # deciding on a partial view (an armed PR or a live run on a later page would be invisible).
 PER_PAGE = 100
 MAX_PAGES = 10
+# The line is read through GraphQL, which works out `mergeStateStatus` for every PR on the page
+# while the request waits. At 100 a page that took 7 s on 2026-11-30 (171 open PRs into dev),
+# close to GitHub's GraphQL time limit, and every queue run that night died on `HTTP 502` before
+# deciding anything. 25 a page took 2 s. The cap stays at 1000 open PRs.
+LINE_PAGE_SIZE = 25
+LINE_MAX_PAGES = 40
+# A transient error (an outage, a 5xx, throttling; see `_transient`) on one page of the line is
+# retried this many times in all, waiting LINE_RETRY_S[i] seconds before retry i + 1.
+LINE_READ_ATTEMPTS = 3
+LINE_RETRY_S = (5, 15)
 PASSING = frozenset({"success", "neutral", "skipped"})
 LIVE_RUN_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 # A queue rebase (GITHUB_TOKEN) makes GitHub create the PR's pull_request runs held for approval
@@ -418,7 +428,7 @@ PR_FIELDS = """
 """
 LINE_QUERY = (
     "query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {"
-    f' pullRequests(states: OPEN, baseRefName: "{BASE}", first: {PER_PAGE}, after: $after) {{'
+    f' pullRequests(states: OPEN, baseRefName: "{BASE}", first: {LINE_PAGE_SIZE}, after: $after) {{'
     f" pageInfo {{ hasNextPage endCursor }} nodes {{ {PR_FIELDS} }} }} }} }}"
 )
 PR_QUERY = (
@@ -469,31 +479,59 @@ def _parse_pr(node: dict) -> PrState:
     )
 
 
-def read_prs(gh: GhApi) -> list[PrState]:
+def _read_line_page(gh: GhApi, variables: dict[str, str], sleep: Callable[[float], None]) -> dict:
+    """Read one page of the line, retrying a transient error (see LINE_READ_ATTEMPTS).
+
+    Args:
+        gh: The GitHub client.
+        variables: The LINE_QUERY variables for this page.
+        sleep: Waits between attempts (injected by tests).
+
+    Returns:
+        The page's `pullRequests` object.
+
+    Raises:
+        GhError: A non-transient error, or a transient one on every attempt.
+    """
+    for attempt in range(1, LINE_READ_ATTEMPTS + 1):
+        try:
+            return gh.graphql(LINE_QUERY, **variables)["data"]["repository"]["pullRequests"]
+        except GhError as exc:
+            if attempt == LINE_READ_ATTEMPTS or not _transient(exc):
+                raise
+            sleep(LINE_RETRY_S[min(attempt, len(LINE_RETRY_S)) - 1])
+    raise AssertionError("unreachable: the last attempt returns or raises")
+
+
+def read_prs(gh: GhApi, sleep: Callable[[float], None] = time.sleep) -> list[PrState]:
     """Read every open PR into dev, following the GraphQL cursor to the last page.
 
     Args:
         gh: The GitHub client.
+        sleep: Waits before retrying a page after a transient error (injected by tests).
 
     Returns:
         Every open PR into dev, in API order.
 
     Raises:
-        GhError: A call failed, or there are more than MAX_PAGES pages of open PRs.
+        GhError: A call failed (a transient error after LINE_READ_ATTEMPTS tries), or there are
+            more than LINE_MAX_PAGES pages of open PRs.
     """
     owner, name = _owner_name()
     prs: list[PrState] = []
     cursor = None
-    for _ in range(MAX_PAGES):
+    for _ in range(LINE_MAX_PAGES):
         variables = {"owner": owner, "name": name}
         if cursor:
             variables["after"] = cursor
-        page = gh.graphql(LINE_QUERY, **variables)["data"]["repository"]["pullRequests"]
+        page = _read_line_page(gh, variables, sleep)
         prs += [_parse_pr(n) for n in page["nodes"]]
         if not page["pageInfo"]["hasNextPage"]:
             return prs
         cursor = page["pageInfo"]["endCursor"]
-    raise GhError(f"more than {MAX_PAGES * PER_PAGE} open PRs into {BASE}; refusing to decide on a partial line")
+    raise GhError(
+        f"more than {LINE_MAX_PAGES * LINE_PAGE_SIZE} open PRs into {BASE}; refusing to decide on a partial line"
+    )
 
 
 def read_pr(gh: GhApi, number: int) -> PrState:
@@ -1782,7 +1820,7 @@ def run(
     started = now()
     if wait_run:
         wait_for_run(gh, wait_run, sleep, log)
-    prs = read_prs(gh)
+    prs = read_prs(gh, sleep)
     comment_unqueued(gh, prs, mode, log)
     decisions: list[tuple[int, Action]] = []
     left: set[int] = set()

@@ -917,9 +917,68 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
 
 
 def test_a_line_longer_than_the_page_cap_fails_instead_of_deciding_on_part_of_it():
-    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.MAX_PAGES + 2)], line_page_size=1)
+    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.LINE_MAX_PAGES + 2)], line_page_size=1)
     with pytest.raises(mq.GhError, match="partial line"):
         _run(gh, "dry")
+
+
+def test_the_line_is_read_in_small_pages_with_room_for_a_thousand_prs():
+    # 100 a page took 7 s and died on HTTP 502 (2026-11-30, 171 open PRs); 25 took 2 s.
+    assert f"first: {mq.LINE_PAGE_SIZE}," in mq.LINE_QUERY
+    assert mq.LINE_PAGE_SIZE <= 25
+    assert mq.LINE_PAGE_SIZE * mq.LINE_MAX_PAGES >= 1000
+
+
+class _FlakyLineGh(FakeGh):
+    """A FakeGh whose line reads raise `errors` (in order) before answering normally."""
+
+    def __init__(self, *args, errors=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.line_errors = list(errors)
+        self.line_attempts = 0
+
+    def graphql(self, query, **v):
+        if "pullRequests(" in query:
+            self.line_attempts += 1
+            if self.line_errors:
+                raise mq.GhError(self.line_errors.pop(0))
+        return super().graphql(query, **v)
+
+
+_LINE_502 = "gh api graphql -f failed: gh: HTTP 502"
+
+
+def test_a_transient_error_on_a_line_page_is_retried_after_a_wait():
+    gh = _FlakyLineGh([_node(1, state="DIRTY"), _node(2, state="DIRTY")], line_page_size=1,
+                      errors=[_LINE_502, _LINE_502])
+    waits = []
+    prs = mq.read_prs(gh, sleep=waits.append)
+    assert [p.number for p in prs] == [1, 2]
+    assert waits == list(mq.LINE_RETRY_S)
+    assert gh.line_attempts == 4  # two failures, then both pages
+
+
+def test_a_line_that_stays_unreadable_still_fails_the_run():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")], errors=[_LINE_502] * mq.LINE_READ_ATTEMPTS)
+    with pytest.raises(mq.GhError, match="HTTP 502"):
+        mq.read_prs(gh, sleep=lambda s: None)
+    assert gh.line_attempts == mq.LINE_READ_ATTEMPTS
+
+
+def test_a_line_error_that_is_not_transient_is_not_retried():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")],
+                      errors=["gh api graphql -f failed: gh: Could not resolve to a Repository"])
+    waits = []
+    with pytest.raises(mq.GhError, match="Could not resolve"):
+        mq.read_prs(gh, sleep=waits.append)
+    assert gh.line_attempts == 1
+    assert waits == []
+
+
+def test_a_queue_pass_survives_one_transient_line_error():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")], errors=[_LINE_502])
+    assert _run(gh, "dry") is not None
+    assert gh.line_attempts >= 2
 
 
 def test_a_failure_on_the_second_page_of_a_contexts_check_runs_is_seen():
