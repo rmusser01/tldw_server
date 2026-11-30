@@ -56,7 +56,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Establish trustworthy evidence before moving production code.
 - **Success Criteria:** Exact import inventory is green; new end-to-end and direct-call fixtures pass against the existing code.
 - **Tests:** Exact import inventory, raw/aggregate endpoint flow, normalized results, and both cancellation modes.
-- **Status:** In Progress
+- **Status:** Complete
 
 ### Task 1: Verify the implementation base and repair generated inventory
 
@@ -89,7 +89,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Establish one no-back-edge extraction before repeating it.
 - **Success Criteria:** Kagi still uses the same config snapshot, checked transport, and parser; the facade still exports the same callables.
 - **Tests:** Kagi request/parser, shared cache identity, denied transport, and Stage 1 tests.
-- **Status:** Not Started
+- **Status:** In Progress
 
 ### Task 3: Move Kagi and its shared dependencies
 
