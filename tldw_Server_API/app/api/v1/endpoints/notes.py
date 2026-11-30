@@ -1659,6 +1659,12 @@ def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
+    """Normalize one JSON row while preserving the intent of its keyword fields.
+
+    Default exports leave membership unspecified. A missing or null top-level
+    value falls back to historical `metadata.keywords`. An empty list requests
+    removal of existing links.
+    """
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -1668,10 +1674,10 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
     raw_content = row.get("content")
     content = "" if raw_content is None else str(raw_content)
 
+    raw_keywords = row.get("keywords")
     metadata = row.get("metadata")
-    metadata_keywords = metadata.get("keywords") if isinstance(metadata, dict) else None
-    keywords_provided = ("keywords" in row) or (metadata_keywords is not None)
-    keywords = _normalize_import_keywords(row.get("keywords", metadata_keywords))
+    if raw_keywords is None and isinstance(metadata, dict):
+        raw_keywords = metadata.get("keywords")
 
     if not title:
         title = _normalize_keyword_text(fallback_title)
@@ -1699,8 +1705,8 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         "id": note_id,
         "title": title[:255],
         "content": content,
-        "keywords": keywords,
-        "keywords_provided": keywords_provided,
+        "keywords": _normalize_import_keywords(raw_keywords),
+        "keywords_provided": raw_keywords is not None,
     }
 
 
