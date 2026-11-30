@@ -219,8 +219,20 @@ async def update_evaluation(
 ):
     try:
         identity, svc = _get_crud_identity_and_service(current_user)
-        # Only include explicitly provided fields; avoid overwriting with None
+        # The legacy partial update ignores null metadata, description and evaluation spec.
         updates = model_dump_compat(update_request, exclude_none=True, exclude_unset=True)
+        if "dataset_id" in update_request.model_fields_set:
+            dataset_id = update_request.dataset_id
+            if (
+                dataset_id is not None
+                and svc.db.get_dataset(dataset_id, created_by=identity.created_by, include_samples=False) is None
+            ):
+                raise create_error_response(
+                    message="Dataset not found",
+                    error_type="not_found_error",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+            updates["dataset_id"] = dataset_id
         evaluation = await svc.update_evaluation(
             eval_id,
             updates,

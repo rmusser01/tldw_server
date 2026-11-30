@@ -25,6 +25,8 @@ Use these pages when you want to add material, organize it, ask cited questions,
 | `/connectors`, `/connectors/browse`, `/connectors/jobs`, `/connectors/sources` | Advanced self-hosted | Browse connector placeholders, connector jobs, and connector source surfaces. | External systems, source adapters, connector status. |
 | `/shared`, `/share/[token]` | Advanced self-hosted | View shared resources and public share links. | Collaboration, read-only links, shared workspaces. |
 
+The Media Inspector’s **Media types** filter includes types from later pages of your library. Selecting a type searches the whole library. When the server does not provide type suggestions, the filter lists types seen in the current session’s results.
+
 ## Add sources with Quick Ingest
 
 Open **Quick Ingest** in Media. Choose **Files**, **Links**, or **Text**. You can switch between them to build one batch. The source list shows what is ready and why an item will be skipped. Use **Edit link** to repair an invalid URL.

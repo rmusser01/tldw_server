@@ -14,8 +14,8 @@ Centralized helpers for shared runtime infrastructure. Today this module focuses
   - Inputs: Optional `preferred_url`, config/env keys, `redis_kwargs` for SSL/password/etc.
   - Outputs: A client exposing the subset of redis‑py API used by the codebase; either real Redis or the in‑memory stub.
 - Related Endpoints/Modules (usage examples):
-  - Backpressure dependency (Embeddings orchestrator depth/age): tldw_Server_API/app/api/v1/API_Deps/backpressure.py:16, tldw_Server_API/app/api/v1/API_Deps/backpressure.py:24
-  - Embeddings API (tenant RPS + DLQ admin): tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:78, tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:474
+  - Backpressure dependency (Embeddings orchestrator depth/age): tldw_Server_API/app/api/v1/API_Deps/backpressure.py (`guard_backpressure_and_quota`)
+  - Embeddings API (tenant RPS + DLQ admin): `TENANT_RPS` and `_check_backpressure_and_quotas` in tldw_Server_API/app/api/v1/utils/embeddings_requests.py; DLQ admin routes (`list_dlq_items`, `requeue_dlq_item`) in tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py
   - Privilege maps cache invalidation (sync client): tldw_Server_API/app/core/PrivilegeMaps/cache.py:171
 - Related Schemas: N/A (this module exposes service clients, not Pydantic models).
 

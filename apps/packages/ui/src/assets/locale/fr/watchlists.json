@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Basculer l’état actif : {{name}}", "checkNow": "Vérifier maintenant : {{name}}", "openWebsite": "Ouvrir le site de la source : {{name}}", "openHealth": "Ouvrir l’état de la source : {{name}}", "edit": "Modifier la source : {{name}}", "delete": "Supprimer la source : {{name}}" },
-    "item": { "open": "Ouvrir la mise à jour : {{title}}", "select": "Sélectionner la mise à jour : {{title}}", "description": "{{state}}. Source : {{source}}." },
-    "output": { "openNewTab": "Ouvrir {{title}} dans un nouvel onglet", "chat": "Discuter de {{title}}", "download": "Télécharger {{title}}", "close": "Fermer l’aperçu : {{title}}" },
-    "health": { "show": "Afficher les détails d’état des listes de suivi", "hide": "Masquer les détails d’état des listes de suivi", "refresh": "Actualiser l’état des listes de suivi", "settings": "Ouvrir les paramètres des listes de suivi" },
-    "delivery": { "email": "Envoyer chaque rapport aux destinataires configurés lorsque cette option est activée.", "chatbook": "Publier chaque rapport dans Chatbook lorsque cette option est activée." },
-    "help": { "open": "Ouvrir l’aide des listes de suivi", "title": "Aide des listes de suivi" }
-  },
-  "items": {
-    "queuedForBriefing": "En file pour briefing",
-    "includeInNextBriefing": "Inclure dans le prochain briefing",
-    "removeFromBriefingQueue": "Retirer de la file du briefing",
-    "briefingAlreadyIncluded": "Cet élément est déjà inclus dans les sorties de briefing.",
-    "briefingIncluded": "Ajouté à la file du prochain briefing.",
-    "briefingRemoved": "Retiré de la file du briefing.",
-    "briefingIncludeError": "Échec de l’inclusion de l’élément dans le briefing.",
-    "queuedTag": "En file",
-    "queue": {
-      "runPlaceholder": "Sélectionner une exécution",
-      "runOption": "Exécution n°{{id}}",
-      "runRequired": "Sélectionnez une exécution pour générer un rapport depuis la file.",
-      "empty": "Aucun élément en file trouvé pour cette exécution.",
-      "generated": "Rapport créé à partir de {{count}} élément{{plural}} en file.",
-      "generateError": "Échec de la génération du rapport à partir des éléments en file.",
-      "generateReport": "Générer un rapport depuis la file"
+    "source": {
+      "toggleActive": "Basculer l’état actif : {{name}}",
+      "checkNow": "Vérifier maintenant : {{name}}",
+      "openWebsite": "Ouvrir le site du flux : {{name}}",
+      "openHealth": "Ouvrir l’état du flux : {{name}}",
+      "edit": "Modifier le flux : {{name}}",
+      "delete": "Supprimer le flux : {{name}}"
+    },
+    "item": {
+      "open": "Ouvrir la mise à jour : {{title}}",
+      "select": "Sélectionner la mise à jour : {{title}}",
+      "description": "{{state}}. Source : {{source}}."
+    },
+    "output": {
+      "openNewTab": "Ouvrir {{title}} dans un nouvel onglet",
+      "chat": "Discuter de {{title}}",
+      "download": "Télécharger {{title}}",
+      "close": "Fermer l’aperçu : {{title}}"
+    },
+    "health": {
+      "show": "Afficher les détails d’état des listes de suivi",
+      "hide": "Masquer les détails d’état des listes de suivi",
+      "refresh": "Actualiser l’état des listes de suivi",
+      "settings": "Ouvrir les paramètres des listes de suivi"
+    },
+    "delivery": {
+      "email": "Envoyer chaque rapport aux destinataires configurés lorsque cette option est activée.",
+      "chatbook": "Publier chaque rapport dans Chatbook lorsque cette option est activée."
+    },
+    "help": {
+      "open": "Ouvrir l’aide des listes de suivi",
+      "title": "Aide des listes de suivi"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Mises à jour collectées depuis vos flux"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Flux, groupes, étiquettes et importations"
   },
   "setupWizard": {
     "title": "Créer une liste de veille",
     "containerTitle": "Créer une liste de veille",
-    "containerHelp": "Nommez-la, puis choisissez sources, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation.",
+    "containerHelp": "Nommez-la, puis choisissez flux, horaire, format et livraison. Rien n'est enregistré avant un test ou une activation.",
     "actions": {
-      "continue": "Continuer vers Sources",
+      "continue": "Continuer vers Flux",
       "createOnly": "Créer sans briefing"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "Commencer par les sources",
+        "label": "Commencer par les flux",
         "description": "Créez une liste de veille avec des flux initiaux et un moniteur facultatif."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "Commencer par l’objectif du rapport",
-        "description": "Définissez d’abord l’objectif du briefing, puis reliez les sources et les modèles."
+        "description": "Définissez d’abord l’objectif du briefing, puis reliez les flux et les modèles."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Utilisez l’option de configuration ci-dessus pour créer la liste de veille avant d’ajouter des flux, des moniteurs ou des rapports."
+    },
+    "attention": {
+      "runs": "Exécutions à vérifier ({{count}})",
+      "outputs": "Rapports à vérifier ({{count}})",
+      "heading": "Attention requise"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "{{ingestable}} à collecter, {{filtered}} exclus par les filtres, sur {{total}} éléments d’exemple."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Configurer le briefing",
       "open": "Configurer le briefing",
       "progress": "Étapes de configuration du briefing",
       "steps": {
-        "sources": "Sources",
+        "sources": "Flux",
         "cadence": "Cadence",
         "briefing": "Briefing",
         "delivery": "Diffusion",
@@ -99,35 +128,35 @@
         "next": "Continuer vers {{step}}"
       },
       "source": {
-        "existing": "Utiliser des sources existantes",
-        "new": "Ajouter une nouvelle source",
-        "fallback": "Source {{id}}"
+        "existing": "Utiliser des flux existants",
+        "new": "Ajouter un nouveau flux",
+        "fallback": "Flux {{id}}"
       },
       "sources": {
-        "help": "Choisissez des sources existantes ou ajoutez-en une, puis testez la connexion.",
+        "help": "Choisissez des flux existants ou ajoutez-en un, puis testez la connexion.",
         "urlsHelp": "Une par ligne. Collez des adresses de flux, ou la page d'accueil d'un site et testez-la pour trouver son flux.",
         "nameOptional": "Facultatif"
       },
-      "sourcesLoading": "Chargement des sources...",
+      "sourcesLoading": "Chargement des flux...",
       "sourcesError": "Impossible de charger les flux pour le configurateur.",
       "sourceTest": {
-        "action": "Tester la source",
-        "ready": "La source est prête.",
-        "cancelled": "Test de la source annulé.",
-        "failed": "Échec du test de la source. {{message}}",
+        "action": "Tester le flux",
+        "ready": "Le flux est prêt.",
+        "cancelled": "Test du flux annulé.",
+        "failed": "Échec du test du flux. {{message}}",
         "summary": "{{ready}} prêtes, {{filtered}} filtrées",
         "sample": "Éléments d’exemple",
         "readyItem": "Prête",
         "filteredItem": "Filtré",
         "untitled": "Élément sans titre",
-        "empty": "La source est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste.",
-        "results": "Résultats du test des sources",
+        "empty": "Le flux est accessible mais n'a renvoyé aucune mise à jour. Vérifiez que l'URL pointe vers un flux ou une page de liste.",
+        "results": "Résultats du test des flux",
         "useFeed": "Utiliser {{url}}"
       },
       "fields": {
-        "sources": "Sources",
-        "sourceName": "Nom de la source",
-        "sourceUrl": "URL de la source",
+        "sources": "Flux",
+        "sourceName": "Nom du flux",
+        "sourceUrl": "URL du flux",
         "monitorName": "Nom du moniteur",
         "schedule": "Planification",
         "timezone": "Fuseau horaire",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "Que créez-vous ?",
-        "help": "Choisissez la forme éditoriale. Chaque option reste fondée sur les sources sélectionnées.",
+        "help": "Choisissez la forme éditoriale. Chaque option reste fondée sur les flux sélectionnés.",
         "advanced": "Paramètres avancés du briefing"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "Planification",
-          "sources": "Sources",
+          "sources": "Flux",
           "artifacts": "Artefacts",
           "format": "Format",
           "showName": "Nom de l’émission",
@@ -233,10 +262,10 @@
           "manual": "Manuel uniquement",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} sources",
-        "sources_one": "{{count}} source",
-        "sources_many": "{{count}} sources",
-        "sources_other": "{{count}} sources",
+        "sources": "{{count}} flux",
+        "sources_many": "{{count}} flux",
+        "sources_one": "{{count}} flux",
+        "sources_other": "{{count}} flux",
         "artifacts": {
           "textReport": "rapport texte",
           "showNotes": "notes d’émission",
@@ -258,12 +287,12 @@
         },
         "programWithSpeakers": "{{format}} {{speakers}}",
         "cast": "{{count}} intervenants",
-        "cast_one": "{{count}} intervenant",
         "cast_many": "{{count}} intervenants",
+        "cast_one": "{{count}} intervenant",
         "cast_other": "{{count}} intervenants",
         "duration": "durée cible de {{count}} minutes",
-        "duration_one": "durée cible de {{count}} minute",
         "duration_many": "durée cible de {{count}} minutes",
+        "duration_one": "durée cible de {{count}} minute",
         "duration_other": "durée cible de {{count}} minutes",
         "destinations": {
           "email": "E-mail : {{recipients}}",
@@ -281,7 +310,7 @@
         "audioTestRequired": "Générez avec succès un échantillon audio ou un test complet avant l’activation.",
         "progress": "Progression du test",
         "stages": {
-          "collection": "Collecter les sources",
+          "collection": "Collecter les flux",
           "selection": "Sélectionner les mises à jour",
           "text": "Créer le rapport",
           "audio": "Créer l’audio",
@@ -322,9 +351,9 @@
         "failed": "Impossible d’activer la planification. Votre brouillon est enregistré. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Choisissez au moins une source avant de continuer.",
-        "sourceNameRequired": "Saisissez un nom de source.",
-        "sourceUrlInvalid": "Saisissez une URL de source HTTP ou HTTPS valide.",
+        "sourcesRequired": "Choisissez au moins un flux avant de continuer.",
+        "sourceNameRequired": "Saisissez un nom de flux.",
+        "sourceUrlInvalid": "Saisissez une URL de flux HTTP ou HTTPS valide.",
         "monitorNameRequired": "Saisissez un nom de moniteur.",
         "timezoneInvalid": "Saisissez un fuseau horaire IANA valide.",
         "intervalInvalid": "Saisissez un intervalle de planification pris en charge.",
@@ -341,6 +370,10 @@
       },
       "validationError": "Vérifiez les champs en surbrillance avant de continuer."
     },
+    "failedRuns": {
+      "title": "Échecs d’exécution récents",
+      "viewRunAria": "Voir l’exécution : {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Dernier briefing",
@@ -351,19 +384,19 @@
         "manual": "Aucun briefing n'a encore été généré. Lancez le moniteur quand vous êtes prêt."
       },
       "generatedAt": "Généré {{date}}",
-      "untitled": "briefing {{runId}}",
-      "artifacts": "rapport / audio",
-      "audio": "audio",
-      "audioFailed": "audio échec",
+      "untitled": "Exécution {{runId}}",
+      "artifacts": "État des artefacts",
+      "audio": "Audio",
+      "audioFailed": "Échec de l’audio",
       "ready": "Prêt",
       "saved": "Enregistré",
       "waiting": "En attente",
-      "script": "audio rapport",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "Script audio",
+      "stageWithStatus": "{{stage}} : {{status}}",
       "noUpdates": "Aucune mise à jour correspondante n’a été trouvée. Un {{noun}} de statut a été enregistré.",
       "nextRun": "Prochaine exécution: {{date}}",
-      "nextRunRelative": "Prochaine exécution: {{relative}}",
-      "counts": "briefing: Inclus, Non lu, Nouveau",
+      "nextRunRelative": "Démarre {{relative}}",
+      "counts": "Chiffres du briefing",
       "count": {
         "included": "Inclus {{count}}",
         "unread": "Non lu {{count}}",
@@ -379,9 +412,9 @@
         "sources_other": "{{count}} sources suivies"
       },
       "delivery": {
-        "reports": "Voir tous les rapports",
-        "retryAria": "Réessayer {{adapter}}: {{name}}",
-        "retryUnknownAria": "Résultat inconnu. Réessayer {{adapter}}: {{name}}",
+        "reports": "Rapports",
+        "retryAria": "Réessayer la livraison via {{adapter}} pour {{name}}",
+        "retryUnknownAria": "Vérifier et réessayer la livraison via {{adapter}} pour {{name}}",
         "reviewRetry": "Vérifier et réessayer",
         "unknownConfirmation": "Le fournisseur n’a pas confirmé la livraison via {{adapter}}. Réessayer peut envoyer un doublon. Vérifiez la destination et continuez uniquement si ce risque est acceptable. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -399,13 +432,13 @@
         "reviewTitle": "Vérifier {{adapter}} livraison"
       },
       "playback": {
-        "region": "audio: {{name}}",
+        "region": "Lecture audio pour {{name}}",
         "playAria": "Lire {{name}}",
         "pauseAria": "Mettre {{name}} en pause",
         "resumeAria": "Reprendre {{name}}",
-        "seekAria": "audio: {{name}}",
+        "seekAria": "Se déplacer dans {{name}}",
         "loading": "Chargement audio",
-        "error": "audio échec. Ouvrir rapport / Régénérer audio.",
+        "error": "Impossible de lire l’audio. Ouvrez le rapport ou régénérez l’audio.",
         "play": "Lire",
         "pause": "Pause",
         "resume": "Reprendre",
@@ -413,17 +446,17 @@
         "missing": "audio n’est plus disponible."
       },
       "actions": {
-        "label": "Dernier briefing",
+        "label": "Actions du dernier briefing",
         "openReport": "Ouvrir {{report}}",
-        "openReportAria": "Ouvrir {{report}}: {{name}}",
+        "openReportAria": "Ouvrir {{report}} pour {{name}}",
         "regenerateAudio": "Régénérer audio",
-        "regenerateAudioAria": "Régénérer {{style}} {{noun}} audio: {{name}}",
+        "regenerateAudioAria": "Régénérer l’audio ({{noun}} {{style}}) pour {{name}}",
         "retry": "Réessayer",
         "retrySaveAria": "Réessayer enregistré rapport: {{name}}",
         "retryTextAria": "Réessayer rapport: {{name}}",
-        "retryStage": "Réessayer: {{stage}}",
+        "retryStage": "Réessayer : {{stage}}",
         "inspect": "Inspecter l’exécution",
-        "inspectAria": "Inspecter l’exécution {{runId}}: {{name}}",
+        "inspectAria": "Inspecter l’exécution {{runId}} pour {{name}}",
         "viewReports": "Voir tous les rapports",
         "testNow": "Exécuter maintenant",
         "downloadAudio": "Télécharger audio",
@@ -433,17 +466,17 @@
         "reviewScriptAria": "Vérifier audio rapport: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} échec. Inspecter l’exécution {{runId}}.",
-        "delivered": "{{name}}: livré.",
-        "nextRunUpdated": "{{name}}: prochaine exécution.",
-        "partialAudioFailure": "{{name}}: notes d’émission prêt, audio échec.",
-        "readyText": "{{name}}: rapport prêt.",
-        "readyWithAudio": "{{name}}: Prêt. audio / notes d’émission.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "Échec de {{name}}. Inspectez l’exécution {{runId}} pour y remédier.",
+        "delivered": "{{name}} a été livré.",
+        "nextRunUpdated": "{{name}} : prochaine exécution mise à jour.",
+        "partialAudioFailure": "{{name}} : les notes d’émission sont prêtes, mais l’audio a échoué.",
+        "readyText": "{{name}} est prêt. Le rapport est disponible.",
+        "readyWithAudio": "{{name}} est prêt. L’audio et les notes d’émission sont disponibles.",
+        "stageProgress": "{{name}} : {{stage}} ({{status}}).",
         "testQueued": "Exécution en file d'attente. La progression apparaîtra dans le dernier briefing."
       },
-      "retryError": "Réessayer échec. Inspecter l’exécution.",
-      "regenerateError": "Régénérer audio: échec.",
+      "retryError": "Impossible de relancer cette étape du briefing. Inspectez l’exécution pour plus de détails.",
+      "regenerateError": "Impossible de régénérer l’audio. Inspectez l’exécution pour plus de détails.",
       "testError": "Impossible de démarrer l'exécution.",
       "status": {
         "ready": "Prêt",
@@ -464,12 +497,12 @@
         "partial": "Partiel"
       },
       "stages": {
-        "renderText": "rapport",
-        "persistText": "Enregistré rapport",
-        "composeScript": "audio rapport",
-        "persistScript": "Enregistré audio rapport",
-        "generateAudio": "audio",
-        "persistAudio": "Enregistré audio"
+        "renderText": "Rapport texte",
+        "persistText": "Enregistrer dans Rapports",
+        "composeScript": "Script audio",
+        "persistScript": "Enregistrer le script audio",
+        "generateAudio": "Audio",
+        "persistAudio": "Enregistrer l’audio"
       },
       "nouns": {
         "briefing": "briefing",
@@ -488,14 +521,501 @@
         "generateAudio": "Génération audio",
         "persistAudio": "Enregistrement audio"
       }
+    },
+    "firstBriefing": {
+      "help": "Choisissez des flux, un horaire et un format pour obtenir votre premier briefing."
+    },
+    "nextRunReaderTime": "{{time}} à votre heure locale",
+    "runNow": {
+      "confirmTitle": "Exécuter et livrer ce briefing ?",
+      "confirmBody": "Cette exécution sera aussi envoyée à :",
+      "confirm": "Exécuter et livrer"
+    },
+    "firstRun": {
+      "other": "Ou commencez par les flux et configurez le briefing plus tard.",
+      "addFeed": "Ajouter un flux",
+      "importFeeds": "Importer des flux"
+    },
+    "allClear": {
+      "scheduled": "Aucun problème détecté. {{nextRun}}.",
+      "manual": "Aucun problème détecté. Aucun moniteur n’est planifié."
+    },
+    "stats": {
+      "feedProblems": "{{count}} avec problèmes",
+      "monitorsActive": "{{active}} actifs sur {{total}}",
+      "unread": "Non lus : {{count}}",
+      "running": "{{count}} en cours"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "Le flux peut exiger une authentification. Vérifiez les identifiants ou les règles d’accès.",
+      "rateLimit": "Le flux limite les requêtes. Réduisez la fréquence de planification et réessayez.",
+      "timeout": "La requête vers le flux a expiré. Réessayez ou réduisez la simultanéité pour ce flux.",
+      "dns": "Impossible de résoudre l’hôte du flux. Vérifiez l’URL du flux et la disponibilité du DNS.",
+      "network": "Impossible d’accéder au flux. Vérifiez la connectivité et la disponibilité du serveur.",
+      "unknown": "Ouvrez les détails de l’exécution pour consulter les journaux et ajuster le flux ou les filtres."
+    },
+    "stalledHint": "Ouvrez Activité pour consulter les journaux, puis annulez ou réessayez.",
+    "runPartialTitle": "Exécution terminée avec des problèmes",
+    "runPartialDescription": "Exécution n°{{id}} : {{hint}}",
+    "runPartialGroupedTitle": "Exécutions terminées avec des problèmes",
+    "runPartialGroupedDescription": "{{count}} exécutions comportaient des flux avec problèmes.",
+    "runCompletedGroupedDescription_one": "{{count}} exécution terminée avec succès.",
+    "runCompletedGroupedDescription_other": "{{count}} exécutions terminées avec succès.",
+    "runFailedGroupedDescription_one": "{{count}} exécution a échoué. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} exécutions ont échoué. {{hint}}",
+    "runStalledDescription_one": "{{count}} exécution semble bloquée. {{hint}}",
+    "runStalledDescription_other": "{{count}} exécutions semblent bloquées. {{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} exécution comportait des flux avec problèmes.",
+    "runPartialGroupedDescription_other": "{{count}} exécutions comportaient des flux avec problèmes."
+  },
+  "errors": {
+    "next": {
+      "dns": "Vérifiez que l’hôte du flux est bien résolu, puis réessayez."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Ajouter un flux",
+      "createMonitor": "Ajouter un moniteur",
+      "openOverview": "Ouvrir Vue d’ensemble",
+      "openAlerts": "Ouvrir Alertes"
+    },
+    "keyHint": "Appuyez sur . sur cette page pour ouvrir les commandes.",
+    "categories": {
+      "navigate": "Naviguer",
+      "create": "Créer",
+      "action": "Actions"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Changer d’onglet",
+    "newEntity": "Ajouter un flux (ou un moniteur, dans Moniteurs)"
+  },
+  "alerts": {
+    "rulesDescription": "Soyez averti lorsqu’une nouvelle mise à jour correspond à un mot-clé, un descripteur, une classification, une entité ou une source. Les exécutions en échec et les problèmes de flux s’affichent dans Activité.",
+    "form": {
+      "sourceTags": "Étiquettes du flux"
+    },
+    "filters": {
+      "feed": "Flux",
+      "allFeeds": "Tous les flux"
+    },
+    "emptyInboxNoRules": "Les alertes apparaissent ici lorsqu’une mise à jour correspond à l’une de vos règles.",
+    "totalItems_one": "{{total}} alerte",
+    "totalItems_other": "{{total}} alertes"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "Afficher chaque vue dans son propre onglet",
+    "feedsSummary_one": "{{count}} flux",
+    "feedsSummary_other": "{{count}} flux",
+    "monitorsActive_one": "{{count}} moniteur actif",
+    "monitorsActive_other": "{{count}} moniteurs actifs",
+    "articlesPending_one": "{{count}} mise à jour en attente",
+    "articlesPending_other": "{{count}} mises à jour en attente",
+    "attentionTooltip_one": "{{count}} élément requiert votre attention",
+    "attentionTooltip_other": "{{count}} éléments requièrent votre attention"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "Supprimer les flux sélectionnés ?",
+    "bulkUpdated": "{{count}} flux mis à jour",
+    "bulkDeleted": "{{count}} flux supprimés",
+    "seenInfo": "État du flux",
+    "seenInfoForSourceAria": "État du flux {{name}}",
+    "columns": {
+      "lastScraped": "Dernière vérification"
+    },
+    "form": {
+      "testSourceError": "Échec du test du flux",
+      "testSourceSummaryDescription": "{{count}} éléments d’aperçu : {{ingestable}} à collecter, {{filtered}} exclus par les filtres.",
+      "tagsHelp": "Ajoutez des étiquettes pour organiser et filtrer vos flux",
+      "testSourceSummaryDescription_one": "{{count}} élément d’aperçu : {{ingestable}} à collecter, {{filtered}} exclus par les filtres."
+    },
+    "unchangedChecks": "Aucun nouvel élément en {{count}} vérifications",
+    "nextCheck": "Prochaine vérification : {{time}}",
+    "setUpBriefingCta": "Ou configurez un briefing en une seule fois",
+    "selectAllAria": "Sélectionner tous les flux de cette page",
+    "showAdvancedDetails": "Afficher les étiquettes",
+    "hideAdvancedDetails": "Masquer les étiquettes",
+    "totalItems_one": "{{total}} flux",
+    "totalItems_other": "{{total}} flux",
+    "undoBulkDeleteTitle_one": "{{count}} flux supprimé",
+    "undoBulkDeleteTitle_other": "{{count}} flux supprimés",
+    "bulkUpdated_one": "{{count}} flux mis à jour",
+    "bulkUpdated_other": "{{count}} flux mis à jour",
+    "bulkDeleted_one": "{{count}} flux supprimé",
+    "bulkDeleted_other": "{{count}} flux supprimés",
+    "undoBulkMoveTitle_one": "{{count}} flux déplacé",
+    "undoBulkMoveTitle_other": "{{count}} flux déplacés",
+    "undoBulkToggleTitle_one": "{{count}} flux mis à jour",
+    "undoBulkToggleTitle_other": "{{count}} flux mis à jour",
+    "statusLabels": {
+      "healthy": "En bon état",
+      "unchanged": "Aucun changement",
+      "running": "En cours",
+      "pending": "En attente",
+      "queued": "En file",
+      "backoff": "Nouvel essai différé",
+      "deferred": "Différé",
+      "stale": "Obsolète",
+      "warning": "Avertissement",
+      "error": "Erreur",
+      "failed": "Échec",
+      "unreachable": "Inaccessible",
+      "forumsOff": "Forums désactivés",
+      "partial": "Certains articles illisibles",
+      "skipped": "Ignoré",
+      "unreadable": "Articles illisibles",
+      "notFound": "Introuvable ({{code}})",
+      "denied": "Accès refusé ({{code}})",
+      "tooManyRequests": "Trop de requêtes ({{code}})",
+      "serverError": "Erreur du serveur ({{code}})",
+      "errorCode": "Erreur ({{code}})",
+      "paused": "En pause après des erreurs",
+      "pausedReason": "En pause : {{reason}}",
+      "inactive": "Inactif",
+      "unknown": "Inconnu"
+    },
+    "health": {
+      "lastSuccess": "Dernière vérification réussie",
+      "lastChecked": "Dernière vérification",
+      "failedChecks": "Échecs de vérification consécutifs",
+      "nextCheck": "Prochaine vérification",
+      "titleNamed": "État du flux : {{name}}",
+      "pausedHelp": "Ce flux a échoué à {{count}} vérifications consécutives et a été mis en pause. Corrigez son adresse ou reprenez-le pour réessayer.",
+      "pausedHelp_one": "Ce flux a échoué à {{count}} vérification et a été mis en pause. Corrigez son adresse ou reprenez-le pour réessayer."
+    },
+    "resume": "Reprendre le flux",
+    "resumeAria": "Reprendre le flux : {{name}}"
+  },
+  "groups": {
+    "all": "Tous les flux",
+    "namePlaceholder": "Flux d’actualités",
+    "emptyHint": "Classez les flux en groupes pour les filtrer ensemble."
+  },
+  "jobs": {
+    "showAdvancedDetails": "Afficher toutes les colonnes",
+    "hideAdvancedDetails": "Afficher moins de colonnes",
+    "form": {
+      "previewSummary": "{{ingestable}} à collecter, {{filtered}} exclus par les filtres, sur {{total}} éléments d’exemple."
+    },
+    "preview": {
+      "summary": "{{total}} éléments d’exemple : {{ingestable}} à collecter, {{filtered}} exclus par les filtres"
+    },
+    "outputLinkage": {
+      "label": "Sortie",
+      "reportsTabOnly": "Conservé dans Rapports",
+      "templateDefault": "Mise en page standard",
+      "templateNamed": "Mise en page : {{name}}"
+    },
+    "totalItems_one": "{{total}} moniteur",
+    "totalItems_other": "{{total}} moniteurs"
+  },
+  "filters": {
+    "preview": {
+      "summary": "{{ingestable}} à collecter, {{filtered}} exclus par les filtres, sur {{total}} éléments d’exemple."
+    }
+  },
+  "schedule": {
+    "overdue": "En retard, prévue {{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "Plus de filtres",
+    "hideAdvancedFilters": "Moins de filtres",
+    "attention": {
+      "title": "Certaines exécutions requièrent votre attention",
+      "failed": "Échecs : {{count}}.",
+      "stalled": "Bloquées : {{count}}."
+    },
+    "statusLabels": {
+      "partial": "Terminée partiellement"
+    },
+    "progressAria": "Progression de la collecte de l’exécution : {{percent}} pour cent",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} exécution a changé de statut.",
+      "statusChangedMultiple_other": "{{count}} exécutions ont changé de statut."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Collectés",
+        "sourceErrors": "Flux avec problèmes"
+      },
+      "toggleReviewedAria": "Marquer comme lu ou non lu : {{title}}",
+      "reviewed": "Lu",
+      "needsReview": "Non lu",
+      "remediationFallback": "Ouvrez les journaux, ajustez les paramètres du flux ou du moniteur, puis réessayez.",
+      "openSources": "Vérifier les paramètres du flux",
+      "commonCauses": {
+        "auth1": "Le flux exige une authentification ou une clé API",
+        "rateLimit1": "La planification du moniteur est trop fréquente pour ce flux",
+        "rateLimit2": "Le flux limite les requêtes par IP",
+        "timeout1": "Le flux répond lentement ou est temporairement indisponible",
+        "network1": "L’hôte du flux est inaccessible ou a changé"
+      },
+      "itemsColumns": {
+        "reviewed": "Lu",
+        "created": "Collecté"
+      },
+      "reportsProduced": "Rapports produits par cette exécution : {{count}}",
+      "reportsTitle": "Rapports et paramètres",
+      "remediationSources": "Modifiez ou supprimez les flux signalés ci-dessus, puis réessayez. Les mises à jour déjà collectées sont conservées.",
+      "noLogsKept": "Cette exécution n’a pas conservé de journal. Consultez Statistiques pour voir ce qu’a fait chaque flux.",
+      "itemsStatusCollected": "Collecté",
+      "itemsStatusFiltered": "Exclu par les filtres",
+      "itemsStatusSummaryOnly": "Résumé uniquement",
+      "titleForMonitor": "{{monitor}}, exécution n°{{id}}",
+      "titleForRun": "Exécution n°{{id}}",
+      "itemsTotal_one": "{{total}} élément",
+      "itemsTotal_other": "{{total}} éléments"
+    },
+    "sources": {
+      "title": "Flux de cette exécution",
+      "summary": "{{items}} mises à jour de {{working}} flux sur {{total}}.",
+      "feed": "Flux",
+      "result": "Résultat",
+      "collected": "Collectés",
+      "actions": "Actions",
+      "unknown": "Flux inconnu",
+      "count": "{{ingested}} sur {{found}}",
+      "edit": "Modifier le flux",
+      "editAria": "Modifier le flux : {{name}}"
+    },
+    "totalItems_one": "{{total}} exécution",
+    "totalItems_other": "{{total}} exécutions"
+  },
+  "items": {
+    "sourcesError": "Impossible de charger les flux",
+    "unreadToday": "Nouveaux aujourd’hui",
+    "today": "Collectés aujourd’hui",
+    "reviewedOnly": "Lus",
+    "queuedForBriefing": "En file pour briefing",
+    "sourceCatalogCapHint": "Affichage des {{count}} premiers flux. Utilisez les filtres dans Flux pour réduire la liste.",
+    "allFeedsHint": "Parcourir les éléments de tous les flux",
+    "filters": {
+      "ingested": "Texte intégral",
+      "filtered": "Exclus par les filtres",
+      "error": "Résumé uniquement",
+      "label": "Texte collecté",
+      "summary": "Résumé"
+    },
+    "unknownSource": "Flux inconnu",
+    "reviewed": "Lu",
+    "rowStatusReviewed": "Lu",
+    "includeInNextBriefing": "Inclure dans le prochain briefing",
+    "removeFromBriefingQueue": "Retirer de la file du briefing",
+    "briefingAlreadyIncluded": "Cet élément est déjà inclus dans les sorties de briefing.",
+    "briefingIncluded": "Ajouté à la file du prochain briefing.",
+    "briefingRemoved": "Retiré de la file du briefing.",
+    "briefingIncludeError": "Échec de l’inclusion de l’élément dans le briefing.",
+    "queuedTag": "En file",
+    "queue": {
+      "runPlaceholder": "Sélectionner une exécution",
+      "runOption": "Exécution n°{{id}}",
+      "runRequired": "Sélectionnez une exécution pour générer un rapport depuis la file.",
+      "empty": "Aucun élément en file trouvé pour cette exécution.",
+      "generated": "Rapport créé à partir de {{count}} éléments en file.",
+      "generateError": "Échec de la génération du rapport à partir des éléments en file.",
+      "generateReport": "Générer un rapport depuis la file",
+      "generated_one": "Rapport créé à partir de {{count}} élément en file."
+    },
+    "markReviewed": "Marquer comme lu",
+    "markUnreviewed": "Marquer comme non lu",
+    "markedReviewed": "Marqué comme lu",
+    "markedUnreviewed": "Marqué comme non lu",
+    "batch": {
+      "markSelected": "Marquer la sélection comme lue",
+      "markPage": "Marquer la page comme lue",
+      "markAllFiltered": "Marquer tous les résultats comme lus",
+      "scope": {
+        "selected": "mises à jour sélectionnées",
+        "page": "mises à jour de cette page",
+        "allFiltered": "toutes les mises à jour filtrées",
+        "selected_one": "mise à jour sélectionnée"
+      },
+      "noSelected": "Sélectionnez une ou plusieurs mises à jour non lues.",
+      "noPage": "Toutes les mises à jour de cette page sont déjà lues.",
+      "noFiltered": "Aucune mise à jour non lue ne correspond.",
+      "confirmSelectedTitle": "Marquer les mises à jour sélectionnées comme lues ?",
+      "confirmPageTitle": "Marquer les mises à jour de cette page comme lues ?",
+      "confirmAllFilteredTitle": "Marquer toutes les mises à jour filtrées comme lues ?",
+      "confirmDescriptionScoped": "Portée : {{scope}}. Cette action marquera {{count}} mises à jour comme lues.",
+      "completedScoped": "Marquées comme lues : {{count}} ({{scope}}).",
+      "incompleteScoped": "Marquées comme lues : {{success}} ({{scope}}) ; d’autres mises à jour correspondantes peuvent rester.",
+      "partialScoped": "Marquées comme lues : {{success}} ({{scope}}) ; échecs : {{failed}}.",
+      "failedScoped": "Impossible de marquer comme lu : {{scope}}.",
+      "progressLabel": "Marquage des mises à jour comme lues",
+      "progressComplete": "Terminé. Marquées comme lues : {{succeeded}} ; échecs : {{failed}}.",
+      "progressIncomplete": "Marquées comme lues : {{succeeded}} ; d’autres mises à jour correspondantes peuvent rester.",
+      "progressPartial": "Terminé. Marquées comme lues : {{succeeded}} ; échecs : {{failed}}.",
+      "progressFailed": "Impossible de marquer {{failed}} mises à jour comme lues.",
+      "failed": "Impossible de marquer les mises à jour comme lues.",
+      "confirmDescriptionScoped_one": "Portée : {{scope}}. Cette action marquera {{count}} mise à jour comme lue."
+    },
+    "savedViews": {
+      "saveDescription": "Enregistrez les filtres actuels de flux, flux intelligent, statut et recherche.",
+      "defaults": {
+        "needsReview": "Tous les non lus"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Raccourcis : j/k (naviguer), espace (lu ou non lu), o (ouvrir l’original), ? (aide).",
+      "toggleReviewed": "Marquer la mise à jour sélectionnée comme lue ou non lue.",
+      "newFlow": "Créer un nouveau flux via Ajouter un flux."
+    },
+    "filtersToggle": "Flux et filtres : {{feed}}",
+    "toolsToggle": "Vues enregistrées et actions groupées",
+    "backToList": "Retour à la liste",
+    "summaryOnly": {
+      "explain": "L’article complet n’a pas pu être lu, voici donc le résumé du flux. Le site bloque peut-être la lecture automatisée.",
+      "retry": "Vérifier à nouveau {{feed}}",
+      "retried": "Flux vérifié. Le nouveau texte s’affiche s’il a pu être lu.",
+      "retryError": "Impossible de vérifier ce flux. Réessayez plus tard."
+    },
+    "totalItems_one": "{{total}} élément",
+    "totalItems_other": "{{total}} éléments",
+    "stories": {
+      "group": "Regrouper par actualité",
+      "error": "Impossible de regrouper les actualités. Toutes les mises à jour sont affichées.",
+      "none": "Aucune actualité de cette page ne figure dans plusieurs flux.",
+      "heading": "Même actualité dans {{count}} flux"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Lister ce qui a été exclu",
+      "generate": "Générer le rapport",
+      "created": "Rapport généré.",
+      "excludedTrail": "Éléments exclus",
+      "noExcluded": "Rien n’a été exclu dans cette exécution.",
+      "runLabel": "{{monitor}}, {{time}} (exécution n°{{id}})",
+      "notStarted": "non démarrée",
+      "templateDefault": "Mise en page standard",
+      "openUpdates": "Choisir les mises à jour à inclure"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Aucune preuve enregistrée"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} source",
+      "sourceCount_other": "{{count}} sources",
+      "alertCount_one": "{{count}} alerte",
+      "alertCount_other": "{{count}} alertes"
+    },
+    "evidence": {
+      "legacyTitle": "Aucune preuve enregistrée",
+      "reviewed": "Lu",
+      "needsReview": "Non lu",
+      "columns": {
+        "state": "Lu et en file"
+      }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} rapports",
+    "showAdvancedFilters": "Plus de filtres",
+    "hideAdvancedFilters": "Moins de filtres",
     "openInNewTabAria": "Ouvrir dans un nouvel onglet: {{title}}",
     "chatAboutAria": "Discuter de ceci: {{title}}",
     "downloadAria": "Télécharger: {{title}}",
     "artifactMissing": "n’est plus disponible.",
     "artifactAuthError": "Accès refusé. Vérifiez votre connexion.",
-    "artifactAccessError": "Échec de l’accès. Vérifiez votre connexion et celle au serveur."
+    "artifactAccessError": "Échec de l’accès. Vérifiez votre connexion et celle au serveur.",
+    "untitled": "Rapport n°{{id}}",
+    "totalItems_one": "{{total}} rapport",
+    "totalItems_other": "{{total}} rapports"
+  },
+  "templates": {
+    "description": "Les modèles définissent l’apparence des briefings et des rapports.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Briefing",
+        "description": "Liste numérotée de mises à jour avec de courts résumés."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Rapport de renseignement sur les menaces",
+        "description": "Synthèse, constats, correspondances d’alertes et preuves."
+      },
+      "daily_md": {
+        "name": "Liste simple",
+        "description": "Titres numérotés uniquement."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Briefing groupé",
+        "description": "Mises à jour regroupées, avec une synthèse lorsqu’elle est disponible."
+      },
+      "mece_markdown": {
+        "name": "Briefing par étiquette",
+        "description": "Chaque mise à jour listée une seule fois, sous sa première étiquette."
+      },
+      "news_briefing_markdown": {
+        "name": "Briefing d’actualités",
+        "description": "Ce qui a changé, puis une chronologie et les sources utilisées."
+      },
+      "newsletter_html": {
+        "name": "Newsletter (HTML)",
+        "description": "Une section par mise à jour, prête à envoyer par e-mail."
+      },
+      "newsletter_markdown": {
+        "name": "Newsletter (Markdown)",
+        "description": "Une section par mise à jour, avec un lien vers l’article complet."
+      },
+      "reading_digest_suggestions": {
+        "name": "Sélection de lectures",
+        "description": "Éléments de la sélection, suivis de suggestions de lecture."
+      }
+    }
+  },
+  "settings": {
+    "description": "Durée de conservation des rapports et sujets suivis par vos briefings.",
+    "ttl": {
+      "title": "Durée de conservation des rapports",
+      "defaultOutput": "Rapports",
+      "temporaryOutput": "Rapports temporaires et aperçus",
+      "note": "Défini sur le serveur par un administrateur.",
+      "keepForever": "Jusqu’à ce que vous les supprimiez"
+    },
+    "clusters": {
+      "title": "Sujets liés",
+      "help": "Un sujet regroupe des affirmations similaires trouvées dans vos flux. Activez un sujet pour un moniteur afin de l’inclure dans les briefings de ce moniteur.",
+      "searchPlaceholder": "Rechercher des sujets",
+      "selectJob": "Choisissez un moniteur pour activer ou désactiver des sujets.",
+      "fetchError": "Impossible de charger les sujets",
+      "updateError": "Impossible de mettre à jour le sujet",
+      "empty": "Aucun sujet pour l’instant. Ils apparaissent à mesure que vos moniteurs collectent des mises à jour.",
+      "columns": {
+        "cluster": "Sujet",
+        "members": "Affirmations",
+        "subscribed": "Inclus"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Listes de veille",
+  "subViews": {
+    "collect": "Flux et moniteurs",
+    "review": "Mises à jour et activité",
+    "reports": "Rapports et modèles"
+  },
+  "containers": {
+    "delete": "Supprimer la liste de veille",
+    "deleteTitle": "Supprimer {{name}} ?",
+    "deleteBody": "Ses moniteurs cessent de s’exécuter et elle disparaît de cette liste. Les flux, les mises à jour et les rapports sont conservés, et vous pouvez annuler juste après la suppression.",
+    "deleted": "{{name}} a été supprimée",
+    "undoDelete": "Annuler",
+    "deleteError": "Impossible de supprimer la liste de veille",
+    "restoreError": "Impossible de restaurer la liste de veille",
+    "all": "Toutes les listes de veille",
+    "problems": "{{count}} problèmes",
+    "problems_one": "{{count}} problème",
+    "unread": "Non lus : {{count}}",
+    "feedProblems": "Flux avec problèmes : {{count}}",
+    "failingMonitors": "Moniteurs en échec : {{count}}",
+    "noNextRun": "Aucune exécution planifiée"
+  },
+  "audioProvider": {
+    "title": "Aucun fournisseur vocal n’est prêt",
+    "action": "Ouvrir les paramètres de la voix",
+    "description": "L’audio échouera tant que ce serveur n’aura pas de fournisseur vocal opérationnel. Les briefings écrits ne sont pas concernés."
   }
 }

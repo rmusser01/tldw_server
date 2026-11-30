@@ -547,6 +547,7 @@ def mock_repo(repo, tmp_path):
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
+         patch("tldw_Server_API.app.api.v1.endpoints.sharing._require_live_import_source", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._validate_user_has_share_access", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_token_service") as mock_ts, \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_prototype_repo", return_value=_PrototypeRepoStub()), \
@@ -1094,10 +1095,10 @@ class TestPublicEndpoints:
         })
         raw_token = create.json()["raw_token"]
 
-        async def _claim_lost_race(token_id: int) -> bool:
-            return False
+        async def _redemption_lost_race(token_id: int, recipient_user_id: int) -> None:
+            return None
 
-        monkeypatch.setattr(mock_repo, "claim_token_use", _claim_lost_race)
+        monkeypatch.setattr(mock_repo, "redeem_library_token", _redemption_lost_race)
 
         resp = client.post(f"/api/v1/sharing/public/{raw_token}/import")
 

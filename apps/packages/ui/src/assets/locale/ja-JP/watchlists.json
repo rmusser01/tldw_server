@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "有効状態を切り替え: {{name}}", "checkNow": "今すぐ確認: {{name}}", "openWebsite": "ソースのウェブサイトを開く: {{name}}", "openHealth": "ソースの状態を開く: {{name}}", "edit": "ソースを編集: {{name}}", "delete": "ソースを削除: {{name}}" },
-    "item": { "open": "更新を開く: {{title}}", "select": "更新を選択: {{title}}", "description": "{{state}}。ソース: {{source}}。" },
-    "output": { "openNewTab": "{{title}}を新しいタブで開く", "chat": "{{title}}についてチャット", "download": "{{title}}をダウンロード", "close": "プレビューを閉じる: {{title}}" },
-    "health": { "show": "ウォッチリストの状態詳細を表示", "hide": "ウォッチリストの状態詳細を非表示", "refresh": "ウォッチリストの状態を更新", "settings": "ウォッチリスト設定を開く" },
-    "delivery": { "email": "有効にすると、各レポートを設定済みの受信者へ送信します。", "chatbook": "有効にすると、各レポートをChatbookに公開します。" },
-    "help": { "open": "ウォッチリストのヘルプを開く", "title": "ウォッチリストのヘルプ" }
-  },
-  "items": {
-    "queuedForBriefing": "ブリーフィングキュー",
-    "includeInNextBriefing": "次のブリーフィングに含める",
-    "removeFromBriefingQueue": "ブリーフィングキューから削除",
-    "briefingAlreadyIncluded": "この項目はすでにブリーフィング出力に含まれています。",
-    "briefingIncluded": "次のブリーフィングキューに追加しました。",
-    "briefingRemoved": "ブリーフィングキューから削除しました。",
-    "briefingIncludeError": "項目をブリーフィングに含められませんでした。",
-    "queuedTag": "キュー済み",
-    "queue": {
-      "runPlaceholder": "実行を選択",
-      "runOption": "実行 #{{id}}",
-      "runRequired": "キューからレポートを生成するには実行を選択してください。",
-      "empty": "この実行にはキュー済み項目がありません。",
-      "generated": "{{count}} 件のキュー済み項目{{plural}}からレポートを作成しました。",
-      "generateError": "キュー済み項目からレポートを生成できませんでした。",
-      "generateReport": "キューからレポートを生成"
+    "source": {
+      "toggleActive": "有効状態を切り替え: {{name}}",
+      "checkNow": "今すぐ確認: {{name}}",
+      "openWebsite": "フィードのウェブサイトを開く: {{name}}",
+      "openHealth": "フィードの状態を開く: {{name}}",
+      "edit": "フィードを編集: {{name}}",
+      "delete": "フィードを削除: {{name}}"
+    },
+    "item": {
+      "open": "更新を開く: {{title}}",
+      "select": "更新を選択: {{title}}",
+      "description": "{{state}}。ソース: {{source}}。"
+    },
+    "output": {
+      "openNewTab": "{{title}}を新しいタブで開く",
+      "chat": "{{title}}についてチャット",
+      "download": "{{title}}をダウンロード",
+      "close": "プレビューを閉じる: {{title}}"
+    },
+    "health": {
+      "show": "ウォッチリストの状態詳細を表示",
+      "hide": "ウォッチリストの状態詳細を非表示",
+      "refresh": "ウォッチリストの状態を更新",
+      "settings": "ウォッチリスト設定を開く"
+    },
+    "delivery": {
+      "email": "有効にすると、各レポートを設定済みの受信者へ送信します。",
+      "chatbook": "有効にすると、各レポートをChatbookに公開します。"
+    },
+    "help": {
+      "open": "ウォッチリストのヘルプを開く",
+      "title": "ウォッチリストのヘルプ"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "フィードから収集した更新"
+  },
+  "mobileNav": {
+    "sourcesDescription": "フィード、グループ、タグ、インポート"
   },
   "setupWizard": {
     "title": "ウォッチリストを作成",
     "containerTitle": "ウォッチリストを作成",
-    "containerHelp": "名前を付け、ソース、スケジュール、形式、配信を選びます。テストまたは有効化するまで何も保存されません。",
+    "containerHelp": "名前を付け、フィード、スケジュール、形式、配信を選びます。テストまたは有効化するまで何も保存されません。",
     "actions": {
-      "continue": "ソースへ進む",
+      "continue": "フィードへ進む",
       "createOnly": "ブリーフィングなしで作成"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "ソースから始める",
+        "label": "フィードから始める",
         "description": "初期フィードと任意のモニターを含むウォッチリストを作成します。"
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "レポート目標から始める",
-        "description": "最初にブリーフィングの目標を定義し、ソースとテンプレートを接続します。"
+        "description": "最初にブリーフィングの目標を定義し、フィードとテンプレートを接続します。"
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "上のウォッチリスト設定からプロジェクト用のコンテナを作成してから、フィード、モニター、レポートを追加してください。"
+    },
+    "attention": {
+      "runs": "確認が必要な実行（{{count}}）",
+      "outputs": "確認が必要なレポート（{{count}}）",
+      "heading": "要対応"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "サンプル {{total}} 件中、収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件。"
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "ブリーフィングを設定",
       "open": "ブリーフィングを設定",
       "progress": "ブリーフィング設定の手順",
       "steps": {
-        "sources": "ソース",
+        "sources": "フィード",
         "cadence": "頻度",
         "briefing": "ブリーフィング",
         "delivery": "配信",
@@ -99,35 +128,35 @@
         "next": "{{step}}へ進む"
       },
       "source": {
-        "existing": "既存のソースを使用",
-        "new": "新しいソースを追加",
-        "fallback": "ソース {{id}}"
+        "existing": "既存のフィードを使用",
+        "new": "新しいフィードを追加",
+        "fallback": "フィード {{id}}"
       },
       "sources": {
-        "help": "既存のソースを選ぶか新しいソースを追加して、接続をテストします。",
+        "help": "既存のフィードを選ぶか新しいフィードを追加して、接続をテストします。",
         "urlsHelp": "1 行に 1 件。フィードのアドレス、またはサイトのトップページを貼り付けてテストすると、フィードを見つけられます。",
         "nameOptional": "任意"
       },
-      "sourcesLoading": "ソースを読み込んでいます...",
+      "sourcesLoading": "フィードを読み込んでいます...",
       "sourcesError": "設定用のフィードを読み込めませんでした。",
       "sourceTest": {
-        "action": "ソースをテスト",
-        "ready": "ソースの準備ができました。",
-        "cancelled": "ソースのテストをキャンセルしました。",
-        "failed": "ソースのテストに失敗しました。{{message}}",
+        "action": "フィードをテスト",
+        "ready": "フィードの準備ができました。",
+        "cancelled": "フィードのテストをキャンセルしました。",
+        "failed": "フィードのテストに失敗しました。{{message}}",
         "summary": "準備完了 {{ready}} 件、除外 {{filtered}} 件",
         "sample": "サンプル項目",
         "readyItem": "準備完了",
         "filteredItem": "除外",
         "untitled": "無題の項目",
-        "empty": "ソースには接続できましたが、更新が返されませんでした。URL がフィードまたは一覧ページを指しているか確認してください。",
-        "results": "ソースのテスト結果",
+        "empty": "フィードには接続できましたが、更新が返されませんでした。アドレスがフィードまたは一覧ページを指しているか確認してください。",
+        "results": "フィードのテスト結果",
         "useFeed": "{{url}} を使用"
       },
       "fields": {
-        "sources": "ソース",
-        "sourceName": "ソース名",
-        "sourceUrl": "ソース URL",
+        "sources": "フィード",
+        "sourceName": "フィード名",
+        "sourceUrl": "フィード URL",
         "monitorName": "モニター名",
         "schedule": "スケジュール",
         "timezone": "タイムゾーン",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "何を作成しますか？",
-        "help": "編集形式を選択してください。どの選択肢も、選択したソースに基づきます。",
+        "help": "編集形式を選択してください。どの選択肢も、選択したフィードに基づきます。",
         "advanced": "ブリーフィングの詳細設定"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "スケジュール",
-          "sources": "ソース",
+          "sources": "フィード",
           "artifacts": "成果物",
           "format": "形式",
           "showName": "番組名",
@@ -233,9 +262,9 @@
           "manual": "手動のみ",
           "scheduled": "{{date}}（{{timezone}}）"
         },
-        "sources": "{{count}} 件のソース",
-        "sources_one": "{{count}} 件のソース",
-        "sources_other": "{{count}} 件のソース",
+        "sources": "{{count}} 件のフィード",
+        "sources_one": "{{count}} 件のフィード",
+        "sources_other": "{{count}} 件のフィード",
         "artifacts": {
           "textReport": "テキストレポート",
           "showNotes": "番組ノート",
@@ -278,7 +307,7 @@
         "audioTestRequired": "有効化する前に、音声サンプルまたは完全テストを正常に生成してください。",
         "progress": "テストの進行状況",
         "stages": {
-          "collection": "ソースを収集",
+          "collection": "フィードを収集",
           "selection": "更新を選択",
           "text": "レポートを作成",
           "audio": "音声を作成",
@@ -319,9 +348,9 @@
         "failed": "スケジュールを有効化できませんでした。下書きは保存されています。{{message}}"
       },
       "validation": {
-        "sourcesRequired": "続行する前にソースを 1 つ以上選択してください。",
-        "sourceNameRequired": "ソース名を入力してください。",
-        "sourceUrlInvalid": "有効な HTTP または HTTPS のソース URL を入力してください。",
+        "sourcesRequired": "続行する前にフィードを 1 つ以上選択してください。",
+        "sourceNameRequired": "フィード名を入力してください。",
+        "sourceUrlInvalid": "有効な HTTP または HTTPS のフィード URL を入力してください。",
         "monitorNameRequired": "モニター名を入力してください。",
         "timezoneInvalid": "有効な IANA タイムゾーンを入力してください。",
         "intervalInvalid": "対応しているスケジュール間隔を入力してください。",
@@ -338,6 +367,10 @@
       },
       "validationError": "続行する前に、強調表示された項目を確認してください。"
     },
+    "failedRuns": {
+      "title": "最近失敗した実行",
+      "viewRunAria": "実行を表示: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "最新ブリーフィング",
@@ -348,19 +381,19 @@
         "manual": "ブリーフィングはまだ作成されていません。準備ができたらモニターを実行してください。"
       },
       "generatedAt": "生成日時 {{date}}",
-      "untitled": "ブリーフィング {{runId}}",
-      "artifacts": "レポート／音声",
+      "untitled": "実行 {{runId}}",
+      "artifacts": "成果物の状態",
       "audio": "音声",
       "audioFailed": "音声の生成に失敗",
       "ready": "準備完了",
       "saved": "保存済み",
       "waiting": "待機中",
       "script": "音声台本",
-      "stageWithStatus": "{{stage}}：{{status}}",
+      "stageWithStatus": "{{stage}}は{{status}}",
       "noUpdates": "条件に一致する更新はありませんでした。ステータス用の{{noun}}を保存しました。",
       "nextRun": "次回実行：{{date}}",
-      "nextRunRelative": "次回実行：{{relative}}",
-      "counts": "ブリーフィング：収録、未読、新着",
+      "nextRunRelative": "開始：{{relative}}",
+      "counts": "ブリーフィングの件数",
       "count": {
         "included": "収録 {{count}}件",
         "unread": "未読 {{count}}",
@@ -376,9 +409,9 @@
         "sources_other": "{{count}} 追跡ソース"
       },
       "delivery": {
-        "reports": "すべてのレポートを表示",
-        "retryAria": "再試行 {{adapter}}: {{name}}",
-        "retryUnknownAria": "結果不明. 再試行 {{adapter}}: {{name}}",
+        "reports": "レポート",
+        "retryAria": "{{name}}の {{adapter}} 配信を再試行",
+        "retryUnknownAria": "{{name}}の {{adapter}} 配信を確認して再試行",
         "reviewRetry": "確認して再試行",
         "unknownConfirmation": "プロバイダーは {{adapter}} の配信を確認していません。再試行すると重複して送信される可能性があります。送信先を確認し、そのリスクを許容できる場合のみ続行してください。 ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -396,13 +429,13 @@
         "reviewTitle": "確認 {{adapter}} 配信"
       },
       "playback": {
-        "region": "音声: {{name}}",
+        "region": "{{name}}の音声再生",
         "playAria": "{{name}}を再生",
         "pauseAria": "{{name}}を一時停止",
         "resumeAria": "{{name}}を再開",
-        "seekAria": "音声: {{name}}",
+        "seekAria": "{{name}}の再生位置",
         "loading": "音声を読み込み中",
-        "error": "音声の生成に失敗しました。レポートを開くか、音声を再生成してください。",
+        "error": "音声を再生できませんでした。レポートを開くか、音声を再生成してください。",
         "play": "再生",
         "pause": "一時停止",
         "resume": "再開",
@@ -410,17 +443,17 @@
         "missing": "音声は利用できなくなりました。"
       },
       "actions": {
-        "label": "最新ブリーフィング",
+        "label": "最新ブリーフィングの操作",
         "openReport": "{{report}}を開く",
-        "openReportAria": "{{report}}を開く：{{name}}",
+        "openReportAria": "{{name}}の{{report}}を開く",
         "regenerateAudio": "音声を再生成",
-        "regenerateAudioAria": "{{style}}{{noun}}の音声を再生成：{{name}}",
+        "regenerateAudioAria": "{{name}}：{{style}}{{noun}}の音声を再生成",
         "retry": "再試行",
         "retrySaveAria": "再試行 保存済み レポート: {{name}}",
         "retryTextAria": "再試行 レポート: {{name}}",
-        "retryStage": "再試行: {{stage}}",
+        "retryStage": "{{stage}}を再試行",
         "inspect": "実行を確認",
-        "inspectAria": "実行を確認 {{runId}}: {{name}}",
+        "inspectAria": "{{name}}の実行 {{runId}} を確認",
         "viewReports": "すべてのレポートを表示",
         "testNow": "今すぐ実行",
         "downloadAudio": "音声をダウンロード",
@@ -430,17 +463,17 @@
         "reviewScriptAria": "音声台本を確認：{{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}}に失敗しました。実行{{runId}}を確認してください。",
-        "delivered": "{{name}}：配信済み。",
-        "nextRunUpdated": "{{name}}：次回実行を更新しました。",
-        "partialAudioFailure": "{{name}}：ショーノートは準備完了、音声の生成に失敗しました。",
-        "readyText": "{{name}}：レポートの準備ができました。",
-        "readyWithAudio": "{{name}}：音声とショーノートの準備ができました。",
+        "blockingFailure": "{{name}}が失敗しました。実行 {{runId}} を確認して復旧してください。",
+        "delivered": "{{name}}を配信しました。",
+        "nextRunUpdated": "{{name}}の次回実行を更新しました。",
+        "partialAudioFailure": "{{name}}のショーノートは準備できましたが、音声の生成に失敗しました。",
+        "readyText": "{{name}}の準備ができました。レポートを利用できます。",
+        "readyWithAudio": "{{name}}の準備ができました。音声とショーノートを利用できます。",
         "stageProgress": "{{name}}：{{stage}}は{{status}}です。",
         "testQueued": "実行をキューに追加しました。進行状況は最新のブリーフィングに表示されます。"
       },
-      "retryError": "再試行 失敗. 実行を確認.",
-      "regenerateError": "再生成 音声: 失敗.",
+      "retryError": "ブリーフィングのこの段階を再試行できませんでした。詳細は実行を確認してください。",
+      "regenerateError": "音声を再生成できませんでした。詳細は実行を確認してください。",
       "testError": "実行を開始できませんでした。",
       "status": {
         "ready": "準備完了",
@@ -461,12 +494,12 @@
         "partial": "部分的"
       },
       "stages": {
-        "renderText": "レポート",
-        "persistText": "保存済み レポート",
+        "renderText": "テキストレポート",
+        "persistText": "レポートに保存",
         "composeScript": "音声台本",
-        "persistScript": "保存済みの音声台本",
+        "persistScript": "音声台本を保存",
         "generateAudio": "音声",
-        "persistAudio": "保存済み 音声"
+        "persistAudio": "音声を保存"
       },
       "nouns": {
         "briefing": "ブリーフィング",
@@ -485,14 +518,501 @@
         "generateAudio": "音声を生成中",
         "persistAudio": "音声を保存中"
       }
+    },
+    "firstBriefing": {
+      "help": "フィード、スケジュール、形式を選んで、最初のブリーフィングを受け取りましょう。"
+    },
+    "nextRunReaderTime": "お使いの時間帯で {{time}}",
+    "runNow": {
+      "confirmTitle": "このブリーフィングを実行して配信しますか？",
+      "confirmBody": "この実行は次の宛先にも送信されます：",
+      "confirm": "実行して配信"
+    },
+    "firstRun": {
+      "other": "または、フィードから始めて、ブリーフィングは後で設定します。",
+      "addFeed": "フィードを追加",
+      "importFeeds": "フィードをインポート"
+    },
+    "allClear": {
+      "scheduled": "問題は見つかりませんでした。{{nextRun}}。",
+      "manual": "問題は見つかりませんでした。実行予定のモニターはありません。"
+    },
+    "stats": {
+      "feedProblems": "問題あり {{count}} 件",
+      "monitorsActive": "{{total}} 件中 {{active}} 件が有効",
+      "unread": "未読 {{count}} 件",
+      "running": "実行中 {{count}} 件"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "フィードに認証が必要な可能性があります。認証情報またはアクセス規則を確認してください。",
+      "rateLimit": "フィードがリクエストを制限しています。スケジュールの頻度を下げて再試行してください。",
+      "timeout": "フィードへのリクエストがタイムアウトしました。再試行するか、このフィードの同時実行数を下げてください。",
+      "dns": "フィードのホスト名を解決できませんでした。フィード URL と DNS を確認してください。",
+      "network": "フィードに接続できませんでした。ネットワークとアクセス先の状態を確認してください。",
+      "unknown": "実行の詳細でログを確認し、フィードまたはフィルターの設定を調整してください。"
+    },
+    "stalledHint": "アクティビティでログを確認し、キャンセルまたは再試行してください。",
+    "runPartialTitle": "実行は完了しましたが問題があります",
+    "runPartialDescription": "実行 #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "複数の実行が完了しましたが問題があります",
+    "runPartialGroupedDescription": "{{count}} 件の実行で問題のあるフィードがありました。",
+    "runCompletedGroupedDescription_one": "{{count}} 件の実行が正常に完了しました。",
+    "runCompletedGroupedDescription_other": "{{count}} 件の実行が正常に完了しました。",
+    "runFailedGroupedDescription_one": "{{count}} 件の実行が失敗しました。{{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} 件の実行が失敗しました。{{hint}}",
+    "runStalledDescription_one": "{{count}} 件の実行が停滞しているようです。{{hint}}",
+    "runStalledDescription_other": "{{count}} 件の実行が停滞しているようです。{{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} 件の実行で問題のあるフィードがありました。",
+    "runPartialGroupedDescription_other": "{{count}} 件の実行で問題のあるフィードがありました。"
+  },
+  "errors": {
+    "next": {
+      "dns": "フィードのホスト名を正しく解決できるか確認して、再試行してください。"
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "フィードを追加",
+      "createMonitor": "モニターを追加",
+      "openOverview": "概要を開く",
+      "openAlerts": "アラートを開く"
+    },
+    "keyHint": "このページで . を押すとコマンドが開きます。",
+    "categories": {
+      "navigate": "移動",
+      "create": "作成",
+      "action": "操作"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "タブを切り替え",
+    "newEntity": "フィードを追加（モニター画面ではモニターを追加）"
+  },
+  "alerts": {
+    "rulesDescription": "新しい更新がキーワード、記述子、分類、エンティティ、ソースのいずれかに一致すると通知します。失敗した実行とフィードの問題はアクティビティに表示されます。",
+    "form": {
+      "sourceTags": "フィードのタグ"
+    },
+    "filters": {
+      "feed": "フィード",
+      "allFeeds": "すべてのフィード"
+    },
+    "emptyInboxNoRules": "更新がルールに一致すると、ここにアラートが表示されます。",
+    "totalItems_one": "アラート {{total}} 件",
+    "totalItems_other": "アラート {{total}} 件"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "すべての画面を個別のタブで表示",
+    "feedsSummary_one": "{{count}} 件のフィード",
+    "feedsSummary_other": "{{count}} 件のフィード",
+    "monitorsActive_one": "有効なモニター {{count}} 件",
+    "monitorsActive_other": "有効なモニター {{count}} 件",
+    "articlesPending_one": "保留中の更新 {{count}} 件",
+    "articlesPending_other": "保留中の更新 {{count}} 件",
+    "attentionTooltip_one": "要対応の項目 {{count}} 件",
+    "attentionTooltip_other": "要対応の項目 {{count}} 件"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "選択したフィードを削除しますか？",
+    "bulkUpdated": "{{count}} 件のフィードを更新しました",
+    "bulkDeleted": "{{count}} 件のフィードを削除しました",
+    "seenInfo": "フィードの状態",
+    "seenInfoForSourceAria": "{{name}}のフィードの状態",
+    "columns": {
+      "lastScraped": "最終確認"
+    },
+    "form": {
+      "testSourceError": "フィードのテストに失敗しました",
+      "testSourceSummaryDescription": "プレビュー {{count}} 件、収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件。",
+      "tagsHelp": "タグを追加して、フィードの整理や絞り込みに使えます",
+      "testSourceSummaryDescription_one": "プレビュー {{count}} 件、収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件。"
+    },
+    "unchangedChecks": "{{count}} 回の確認で新着なし",
+    "nextCheck": "次回確認 {{time}}",
+    "setUpBriefingCta": "またはブリーフィングをまとめて設定",
+    "selectAllAria": "このページのフィードをすべて選択",
+    "showAdvancedDetails": "タグを表示",
+    "hideAdvancedDetails": "タグを非表示",
+    "totalItems_one": "フィード {{total}} 件",
+    "totalItems_other": "フィード {{total}} 件",
+    "undoBulkDeleteTitle_one": "{{count}} 件のフィードを削除しました",
+    "undoBulkDeleteTitle_other": "{{count}} 件のフィードを削除しました",
+    "bulkUpdated_one": "{{count}} 件のフィードを更新しました",
+    "bulkUpdated_other": "{{count}} 件のフィードを更新しました",
+    "bulkDeleted_one": "{{count}} 件のフィードを削除しました",
+    "bulkDeleted_other": "{{count}} 件のフィードを削除しました",
+    "undoBulkMoveTitle_one": "{{count}} 件のフィードを移動しました",
+    "undoBulkMoveTitle_other": "{{count}} 件のフィードを移動しました",
+    "undoBulkToggleTitle_one": "{{count}} 件のフィードを更新しました",
+    "undoBulkToggleTitle_other": "{{count}} 件のフィードを更新しました",
+    "statusLabels": {
+      "healthy": "正常",
+      "unchanged": "変更なし",
+      "running": "実行中",
+      "pending": "保留中",
+      "queued": "キュー済み",
+      "backoff": "再試行待ち",
+      "deferred": "延期",
+      "stale": "古い",
+      "warning": "警告",
+      "error": "エラー",
+      "failed": "失敗",
+      "unreachable": "接続不可",
+      "forumsOff": "フォーラムは無効",
+      "partial": "一部の記事を読み取れません",
+      "skipped": "スキップ",
+      "unreadable": "記事を読み取れませんでした",
+      "notFound": "見つかりません（{{code}}）",
+      "denied": "アクセス拒否（{{code}}）",
+      "tooManyRequests": "リクエスト過多（{{code}}）",
+      "serverError": "サーバーエラー（{{code}}）",
+      "errorCode": "エラー（{{code}}）",
+      "paused": "エラーにより一時停止",
+      "pausedReason": "一時停止中：{{reason}}",
+      "inactive": "無効",
+      "unknown": "不明"
+    },
+    "health": {
+      "lastSuccess": "最後に成功した確認",
+      "lastChecked": "最終確認",
+      "failedChecks": "連続した確認の失敗",
+      "nextCheck": "次回確認",
+      "titleNamed": "フィードの状態: {{name}}",
+      "pausedHelp": "このフィードは {{count}} 回連続で確認に失敗したため、一時停止しました。アドレスを修正するか、再開してもう一度お試しください。",
+      "pausedHelp_one": "このフィードは確認に {{count}} 回失敗したため、一時停止しました。アドレスを修正するか、再開してもう一度お試しください。"
+    },
+    "resume": "フィードを再開",
+    "resumeAria": "フィードを再開: {{name}}"
+  },
+  "groups": {
+    "all": "すべてのフィード",
+    "namePlaceholder": "ニュースフィード",
+    "emptyHint": "フィードをグループに分けると、まとめて絞り込めます。"
+  },
+  "jobs": {
+    "showAdvancedDetails": "すべての列を表示",
+    "hideAdvancedDetails": "一部の列のみ表示",
+    "form": {
+      "previewSummary": "サンプル {{total}} 件中、収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件。"
+    },
+    "preview": {
+      "summary": "サンプル {{total}} 件: 収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件"
+    },
+    "outputLinkage": {
+      "label": "出力",
+      "reportsTabOnly": "レポートに保存",
+      "templateDefault": "標準レイアウト",
+      "templateNamed": "レイアウト: {{name}}"
+    },
+    "totalItems_one": "モニター {{total}} 件",
+    "totalItems_other": "モニター {{total}} 件"
+  },
+  "filters": {
+    "preview": {
+      "summary": "サンプル {{total}} 件中、収集 {{ingestable}} 件、フィルターで除外 {{filtered}} 件。"
+    }
+  },
+  "schedule": {
+    "overdue": "期限超過（予定: {{time}}）"
+  },
+  "runs": {
+    "showAdvancedFilters": "フィルターをさらに表示",
+    "hideAdvancedFilters": "フィルターを一部非表示",
+    "attention": {
+      "title": "対応が必要な実行があります",
+      "failed": "{{count}} 件が失敗。",
+      "stalled": "{{count}} 件が停滞。"
+    },
+    "statusLabels": {
+      "partial": "一部完了"
+    },
+    "progressAria": "実行の収集の進行状況 {{percent}} パーセント",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} 件の実行の状態が変わりました。",
+      "statusChangedMultiple_other": "{{count}} 件の実行の状態が変わりました。"
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "収集済み",
+        "sourceErrors": "問題のあるフィード"
+      },
+      "toggleReviewedAria": "既読/未読を切り替え: {{title}}",
+      "reviewed": "既読",
+      "needsReview": "未読",
+      "remediationFallback": "ログを開いてフィードまたはモニターの設定を調整し、再試行してください。",
+      "openSources": "フィード設定を確認",
+      "commonCauses": {
+        "auth1": "フィードに認証または API キーが必要",
+        "rateLimit1": "このフィードに対してモニターの実行頻度が高すぎる",
+        "rateLimit2": "フィードに IP ごとのリクエスト制限がある",
+        "timeout1": "フィードの応答が遅い、または一時的に利用できない",
+        "network1": "フィードのホストに接続できない、または変更された"
+      },
+      "itemsColumns": {
+        "reviewed": "既読",
+        "created": "収集日時"
+      },
+      "reportsProduced": "この実行で作成されたレポート: {{count}}",
+      "reportsTitle": "レポートと設定",
+      "remediationSources": "上で示したフィードを編集または削除してから再試行してください。収集済みの更新は保持されます。",
+      "noLogsKept": "この実行のログは残っていません。各フィードの結果は統計を確認してください。",
+      "itemsStatusCollected": "収集済み",
+      "itemsStatusFiltered": "フィルターで除外",
+      "itemsStatusSummaryOnly": "要約のみ",
+      "titleForMonitor": "{{monitor}}、実行 #{{id}}",
+      "titleForRun": "実行 #{{id}}",
+      "itemsTotal_one": "{{total}} 件",
+      "itemsTotal_other": "{{total}} 件"
+    },
+    "sources": {
+      "title": "この実行のフィード",
+      "summary": "{{total}} 件中 {{working}} 件のフィードから {{items}} 件の更新。",
+      "feed": "フィード",
+      "result": "結果",
+      "collected": "収集済み",
+      "actions": "操作",
+      "unknown": "不明なフィード",
+      "count": "{{found}} 件中 {{ingested}} 件",
+      "edit": "フィードを編集",
+      "editAria": "フィードを編集: {{name}}"
+    },
+    "totalItems_one": "実行 {{total}} 件",
+    "totalItems_other": "実行 {{total}} 件"
+  },
+  "items": {
+    "sourcesError": "フィードを読み込めませんでした",
+    "unreadToday": "今日の新着",
+    "today": "今日収集",
+    "reviewedOnly": "既読",
+    "queuedForBriefing": "ブリーフィングキュー",
+    "sourceCatalogCapHint": "最初の {{count}} 件のフィードを表示しています。フィード画面のフィルターで絞り込めます。",
+    "allFeedsHint": "すべてのフィードの項目を表示",
+    "filters": {
+      "ingested": "全文",
+      "filtered": "フィルターで除外",
+      "error": "要約のみ",
+      "label": "収集したテキスト",
+      "summary": "要約"
+    },
+    "unknownSource": "不明なフィード",
+    "reviewed": "既読",
+    "rowStatusReviewed": "既読",
+    "includeInNextBriefing": "次のブリーフィングに含める",
+    "removeFromBriefingQueue": "ブリーフィングキューから削除",
+    "briefingAlreadyIncluded": "この項目はすでにブリーフィング出力に含まれています。",
+    "briefingIncluded": "次のブリーフィングキューに追加しました。",
+    "briefingRemoved": "ブリーフィングキューから削除しました。",
+    "briefingIncludeError": "項目をブリーフィングに含められませんでした。",
+    "queuedTag": "キュー済み",
+    "queue": {
+      "runPlaceholder": "実行を選択",
+      "runOption": "実行 #{{id}}",
+      "runRequired": "キューからレポートを生成するには実行を選択してください。",
+      "empty": "この実行にはキュー済み項目がありません。",
+      "generated": "キュー内の{{count}}件からレポートを作成しました。",
+      "generateError": "キュー済み項目からレポートを生成できませんでした。",
+      "generateReport": "キューからレポートを生成",
+      "generated_one": "キュー内の{{count}}件からレポートを作成しました。"
+    },
+    "markReviewed": "既読にする",
+    "markUnreviewed": "未読にする",
+    "markedReviewed": "既読にしました",
+    "markedUnreviewed": "未読にしました",
+    "batch": {
+      "markSelected": "選択項目を既読にする",
+      "markPage": "ページを既読にする",
+      "markAllFiltered": "一致するすべてを既読にする",
+      "scope": {
+        "selected": "選択した更新",
+        "page": "このページの更新",
+        "allFiltered": "絞り込んだすべての更新",
+        "selected_one": "選択した更新"
+      },
+      "noSelected": "未読の更新を 1 件以上選択してください。",
+      "noPage": "このページの更新はすべて既読です。",
+      "noFiltered": "一致する未読の更新はありません。",
+      "confirmSelectedTitle": "選択した更新を既読にしますか？",
+      "confirmPageTitle": "このページの更新を既読にしますか？",
+      "confirmAllFilteredTitle": "絞り込んだ更新をすべて既読にしますか？",
+      "confirmDescriptionScoped": "範囲: {{scope}}。{{count}} 件の更新を既読にします。",
+      "completedScoped": "{{scope}} {{count}} 件を既読にしました。",
+      "incompleteScoped": "{{scope}} {{success}} 件を既読にしました。一致する更新がまだ残っている可能性があります。",
+      "partialScoped": "{{scope}} {{success}} 件を既読にしました。{{failed}} 件は失敗しました。",
+      "failedScoped": "{{scope}}を既読にできませんでした。",
+      "progressLabel": "更新を既読にしています",
+      "progressComplete": "完了: {{succeeded}} 件を既読にし、{{failed}} 件は失敗しました。",
+      "progressIncomplete": "{{succeeded}} 件を既読にしました。一致する更新がまだ残っている可能性があります。",
+      "progressPartial": "完了: {{succeeded}} 件を既読にし、{{failed}} 件は失敗しました。",
+      "progressFailed": "{{failed}} 件の更新を既読にできませんでした。",
+      "failed": "更新を既読にできませんでした。",
+      "confirmDescriptionScoped_one": "範囲: {{scope}}。{{count}} 件の更新を既読にします。"
+    },
+    "savedViews": {
+      "saveDescription": "現在のフィード、スマートフィード、状態、検索のフィルターを保存します。",
+      "defaults": {
+        "needsReview": "未読すべて"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "ショートカット: j/k で移動、space で既読/未読を切り替え、o で元の更新を開く、? でヘルプを表示。",
+      "toggleReviewed": "選択した更新の既読/未読を切り替えます。",
+      "newFlow": "フィードの追加画面を開いて、新しいフィードを登録します。"
+    },
+    "filtersToggle": "フィードとフィルター: {{feed}}",
+    "toolsToggle": "保存済みビューと一括操作",
+    "backToList": "一覧に戻る",
+    "summaryOnly": {
+      "explain": "記事の全文を読み取れなかったため、フィードの要約を表示しています。サイトが自動読み取りをブロックしている可能性があります。",
+      "retry": "{{feed}}を再確認",
+      "retried": "フィードを確認しました。読み取れた場合は新しいテキストが表示されます。",
+      "retryError": "このフィードを確認できませんでした。後でもう一度お試しください。"
+    },
+    "totalItems_one": "{{total}} 件",
+    "totalItems_other": "{{total}} 件",
+    "stories": {
+      "group": "話題ごとにまとめる",
+      "error": "話題ごとにまとめられませんでした。すべての更新を表示しています。",
+      "none": "このページには、複数のフィードに共通する話題はありません。",
+      "heading": "{{count}} 件のフィードに同じ話題"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "除外した項目を記載",
+      "generate": "レポートを生成",
+      "created": "レポートを生成しました。",
+      "excludedTrail": "除外した項目",
+      "noExcluded": "この実行で除外された項目はありません。",
+      "runLabel": "{{monitor}}、{{time}}（実行 #{{id}}）",
+      "notStarted": "未開始",
+      "templateDefault": "標準レイアウト",
+      "openUpdates": "含める更新を選択"
+    },
+    "readiness": {
+      "legacyLiveOnly": "保存済みの根拠なし"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} 件のソース",
+      "sourceCount_other": "{{count}} 件のソース",
+      "alertCount_one": "アラート {{count}} 件",
+      "alertCount_other": "アラート {{count}} 件"
+    },
+    "evidence": {
+      "legacyTitle": "保存済みの根拠なし",
+      "reviewed": "既読",
+      "needsReview": "未読",
+      "columns": {
+        "state": "既読とキューの状態"
+      }
     }
   },
   "outputs": {
+    "totalItems": "レポート {{total}} 件",
+    "showAdvancedFilters": "フィルターをさらに表示",
+    "hideAdvancedFilters": "フィルターを一部非表示",
     "openInNewTabAria": "新しいタブで開く: {{title}}",
     "chatAboutAria": "これについてチャット: {{title}}",
     "downloadAria": "ダウンロード: {{title}}",
     "artifactMissing": "このアーティファクトは利用できなくなりました。",
     "artifactAuthError": "アクセスが拒否されました。サインインを確認してください。",
-    "artifactAccessError": "アクセスに失敗しました. サインインとサーバー接続を確認してください。"
+    "artifactAccessError": "アクセスに失敗しました. サインインとサーバー接続を確認してください。",
+    "untitled": "レポート #{{id}}",
+    "totalItems_one": "レポート {{total}} 件",
+    "totalItems_other": "レポート {{total}} 件"
+  },
+  "templates": {
+    "description": "テンプレートはブリーフィングとレポートの見た目を決めます。",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "ブリーフィング",
+        "description": "更新の番号付きリストと短い要約。"
+      },
+      "cti_osint_report_markdown": {
+        "name": "脅威インテリジェンスレポート",
+        "description": "エグゼクティブサマリー、調査結果、アラートの一致、根拠。"
+      },
+      "daily_md": {
+        "name": "シンプルなリスト",
+        "description": "番号付きの見出しのみ。"
+      },
+      "grouped_briefing_markdown": {
+        "name": "グループ別ブリーフィング",
+        "description": "更新をグループにまとめ、利用できる場合はエグゼクティブサマリーを付けます。"
+      },
+      "mece_markdown": {
+        "name": "タグ別ブリーフィング",
+        "description": "すべての更新を、最初のタグの下に 1 回ずつ掲載します。"
+      },
+      "news_briefing_markdown": {
+        "name": "ニュースブリーフィング",
+        "description": "変更点に続けて、時系列と使用したソースを掲載します。"
+      },
+      "newsletter_html": {
+        "name": "ニュースレター（HTML）",
+        "description": "更新ごとに 1 セクション。そのままメールで送れます。"
+      },
+      "newsletter_markdown": {
+        "name": "ニュースレター（Markdown）",
+        "description": "更新ごとに 1 セクション。記事全文へのリンク付き。"
+      },
+      "reading_digest_suggestions": {
+        "name": "リーディングダイジェスト",
+        "description": "ダイジェスト項目に続けて、おすすめの記事を掲載します。"
+      }
+    }
+  },
+  "settings": {
+    "description": "レポートの保存期間と、ブリーフィングで追うトピックを設定します。",
+    "ttl": {
+      "title": "レポートの保存期間",
+      "defaultOutput": "レポート",
+      "temporaryOutput": "一時レポートとプレビュー",
+      "note": "サーバーの管理者が設定します。",
+      "keepForever": "削除するまで"
+    },
+    "clusters": {
+      "title": "関連トピック",
+      "help": "トピックは、フィード全体から見つかった類似の記述をまとめたものです。モニターでトピックをオンにすると、そのモニターのブリーフィングに含まれます。",
+      "searchPlaceholder": "トピックを検索",
+      "selectJob": "トピックのオン/オフを切り替えるモニターを選択してください。",
+      "fetchError": "トピックを読み込めませんでした",
+      "updateError": "トピックを更新できませんでした",
+      "empty": "トピックはまだありません。モニターが更新を収集すると表示されます。",
+      "columns": {
+        "cluster": "トピック",
+        "members": "記述",
+        "subscribed": "含める"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | ウォッチリスト",
+  "subViews": {
+    "collect": "フィードとモニター",
+    "review": "更新とアクティビティ",
+    "reports": "レポートとテンプレート"
+  },
+  "containers": {
+    "delete": "ウォッチリストを削除",
+    "deleteTitle": "{{name}}を削除しますか？",
+    "deleteBody": "モニターの実行が止まり、この一覧から消えます。フィード、更新、レポートは保持され、削除直後なら元に戻せます。",
+    "deleted": "{{name}}を削除しました",
+    "undoDelete": "元に戻す",
+    "deleteError": "ウォッチリストを削除できませんでした",
+    "restoreError": "ウォッチリストを復元できませんでした",
+    "all": "すべてのウォッチリスト",
+    "problems": "問題 {{count}} 件",
+    "problems_one": "問題 {{count}} 件",
+    "unread": "未読 {{count}} 件",
+    "feedProblems": "問題のあるフィード: {{count}}",
+    "failingMonitors": "失敗しているモニター: {{count}}",
+    "noNextRun": "実行予定なし"
+  },
+  "audioProvider": {
+    "title": "利用できる音声プロバイダーがありません",
+    "action": "音声設定を開く",
+    "description": "このサーバーで音声プロバイダーが使えるようになるまで、音声の生成は失敗します。テキストのブリーフィングには影響しません。"
   }
 }

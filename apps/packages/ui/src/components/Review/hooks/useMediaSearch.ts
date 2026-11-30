@@ -1,8 +1,9 @@
 import { useState, useCallback, useEffect, useMemo, useRef, useId } from 'react'
 import { useConnectionStore } from '@/store/connection'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { watchChatAccountChanges } from '@/services/chat-account-boundary'
 import { bgRequest } from '@/services/background-proxy'
+import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { classifyBackendUnreachableError } from '@/services/backend-unreachable'
 import { useDebounce } from '@/hooks/useDebounce'
 import {
@@ -32,9 +33,24 @@ import {
   readNotesTotal
 } from '@/components/Review/reviewNotesRequest'
 import type { MediaResultItem } from '@/components/Media/types'
+import { isMediaTypesCacheFresh } from '@/components/Review/mediaTypeCache'
 
 const MEDIA_KEYWORD_ENDPOINT_RETRY_COOLDOWN_MS = 30_000
 const EMPTY_MEDIA_RESULTS: MediaResultItem[] = []
+const mediaTypeFacets = new WeakMap<QueryClient, {
+  revision: number
+  cachedAt: number
+  types: string[]
+}>()
+
+async function getMediaTypeCacheRevision(): Promise<number | null> {
+  try {
+    return await tldwClient.getDomainCacheRevision()
+  } catch {
+    // A listing can still succeed when a reusable account scope is unavailable.
+    return null
+  }
+}
 
 export const deriveMediaMeta = (m: any): {
   type: string
@@ -256,6 +272,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     queryClient.removeQueries({ queryKey: ['media-search', lifetimeKey] })
   }, [queryClient, lifetimeKey])
   const lifetime = useMediaRequestLifetime(() => {
+    mediaTypeFacets.delete(queryClient)
     queryClient.removeQueries({ queryKey: ['media-search', lifetimeKey] })
     setMediaTotal(0)
     setNotesTotal(0)
@@ -455,10 +472,28 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
               actualMediaCount = serverTotal
             }
           } else if (!hasQuery && !hasMediaFilters) {
+            // Cache across visits only after the API client verifies the active account.
+            const cached = mediaTypeFacets.get(queryClient)
+            const owner = getMediaTypeCacheRevision()
+            // The first listing can start immediately. Only reusing a previous visit needs to wait.
+            const revision = cached ? await owner : null
+            signal.throwIfAborted()
+            const configSnapshot = revision === null ? undefined : tldwClient.getDomainCacheConfigSnapshot(revision)
+            const fresh = revision !== null && cached?.revision === revision && isMediaTypesCacheFresh(cached.cachedAt)
+            if (fresh) setAvailableMediaTypes(previous => previous.length ? previous : cached.types)
             const listing = await request<any>({
-              path: `/api/v1/media/?page=${page}&results_per_page=${pageSize}&include_keywords=true` as any,
+              path: `/api/v1/media/?page=${page}&results_per_page=${pageSize}&include_keywords=true${fresh ? '' : '&include_media_types=true'}` as any,
+              ...(configSnapshot ? { configSnapshot } : {}),
               method: 'GET' as any
             })
+            const currentRevision = await owner
+            signal.throwIfAborted()
+            if (currentRevision !== null) tldwClient.assertDomainCacheRevision(currentRevision)
+            const reportedTypes = Array.isArray(listing?.media_types)
+              ? new Set<string>(listing.media_types
+                  .filter((value: unknown) => typeof value === 'string' && value.trim())
+                  .map((value: string) => value.trim().toLowerCase()))
+              : null
             const items = Array.isArray(listing?.items) ? listing.items : []
             const pagination = listing?.pagination
             const mediaServerTotal = Number(pagination?.total_items || items.length || 0)
@@ -468,7 +503,9 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
               const id = m?.id ?? m?.media_id ?? m?.pk ?? m?.uuid
               const meta = deriveMediaMeta(m)
               const type = meta.type
-              if (type && !availableMediaTypesSet.has(type)) {
+              if (type && reportedTypes) {
+                reportedTypes.add(type)
+              } else if (type && !availableMediaTypesSet.has(type)) {
                 setAvailableMediaTypes((prev) =>
                   prev.includes(type) ? prev : [...prev, type]
                 )
@@ -484,6 +521,16 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 meta: meta,
                 raw: m
               })
+            }
+            if (reportedTypes) {
+              const types = [...reportedTypes].sort()
+              setAvailableMediaTypes(types)
+              if (currentRevision !== null) {
+                mediaTypeFacets.set(queryClient, { revision: currentRevision, types, cachedAt: Date.now() })
+              }
+            } else if (!items.length && pagination?.total_items === 0) {
+              mediaTypeFacets.delete(queryClient)
+              setAvailableMediaTypes([])
             }
           } else {
             const body = buildMediaSearchPayload({
@@ -645,6 +692,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     metadataMatchMode,
     lifetime,
     scopedRequest,
+    queryClient,
     metadataFilters,
     mediaApiUnavailable,
     markMediaApiUnavailable,
@@ -687,8 +735,9 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   })
   const safeRefetch = useCallback((...args: Parameters<typeof refetch>) => {
     if (lifetime.current.signal.aborted) return Promise.resolve(undefined)
+    mediaTypeFacets.delete(queryClient)
     return refetch(...args)
-  }, [lifetime, refetch])
+  }, [lifetime, queryClient, refetch])
   const isCurrent = useCallback(() => !lifetime.current.signal.aborted, [lifetime])
   const refreshRef = useRef(safeRefetch)
   refreshRef.current = safeRefetch
@@ -1050,8 +1099,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const handleSearch = useCallback(() => {
     if (lifetime.current.signal.aborted) return
     setPage(1)
-    refetch()
-  }, [refetch, lifetime])
+    safeRefetch()
+  }, [safeRefetch, lifetime])
 
   return {
     // State

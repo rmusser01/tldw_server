@@ -2133,46 +2133,27 @@ class McpHubRepo:
     ) -> dict[str, Any]:
         scope_type = _normalize_scope_type(owner_scope_type)
         now = datetime.now(timezone.utc)
-        ts = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
-        active_value: bool | int = is_active if getattr(self.db_pool, "pool", None) is not None else int(is_active)
-        await self.db_pool.execute(
-            """
+        is_postgres = getattr(self.db_pool, "pool", None) is not None
+        ts = now if is_postgres else now.isoformat()
+        params = (
+            name.strip(), description, scope_type, owner_scope_id,
+            is_active if is_postgres else int(is_active), actor_id, actor_id, ts, ts,
+        )
+        query = """
             INSERT INTO mcp_workspace_set_objects (
                 name, description, owner_scope_type, owner_scope_id, is_active,
                 created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                name.strip(),
-                description,
-                scope_type,
-                owner_scope_id,
-                active_value,
-                actor_id,
-                actor_id,
-                ts,
-                ts,
-            ),
-        )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_workspace_set_objects
-            WHERE name = ?
-              AND owner_scope_type = ?
-              AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
-                OR owner_scope_id = ?
-              )
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-        )
-        if not row:
+        """
+        if is_postgres:
+            row = await self.db_pool.fetchone(f"{query} RETURNING id", params)
+            inserted_id = row["id"] if row else None
+        else:
+            cursor = await self.db_pool.execute(query, params)
+            inserted_id = cursor.lastrowid
+        if inserted_id is None:
             return {}
-        created = await self.get_workspace_set_object(int(row["id"]))
-        return created or {}
+        return await self.get_workspace_set_object(int(inserted_id)) or {}
 
     async def get_workspace_set_object(self, workspace_set_object_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -2273,12 +2254,11 @@ class McpHubRepo:
         return await self.get_workspace_set_object(workspace_set_object_id)
 
     async def delete_workspace_set_object(self, workspace_set_object_id: int) -> bool:
-        cursor = await self.db_pool.execute(
+        result = await self.db_pool.execute(
             "DELETE FROM mcp_workspace_set_objects WHERE id = ?",
             (int(workspace_set_object_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(result)
 
     async def create_shared_workspace_entry(
         self,
@@ -2465,6 +2445,27 @@ class McpHubRepo:
         rowcount = getattr(cursor, "rowcount", 0)
         return bool(rowcount and rowcount > 0)
 
+    async def list_workspace_set_member_ids_by_scope(
+        self, *, owner_scope_type: str | None, owner_scope_id: int | None,
+    ) -> dict[int, list[str]]:
+        """Read ordered member IDs for the same scope as the visible set catalog."""
+        scope_type = _normalize_scope_type(owner_scope_type) if owner_scope_type is not None else None
+        rows = await self.db_pool.fetchall(
+            """
+            SELECT m.workspace_set_object_id, m.workspace_id
+            FROM mcp_workspace_set_object_members m
+            JOIN mcp_workspace_set_objects s ON s.id = m.workspace_set_object_id
+            WHERE (CAST(? AS TEXT) IS NULL OR s.owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR s.owner_scope_id = ?)
+            ORDER BY m.workspace_set_object_id, m.workspace_id
+            """,
+            (scope_type, scope_type, owner_scope_id, owner_scope_id),
+        )
+        members: dict[int, list[str]] = {}
+        for row in rows:
+            members.setdefault(int(row["workspace_set_object_id"]), []).append(str(row["workspace_id"]))
+        return members
+
     async def list_workspace_set_members(self, workspace_set_object_id: int) -> list[dict[str, Any]]:
         rows = await self.db_pool.fetchall(
             """
@@ -2510,7 +2511,7 @@ class McpHubRepo:
         return self._normalize_workspace_set_member_row(self._row_to_dict(row) if row else None) or {}
 
     async def delete_workspace_set_member(self, workspace_set_object_id: int, workspace_id: str) -> bool:
-        cursor = await self.db_pool.execute(
+        result = await self.db_pool.execute(
             """
             DELETE FROM mcp_workspace_set_object_members
             WHERE workspace_set_object_id = ?
@@ -2518,8 +2519,7 @@ class McpHubRepo:
             """,
             (int(workspace_set_object_id), str(workspace_id or "").strip()),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(result)
 
     async def create_policy_assignment(
         self,

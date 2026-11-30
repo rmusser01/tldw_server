@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "تبديل الحالة النشطة: {{name}}", "checkNow": "التحقق الآن: {{name}}", "openWebsite": "فتح موقع المصدر: {{name}}", "openHealth": "فتح حالة المصدر: {{name}}", "edit": "تعديل المصدر: {{name}}", "delete": "حذف المصدر: {{name}}" },
-    "item": { "open": "فتح التحديث: {{title}}", "select": "تحديد التحديث: {{title}}", "description": "{{state}}. المصدر: {{source}}." },
-    "output": { "openNewTab": "فتح {{title}} في علامة تبويب جديدة", "chat": "الدردشة حول {{title}}", "download": "تنزيل {{title}}", "close": "إغلاق المعاينة: {{title}}" },
-    "health": { "show": "إظهار تفاصيل حالة قوائم المراقبة", "hide": "إخفاء تفاصيل حالة قوائم المراقبة", "refresh": "تحديث حالة قوائم المراقبة", "settings": "فتح إعدادات قوائم المراقبة" },
-    "delivery": { "email": "إرسال كل تقرير إلى المستلمين المحددين عند التفعيل.", "chatbook": "نشر كل تقرير في Chatbook عند التفعيل." },
-    "help": { "open": "فتح مساعدة قوائم المراقبة", "title": "مساعدة قوائم المراقبة" }
-  },
-  "items": {
-    "queuedForBriefing": "في قائمة انتظار الإحاطة",
-    "includeInNextBriefing": "أدرج في الإحاطة التالية",
-    "removeFromBriefingQueue": "إزالة من قائمة انتظار الإحاطة",
-    "briefingAlreadyIncluded": "هذا العنصر مُضمَّن بالفعل في مخرجات الإحاطة.",
-    "briefingIncluded": "تمت الإضافة إلى قائمة انتظار الإحاطة التالية.",
-    "briefingRemoved": "تمت الإزالة من قائمة انتظار الإحاطة.",
-    "briefingIncludeError": "تعذر إدراج العنصر في الإحاطة.",
-    "queuedTag": "قيد الانتظار",
-    "queue": {
-      "runPlaceholder": "اختر تشغيلًا",
-      "runOption": "تشغيل رقم {{id}}",
-      "runRequired": "اختر تشغيلًا لإنشاء تقرير من العناصر في قائمة الانتظار.",
-      "empty": "لم يتم العثور على عناصر في قائمة الانتظار لهذا التشغيل.",
-      "generated": "تم إنشاء تقرير من {{count}} عنصر{{plural}} في قائمة الانتظار.",
-      "generateError": "تعذر إنشاء تقرير من العناصر في قائمة الانتظار.",
-      "generateReport": "إنشاء تقرير من قائمة الانتظار"
+    "source": {
+      "toggleActive": "تبديل الحالة النشطة: {{name}}",
+      "checkNow": "التحقق الآن: {{name}}",
+      "openWebsite": "فتح موقع الخلاصة: {{name}}",
+      "openHealth": "فتح حالة الخلاصة: {{name}}",
+      "edit": "تعديل الخلاصة: {{name}}",
+      "delete": "حذف الخلاصة: {{name}}"
+    },
+    "item": {
+      "open": "فتح التحديث: {{title}}",
+      "select": "تحديد التحديث: {{title}}",
+      "description": "{{state}}. المصدر: {{source}}."
+    },
+    "output": {
+      "openNewTab": "فتح {{title}} في علامة تبويب جديدة",
+      "chat": "الدردشة حول {{title}}",
+      "download": "تنزيل {{title}}",
+      "close": "إغلاق المعاينة: {{title}}"
+    },
+    "health": {
+      "show": "إظهار تفاصيل حالة قوائم المراقبة",
+      "hide": "إخفاء تفاصيل حالة قوائم المراقبة",
+      "refresh": "تحديث حالة قوائم المراقبة",
+      "settings": "فتح إعدادات قوائم المراقبة"
+    },
+    "delivery": {
+      "email": "إرسال كل تقرير إلى المستلمين المحددين عند التفعيل.",
+      "chatbook": "نشر كل تقرير في Chatbook عند التفعيل."
+    },
+    "help": {
+      "open": "فتح مساعدة قوائم المراقبة",
+      "title": "مساعدة قوائم المراقبة"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "التحديثات المجمّعة من خلاصاتك"
+  },
+  "mobileNav": {
+    "sourcesDescription": "الخلاصات والمجموعات والوسوم وعمليات الاستيراد"
   },
   "setupWizard": {
     "title": "إنشاء قائمة مراقبة",
     "containerTitle": "إنشاء قائمة مراقبة",
-    "containerHelp": "سمِّها، ثم اختر المصادر والجدول والتنسيق والتسليم. لا يُحفظ شيء حتى تختبر أو تفعّل.",
+    "containerHelp": "سمِّها، ثم اختر الخلاصات والجدول والتنسيق والتسليم. لا يُحفظ شيء حتى تختبر أو تفعّل.",
     "actions": {
-      "continue": "المتابعة إلى المصادر",
+      "continue": "المتابعة إلى الخلاصات",
       "createOnly": "إنشاء بدون موجز"
     },
     "sections": {
@@ -67,16 +81,16 @@
     },
     "startModes": {
       "sources": {
-        "label": "البدء من المصادر",
-        "description": "أنشئ قائمة مراقبة بموجزات أولية ومراقب اختياري."
+        "label": "البدء من الخلاصات",
+        "description": "أنشئ قائمة مراقبة بخلاصات أولية ومراقب اختياري."
       },
       "topic": {
         "label": "البدء من موضوع",
-        "description": "أنشئ هدف قائمة المراقبة أولاً، ثم أضف الموجزات قبل بدء الجمع."
+        "description": "أنشئ هدف قائمة المراقبة أولاً، ثم أضف الخلاصات قبل بدء الجمع."
       },
       "report_goal": {
         "label": "البدء من هدف التقرير",
-        "description": "حدد هدف الموجز أولاً، ثم صِل المصادر والقوالب."
+        "description": "حدد هدف الموجز أولاً، ثم صِل الخلاصات والقوالب."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "أنشئ قائمة مراقبة أولاً باستخدام إجراء الإعداد أعلاه، ثم أضف الخلاصات أو المراقبين أو التقارير."
+    },
+    "attention": {
+      "runs": "عمليات تشغيل تحتاج إلى مراجعة ({{count}})",
+      "outputs": "تقارير تحتاج إلى مراجعة ({{count}})",
+      "heading": "يتطلب الانتباه"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "من أصل {{total}} من العناصر النموذجية، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "إعداد الموجز",
       "open": "إعداد الموجز",
       "progress": "خطوات إعداد الموجز",
       "steps": {
-        "sources": "المصادر",
+        "sources": "الخلاصات",
         "cadence": "الدورية",
         "briefing": "الموجز",
         "delivery": "التسليم",
@@ -99,35 +128,35 @@
         "next": "المتابعة إلى {{step}}"
       },
       "source": {
-        "existing": "استخدام المصادر الموجودة",
-        "new": "إضافة مصدر جديد",
-        "fallback": "المصدر {{id}}"
+        "existing": "استخدام الخلاصات الموجودة",
+        "new": "إضافة خلاصة جديدة",
+        "fallback": "الخلاصة {{id}}"
       },
       "sources": {
-        "help": "اختر مصادر موجودة أو أضف مصدراً جديداً، ثم اختبر الاتصال للتأكد من جاهزيته.",
+        "help": "اختر خلاصات موجودة أو أضف خلاصة جديدة، ثم اختبر الاتصال.",
         "urlsHelp": "عنوان واحد في كل سطر. الصق عناوين الخلاصات، أو الصفحة الرئيسية لموقع ثم اختبرها للعثور على خلاصته.",
         "nameOptional": "اختياري"
       },
-      "sourcesLoading": "جارٍ تحميل المصادر...",
-      "sourcesError": "تعذر تحميل الموجزات لأداة الإعداد.",
+      "sourcesLoading": "جارٍ تحميل الخلاصات...",
+      "sourcesError": "تعذر تحميل الخلاصات لأداة الإعداد.",
       "sourceTest": {
-        "action": "اختبار المصدر",
-        "ready": "المصدر جاهز.",
-        "cancelled": "أُلغي اختبار المصدر.",
-        "failed": "فشل اختبار المصدر. {{message}}",
+        "action": "اختبار الخلاصة",
+        "ready": "الخلاصة جاهزة.",
+        "cancelled": "أُلغي اختبار الخلاصة.",
+        "failed": "فشل اختبار الخلاصة. {{message}}",
         "summary": "الجاهز: {{ready}}، والمصفّى: {{filtered}}",
         "sample": "عناصر نموذجية",
         "readyItem": "جاهز",
         "filteredItem": "مصفّى",
         "untitled": "عنصر بلا عنوان",
-        "empty": "يمكن الوصول إلى المصدر لكنه لم يُرجع أي تحديثات. تأكد من أن الرابط يشير إلى خلاصة أو صفحة قائمة.",
-        "results": "نتائج اختبار المصادر",
+        "empty": "يمكن الوصول إلى الخلاصة لكنها لم تُرجع أي تحديثات. تأكد من أن الرابط يشير إلى خلاصة أو صفحة قائمة.",
+        "results": "نتائج اختبار الخلاصات",
         "useFeed": "استخدام {{url}}"
       },
       "fields": {
-        "sources": "المصادر",
-        "sourceName": "اسم المصدر",
-        "sourceUrl": "عنوان URL للمصدر",
+        "sources": "الخلاصات",
+        "sourceName": "اسم الخلاصة",
+        "sourceUrl": "عنوان URL للخلاصة",
         "monitorName": "اسم المراقب",
         "schedule": "الجدول",
         "timezone": "المنطقة الزمنية",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "ماذا تريد أن تنشئ؟",
-        "help": "اختر الصيغة التحريرية. تبقى كل الخيارات مستندة إلى المصادر التي حددتها.",
+        "help": "اختر الصيغة التحريرية. تبقى كل الخيارات مستندة إلى الخلاصات التي حددتها.",
         "advanced": "إعدادات الموجز المتقدمة"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "الجدول",
-          "sources": "المصادر",
+          "sources": "الخلاصات",
           "artifacts": "المخرجات",
           "format": "الصيغة",
           "showName": "اسم البرنامج",
@@ -233,13 +262,13 @@
           "manual": "يدوي فقط",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} من المصادر",
-        "sources_zero": "{{count}} مصادر",
-        "sources_one": "{{count}} مصدر",
-        "sources_two": "{{count}} مصدران",
-        "sources_few": "{{count}} مصادر",
-        "sources_many": "{{count}} مصدرًا",
-        "sources_other": "{{count}} مصدر",
+        "sources": "{{count}} من الخلاصات",
+        "sources_zero": "{{count}} خلاصات",
+        "sources_two": "خلاصتان ({{count}})",
+        "sources_few": "{{count}} خلاصات",
+        "sources_many": "{{count}} خلاصة",
+        "sources_one": "{{count}} خلاصة",
+        "sources_other": "{{count}} خلاصة",
         "artifacts": {
           "textReport": "تقرير نصي",
           "showNotes": "ملاحظات البرنامج",
@@ -262,17 +291,17 @@
         "programWithSpeakers": "{{format}} {{speakers}}",
         "cast": "{{count}} من المشاركين",
         "cast_zero": "{{count}} مشاركين",
-        "cast_one": "{{count}} مشارك",
         "cast_two": "{{count}} مشاركان",
         "cast_few": "{{count}} مشاركين",
         "cast_many": "{{count}} مشاركًا",
+        "cast_one": "{{count}} مشارك",
         "cast_other": "{{count}} مشارك",
         "duration": "بهدف {{count}} دقيقة",
         "duration_zero": "بهدف {{count}} دقائق",
-        "duration_one": "بهدف {{count}} دقيقة",
         "duration_two": "بهدف {{count}} دقيقتين",
         "duration_few": "بهدف {{count}} دقائق",
         "duration_many": "بهدف {{count}} دقيقة",
+        "duration_one": "بهدف {{count}} دقيقة",
         "duration_other": "بهدف {{count}} دقيقة",
         "destinations": {
           "email": "البريد: {{recipients}}",
@@ -290,7 +319,7 @@
         "audioTestRequired": "أنشئ عينة صوتية أو اختباراً كاملاً بنجاح قبل التفعيل.",
         "progress": "تقدم الاختبار",
         "stages": {
-          "collection": "جمع المصادر",
+          "collection": "جمع الخلاصات",
           "selection": "تحديد التحديثات",
           "text": "إنشاء التقرير",
           "audio": "إنشاء الصوت",
@@ -331,9 +360,9 @@
         "failed": "تعذر تفعيل الجدول. حُفظت مسودتك. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "اختر مصدراً واحداً على الأقل قبل المتابعة.",
-        "sourceNameRequired": "أدخل اسم المصدر.",
-        "sourceUrlInvalid": "أدخل عنوان مصدر HTTP أو HTTPS صالحاً.",
+        "sourcesRequired": "اختر خلاصة واحدة على الأقل قبل المتابعة.",
+        "sourceNameRequired": "أدخل اسم الخلاصة.",
+        "sourceUrlInvalid": "أدخل عنوان خلاصة HTTP أو HTTPS صالحاً.",
         "monitorNameRequired": "أدخل اسم المراقب.",
         "timezoneInvalid": "أدخل منطقة زمنية صالحة وفق IANA.",
         "intervalInvalid": "أدخل فاصل جدول مدعوماً.",
@@ -350,6 +379,10 @@
       },
       "validationError": "راجع الحقول المميزة قبل المتابعة."
     },
+    "failedRuns": {
+      "title": "أحدث عمليات التشغيل الفاشلة",
+      "viewRunAria": "عرض التشغيل: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "أحدث موجز",
@@ -360,19 +393,19 @@
         "manual": "لم يُنشأ أي موجز بعد. شغّل المراقب عندما تكون جاهزًا."
       },
       "generatedAt": "تم الإنشاء {{date}}",
-      "untitled": "موجز {{runId}}",
-      "artifacts": "تقرير / صوت",
-      "audio": "صوت",
-      "audioFailed": "صوت فشل",
+      "untitled": "التشغيل {{runId}}",
+      "artifacts": "حالة المخرجات",
+      "audio": "الصوت",
+      "audioFailed": "فشل الصوت",
       "ready": "جاهز",
       "saved": "محفوظ",
       "waiting": "قيد الانتظار",
-      "script": "صوت تقرير",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "النص الصوتي",
+      "stageWithStatus": "مرحلة {{stage}}: {{status}}",
       "noUpdates": "لم يتم العثور على تحديثات مؤهلة. تم حفظ {{noun}} للحالة.",
       "nextRun": "التشغيل التالي: {{date}}",
-      "nextRunRelative": "التشغيل التالي: {{relative}}",
-      "counts": "موجز: مضمّن, غير مقروء, جديد",
+      "nextRunRelative": "يبدأ {{relative}}",
+      "counts": "أعداد الموجز",
       "count": {
         "included": "مضمّن {{count}}",
         "unread": "غير مقروء {{count}}",
@@ -388,9 +421,9 @@
         "sources_other": "{{count}} مصادر متتبّعة"
       },
       "delivery": {
-        "reports": "عرض كل التقارير",
-        "retryAria": "إعادة المحاولة {{adapter}}: {{name}}",
-        "retryUnknownAria": "النتيجة غير معروفة. إعادة المحاولة {{adapter}}: {{name}}",
+        "reports": "التقارير",
+        "retryAria": "إعادة محاولة التسليم عبر {{adapter}}: {{name}}",
+        "retryUnknownAria": "مراجعة التسليم عبر {{adapter}} وإعادة محاولته: {{name}}",
         "reviewRetry": "مراجعة وإعادة المحاولة",
         "unknownConfirmation": "لم يؤكد المزوّد تسليم {{adapter}}. قد تؤدي إعادة المحاولة إلى إرسال نسخة مكررة. راجع الوجهة ولا تتابع إلا إذا كان هذا الخطر مقبولًا. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -408,13 +441,13 @@
         "reviewTitle": "مراجعة {{adapter}} التسليم"
       },
       "playback": {
-        "region": "صوت: {{name}}",
+        "region": "تشغيل الصوت: {{name}}",
         "playAria": "تشغيل {{name}}",
         "pauseAria": "إيقاف {{name}} مؤقتًا",
         "resumeAria": "استئناف {{name}}",
-        "seekAria": "صوت: {{name}}",
+        "seekAria": "التنقل داخل {{name}}",
         "loading": "جارٍ تحميل الصوت",
-        "error": "صوت فشل. فتح تقرير / إعادة الإنشاء صوت.",
+        "error": "تعذر تشغيل الصوت. افتح التقرير أو أعد إنشاء الصوت.",
         "play": "تشغيل",
         "pause": "إيقاف مؤقت",
         "resume": "استئناف",
@@ -422,11 +455,11 @@
         "missing": "صوت لم يعد متاحًا."
       },
       "actions": {
-        "label": "أحدث موجز",
+        "label": "إجراءات أحدث موجز",
         "openReport": "فتح {{report}}",
         "openReportAria": "فتح {{report}}: {{name}}",
         "regenerateAudio": "إعادة الإنشاء صوت",
-        "regenerateAudioAria": "إعادة الإنشاء {{style}} {{noun}} صوت: {{name}}",
+        "regenerateAudioAria": "إعادة إنشاء الصوت ({{style}} {{noun}}): {{name}}",
         "retry": "إعادة المحاولة",
         "retrySaveAria": "إعادة المحاولة محفوظ تقرير: {{name}}",
         "retryTextAria": "إعادة المحاولة تقرير: {{name}}",
@@ -442,17 +475,17 @@
         "reviewScriptAria": "مراجعة صوت تقرير: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} فشل. فحص التشغيل {{runId}}.",
-        "delivered": "{{name}}: تم التسليم.",
-        "nextRunUpdated": "{{name}}: التشغيل التالي.",
-        "partialAudioFailure": "{{name}}: ملاحظات العرض جاهز, صوت فشل.",
-        "readyText": "{{name}}: تقرير جاهز.",
-        "readyWithAudio": "{{name}}: جاهز. صوت / ملاحظات العرض.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "فشل {{name}}. افحص التشغيل {{runId}} لمعالجة المشكلة.",
+        "delivered": "تم تسليم {{name}}.",
+        "nextRunUpdated": "تم تحديث التشغيل التالي: {{name}}.",
+        "partialAudioFailure": "{{name}}: ملاحظات العرض جاهزة، لكن تعذر إنشاء الصوت.",
+        "readyText": "{{name}} جاهز. التقرير متاح.",
+        "readyWithAudio": "{{name}} جاهز. الصوت وملاحظات العرض متاحان.",
+        "stageProgress": "{{name}}: مرحلة {{stage}} - {{status}}.",
         "testQueued": "تمت جدولة التشغيل. سيظهر التقدم في أحدث موجز."
       },
-      "retryError": "إعادة المحاولة فشل. فحص التشغيل.",
-      "regenerateError": "إعادة الإنشاء صوت: فشل.",
+      "retryError": "تعذرت إعادة محاولة هذه المرحلة من الموجز. افحص التشغيل لمعرفة التفاصيل.",
+      "regenerateError": "تعذرت إعادة إنشاء الصوت. افحص التشغيل لمعرفة التفاصيل.",
       "testError": "تعذر بدء التشغيل.",
       "status": {
         "ready": "جاهز",
@@ -473,12 +506,12 @@
         "partial": "جزئي"
       },
       "stages": {
-        "renderText": "تقرير",
-        "persistText": "محفوظ تقرير",
-        "composeScript": "صوت تقرير",
-        "persistScript": "محفوظ صوت تقرير",
-        "generateAudio": "صوت",
-        "persistAudio": "محفوظ صوت"
+        "renderText": "التقرير النصي",
+        "persistText": "حفظ التقرير في التقارير",
+        "composeScript": "النص الصوتي",
+        "persistScript": "حفظ النص الصوتي",
+        "generateAudio": "الصوت",
+        "persistAudio": "حفظ الصوت"
       },
       "nouns": {
         "briefing": "موجز",
@@ -497,14 +530,617 @@
         "generateAudio": "جارٍ إنشاء صوت",
         "persistAudio": "جارٍ حفظ صوت"
       }
+    },
+    "firstBriefing": {
+      "help": "اختر الخلاصات والجدول والصيغة للحصول على موجزك الأول."
+    },
+    "nextRunReaderTime": "{{time}} بتوقيتك",
+    "runNow": {
+      "confirmTitle": "تشغيل هذا الموجز وتسليمه؟",
+      "confirmBody": "سيُرسل ناتج هذا التشغيل أيضاً إلى:",
+      "confirm": "تشغيل وتسليم"
+    },
+    "firstRun": {
+      "other": "أو ابدأ بالخلاصات وأعدّ الموجز لاحقاً.",
+      "addFeed": "إضافة خلاصة",
+      "importFeeds": "استيراد خلاصات"
+    },
+    "allClear": {
+      "scheduled": "لا توجد مشكلات. {{nextRun}}.",
+      "manual": "لا توجد مشكلات. لا يوجد مراقب مجدول للتشغيل."
+    },
+    "stats": {
+      "feedProblems": "بها مشكلات: {{count}}",
+      "monitorsActive": "النشط: {{active}} من {{total}}",
+      "unread": "غير مقروء: {{count}}",
+      "running": "قيد التشغيل: {{count}}"
+    }
+  },
+  "notifications": {
+    "runCompletedGroupedDescription_zero": "لم تكتمل أي عملية تشغيل.",
+    "runCompletedGroupedDescription_two": "اكتملت عمليتا تشغيل بنجاح.",
+    "runCompletedGroupedDescription_few": "اكتملت {{count}} عمليات تشغيل بنجاح.",
+    "runCompletedGroupedDescription_many": "اكتملت {{count}} عملية تشغيل بنجاح.",
+    "runFailedGroupedDescription_zero": "لم تفشل أي عملية تشغيل. {{hint}}",
+    "runFailedGroupedDescription_two": "فشلت عمليتا تشغيل. {{hint}}",
+    "runFailedGroupedDescription_few": "فشلت {{count}} عمليات تشغيل. {{hint}}",
+    "runFailedGroupedDescription_many": "فشلت {{count}} عملية تشغيل. {{hint}}",
+    "runStalledDescription_zero": "لا توجد عمليات تشغيل متوقفة. {{hint}}",
+    "runStalledDescription_two": "يبدو أن عمليتي تشغيل متوقفتان. {{hint}}",
+    "runStalledDescription_few": "يبدو أن {{count}} عمليات تشغيل متوقفة. {{hint}}",
+    "runStalledDescription_many": "يبدو أن {{count}} عملية تشغيل متوقفة. {{hint}}",
+    "failureHints": {
+      "auth": "قد تتطلب الخلاصة مصادقة. تحقق من بيانات الاعتماد أو قواعد الوصول.",
+      "rateLimit": "تحدّ الخلاصة من معدل الطلبات. قلّل تكرار الجدول ثم أعد المحاولة.",
+      "timeout": "انتهت مهلة طلب الخلاصة. أعد المحاولة أو قلّل عدد الطلبات المتزامنة لها.",
+      "dns": "تعذر العثور على مضيف الخلاصة. تحقق من عنوان URL للخلاصة ومن توفر DNS.",
+      "network": "تعذر الوصول إلى الخلاصة. تحقق من الاتصال ومن توفر العنوان.",
+      "unknown": "افتح تفاصيل التشغيل لفحص السجلات وضبط إعدادات الخلاصة أو المرشحات."
+    },
+    "stalledHint": "افتح «النشاط» لفحص السجلات، ثم ألغِ التشغيل أو أعد محاولته.",
+    "runPartialTitle": "انتهى التشغيل مع مشكلات",
+    "runPartialDescription": "التشغيل رقم {{id}}: {{hint}}",
+    "runPartialGroupedTitle": "انتهت عمليات التشغيل مع مشكلات",
+    "runPartialGroupedDescription": "عمليات تشغيل بخلاصات فيها مشكلات: {{count}}.",
+    "runPartialGroupedDescription_zero": "لم تواجه الخلاصات مشكلات في أي عملية تشغيل.",
+    "runPartialGroupedDescription_two": "واجهت خلاصات مشكلات في عمليتي تشغيل.",
+    "runPartialGroupedDescription_few": "واجهت خلاصات مشكلات في {{count}} عمليات تشغيل.",
+    "runPartialGroupedDescription_many": "واجهت خلاصات مشكلات في {{count}} عملية تشغيل.",
+    "runCompletedGroupedDescription_one": "اكتملت عملية تشغيل واحدة بنجاح.",
+    "runCompletedGroupedDescription_other": "اكتملت {{count}} عملية تشغيل بنجاح.",
+    "runFailedGroupedDescription_one": "فشلت عملية تشغيل واحدة. {{hint}}",
+    "runFailedGroupedDescription_other": "فشلت {{count}} عملية تشغيل. {{hint}}",
+    "runStalledDescription_one": "يبدو أن عملية تشغيل واحدة متوقفة. {{hint}}",
+    "runStalledDescription_other": "يبدو أن {{count}} عملية تشغيل متوقفة. {{hint}}",
+    "runPartialGroupedDescription_one": "واجهت خلاصات مشكلات في عملية تشغيل واحدة.",
+    "runPartialGroupedDescription_other": "واجهت خلاصات مشكلات في {{count}} عملية تشغيل."
+  },
+  "errors": {
+    "next": {
+      "dns": "تأكد من إمكانية العثور على مضيف الخلاصة ثم أعد المحاولة."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "إضافة خلاصة",
+      "createMonitor": "إضافة مراقب",
+      "openOverview": "فتح «نظرة عامة»",
+      "openAlerts": "فتح «التنبيهات»"
+    },
+    "keyHint": "اضغط . في هذه الصفحة لفتح الأوامر.",
+    "categories": {
+      "navigate": "التنقل",
+      "create": "الإنشاء",
+      "action": "الإجراءات"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "تبديل علامة التبويب",
+    "newEntity": "إضافة خلاصة (أو مراقب، في «المراقبون»)"
+  },
+  "alerts": {
+    "rulesDescription": "احصل على إشعار عندما يطابق تحديث جديد كلمة مفتاحية أو واصفاً أو تصنيفاً أو كياناً أو مصدراً. تظهر عمليات التشغيل الفاشلة ومشكلات الخلاصات في «النشاط».",
+    "totalItems_zero": "التنبيهات: {{total}}",
+    "totalItems_two": "التنبيهات: {{total}}",
+    "totalItems_few": "التنبيهات: {{total}}",
+    "totalItems_many": "التنبيهات: {{total}}",
+    "form": {
+      "sourceTags": "وسوم الخلاصات"
+    },
+    "filters": {
+      "feed": "الخلاصة",
+      "allFeeds": "كل الخلاصات"
+    },
+    "emptyInboxNoRules": "تظهر التنبيهات هنا عندما يطابق تحديث إحدى قواعدك.",
+    "totalItems_one": "التنبيهات: {{total}}",
+    "totalItems_other": "التنبيهات: {{total}}"
+  },
+  "healthBar": {
+    "feedsSummary_zero": "لا خلاصات",
+    "feedsSummary_two": "خلاصتان",
+    "feedsSummary_few": "{{count}} خلاصات",
+    "feedsSummary_many": "{{count}} خلاصة",
+    "monitorsActive_zero": "لا مراقبين نشطين",
+    "monitorsActive_two": "مراقبان نشطان",
+    "monitorsActive_few": "{{count}} مراقبين نشطين",
+    "monitorsActive_many": "{{count}} مراقباً نشطاً",
+    "articlesPending_zero": "لا تحديثات معلقة",
+    "articlesPending_two": "تحديثان معلقان",
+    "articlesPending_few": "{{count}} تحديثات معلقة",
+    "articlesPending_many": "{{count}} تحديثاً معلقاً",
+    "attentionTooltip_zero": "لا عناصر تتطلب الانتباه",
+    "attentionTooltip_two": "عنصران يتطلبان الانتباه",
+    "attentionTooltip_few": "{{count}} عناصر تتطلب الانتباه",
+    "attentionTooltip_many": "{{count}} عنصراً يتطلب الانتباه",
+    "showAllViewsTooltip": "عرض كل قسم في علامة تبويب خاصة به",
+    "feedsSummary_one": "خلاصة واحدة",
+    "feedsSummary_other": "{{count}} خلاصة",
+    "monitorsActive_one": "مراقب نشط واحد",
+    "monitorsActive_other": "{{count}} مراقب نشط",
+    "articlesPending_one": "تحديث معلق واحد",
+    "articlesPending_other": "{{count}} تحديث معلق",
+    "attentionTooltip_one": "عنصر واحد يتطلب الانتباه",
+    "attentionTooltip_other": "{{count}} عنصر يتطلب الانتباه"
+  },
+  "sources": {
+    "totalItems_zero": "الخلاصات: {{total}}",
+    "totalItems_two": "الخلاصات: {{total}}",
+    "totalItems_few": "الخلاصات: {{total}}",
+    "totalItems_many": "الخلاصات: {{total}}",
+    "undoBulkDeleteTitle_zero": "لم تُحذف أي خلاصة",
+    "undoBulkDeleteTitle_two": "حُذفت خلاصتان",
+    "undoBulkDeleteTitle_few": "حُذفت {{count}} خلاصات",
+    "undoBulkDeleteTitle_many": "حُذفت {{count}} خلاصة",
+    "undoBulkMoveTitle_zero": "لم تُنقل أي خلاصة",
+    "undoBulkMoveTitle_two": "نُقلت خلاصتان",
+    "undoBulkMoveTitle_few": "نُقلت {{count}} خلاصات",
+    "undoBulkMoveTitle_many": "نُقلت {{count}} خلاصة",
+    "bulkDeleteConfirm": "حذف الخلاصات المحددة؟",
+    "bulkUpdated": "الخلاصات المحدّثة: {{count}}",
+    "bulkUpdated_zero": "لم تُحدَّث أي خلاصة",
+    "bulkUpdated_two": "حُدِّثت خلاصتان",
+    "bulkUpdated_few": "حُدِّثت {{count}} خلاصات",
+    "bulkUpdated_many": "حُدِّثت {{count}} خلاصة",
+    "bulkDeleted": "الخلاصات المحذوفة: {{count}}",
+    "bulkDeleted_zero": "لم تُحذف أي خلاصة",
+    "bulkDeleted_two": "حُذفت خلاصتان",
+    "bulkDeleted_few": "حُذفت {{count}} خلاصات",
+    "bulkDeleted_many": "حُذفت {{count}} خلاصة",
+    "undoBulkToggleTitle_zero": "لم تُحدَّث أي خلاصة",
+    "undoBulkToggleTitle_two": "حُدِّثت خلاصتان",
+    "undoBulkToggleTitle_few": "حُدِّثت {{count}} خلاصات",
+    "undoBulkToggleTitle_many": "حُدِّثت {{count}} خلاصة",
+    "seenInfo": "حالة الخلاصة",
+    "seenInfoForSourceAria": "حالة الخلاصة {{name}}",
+    "columns": {
+      "lastScraped": "آخر تحقق"
+    },
+    "form": {
+      "testSourceError": "فشل اختبار الخلاصة",
+      "testSourceSummaryDescription": "{{count}} عنصر في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}.",
+      "testSourceSummaryDescription_zero": "لا عناصر في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}.",
+      "testSourceSummaryDescription_two": "عنصران في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}.",
+      "testSourceSummaryDescription_few": "{{count}} عناصر في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}.",
+      "testSourceSummaryDescription_many": "{{count}} عنصراً في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}.",
+      "tagsHelp": "أضف وسوماً لتنظيم خلاصاتك وتصفيتها",
+      "testSourceSummaryDescription_one": "عنصر واحد في المعاينة، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}."
+    },
+    "unchangedChecks": "عمليات تحقق بلا عناصر جديدة: {{count}}",
+    "nextCheck": "التحقق التالي {{time}}",
+    "setUpBriefingCta": "أو أعدّ موجزاً دفعة واحدة",
+    "selectAllAria": "تحديد كل الخلاصات في هذه الصفحة",
+    "showAdvancedDetails": "إظهار الوسوم",
+    "hideAdvancedDetails": "إخفاء الوسوم",
+    "totalItems_one": "الخلاصات: {{total}}",
+    "totalItems_other": "الخلاصات: {{total}}",
+    "undoBulkDeleteTitle_one": "حُذفت خلاصة واحدة",
+    "undoBulkDeleteTitle_other": "حُذفت {{count}} خلاصة",
+    "bulkUpdated_one": "حُدِّثت خلاصة واحدة",
+    "bulkUpdated_other": "حُدِّثت {{count}} خلاصة",
+    "bulkDeleted_one": "حُذفت خلاصة واحدة",
+    "bulkDeleted_other": "حُذفت {{count}} خلاصة",
+    "undoBulkMoveTitle_one": "نُقلت خلاصة واحدة",
+    "undoBulkMoveTitle_other": "نُقلت {{count}} خلاصة",
+    "undoBulkToggleTitle_one": "حُدِّثت خلاصة واحدة",
+    "undoBulkToggleTitle_other": "حُدِّثت {{count}} خلاصة",
+    "statusLabels": {
+      "healthy": "سليمة",
+      "unchanged": "بلا تغييرات",
+      "running": "قيد التشغيل",
+      "pending": "معلقة",
+      "queued": "في قائمة الانتظار",
+      "backoff": "مهلة قبل إعادة المحاولة",
+      "deferred": "مؤجلة",
+      "stale": "قديمة",
+      "warning": "تحذير",
+      "error": "خطأ",
+      "failed": "فشل",
+      "unreachable": "تعذر الوصول إليها",
+      "forumsOff": "المنتديات متوقفة",
+      "partial": "تعذرت قراءة بعض المقالات",
+      "skipped": "تم تخطيها",
+      "unreadable": "تعذرت قراءة المقالات",
+      "notFound": "غير موجودة ({{code}})",
+      "denied": "رُفض الوصول ({{code}})",
+      "tooManyRequests": "طلبات كثيرة جداً ({{code}})",
+      "serverError": "خطأ في الخادم ({{code}})",
+      "errorCode": "خطأ ({{code}})",
+      "paused": "متوقفة مؤقتاً بعد أخطاء",
+      "pausedReason": "متوقفة مؤقتاً: {{reason}}",
+      "inactive": "غير نشطة",
+      "unknown": "غير معروفة"
+    },
+    "health": {
+      "lastSuccess": "آخر تحقق ناجح",
+      "lastChecked": "آخر تحقق",
+      "failedChecks": "عمليات التحقق الفاشلة المتتالية",
+      "nextCheck": "التحقق التالي",
+      "titleNamed": "حالة الخلاصة: {{name}}",
+      "pausedHelp": "فشلت هذه الخلاصة في {{count}} عملية تحقق متتالية، فأُوقفت مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً.",
+      "pausedHelp_zero": "أُوقفت هذه الخلاصة مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً.",
+      "pausedHelp_two": "فشلت هذه الخلاصة في عمليتي تحقق متتاليتين، فأُوقفت مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً.",
+      "pausedHelp_few": "فشلت هذه الخلاصة في {{count}} عمليات تحقق متتالية، فأُوقفت مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً.",
+      "pausedHelp_many": "فشلت هذه الخلاصة في {{count}} عملية تحقق متتالية، فأُوقفت مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً.",
+      "pausedHelp_one": "فشلت هذه الخلاصة في عملية تحقق واحدة، فأُوقفت مؤقتاً. صحّح عنوانها، أو استأنفها للمحاولة مجدداً."
+    },
+    "resume": "استئناف الخلاصة",
+    "resumeAria": "استئناف الخلاصة: {{name}}"
+  },
+  "groups": {
+    "all": "كل الخلاصات",
+    "namePlaceholder": "خلاصات الأخبار",
+    "emptyHint": "رتّب الخلاصات في مجموعات لتصفيتها معاً."
+  },
+  "jobs": {
+    "totalItems_zero": "المراقبون: {{total}}",
+    "totalItems_two": "المراقبون: {{total}}",
+    "totalItems_few": "المراقبون: {{total}}",
+    "totalItems_many": "المراقبون: {{total}}",
+    "showAdvancedDetails": "إظهار كل الأعمدة",
+    "hideAdvancedDetails": "إظهار أعمدة أقل",
+    "form": {
+      "previewSummary": "من أصل {{total}} من العناصر النموذجية، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}."
+    },
+    "preview": {
+      "summary": "من أصل {{total}} من العناصر النموذجية، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}"
+    },
+    "outputLinkage": {
+      "label": "الناتج",
+      "reportsTabOnly": "محفوظ في التقارير",
+      "templateDefault": "التخطيط القياسي",
+      "templateNamed": "التخطيط: {{name}}"
+    },
+    "totalItems_one": "المراقبون: {{total}}",
+    "totalItems_other": "المراقبون: {{total}}"
+  },
+  "filters": {
+    "preview": {
+      "summary": "من أصل {{total}} من العناصر النموذجية، سيُجمع {{ingestable}} وتستبعد المرشحات {{filtered}}."
+    }
+  },
+  "schedule": {
+    "overdue": "متأخر، كان موعده {{time}}"
+  },
+  "runs": {
+    "totalItems_zero": "عمليات التشغيل: {{total}}",
+    "totalItems_two": "عمليات التشغيل: {{total}}",
+    "totalItems_few": "عمليات التشغيل: {{total}}",
+    "totalItems_many": "عمليات التشغيل: {{total}}",
+    "showAdvancedFilters": "مرشحات أكثر",
+    "hideAdvancedFilters": "مرشحات أقل",
+    "attention": {
+      "title": "بعض عمليات التشغيل تتطلب الانتباه",
+      "failed": "الفاشلة: {{count}}.",
+      "stalled": "المتوقفة: {{count}}."
+    },
+    "statusLabels": {
+      "partial": "مكتمل جزئياً"
+    },
+    "progressAria": "تقدم الجمع في التشغيل: {{percent}} بالمئة",
+    "live": {
+      "statusChangedMultiple_zero": "لم تتغير حالة أي عملية تشغيل.",
+      "statusChangedMultiple_two": "تغيرت حالة عمليتي تشغيل.",
+      "statusChangedMultiple_few": "تغيرت حالة {{count}} عمليات تشغيل.",
+      "statusChangedMultiple_many": "تغيرت حالة {{count}} عملية تشغيل.",
+      "statusChangedMultiple_one": "تغيرت حالة عملية تشغيل واحدة.",
+      "statusChangedMultiple_other": "تغيرت حالة {{count}} عملية تشغيل."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "المجمّعة",
+        "sourceErrors": "خلاصات بها مشكلات"
+      },
+      "itemsTotal_zero": "العناصر: {{total}}",
+      "itemsTotal_two": "العناصر: {{total}}",
+      "itemsTotal_few": "العناصر: {{total}}",
+      "itemsTotal_many": "العناصر: {{total}}",
+      "toggleReviewedAria": "تمييز كمقروء أو غير مقروء: {{title}}",
+      "reviewed": "مقروء",
+      "needsReview": "غير مقروء",
+      "remediationFallback": "افتح السجلات واضبط إعدادات الخلاصة أو المراقب، ثم أعد المحاولة.",
+      "openSources": "مراجعة إعدادات الخلاصة",
+      "commonCauses": {
+        "auth1": "تتطلب الخلاصة مصادقة أو مفتاح API",
+        "rateLimit1": "جدول المراقب أكثر تكراراً مما تسمح به هذه الخلاصة",
+        "rateLimit2": "تفرض الخلاصة حدوداً للطلبات لكل عنوان IP",
+        "timeout1": "الخلاصة بطيئة الاستجابة أو غير متاحة مؤقتاً",
+        "network1": "تعذر الوصول إلى مضيف الخلاصة أو تغيّر"
+      },
+      "itemsColumns": {
+        "reviewed": "مقروء",
+        "created": "وقت الجمع"
+      },
+      "reportsProduced": "التقارير الناتجة عن هذا التشغيل: {{count}}",
+      "reportsTitle": "التقارير والإعدادات",
+      "remediationSources": "عدّل الخلاصات المحددة أعلاه أو أزلها، ثم أعد المحاولة. تُحفظ التحديثات التي جُمعت بالفعل.",
+      "noLogsKept": "لم يحتفظ هذا التشغيل بسجل. راجع الإحصاءات لمعرفة نتيجة كل خلاصة.",
+      "itemsStatusCollected": "مُجمَّع",
+      "itemsStatusFiltered": "استبعدته المرشحات",
+      "itemsStatusSummaryOnly": "الملخص فقط",
+      "titleForMonitor": "{{monitor}}، التشغيل رقم {{id}}",
+      "titleForRun": "التشغيل رقم {{id}}",
+      "itemsTotal_one": "العناصر: {{total}}",
+      "itemsTotal_other": "العناصر: {{total}}"
+    },
+    "sources": {
+      "title": "الخلاصات في هذا التشغيل",
+      "summary": "التحديثات: {{items}}، من {{working}} من أصل {{total}} من الخلاصات.",
+      "feed": "الخلاصة",
+      "result": "النتيجة",
+      "collected": "المجمّعة",
+      "actions": "الإجراءات",
+      "unknown": "خلاصة غير معروفة",
+      "count": "{{ingested}} من {{found}}",
+      "edit": "تعديل الخلاصة",
+      "editAria": "تعديل الخلاصة: {{name}}"
+    },
+    "totalItems_one": "عمليات التشغيل: {{total}}",
+    "totalItems_other": "عمليات التشغيل: {{total}}"
+  },
+  "items": {
+    "sourcesError": "تعذر تحميل الخلاصات",
+    "unreadToday": "الجديد اليوم",
+    "today": "جُمع اليوم",
+    "reviewedOnly": "المقروءة",
+    "queuedForBriefing": "في قائمة انتظار الإحاطة",
+    "sourceCatalogCapHint": "تظهر أول الخلاصات فقط ({{count}}). استخدم المرشحات في «الخلاصات» لتضييق القائمة.",
+    "allFeedsHint": "تصفّح العناصر من كل الخلاصات",
+    "filters": {
+      "ingested": "النص الكامل",
+      "filtered": "مستبعد بالتصفية",
+      "error": "الملخص فقط",
+      "label": "النص المجمّع",
+      "summary": "الملخص"
+    },
+    "unknownSource": "خلاصة غير معروفة",
+    "totalItems_zero": "العناصر: {{total}}",
+    "totalItems_two": "العناصر: {{total}}",
+    "totalItems_few": "العناصر: {{total}}",
+    "totalItems_many": "العناصر: {{total}}",
+    "reviewed": "مقروء",
+    "rowStatusReviewed": "مقروء",
+    "includeInNextBriefing": "أدرج في الإحاطة التالية",
+    "removeFromBriefingQueue": "إزالة من قائمة انتظار الإحاطة",
+    "briefingAlreadyIncluded": "هذا العنصر مُضمَّن بالفعل في مخرجات الإحاطة.",
+    "briefingIncluded": "تمت الإضافة إلى قائمة انتظار الإحاطة التالية.",
+    "briefingRemoved": "تمت الإزالة من قائمة انتظار الإحاطة.",
+    "briefingIncludeError": "تعذر إدراج العنصر في الإحاطة.",
+    "queuedTag": "قيد الانتظار",
+    "queue": {
+      "runPlaceholder": "اختر تشغيلًا",
+      "runOption": "تشغيل رقم {{id}}",
+      "runRequired": "اختر تشغيلًا لإنشاء تقرير من العناصر في قائمة الانتظار.",
+      "empty": "لم يتم العثور على عناصر في قائمة الانتظار لهذا التشغيل.",
+      "generated": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}.",
+      "generated_zero": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}.",
+      "generated_two": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}.",
+      "generated_few": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}.",
+      "generated_many": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}.",
+      "generateError": "تعذر إنشاء تقرير من العناصر في قائمة الانتظار.",
+      "generateReport": "إنشاء تقرير من قائمة الانتظار",
+      "generated_one": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}."
+    },
+    "markReviewed": "تمييز كمقروء",
+    "markUnreviewed": "تمييز كغير مقروء",
+    "markedReviewed": "تم التمييز كمقروء",
+    "markedUnreviewed": "تم التمييز كغير مقروء",
+    "batch": {
+      "markSelected": "تمييز المحدد كمقروء",
+      "markPage": "تمييز الصفحة كمقروءة",
+      "markAllFiltered": "تمييز كل المطابق كمقروء",
+      "scope": {
+        "selected": "التحديثات المحددة",
+        "selected_zero": "التحديثات المحددة",
+        "selected_two": "التحديثان المحددان",
+        "selected_few": "التحديثات المحددة",
+        "selected_many": "التحديثات المحددة",
+        "page": "تحديثات هذه الصفحة",
+        "allFiltered": "كل التحديثات المصفّاة",
+        "selected_one": "التحديث المحدد"
+      },
+      "noSelected": "حدد تحديثاً غير مقروء واحداً على الأقل.",
+      "noPage": "كل التحديثات في هذه الصفحة مقروءة بالفعل.",
+      "noFiltered": "لا توجد تحديثات غير مقروءة مطابقة.",
+      "confirmSelectedTitle": "تمييز التحديثات المحددة كمقروءة؟",
+      "confirmPageTitle": "تمييز تحديثات هذه الصفحة كمقروءة؟",
+      "confirmAllFilteredTitle": "تمييز كل التحديثات المصفّاة كمقروءة؟",
+      "confirmDescriptionScoped": "النطاق: {{scope}}. سيُميَّز {{count}} تحديث كمقروء.",
+      "confirmDescriptionScoped_zero": "النطاق: {{scope}}. لن يُميَّز أي تحديث كمقروء.",
+      "confirmDescriptionScoped_two": "النطاق: {{scope}}. سيُميَّز تحديثان كمقروءين.",
+      "confirmDescriptionScoped_few": "النطاق: {{scope}}. ستُميَّز {{count}} تحديثات كمقروءة.",
+      "confirmDescriptionScoped_many": "النطاق: {{scope}}. سيُميَّز {{count}} تحديثاً كمقروء.",
+      "completedScoped": "تم التمييز كمقروء: {{count}} ({{scope}}).",
+      "incompleteScoped": "تم التمييز كمقروء: {{success}} ({{scope}})؛ وقد تبقى تحديثات مطابقة أخرى.",
+      "partialScoped": "تم التمييز كمقروء: {{success}} ({{scope}})؛ وفشل: {{failed}}.",
+      "failedScoped": "تعذر التمييز كمقروء: {{scope}}.",
+      "progressLabel": "جارٍ تمييز التحديثات كمقروءة",
+      "progressComplete": "اكتمل: تم تمييز {{succeeded}} كمقروءة، وفشل {{failed}}.",
+      "progressIncomplete": "تم تمييز {{succeeded}} كمقروءة؛ وقد تبقى تحديثات مطابقة أخرى.",
+      "progressPartial": "اكتمل: تم تمييز {{succeeded}} كمقروءة، وفشل {{failed}}.",
+      "progressFailed": "تحديثات تعذر تمييزها كمقروءة: {{failed}}.",
+      "failed": "تعذر تمييز التحديثات كمقروءة.",
+      "confirmDescriptionScoped_one": "النطاق: {{scope}}. سيُميَّز تحديث واحد كمقروء."
+    },
+    "savedViews": {
+      "saveDescription": "احفظ المرشحات الحالية للخلاصة والخلاصة الذكية والحالة والبحث.",
+      "defaults": {
+        "needsReview": "كل غير المقروء"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "الاختصارات: j/k للتنقل، والمسافة للتمييز كمقروء أو غير مقروء، وo لفتح التحديث الأصلي، و? لعرض المساعدة.",
+      "toggleReviewed": "تمييز التحديث المحدد كمقروء أو غير مقروء.",
+      "newFlow": "بدء إضافة خلاصة جديدة بفتح نافذة الإضافة."
+    },
+    "filtersToggle": "الخلاصات والمرشحات: {{feed}}",
+    "toolsToggle": "طرق العرض المحفوظة والإجراءات الجماعية",
+    "backToList": "العودة إلى القائمة",
+    "summaryOnly": {
+      "explain": "تعذرت قراءة المقال كاملاً، لذا يظهر ملخص الخلاصة. ربما يحظر الموقع القراءة الآلية.",
+      "retry": "التحقق من {{feed}} مجدداً",
+      "retried": "تم التحقق من الخلاصة. سيظهر النص الجديد إن أمكنت قراءته.",
+      "retryError": "تعذر التحقق من هذه الخلاصة. حاول لاحقاً."
+    },
+    "totalItems_one": "العناصر: {{total}}",
+    "totalItems_other": "العناصر: {{total}}",
+    "stories": {
+      "group": "تجميع حسب الخبر",
+      "error": "تعذر تجميع الأخبار. تُعرض كل التحديثات.",
+      "none": "لا يوجد خبر في هذه الصفحة يظهر في أكثر من خلاصة.",
+      "heading": "الخبر نفسه في {{count}} من الخلاصات"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "سرد ما تم استبعاده",
+      "generate": "إنشاء التقرير",
+      "created": "تم إنشاء التقرير.",
+      "excludedTrail": "المستبعد",
+      "noExcluded": "لم يُستبعد أي شيء في هذا التشغيل.",
+      "runLabel": "{{monitor}}، {{time}} (التشغيل رقم {{id}})",
+      "notStarted": "لم يبدأ",
+      "templateDefault": "التخطيط القياسي",
+      "openUpdates": "اختيار التحديثات المراد تضمينها"
+    },
+    "readiness": {
+      "legacyLiveOnly": "لا أدلة محفوظة"
+    },
+    "table": {
+      "sourceCount_zero": "لا مصادر",
+      "sourceCount_two": "مصدران",
+      "sourceCount_few": "{{count}} مصادر",
+      "sourceCount_many": "{{count}} مصدراً",
+      "alertCount_zero": "لا تنبيهات",
+      "alertCount_two": "تنبيهان",
+      "alertCount_few": "{{count}} تنبيهات",
+      "alertCount_many": "{{count}} تنبيهاً",
+      "sourceCount_one": "مصدر واحد",
+      "sourceCount_other": "{{count}} مصدر",
+      "alertCount_one": "تنبيه واحد",
+      "alertCount_other": "{{count}} تنبيه"
+    },
+    "evidence": {
+      "legacyTitle": "لا أدلة محفوظة",
+      "reviewed": "مقروء",
+      "needsReview": "غير مقروء",
+      "columns": {
+        "state": "القراءة وقائمة الانتظار"
+      }
     }
   },
   "outputs": {
+    "totalItems": "التقارير: {{total}}",
+    "totalItems_zero": "التقارير: {{total}}",
+    "totalItems_two": "التقارير: {{total}}",
+    "totalItems_few": "التقارير: {{total}}",
+    "totalItems_many": "التقارير: {{total}}",
+    "showAdvancedFilters": "مرشحات أكثر",
+    "hideAdvancedFilters": "مرشحات أقل",
     "openInNewTabAria": "فتح في علامة تبويب جديدة: {{title}}",
     "chatAboutAria": "مناقشة هذا: {{title}}",
     "downloadAria": "تنزيل: {{title}}",
     "artifactMissing": "لم يعد متاحًا.",
     "artifactAuthError": "رُفض الوصول. تحقق من تسجيل الدخول.",
-    "artifactAccessError": "فشل الوصول. تحقق من تسجيل الدخول واتصال الخادم."
+    "artifactAccessError": "فشل الوصول. تحقق من تسجيل الدخول واتصال الخادم.",
+    "untitled": "التقرير رقم {{id}}",
+    "totalItems_one": "التقارير: {{total}}",
+    "totalItems_other": "التقارير: {{total}}"
+  },
+  "templates": {
+    "description": "تحدد القوالب شكل الموجزات والتقارير.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "موجز",
+        "description": "قائمة مرقّمة بالتحديثات مع ملخصات قصيرة."
+      },
+      "cti_osint_report_markdown": {
+        "name": "تقرير استخبارات التهديدات",
+        "description": "ملخص تنفيذي ونتائج ومطابقات التنبيهات وأدلة."
+      },
+      "daily_md": {
+        "name": "قائمة بسيطة",
+        "description": "عناوين مرقّمة فقط."
+      },
+      "grouped_briefing_markdown": {
+        "name": "موجز مجمّع",
+        "description": "تحديثات مجمّعة معاً، مع ملخص تنفيذي عند توفره."
+      },
+      "mece_markdown": {
+        "name": "موجز حسب الوسم",
+        "description": "يُدرج كل تحديث مرة واحدة تحت وسمه الأول."
+      },
+      "news_briefing_markdown": {
+        "name": "موجز إخباري",
+        "description": "ما الذي تغيّر، ثم تسلسل زمني والمصادر المستخدمة."
+      },
+      "newsletter_html": {
+        "name": "نشرة (HTML)",
+        "description": "قسم لكل تحديث، جاهزة للإرسال بالبريد."
+      },
+      "newsletter_markdown": {
+        "name": "نشرة (Markdown)",
+        "description": "قسم لكل تحديث، مع رابط إلى المقال الكامل."
+      },
+      "reading_digest_suggestions": {
+        "name": "ملخص القراءة",
+        "description": "عناصر الملخص، تليها قراءات مقترحة."
+      }
+    }
+  },
+  "settings": {
+    "description": "مدة الاحتفاظ بالتقارير، والموضوعات التي تتابعها موجزاتك.",
+    "ttl": {
+      "title": "مدة الاحتفاظ بالتقارير",
+      "defaultOutput": "التقارير",
+      "temporaryOutput": "التقارير المؤقتة والمعاينات",
+      "note": "يحددها مسؤول على الخادم.",
+      "keepForever": "حتى تحذفها"
+    },
+    "clusters": {
+      "title": "موضوعات ذات صلة",
+      "help": "يجمع الموضوع العبارات المتشابهة الموجودة في خلاصاتك. فعّل موضوعاً لأحد المراقبين لتضمينه في موجزاته.",
+      "searchPlaceholder": "البحث في الموضوعات",
+      "selectJob": "اختر مراقباً لتفعيل الموضوعات أو إيقافها.",
+      "fetchError": "تعذر تحميل الموضوعات",
+      "updateError": "تعذر تحديث الموضوع",
+      "empty": "لا موضوعات بعد. ستظهر عندما يجمع مراقبوك التحديثات.",
+      "columns": {
+        "cluster": "الموضوع",
+        "members": "العبارات",
+        "subscribed": "مضمّن"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | قوائم المراقبة",
+  "subViews": {
+    "collect": "الخلاصات والمراقبون",
+    "review": "التحديثات والنشاط",
+    "reports": "التقارير والقوالب"
+  },
+  "containers": {
+    "delete": "حذف قائمة المراقبة",
+    "deleteTitle": "حذف {{name}}؟",
+    "deleteBody": "يتوقف تشغيل مراقبيها وتُزال من هذه القائمة. تُحفظ الخلاصات والتحديثات والتقارير، ويمكنك التراجع بعد الحذف مباشرة.",
+    "deleted": "تم حذف {{name}}",
+    "undoDelete": "تراجع",
+    "deleteError": "تعذر حذف قائمة المراقبة",
+    "restoreError": "تعذرت استعادة قائمة المراقبة",
+    "all": "كل قوائم المراقبة",
+    "problems": "المشكلات: {{count}}",
+    "problems_zero": "لا مشكلات",
+    "problems_two": "مشكلتان",
+    "problems_few": "{{count}} مشكلات",
+    "problems_many": "{{count}} مشكلة",
+    "problems_one": "مشكلة واحدة",
+    "unread": "غير مقروء: {{count}}",
+    "feedProblems": "خلاصات بها مشكلات: {{count}}",
+    "failingMonitors": "المراقبون المتعثرون: {{count}}",
+    "noNextRun": "لا يوجد تشغيل مجدول"
+  },
+  "audioProvider": {
+    "title": "لا يوجد موفر كلام جاهز",
+    "action": "فتح إعدادات الكلام",
+    "description": "سيفشل إنشاء الصوت حتى يتوفر على هذا الخادم موفر عامل لتحويل النص إلى كلام. لا تتأثر الموجزات المكتوبة."
   }
 }

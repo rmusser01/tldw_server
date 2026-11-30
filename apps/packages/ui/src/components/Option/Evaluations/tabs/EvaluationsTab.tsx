@@ -26,7 +26,7 @@ import {
   useEvaluationDefaults,
   getDefaultEvalSpecForType
 } from "../hooks/useEvaluations"
-import { useDatasetsList } from "../hooks/useDatasets"
+import { useWizardDatasetOptions } from "../hooks/useDatasets"
 import { useEvaluationsStore } from "@/store/evaluations"
 import { CopyButton, CreateEvaluationWizard } from "../components"
 import { EvaluationRecoveryCallout } from "../components/EvaluationRecoveryCallout"
@@ -98,7 +98,7 @@ export const EvaluationsTab: React.FC = () => {
   } =
     useEvaluationDetail(selectedEvalId)
   const { data: evalDefaults } = useEvaluationDefaults()
-  const { data: datasetListResp, isLoading: datasetsLoading } = useDatasetsList()
+  const datasetOptions = useWizardDatasetOptions(createEvalOpen)
 
   // Mutations
   const createEvalMutation = useCreateEvaluation()
@@ -107,7 +107,6 @@ export const EvaluationsTab: React.FC = () => {
 
   const evaluations = evalListResp?.data?.data || []
   const evalDetail = evalDetailResp?.data
-  const datasets = datasetListResp?.data?.data || []
 
   // Initialize defaults
   useEffect(() => {
@@ -166,6 +165,7 @@ export const EvaluationsTab: React.FC = () => {
         ? JSON.stringify(detail.metadata, null, 2)
         : undefined
     })
+    form.setFields([{ name: "datasetId", touched: false }])
     setInlineDatasetEnabled(false)
     openCreateEval(selectedEvalId)
   }
@@ -240,7 +240,12 @@ export const EvaluationsTab: React.FC = () => {
       if (editingEvalId) {
         await updateEvalMutation.mutateAsync({
           evalId: editingEvalId,
-          payload
+          payload: {
+            ...payload,
+            dataset_id: !inlineDataset && form.isFieldTouched("datasetId")
+              ? values.datasetId || null
+              : undefined
+          }
         })
       } else {
         await createEvalMutation.mutateAsync({
@@ -489,8 +494,9 @@ export const EvaluationsTab: React.FC = () => {
         <CreateEvaluationWizard
           key={`${createEvalOpen ? "open" : "closed"}-${editingEvalId || "new"}`}
           form={form}
-          datasets={datasets}
-          datasetsLoading={datasetsLoading}
+          datasets={datasetOptions.datasets}
+          datasetsLoading={datasetOptions.loading}
+          datasetPageAction={datasetOptions.pageAction}
           evalDefaults={evalDefaults}
           editingEvalId={editingEvalId}
           evalSpecText={evalSpecText}

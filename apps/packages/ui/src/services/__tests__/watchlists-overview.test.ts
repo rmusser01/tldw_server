@@ -34,6 +34,27 @@ describe("watchlists overview service", () => {
     mocks.getLatestWatchlistBriefing.mockResolvedValue(null)
   })
 
+  it.each([
+    ["paused:404", false, "degraded"],
+    ["error:404", false, "inactive"],
+    ["partial:extraction", true, "degraded"],
+    ["not_modified", true, "healthy"],
+    ["not_modified_backoff:3600", true, "healthy"]
+  ])("classifies %s (active %s) as %s", (status, active, bucket) => {
+    expect(
+      classifySourceHealth({
+        id: 9,
+        name: "Feed",
+        url: "https://feed.example",
+        source_type: "rss",
+        active,
+        tags: [],
+        status,
+        created_at: "2026-02-18T00:00:00Z"
+      })
+    ).toBe(bucket)
+  })
+
   it("classifies source health from active flag and status", () => {
     expect(
       classifySourceHealth({

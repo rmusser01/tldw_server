@@ -1,7 +1,7 @@
 import json
 from collections.abc import Mapping
 from math import ceil
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -16,12 +16,12 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
     try_get_media_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.media_request_models import SearchRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     MediaListItem,
@@ -30,6 +30,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
@@ -47,7 +48,6 @@ from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadat
 from .....core.DB_Management.media_db.legacy_maintenance import (
     permanently_delete_item,
 )
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(tags=["Media Management"])
 _NOT_MODIFIED_OPENAPI_RESPONSE = {
@@ -307,6 +307,9 @@ async def list_media_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    include_media_types: Annotated[
+        bool, Query(description="Include up to 500 distinct types from the current user's active library.")
+    ] = False,
 ) -> dict[str, Any]:
     """
     Return paginated list of active media items (basic fields only).
@@ -458,6 +461,12 @@ async def list_media_endpoint(
         if include_keywords and keywords_available is not None:
             payload["keywords_available"] = keywords_available
 
+        if include_media_types:
+            try:
+                payload["media_types"] = _api.get_distinct_media_types(db, limit=500)
+            except (DatabaseError, InputError, TypeError) as exc:
+                logger.warning("Media type lookup unavailable for listing: {}", type(exc).__name__)
+
         if skipped_count > 0:
             payload["skipped_count"] = skipped_count
 
@@ -495,6 +504,9 @@ async def list_media_trash_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    search: Annotated[
+        str | None, Query(description="Case-insensitive substring of title, type, ID, or source URL.")
+    ] = None,
 ) -> dict[str, Any]:
     """
     Return paginated list of trashed media items (basic fields only).
@@ -519,6 +531,7 @@ async def list_media_trash_endpoint(
             db,
             page=page,
             results_per_page=results_per_page,
+            **({"search": search} if search else {}),
         )
 
         try:

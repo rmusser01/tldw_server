@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TypeVar
+from typing import Annotated, TypeVar
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
-
 
 _PaginatedResponse = TypeVar("_PaginatedResponse", "OrganizationListResponse", "OrgInviteListResponse")
 
@@ -45,7 +44,7 @@ class OrganizationListResponse(BaseModel):
     pagination: OffsetPaginationMeta
 
     @model_validator(mode="after")
-    def default_pagination_aliases(self) -> "OrganizationListResponse":
+    def default_pagination_aliases(self) -> OrganizationListResponse:
         return _default_offset_pagination_aliases(self)
 
 
@@ -55,6 +54,14 @@ class TeamCreateRequest(BaseModel):
     description: str | None = None
 
 
+def _serialize_stored_timestamp(value: object) -> object:
+    """Keep stored timestamp strings and serialize native PostgreSQL datetimes."""
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+_StoredTimestamp = Annotated[str, BeforeValidator(_serialize_stored_timestamp)]
+
+
 class TeamResponse(BaseModel):
     id: int
     org_id: int
@@ -62,8 +69,8 @@ class TeamResponse(BaseModel):
     slug: str | None = None
     description: str | None = None
     is_active: bool | None = True
-    created_at: str | None = None
-    updated_at: str | None = None
+    created_at: _StoredTimestamp | None = None
+    updated_at: _StoredTimestamp | None = None
 
 
 class TeamMemberAddRequest(BaseModel):
@@ -147,12 +154,7 @@ class OrgMemberListItem(BaseModel):
     user_id: int
     role: str
     status: str | None = None
-    added_at: str | None = None
-
-    @field_validator("added_at", mode="before")
-    @classmethod
-    def serialize_added_at(cls, value: object) -> object:
-        return value.isoformat() if isinstance(value, datetime) else value
+    added_at: _StoredTimestamp | None = None
 
 
 class OrgMembershipItem(BaseModel):

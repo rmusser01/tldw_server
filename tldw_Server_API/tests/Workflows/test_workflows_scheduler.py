@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
@@ -814,3 +815,23 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
 
     assert captured["payload"]["prompt"] == ""
     assert any("malformed acp_config_json" in str(args[0]) for args in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acp", [False, True])
+async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(monkeypatch, tmp_path, acp):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "s.db"))
+    db = WorkflowsSchedulerDB()
+    db.create_schedule(id="s1", tenant_id="default", user_id="7", workflow_id=None, name="s1", cron="*/5 * * * *",
+                       timezone="UTC", inputs={}, acp_config_json='{"prompt": "x"}' if acp else None)
+    stub = _CoreSchedulerStub()
+    svc = workflows_scheduler_mod._WFRecurringScheduler()
+    monkeypatch.setattr(svc, "_core_scheduler", stub)
+    monkeypatch.setattr(svc, "_get_db", lambda uid: db)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    row = db.get_schedule("s1")
+    assert stub.submissions == [] and row.last_status == "skipped_owner_blocked" and row.next_run_at is not None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    assert len(stub.submissions) == 1 and db.get_schedule("s1").last_status == "queued"

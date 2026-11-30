@@ -17,7 +17,7 @@ The tldw_server Embeddings System provides a comprehensive solution for generati
 2. **Redis Streams Worker Architecture** - Queue-based processing for enterprise/multi-tenant deployments via Redis Streams (`core/Embeddings/services/redis_worker.py`) with Jobs as the root status/billing record
 
 ### Key Features (Production Path)
-- 🌐 Providers: OpenAI and HuggingFace supported today; ONNX and Local API supported by the core engine. Additional providers (Cohere, Google, Mistral, Voyage) are present in configuration but not fully wired in the embedding call path yet.
+- 🌐 Providers: OpenAI and HuggingFace supported today; ONNX and Local API supported by the core engine. Cohere and Google are also supported. Mistral and Voyage are listed but not implemented: an embeddings request for them is refused with a 400 ("Provider '<name>' not implemented").
 - ⚡ High-performance TTL cache (default 3600s, size 5000) with background cleanup and metrics.
 - 🛡️ Circuit breaker and resilient connection handling around provider calls.
 - 📊 Prometheus metrics for requests, durations, cache, and active requests.

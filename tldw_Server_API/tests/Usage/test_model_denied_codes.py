@@ -10,9 +10,9 @@ from tldw_Server_API.app.api.v1.endpoints import (
     character_chat_sessions,
     chat,
     chunking,
-    embeddings_v5_production_enhanced,
     messages,
 )
+import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 from tldw_Server_API.app.api.v1.endpoints.audio import audio
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
@@ -58,7 +58,7 @@ _MAPPERS = {
     "messages": lambda: _http(messages._messages_credential_http_exception(_denied())),
     "character-chat": lambda: _http(character_chat_sessions._character_credential_http_exception(_denied())),
     "chunking": lambda: _http(chunking._chunking_credential_http_exception(_denied())),
-    "embeddings": lambda: _http(embeddings_v5_production_enhanced._embeddings_credential_http_exception(_denied())),
+    "embeddings": lambda: _http(emb_execution._embeddings_credential_http_exception(_denied())),
     "tts": lambda: _http(audio._tts_credential_http_exception(_denied())),
     "prompt-studio-evaluations": lambda: _http(prompt_studio_evaluations._prompt_studio_credential_http_exception(_denied())),
     "prompt-studio-prompts": lambda: _http(prompt_studio_prompts._credential_http_exception(_denied())),

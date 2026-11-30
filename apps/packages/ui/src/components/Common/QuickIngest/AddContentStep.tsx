@@ -38,8 +38,8 @@ import {
   canPasteQueueItem,
   createUrlQueueItems,
   detectTypeFromUrl,
-  getEligibleQueueItems,
-  getQueueItemExclusionReason,
+  classifyQueueItems,
+  type QueueEligibility,
   isValidQueueUrl,
   parseQueueUrls,
   restoreQueueFile,
@@ -531,10 +531,8 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     }
   }
   const hasItems = queueItems.length > 0
-  const selectedItems = useMemo(
-    () => getEligibleQueueItems(queueItems),
-    [queueItems]
-  )
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
+  const selectedItems = eligibility.eligible
   const validItemCount = selectedItems.length
   const invalidItemCount = queueItems.filter(item => !item.validation.valid).length
   const canProceed = validItemCount > 0
@@ -766,6 +764,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       {oneScreen && (hasItems || clearedItems.length > 0) && (
         <SourceQueue
           items={queueItems}
+          eligibility={eligibility}
           repairId={repairId}
           processingItems={processingItems}
           setItems={setQueueItems}
@@ -815,7 +814,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
 
           <div className="mt-2 space-y-1.5">
             {queueItems.map((item) => {
-              const exclusion = getQueueItemExclusionReason(item, queueItems)
+              const exclusion = eligibility.reasons.get(item)
               return (
                 <div
                 key={item.id}
@@ -967,6 +966,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
 export default AddContentStep
 
 type SourceQueueProps = {
+  eligibility: QueueEligibility
   items: WizardQueueItem[]
   repairId?: string
   processingItems?: WizardQueueItem[]
@@ -977,7 +977,7 @@ type SourceQueueProps = {
   qi: (key: string, fallback: string, values?: Record<string, unknown>) => string
 }
 
-function SourceQueue({ items, repairId, processingItems, setItems, remove, clear, clearButton, qi }: SourceQueueProps) {
+function SourceQueue({ items, eligibility, repairId, processingItems, setItems, remove, clear, clearButton, qi }: SourceQueueProps) {
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(() => {
     const source = items.find(item => item.id === repairId && !item.validation.valid)
     return source && (source.url || canPasteQueueItem(source)) ? { id: source.id, value: source.url ?? "" } : null
@@ -985,7 +985,7 @@ function SourceQueue({ items, repairId, processingItems, setItems, remove, clear
   const submittedIds = processingItems && new Set(processingItems.map(item => item.id))
   const counts = { ready: 0, duplicate: 0, invalid: 0, unselected: 0, outside: 0 }
   const rows = items.map(item => {
-    const status = getQueueItemExclusionReason(item, items)
+    const status = eligibility.reasons.get(item)
       ?? (submittedIds && !submittedIds.has(item.id) ? "outside" : "ready")
     counts[status]++
     return { item, status }

@@ -119,11 +119,14 @@ def get_paginated_trash_list(
     self,
     page: int = 1,
     results_per_page: int = 10,
+    *,
+    search: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     return media_db_api.get_paginated_trash_files(
         self,
         page=page,
         results_per_page=results_per_page,
+        search=search,
     )
 
 
@@ -131,11 +134,14 @@ def get_distinct_media_types(
     self,
     include_deleted: bool = False,
     include_trash: bool = False,
+    *,
+    limit: int | None = None,
 ) -> list[str]:
     return media_db_api.get_distinct_media_types(
         self,
         include_deleted=include_deleted,
         include_trash=include_trash,
+        limit=limit,
     )
 
 

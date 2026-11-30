@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "تغییر وضعیت فعال: {{name}}", "checkNow": "اکنون بررسی شود: {{name}}", "openWebsite": "باز کردن وب‌سایت منبع: {{name}}", "openHealth": "باز کردن وضعیت منبع: {{name}}", "edit": "ویرایش منبع: {{name}}", "delete": "حذف منبع: {{name}}" },
-    "item": { "open": "باز کردن به‌روزرسانی: {{title}}", "select": "انتخاب به‌روزرسانی: {{title}}", "description": "{{state}}. منبع: {{source}}." },
-    "output": { "openNewTab": "باز کردن {{title}} در زبانه جدید", "chat": "گفتگو درباره {{title}}", "download": "بارگیری {{title}}", "close": "بستن پیش‌نمایش: {{title}}" },
-    "health": { "show": "نمایش جزئیات وضعیت فهرست‌های پایش", "hide": "پنهان کردن جزئیات وضعیت فهرست‌های پایش", "refresh": "تازه‌سازی وضعیت فهرست‌های پایش", "settings": "باز کردن تنظیمات فهرست‌های پایش" },
-    "delivery": { "email": "در صورت فعال بودن، هر گزارش به گیرندگان تنظیم‌شده ارسال شود.", "chatbook": "در صورت فعال بودن، هر گزارش در Chatbook منتشر شود." },
-    "help": { "open": "باز کردن راهنمای فهرست‌های پایش", "title": "راهنمای فهرست‌های پایش" }
-  },
-  "items": {
-    "queuedForBriefing": "در صف گزارش",
-    "includeInNextBriefing": "افزودن به گزارش بعدی",
-    "removeFromBriefingQueue": "حذف از صف گزارش",
-    "briefingAlreadyIncluded": "این مورد قبلاً در خروجی‌های گزارش قرار گرفته است.",
-    "briefingIncluded": "به صف گزارش بعدی اضافه شد.",
-    "briefingRemoved": "از صف گزارش حذف شد.",
-    "briefingIncludeError": "افزودن مورد به گزارش ناموفق بود.",
-    "queuedTag": "در صف",
-    "queue": {
-      "runPlaceholder": "انتخاب اجرا",
-      "runOption": "اجرا #{{id}}",
-      "runRequired": "برای تولید گزارش از موارد صف‌شده، یک اجرا انتخاب کنید.",
-      "empty": "برای این اجرا موردی در صف یافت نشد.",
-      "generated": "گزارش از {{count}} مورد صف‌شده{{plural}} ایجاد شد.",
-      "generateError": "تولید گزارش از موارد صف‌شده ناموفق بود.",
-      "generateReport": "تولید گزارش از صف"
+    "source": {
+      "toggleActive": "تغییر وضعیت فعال: {{name}}",
+      "checkNow": "اکنون بررسی شود: {{name}}",
+      "openWebsite": "باز کردن وب‌سایت خوراک: {{name}}",
+      "openHealth": "باز کردن وضعیت خوراک: {{name}}",
+      "edit": "ویرایش خوراک: {{name}}",
+      "delete": "حذف خوراک: {{name}}"
+    },
+    "item": {
+      "open": "باز کردن به‌روزرسانی: {{title}}",
+      "select": "انتخاب به‌روزرسانی: {{title}}",
+      "description": "{{state}}. منبع: {{source}}."
+    },
+    "output": {
+      "openNewTab": "باز کردن {{title}} در زبانه جدید",
+      "chat": "گفتگو درباره {{title}}",
+      "download": "بارگیری {{title}}",
+      "close": "بستن پیش‌نمایش: {{title}}"
+    },
+    "health": {
+      "show": "نمایش جزئیات وضعیت فهرست‌های پایش",
+      "hide": "پنهان کردن جزئیات وضعیت فهرست‌های پایش",
+      "refresh": "تازه‌سازی وضعیت فهرست‌های پایش",
+      "settings": "باز کردن تنظیمات فهرست‌های پایش"
+    },
+    "delivery": {
+      "email": "در صورت فعال بودن، هر گزارش به گیرندگان تنظیم‌شده ارسال شود.",
+      "chatbook": "در صورت فعال بودن، هر گزارش در Chatbook منتشر شود."
+    },
+    "help": {
+      "open": "باز کردن راهنمای فهرست‌های پایش",
+      "title": "راهنمای فهرست‌های پایش"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "به‌روزرسانی‌های گردآوری‌شده از خوراک‌های شما"
+  },
+  "mobileNav": {
+    "sourcesDescription": "خوراک‌ها، گروه‌ها، برچسب‌ها و درون‌ریزی"
   },
   "setupWizard": {
     "title": "ایجاد فهرست پایش",
     "containerTitle": "ایجاد فهرست پایش",
-    "containerHelp": "نام‌گذاری کنید، سپس منابع، زمان‌بندی، قالب و تحویل را انتخاب کنید. تا زمان آزمایش یا فعال‌سازی چیزی ذخیره نمی‌شود.",
+    "containerHelp": "نام‌گذاری کنید، سپس خوراک‌ها، زمان‌بندی، قالب و تحویل را انتخاب کنید. تا زمان آزمایش یا فعال‌سازی چیزی ذخیره نمی‌شود.",
     "actions": {
-      "continue": "ادامه به منابع",
+      "continue": "ادامه به خوراک‌ها",
       "createOnly": "ایجاد بدون گزارش"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "شروع از منابع",
+        "label": "شروع از خوراک‌ها",
         "description": "فهرستی با خوراک‌های اولیه و یک پایشگر اختیاری ایجاد کنید."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "شروع از هدف گزارش",
-        "description": "ابتدا هدف گزارش را تعریف کنید، سپس منابع و الگوها را متصل کنید."
+        "description": "ابتدا هدف گزارش را تعریف کنید، سپس خوراک‌ها و الگوها را متصل کنید."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "پیش از افزودن خوراک، پایشگر یا گزارش، با گزینهٔ راه‌اندازی فهرست پایش در بالا پروژه را ایجاد کنید."
+    },
+    "attention": {
+      "runs": "اجراهای نیازمند بررسی ({{count}})",
+      "outputs": "گزارش‌های نیازمند بررسی ({{count}})",
+      "heading": "نیازمند توجه"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "{{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها، از {{total}} مورد نمونه."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "راه‌اندازی گزارش",
       "open": "راه‌اندازی گزارش",
       "progress": "مراحل راه‌اندازی گزارش",
       "steps": {
-        "sources": "منابع",
+        "sources": "خوراک‌ها",
         "cadence": "تناوب",
         "briefing": "گزارش",
         "delivery": "تحویل",
@@ -99,35 +128,35 @@
         "next": "ادامه به {{step}}"
       },
       "source": {
-        "existing": "استفاده از منابع موجود",
-        "new": "افزودن منبع جدید",
-        "fallback": "منبع {{id}}"
+        "existing": "استفاده از خوراک‌های موجود",
+        "new": "افزودن خوراک جدید",
+        "fallback": "خوراک {{id}}"
       },
       "sources": {
-        "help": "منابع موجود را انتخاب کنید یا منبعی تازه بیفزایید، سپس اتصال را برای اطمینان از آمادگی آزمایش کنید.",
+        "help": "خوراک‌های موجود را انتخاب کنید یا خوراکی تازه بیفزایید، سپس اتصال را آزمایش کنید.",
         "urlsHelp": "هر نشانی در یک خط. نشانی خوراک‌ها یا صفحهٔ اصلی یک سایت را بچسبانید و آزمایش کنید تا خوراکش پیدا شود.",
         "nameOptional": "اختیاری"
       },
-      "sourcesLoading": "در حال بارگیری منابع...",
+      "sourcesLoading": "در حال بارگیری خوراک‌ها...",
       "sourcesError": "خوراک‌های مورد نیاز راه‌اندازی بارگیری نشدند.",
       "sourceTest": {
-        "action": "آزمایش منبع",
-        "ready": "منبع آماده است.",
-        "cancelled": "آزمایش منبع لغو شد.",
-        "failed": "آزمایش منبع ناموفق بود. {{message}}",
+        "action": "آزمایش خوراک",
+        "ready": "خوراک آماده است.",
+        "cancelled": "آزمایش خوراک لغو شد.",
+        "failed": "آزمایش خوراک ناموفق بود. {{message}}",
         "summary": "{{ready}} آماده، {{filtered}} پالایش‌شده",
         "sample": "موارد نمونه",
         "readyItem": "آماده",
         "filteredItem": "پالایش‌شده",
         "untitled": "مورد بدون عنوان",
-        "empty": "منبع در دسترس است اما هیچ به‌روزرسانی‌ای برنگرداند. بررسی کنید که نشانی به یک خوراک یا صفحهٔ فهرست اشاره کند.",
-        "results": "نتایج آزمایش منبع",
+        "empty": "خوراک در دسترس است اما هیچ به‌روزرسانی‌ای برنگرداند. بررسی کنید که نشانی به یک خوراک یا صفحهٔ فهرست اشاره کند.",
+        "results": "نتایج آزمایش خوراک",
         "useFeed": "استفاده از {{url}}"
       },
       "fields": {
-        "sources": "منابع",
-        "sourceName": "نام منبع",
-        "sourceUrl": "نشانی منبع",
+        "sources": "خوراک‌ها",
+        "sourceName": "نام خوراک",
+        "sourceUrl": "نشانی خوراک",
         "monitorName": "نام پایشگر",
         "schedule": "زمان‌بندی",
         "timezone": "منطقهٔ زمانی",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "چه چیزی می‌سازید؟",
-        "help": "قالب ویرایشی را انتخاب کنید. همهٔ گزینه‌ها بر منابع منتخب شما استوار می‌مانند.",
+        "help": "قالب ویرایشی را انتخاب کنید. همهٔ گزینه‌ها بر خوراک‌های منتخب شما استوار می‌مانند.",
         "advanced": "تنظیمات پیشرفتهٔ گزارش"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "زمان‌بندی",
-          "sources": "منابع",
+          "sources": "خوراک‌ها",
           "artifacts": "خروجی‌ها",
           "format": "قالب",
           "showName": "نام برنامه",
@@ -233,9 +262,9 @@
           "manual": "فقط دستی",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} منبع",
-        "sources_one": "{{count}} منبع",
-        "sources_other": "{{count}} منبع",
+        "sources": "{{count}} خوراک",
+        "sources_one": "{{count}} خوراک",
+        "sources_other": "{{count}} خوراک",
         "artifacts": {
           "textReport": "گزارش متنی",
           "showNotes": "یادداشت‌های برنامه",
@@ -278,7 +307,7 @@
         "audioTestRequired": "پیش از فعال‌سازی، یک نمونه صوتی یا آزمون کامل موفق تولید کنید.",
         "progress": "پیشرفت آزمون",
         "stages": {
-          "collection": "گردآوری منابع",
+          "collection": "گردآوری خوراک‌ها",
           "selection": "انتخاب به‌روزرسانی‌ها",
           "text": "ایجاد گزارش",
           "audio": "ایجاد صدا",
@@ -319,9 +348,9 @@
         "failed": "زمان‌بندی فعال نشد. پیش‌نویس شما ذخیره شد. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "پیش از ادامه دست‌کم یک منبع انتخاب کنید.",
-        "sourceNameRequired": "نام منبع را وارد کنید.",
-        "sourceUrlInvalid": "نشانی معتبر HTTP یا HTTPS برای منبع وارد کنید.",
+        "sourcesRequired": "پیش از ادامه دست‌کم یک خوراک انتخاب کنید.",
+        "sourceNameRequired": "نام خوراک را وارد کنید.",
+        "sourceUrlInvalid": "نشانی معتبر HTTP یا HTTPS برای خوراک وارد کنید.",
         "monitorNameRequired": "نام پایشگر را وارد کنید.",
         "timezoneInvalid": "منطقهٔ زمانی معتبر IANA وارد کنید.",
         "intervalInvalid": "فاصلهٔ زمان‌بندی پشتیبانی‌شده وارد کنید.",
@@ -338,6 +367,10 @@
       },
       "validationError": "پیش از ادامه فیلدهای برجسته را بررسی کنید."
     },
+    "failedRuns": {
+      "title": "اجراهای ناموفق اخیر",
+      "viewRunAria": "مشاهدهٔ اجرا: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "تازه‌ترین خلاصه",
@@ -348,19 +381,19 @@
         "manual": "هنوز گزارشی ساخته نشده است. هر زمان آماده بودید پایشگر را اجرا کنید."
       },
       "generatedAt": "تولیدشده {{date}}",
-      "untitled": "خلاصه {{runId}}",
-      "artifacts": "گزارش / صدا",
+      "untitled": "اجرای {{runId}}",
+      "artifacts": "وضعیت خروجی‌ها",
       "audio": "صدا",
-      "audioFailed": "صدا ناموفق",
+      "audioFailed": "صدا ناموفق بود",
       "ready": "آماده",
       "saved": "ذخیره‌شده",
       "waiting": "در انتظار",
-      "script": "صدا گزارش",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "متن صوتی",
+      "stageWithStatus": "{{stage}}، {{status}}",
       "noUpdates": "هیچ به‌روزرسانی واجد شرایطی یافت نشد. یک {{noun}} وضعیت ذخیره شد.",
       "nextRun": "اجرای بعدی: {{date}}",
-      "nextRunRelative": "اجرای بعدی: {{relative}}",
-      "counts": "خلاصه: گنجانده‌شده, خوانده‌نشده, جدید",
+      "nextRunRelative": "شروع: {{relative}}",
+      "counts": "شمار موارد خلاصه",
       "count": {
         "included": "گنجانده‌شده {{count}}",
         "unread": "خوانده‌نشده {{count}}",
@@ -376,9 +409,9 @@
         "sources_other": "{{count}} منابع پیگیری‌شده"
       },
       "delivery": {
-        "reports": "مشاهده همه گزارش‌ها",
-        "retryAria": "تلاش دوباره {{adapter}}: {{name}}",
-        "retryUnknownAria": "نتیجه نامشخص. تلاش دوباره {{adapter}}: {{name}}",
+        "reports": "گزارش‌ها",
+        "retryAria": "تلاش دوباره برای تحویل {{adapter}} مربوط به {{name}}",
+        "retryUnknownAria": "بررسی و تلاش دوباره برای تحویل {{adapter}} مربوط به {{name}}",
         "reviewRetry": "بررسی و تلاش دوباره",
         "unknownConfirmation": "ارائه‌دهنده تحویل {{adapter}} را تأیید نکرد. تلاش دوباره ممکن است یک نسخه تکراری بفرستد. مقصد را بررسی کنید و فقط در صورت پذیرش این خطر ادامه دهید. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -396,13 +429,13 @@
         "reviewTitle": "بررسی {{adapter}} تحویل"
       },
       "playback": {
-        "region": "صدا: {{name}}",
+        "region": "پخش صدای {{name}}",
         "playAria": "پخش {{name}}",
         "pauseAria": "مکث {{name}}",
         "resumeAria": "ادامه {{name}}",
-        "seekAria": "صدا: {{name}}",
+        "seekAria": "جابه‌جایی در {{name}}",
         "loading": "در حال بارگیری صدا",
-        "error": "صدا ناموفق. باز کردن گزارش / تولید دوباره صدا.",
+        "error": "صدا پخش نشد. گزارش را باز کنید یا صدا را دوباره تولید کنید.",
         "play": "پخش",
         "pause": "مکث",
         "resume": "ادامه",
@@ -410,17 +443,17 @@
         "missing": "صدا دیگر در دسترس نیست."
       },
       "actions": {
-        "label": "تازه‌ترین خلاصه",
+        "label": "کنش‌های تازه‌ترین خلاصه",
         "openReport": "باز کردن {{report}}",
-        "openReportAria": "باز کردن {{report}}: {{name}}",
+        "openReportAria": "باز کردن {{report}} برای {{name}}",
         "regenerateAudio": "تولید دوباره صدا",
-        "regenerateAudioAria": "تولید دوباره {{style}} {{noun}} صدا: {{name}}",
+        "regenerateAudioAria": "تولید دوباره صدا برای {{name}} ({{noun}} {{style}})",
         "retry": "تلاش دوباره",
         "retrySaveAria": "تلاش دوباره ذخیره‌شده گزارش: {{name}}",
         "retryTextAria": "تلاش دوباره گزارش: {{name}}",
         "retryStage": "تلاش دوباره: {{stage}}",
         "inspect": "بررسی اجرا",
-        "inspectAria": "بررسی اجرا {{runId}}: {{name}}",
+        "inspectAria": "بررسی اجرای {{runId}} برای {{name}}",
         "viewReports": "مشاهده همه گزارش‌ها",
         "testNow": "اجرای اکنون",
         "downloadAudio": "دانلود صدا",
@@ -430,17 +463,17 @@
         "reviewScriptAria": "بررسی صدا گزارش: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} ناموفق. بررسی اجرا {{runId}}.",
-        "delivered": "{{name}}: تحویل‌شده.",
-        "nextRunUpdated": "{{name}}: اجرای بعدی.",
-        "partialAudioFailure": "{{name}}: یادداشت‌های برنامه آماده, صدا ناموفق.",
-        "readyText": "{{name}}: گزارش آماده.",
-        "readyWithAudio": "{{name}}: آماده. صدا / یادداشت‌های برنامه.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "{{name}} ناموفق بود. برای بازیابی، اجرای {{runId}} را بررسی کنید.",
+        "delivered": "{{name}} تحویل داده شد.",
+        "nextRunUpdated": "اجرای بعدی {{name}} به‌روز شد.",
+        "partialAudioFailure": "یادداشت‌های برنامهٔ {{name}} آماده است، اما صدا ناموفق بود.",
+        "readyText": "{{name}} آماده است. گزارش در دسترس است.",
+        "readyWithAudio": "{{name}} آماده است. صدا و یادداشت‌های برنامه در دسترس است.",
+        "stageProgress": "{{name}}، {{stage}}: {{status}}.",
         "testQueued": "اجرا در صف قرار گرفت. پیشرفت در آخرین گزارش نمایش داده می‌شود."
       },
-      "retryError": "تلاش دوباره ناموفق. بررسی اجرا.",
-      "regenerateError": "تولید دوباره صدا: ناموفق.",
+      "retryError": "تلاش دوباره برای این مرحله ممکن نشد. برای جزئیات، اجرا را بررسی کنید.",
+      "regenerateError": "تولید دوبارهٔ صدا ممکن نشد. برای جزئیات، اجرا را بررسی کنید.",
       "testError": "اجرا آغاز نشد.",
       "status": {
         "ready": "آماده",
@@ -461,12 +494,12 @@
         "partial": "جزئی"
       },
       "stages": {
-        "renderText": "گزارش",
-        "persistText": "ذخیره‌شده گزارش",
-        "composeScript": "صدا گزارش",
-        "persistScript": "ذخیره‌شده صدا گزارش",
+        "renderText": "گزارش متنی",
+        "persistText": "ذخیرهٔ گزارش در گزارش‌ها",
+        "composeScript": "متن صوتی",
+        "persistScript": "ذخیرهٔ متن صوتی",
         "generateAudio": "صدا",
-        "persistAudio": "ذخیره‌شده صدا"
+        "persistAudio": "ذخیرهٔ صدا"
       },
       "nouns": {
         "briefing": "خلاصه",
@@ -485,14 +518,501 @@
         "generateAudio": "در حال ایجاد صدا",
         "persistAudio": "در حال ذخیره صدا"
       }
+    },
+    "firstBriefing": {
+      "help": "برای دریافت اولین گزارش، خوراک‌ها، زمان‌بندی و قالب را انتخاب کنید."
+    },
+    "nextRunReaderTime": "{{time}} به وقت شما",
+    "runNow": {
+      "confirmTitle": "این خلاصه اجرا و تحویل داده شود؟",
+      "confirmBody": "این اجرا به این مقصدها هم فرستاده می‌شود:",
+      "confirm": "اجرا و تحویل"
+    },
+    "firstRun": {
+      "other": "یا با خوراک‌ها شروع کنید و گزارش را بعداً راه‌اندازی کنید.",
+      "addFeed": "افزودن خوراک",
+      "importFeeds": "درون‌ریزی خوراک‌ها"
+    },
+    "allClear": {
+      "scheduled": "مشکلی یافت نشد. {{nextRun}}.",
+      "manual": "مشکلی یافت نشد. هیچ پایشگری برای اجرا زمان‌بندی نشده است."
+    },
+    "stats": {
+      "feedProblems": "{{count}} دارای مشکل",
+      "monitorsActive": "{{active}} از {{total}} فعال",
+      "unread": "{{count}} خوانده‌نشده",
+      "running": "{{count}} در حال اجرا"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "شاید خوراک به احراز هویت نیاز داشته باشد. اطلاعات ورود یا قواعد دسترسی را بررسی کنید.",
+      "rateLimit": "خوراک درخواست‌ها را محدود می‌کند. دفعات اجرا را کم کنید و دوباره تلاش کنید.",
+      "timeout": "مهلت درخواست خوراک تمام شد. دوباره تلاش کنید یا هم‌زمانی این خوراک را کم کنید.",
+      "dns": "میزبان خوراک پیدا نشد. نشانی خوراک و در دسترس بودن DNS را بررسی کنید.",
+      "network": "دسترسی به خوراک ممکن نشد. اتصال و در دسترس بودن نشانی را بررسی کنید.",
+      "unknown": "جزئیات اجرا را باز کنید تا گزارش رویدادها را ببینید و تنظیمات خوراک یا پالایه را اصلاح کنید."
+    },
+    "stalledHint": "فعالیت را باز کنید و گزارش رویدادها را ببینید، سپس لغو یا دوباره تلاش کنید.",
+    "runPartialTitle": "اجرا با مشکل پایان یافت",
+    "runPartialDescription": "اجرای #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "اجراها با مشکل پایان یافتند",
+    "runPartialGroupedDescription": "{{count}} اجرا خوراک‌های مشکل‌دار داشت.",
+    "runCompletedGroupedDescription_one": "{{count}} اجرا با موفقیت کامل شد.",
+    "runCompletedGroupedDescription_other": "{{count}} اجرا با موفقیت کامل شد.",
+    "runFailedGroupedDescription_one": "{{count}} اجرا ناموفق بود. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} اجرا ناموفق بود. {{hint}}",
+    "runStalledDescription_one": "به نظر می‌رسد {{count}} اجرا گیر کرده است. {{hint}}",
+    "runStalledDescription_other": "به نظر می‌رسد {{count}} اجرا گیر کرده است. {{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} اجرا خوراک‌های مشکل‌دار داشت.",
+    "runPartialGroupedDescription_other": "{{count}} اجرا خوراک‌های مشکل‌دار داشت."
+  },
+  "errors": {
+    "next": {
+      "dns": "بررسی کنید میزبان خوراک درست شناسایی می‌شود، سپس دوباره تلاش کنید."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "افزودن خوراک",
+      "createMonitor": "افزودن پایشگر",
+      "openOverview": "باز کردن نمای کلی",
+      "openAlerts": "باز کردن هشدارها"
+    },
+    "keyHint": "برای باز کردن فرمان‌ها، در این صفحه . را فشار دهید.",
+    "categories": {
+      "navigate": "پیمایش",
+      "create": "ایجاد",
+      "action": "کنش‌ها"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "تعویض زبانه",
+    "newEntity": "افزودن خوراک (یا پایشگر، در پایشگرها)"
+  },
+  "alerts": {
+    "rulesDescription": "وقتی به‌روزرسانی تازه‌ای با کلیدواژه، توصیفگر، دسته‌بندی، موجودیت یا منبعی مطابقت داشت، باخبر شوید. اجراهای ناموفق و مشکلات خوراک‌ها در فعالیت نمایش داده می‌شوند.",
+    "form": {
+      "sourceTags": "برچسب‌های خوراک"
+    },
+    "filters": {
+      "feed": "خوراک",
+      "allFeeds": "همهٔ خوراک‌ها"
+    },
+    "emptyInboxNoRules": "وقتی به‌روزرسانی‌ای با یکی از قواعد شما مطابقت داشته باشد، هشدارها اینجا نمایش داده می‌شوند.",
+    "totalItems_one": "{{total}} هشدار",
+    "totalItems_other": "{{total}} هشدار"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "نمایش هر نما در زبانهٔ خودش",
+    "feedsSummary_one": "{{count}} خوراک",
+    "feedsSummary_other": "{{count}} خوراک",
+    "monitorsActive_one": "{{count}} پایشگر فعال",
+    "monitorsActive_other": "{{count}} پایشگر فعال",
+    "articlesPending_one": "{{count}} به‌روزرسانی در انتظار",
+    "articlesPending_other": "{{count}} به‌روزرسانی در انتظار",
+    "attentionTooltip_one": "{{count}} مورد نیازمند توجه",
+    "attentionTooltip_other": "{{count}} مورد نیازمند توجه"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "خوراک‌های انتخاب‌شده حذف شوند؟",
+    "bulkUpdated": "{{count}} خوراک به‌روز شد",
+    "bulkDeleted": "{{count}} خوراک حذف شد",
+    "seenInfo": "وضعیت خوراک",
+    "seenInfoForSourceAria": "وضعیت خوراک {{name}}",
+    "columns": {
+      "lastScraped": "آخرین بررسی"
+    },
+    "form": {
+      "testSourceError": "آزمایش خوراک ناموفق بود",
+      "testSourceSummaryDescription": "{{count}} مورد در پیش‌نمایش، {{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها.",
+      "tagsHelp": "برای مرتب‌سازی و پالایش خوراک‌ها برچسب بیفزایید",
+      "testSourceSummaryDescription_one": "{{count}} مورد در پیش‌نمایش، {{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها."
+    },
+    "unchangedChecks": "بدون مورد تازه در {{count}} بررسی",
+    "nextCheck": "بررسی بعدی {{time}}",
+    "setUpBriefingCta": "یا گزارش را یک‌جا راه‌اندازی کنید",
+    "selectAllAria": "انتخاب همهٔ خوراک‌های این صفحه",
+    "showAdvancedDetails": "نمایش برچسب‌ها",
+    "hideAdvancedDetails": "پنهان کردن برچسب‌ها",
+    "totalItems_one": "{{total}} خوراک",
+    "totalItems_other": "{{total}} خوراک",
+    "undoBulkDeleteTitle_one": "{{count}} خوراک حذف شد",
+    "undoBulkDeleteTitle_other": "{{count}} خوراک حذف شد",
+    "bulkUpdated_one": "{{count}} خوراک به‌روز شد",
+    "bulkUpdated_other": "{{count}} خوراک به‌روز شد",
+    "bulkDeleted_one": "{{count}} خوراک حذف شد",
+    "bulkDeleted_other": "{{count}} خوراک حذف شد",
+    "undoBulkMoveTitle_one": "{{count}} خوراک جابه‌جا شد",
+    "undoBulkMoveTitle_other": "{{count}} خوراک جابه‌جا شد",
+    "undoBulkToggleTitle_one": "{{count}} خوراک به‌روز شد",
+    "undoBulkToggleTitle_other": "{{count}} خوراک به‌روز شد",
+    "statusLabels": {
+      "healthy": "سالم",
+      "unchanged": "بدون تغییر",
+      "running": "در حال اجرا",
+      "pending": "در انتظار",
+      "queued": "در صف",
+      "backoff": "در انتظار تلاش دوباره",
+      "deferred": "به‌تعویق‌افتاده",
+      "stale": "قدیمی",
+      "warning": "اخطار",
+      "error": "خطا",
+      "failed": "ناموفق",
+      "unreachable": "خارج از دسترس",
+      "forumsOff": "انجمن‌ها خاموش است",
+      "partial": "برخی مقاله‌ها خوانده نشد",
+      "skipped": "رد شده",
+      "unreadable": "مقاله‌ها خوانده نشد",
+      "notFound": "یافت نشد ({{code}})",
+      "denied": "دسترسی رد شد ({{code}})",
+      "tooManyRequests": "درخواست بیش از حد ({{code}})",
+      "serverError": "خطای سرور ({{code}})",
+      "errorCode": "خطا ({{code}})",
+      "paused": "متوقف‌شده پس از خطا",
+      "pausedReason": "متوقف‌شده: {{reason}}",
+      "inactive": "غیرفعال",
+      "unknown": "نامشخص"
+    },
+    "health": {
+      "lastSuccess": "آخرین بررسی موفق",
+      "lastChecked": "آخرین بررسی",
+      "failedChecks": "بررسی‌های ناموفق پیاپی",
+      "nextCheck": "بررسی بعدی",
+      "titleNamed": "وضعیت خوراک: {{name}}",
+      "pausedHelp": "{{count}} بررسی پیاپی این خوراک ناموفق بود و خوراک متوقف شد. نشانی آن را اصلاح کنید یا برای تلاش دوباره از سر بگیرید.",
+      "pausedHelp_one": "{{count}} بررسی این خوراک ناموفق بود و خوراک متوقف شد. نشانی آن را اصلاح کنید یا برای تلاش دوباره از سر بگیرید."
+    },
+    "resume": "ازسرگیری خوراک",
+    "resumeAria": "ازسرگیری خوراک: {{name}}"
+  },
+  "groups": {
+    "all": "همهٔ خوراک‌ها",
+    "namePlaceholder": "خوراک‌های خبری",
+    "emptyHint": "خوراک‌ها را گروه‌بندی کنید تا با هم پالایش شوند."
+  },
+  "jobs": {
+    "showAdvancedDetails": "نمایش همهٔ ستون‌ها",
+    "hideAdvancedDetails": "نمایش ستون‌های کمتر",
+    "form": {
+      "previewSummary": "{{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها، از {{total}} مورد نمونه."
+    },
+    "preview": {
+      "summary": "{{total}} مورد نمونه: {{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها"
+    },
+    "outputLinkage": {
+      "label": "خروجی",
+      "reportsTabOnly": "نگهداری در گزارش‌ها",
+      "templateDefault": "چیدمان استاندارد",
+      "templateNamed": "چیدمان: {{name}}"
+    },
+    "totalItems_one": "{{total}} پایشگر",
+    "totalItems_other": "{{total}} پایشگر"
+  },
+  "filters": {
+    "preview": {
+      "summary": "{{ingestable}} برای گردآوری، {{filtered}} کنارگذاشته‌شده با پالایه‌ها، از {{total}} مورد نمونه."
+    }
+  },
+  "schedule": {
+    "overdue": "عقب‌افتاده، موعد: {{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "پالایه‌های بیشتر",
+    "hideAdvancedFilters": "پالایه‌های کمتر",
+    "attention": {
+      "title": "برخی اجراها نیازمند توجه‌اند",
+      "failed": "{{count}} ناموفق.",
+      "stalled": "{{count}} گیرکرده."
+    },
+    "statusLabels": {
+      "partial": "تا حدی کامل شد"
+    },
+    "progressAria": "پیشرفت گردآوری اجرا: {{percent}} درصد",
+    "live": {
+      "statusChangedMultiple_one": "وضعیت {{count}} اجرا تغییر کرد.",
+      "statusChangedMultiple_other": "وضعیت {{count}} اجرا تغییر کرد."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "گردآوری‌شده",
+        "sourceErrors": "خوراک‌های دارای مشکل"
+      },
+      "toggleReviewedAria": "تغییر وضعیت خوانده‌شده یا خوانده‌نشده: {{title}}",
+      "reviewed": "خوانده‌شده",
+      "needsReview": "خوانده‌نشده",
+      "remediationFallback": "گزارش رویدادها را باز کنید، تنظیمات خوراک یا پایشگر را اصلاح کنید و دوباره تلاش کنید.",
+      "openSources": "بررسی تنظیمات خوراک",
+      "commonCauses": {
+        "auth1": "خوراک به احراز هویت یا کلید API نیاز دارد",
+        "rateLimit1": "زمان‌بندی پایشگر برای این خوراک بیش از حد فشرده است",
+        "rateLimit2": "خوراک برای هر IP محدودیت درخواست دارد",
+        "timeout1": "خوراک کند پاسخ می‌دهد یا موقتاً در دسترس نیست",
+        "network1": "میزبان خوراک در دسترس نیست یا تغییر کرده است"
+      },
+      "itemsColumns": {
+        "reviewed": "خوانده‌شده",
+        "created": "زمان گردآوری"
+      },
+      "reportsProduced": "گزارش‌های این اجرا: {{count}}",
+      "reportsTitle": "گزارش‌ها و تنظیمات",
+      "remediationSources": "خوراک‌های مشخص‌شدهٔ بالا را ویرایش یا حذف کنید، سپس دوباره تلاش کنید. به‌روزرسانی‌های گردآوری‌شده حفظ می‌شوند.",
+      "noLogsKept": "این اجرا گزارش رویدادی نگه نداشت. برای دیدن عملکرد هر خوراک، آمار را ببینید.",
+      "itemsStatusCollected": "گردآوری‌شده",
+      "itemsStatusFiltered": "کنارگذاشته‌شده با پالایه‌ها",
+      "itemsStatusSummaryOnly": "فقط خلاصه",
+      "titleForMonitor": "{{monitor}}، اجرای #{{id}}",
+      "titleForRun": "اجرای #{{id}}",
+      "itemsTotal_one": "{{total}} مورد",
+      "itemsTotal_other": "{{total}} مورد"
+    },
+    "sources": {
+      "title": "خوراک‌های این اجرا",
+      "summary": "{{items}} به‌روزرسانی از {{working}} خوراک از {{total}} خوراک.",
+      "feed": "خوراک",
+      "result": "نتیجه",
+      "collected": "گردآوری‌شده",
+      "actions": "کنش‌ها",
+      "unknown": "خوراک نامشخص",
+      "count": "{{ingested}} از {{found}}",
+      "edit": "ویرایش خوراک",
+      "editAria": "ویرایش خوراک: {{name}}"
+    },
+    "totalItems_one": "{{total}} اجرا",
+    "totalItems_other": "{{total}} اجرا"
+  },
+  "items": {
+    "sourcesError": "خوراک‌ها بارگیری نشدند",
+    "unreadToday": "تازه‌های امروز",
+    "today": "گردآوری‌شدهٔ امروز",
+    "reviewedOnly": "خوانده‌شده",
+    "queuedForBriefing": "در صف گزارش",
+    "sourceCatalogCapHint": "نمایش {{count}} خوراک نخست. برای محدود کردن فهرست، از پالایه‌های بخش خوراک‌ها استفاده کنید.",
+    "allFeedsHint": "مرور موارد همهٔ خوراک‌ها",
+    "filters": {
+      "ingested": "متن کامل",
+      "filtered": "پالایش‌شده",
+      "error": "فقط خلاصه",
+      "label": "متن گردآوری‌شده",
+      "summary": "خلاصه"
+    },
+    "unknownSource": "خوراک نامشخص",
+    "reviewed": "خوانده‌شده",
+    "rowStatusReviewed": "خوانده‌شده",
+    "includeInNextBriefing": "افزودن به گزارش بعدی",
+    "removeFromBriefingQueue": "حذف از صف گزارش",
+    "briefingAlreadyIncluded": "این مورد قبلاً در خروجی‌های گزارش قرار گرفته است.",
+    "briefingIncluded": "به صف گزارش بعدی اضافه شد.",
+    "briefingRemoved": "از صف گزارش حذف شد.",
+    "briefingIncludeError": "افزودن مورد به گزارش ناموفق بود.",
+    "queuedTag": "در صف",
+    "queue": {
+      "runPlaceholder": "انتخاب اجرا",
+      "runOption": "اجرا #{{id}}",
+      "runRequired": "برای تولید گزارش از موارد صف‌شده، یک اجرا انتخاب کنید.",
+      "empty": "برای این اجرا موردی در صف یافت نشد.",
+      "generated": "گزارش از {{count}} مورد در صف ایجاد شد.",
+      "generateError": "تولید گزارش از موارد صف‌شده ناموفق بود.",
+      "generateReport": "تولید گزارش از صف",
+      "generated_one": "گزارش از {{count}} مورد در صف ایجاد شد."
+    },
+    "markReviewed": "علامت‌گذاری به‌عنوان خوانده‌شده",
+    "markUnreviewed": "علامت‌گذاری به‌عنوان خوانده‌نشده",
+    "markedReviewed": "به‌عنوان خوانده‌شده علامت خورد",
+    "markedUnreviewed": "به‌عنوان خوانده‌نشده علامت خورد",
+    "batch": {
+      "markSelected": "علامت‌گذاری انتخاب‌شده‌ها به‌عنوان خوانده‌شده",
+      "markPage": "علامت‌گذاری صفحه به‌عنوان خوانده‌شده",
+      "markAllFiltered": "علامت‌گذاری همهٔ موارد مطابق به‌عنوان خوانده‌شده",
+      "scope": {
+        "selected": "به‌روزرسانی‌های انتخاب‌شده",
+        "page": "به‌روزرسانی‌های این صفحه",
+        "allFiltered": "همهٔ به‌روزرسانی‌های پالایش‌شده",
+        "selected_one": "به‌روزرسانی انتخاب‌شده"
+      },
+      "noSelected": "یک یا چند به‌روزرسانی خوانده‌نشده انتخاب کنید.",
+      "noPage": "همهٔ به‌روزرسانی‌های این صفحه خوانده شده‌اند.",
+      "noFiltered": "هیچ به‌روزرسانی خوانده‌نشده‌ای مطابقت ندارد.",
+      "confirmSelectedTitle": "به‌روزرسانی‌های انتخاب‌شده خوانده‌شده علامت بخورند؟",
+      "confirmPageTitle": "به‌روزرسانی‌های این صفحه خوانده‌شده علامت بخورند؟",
+      "confirmAllFilteredTitle": "همهٔ به‌روزرسانی‌های پالایش‌شده خوانده‌شده علامت بخورند؟",
+      "confirmDescriptionScoped": "دامنه: {{scope}}. {{count}} به‌روزرسانی خوانده‌شده علامت می‌خورد.",
+      "completedScoped": "{{count}} مورد خوانده‌شده علامت خورد ({{scope}}).",
+      "incompleteScoped": "{{success}} مورد خوانده‌شده علامت خورد ({{scope}})؛ شاید به‌روزرسانی‌های مطابق دیگری هم باشد.",
+      "partialScoped": "{{success}} مورد خوانده‌شده علامت خورد ({{scope}})؛ {{failed}} مورد ناموفق بود.",
+      "failedScoped": "علامت‌گذاری {{scope}} به‌عنوان خوانده‌شده ناموفق بود.",
+      "progressLabel": "در حال علامت‌گذاری به‌روزرسانی‌ها به‌عنوان خوانده‌شده",
+      "progressComplete": "پایان: {{succeeded}} مورد خوانده‌شده علامت خورد، {{failed}} مورد ناموفق بود.",
+      "progressIncomplete": "{{succeeded}} مورد خوانده‌شده علامت خورد؛ شاید به‌روزرسانی‌های مطابق دیگری هم باشد.",
+      "progressPartial": "پایان: {{succeeded}} مورد خوانده‌شده علامت خورد، {{failed}} مورد ناموفق بود.",
+      "progressFailed": "علامت‌گذاری {{failed}} به‌روزرسانی به‌عنوان خوانده‌شده ممکن نشد.",
+      "failed": "علامت‌گذاری به‌روزرسانی‌ها به‌عنوان خوانده‌شده ناموفق بود.",
+      "confirmDescriptionScoped_one": "دامنه: {{scope}}. {{count}} به‌روزرسانی خوانده‌شده علامت می‌خورد."
+    },
+    "savedViews": {
+      "saveDescription": "پالایه‌های کنونی خوراک، خوراک هوشمند، وضعیت و جست‌وجو را ذخیره کنید.",
+      "defaults": {
+        "needsReview": "همهٔ خوانده‌نشده‌ها"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "میان‌برها: j/k پیمایش، فاصله خوانده‌شده یا خوانده‌نشده، o باز کردن به‌روزرسانی اصلی، ? نمایش راهنما.",
+      "toggleReviewed": "علامت‌گذاری به‌روزرسانی انتخاب‌شده به‌عنوان خوانده‌شده یا خوانده‌نشده.",
+      "newFlow": "شروع خوراک جدید با باز کردن «افزودن خوراک»."
+    },
+    "filtersToggle": "خوراک‌ها و پالایه‌ها: {{feed}}",
+    "toolsToggle": "نماهای ذخیره‌شده و کنش‌های گروهی",
+    "backToList": "بازگشت به فهرست",
+    "summaryOnly": {
+      "explain": "مقالهٔ کامل خوانده نشد، پس این خلاصهٔ خوراک است. شاید سایت خواندن خودکار را مسدود کند.",
+      "retry": "بررسی دوبارهٔ {{feed}}",
+      "retried": "خوراک بررسی شد. اگر متن تازه خوانده شده باشد، نمایش داده می‌شود.",
+      "retryError": "بررسی این خوراک ممکن نشد. بعداً دوباره تلاش کنید."
+    },
+    "totalItems_one": "{{total}} مورد",
+    "totalItems_other": "{{total}} مورد",
+    "stories": {
+      "group": "گروه‌بندی بر اساس خبر",
+      "error": "گروه‌بندی خبرها ممکن نشد. همهٔ به‌روزرسانی‌ها نمایش داده می‌شوند.",
+      "none": "هیچ خبری در این صفحه در بیش از یک خوراک نیست.",
+      "heading": "همین خبر در {{count}} خوراک"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "فهرست کردن موارد کنارگذاشته‌شده",
+      "generate": "تولید گزارش",
+      "created": "گزارش تولید شد.",
+      "excludedTrail": "کنارگذاشته‌ها",
+      "noExcluded": "چیزی از این اجرا کنار گذاشته نشد.",
+      "runLabel": "{{monitor}}، {{time}} (اجرای #{{id}})",
+      "notStarted": "شروع‌نشده",
+      "templateDefault": "چیدمان استاندارد",
+      "openUpdates": "انتخاب به‌روزرسانی‌ها برای گزارش"
+    },
+    "readiness": {
+      "legacyLiveOnly": "بدون شواهد ذخیره‌شده"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} منبع",
+      "sourceCount_other": "{{count}} منبع",
+      "alertCount_one": "{{count}} هشدار",
+      "alertCount_other": "{{count}} هشدار"
+    },
+    "evidence": {
+      "legacyTitle": "بدون شواهد ذخیره‌شده",
+      "reviewed": "خوانده‌شده",
+      "needsReview": "خوانده‌نشده",
+      "columns": {
+        "state": "وضعیت خواندن و صف"
+      }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} گزارش",
+    "showAdvancedFilters": "پالایه‌های بیشتر",
+    "hideAdvancedFilters": "پالایه‌های کمتر",
     "openInNewTabAria": "باز کردن در زبانه جدید: {{title}}",
     "chatAboutAria": "گفت‌وگو درباره این: {{title}}",
     "downloadAria": "بارگیری: {{title}}",
     "artifactMissing": "دیگر در دسترس نیست.",
     "artifactAuthError": "دسترسی رد شد. ورود خود را بررسی کنید.",
-    "artifactAccessError": "دسترسی ناموفق بود. ورود و اتصال سرور را بررسی کنید."
+    "artifactAccessError": "دسترسی ناموفق بود. ورود و اتصال سرور را بررسی کنید.",
+    "untitled": "گزارش #{{id}}",
+    "totalItems_one": "{{total}} گزارش",
+    "totalItems_other": "{{total}} گزارش"
+  },
+  "templates": {
+    "description": "الگوها ظاهر خلاصه‌ها و گزارش‌ها را تعیین می‌کنند.",
+    "versionOption": "نسخهٔ {{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "خلاصه",
+        "description": "فهرست شماره‌دار به‌روزرسانی‌ها با خلاصه‌های کوتاه."
+      },
+      "cti_osint_report_markdown": {
+        "name": "گزارش اطلاعات تهدید",
+        "description": "خلاصهٔ مدیریتی، یافته‌ها، تطابق‌های هشدار و شواهد."
+      },
+      "daily_md": {
+        "name": "فهرست ساده",
+        "description": "فقط عنوان‌های شماره‌دار."
+      },
+      "grouped_briefing_markdown": {
+        "name": "خلاصهٔ گروه‌بندی‌شده",
+        "description": "به‌روزرسانی‌های گروه‌بندی‌شده، همراه با خلاصهٔ مدیریتی در صورت وجود."
+      },
+      "mece_markdown": {
+        "name": "خلاصه بر اساس برچسب",
+        "description": "هر به‌روزرسانی یک بار، زیر نخستین برچسبش."
+      },
+      "news_briefing_markdown": {
+        "name": "خلاصهٔ خبری",
+        "description": "آنچه تغییر کرده، سپس خط زمانی و منابع استفاده‌شده."
+      },
+      "newsletter_html": {
+        "name": "خبرنامه (HTML)",
+        "description": "یک بخش برای هر به‌روزرسانی، آمادهٔ ارسال با ایمیل."
+      },
+      "newsletter_markdown": {
+        "name": "خبرنامه (Markdown)",
+        "description": "یک بخش برای هر به‌روزرسانی، با پیوند به مقالهٔ کامل."
+      },
+      "reading_digest_suggestions": {
+        "name": "گزیدهٔ خواندنی‌ها",
+        "description": "موارد گزیده و سپس پیشنهادهای مطالعه."
+      }
+    }
+  },
+  "settings": {
+    "description": "مدت نگهداری گزارش‌ها و موضوع‌هایی که خلاصه‌های شما دنبال می‌کنند.",
+    "ttl": {
+      "title": "مدت نگهداری گزارش‌ها",
+      "defaultOutput": "گزارش‌ها",
+      "temporaryOutput": "گزارش‌های موقت و پیش‌نمایش‌ها",
+      "note": "مدیر سامانه آن را در سرور تنظیم کرده است.",
+      "keepForever": "تا وقتی حذفشان کنید"
+    },
+    "clusters": {
+      "title": "موضوع‌های مرتبط",
+      "help": "هر موضوع، گزاره‌های مشابه یافت‌شده در خوراک‌های شما را گروه‌بندی می‌کند. موضوع را برای یک پایشگر روشن کنید تا در خلاصه‌های آن پایشگر بیاید.",
+      "searchPlaceholder": "جست‌وجوی موضوع‌ها",
+      "selectJob": "برای روشن یا خاموش کردن موضوع‌ها، یک پایشگر انتخاب کنید.",
+      "fetchError": "موضوع‌ها بارگیری نشدند",
+      "updateError": "موضوع به‌روز نشد",
+      "empty": "هنوز موضوعی نیست. با گردآوری به‌روزرسانی‌ها توسط پایشگرها، موضوع‌ها نمایش داده می‌شوند.",
+      "columns": {
+        "cluster": "موضوع",
+        "members": "گزاره‌ها",
+        "subscribed": "گنجانده‌شده"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | فهرست‌های پایش",
+  "subViews": {
+    "collect": "خوراک‌ها و پایشگرها",
+    "review": "به‌روزرسانی‌ها و فعالیت",
+    "reports": "گزارش‌ها و الگوها"
+  },
+  "containers": {
+    "delete": "حذف فهرست پایش",
+    "deleteTitle": "{{name}} حذف شود؟",
+    "deleteBody": "پایشگرهای آن دیگر اجرا نمی‌شوند و از این فهرست برداشته می‌شود. خوراک‌ها، به‌روزرسانی‌ها و گزارش‌ها حفظ می‌شوند و بلافاصله پس از حذف می‌توانید آن را واگرد کنید.",
+    "deleted": "{{name}} حذف شد",
+    "undoDelete": "واگرد",
+    "deleteError": "فهرست پایش حذف نشد",
+    "restoreError": "فهرست پایش بازیابی نشد",
+    "all": "همهٔ فهرست‌های پایش",
+    "problems": "{{count}} مشکل",
+    "problems_one": "{{count}} مشکل",
+    "unread": "{{count}} خوانده‌نشده",
+    "feedProblems": "خوراک‌های دارای مشکل: {{count}}",
+    "failingMonitors": "پایشگرهای ناموفق: {{count}}",
+    "noNextRun": "بدون اجرای زمان‌بندی‌شده"
+  },
+  "audioProvider": {
+    "title": "هیچ ارائه‌دهندهٔ گفتاری آماده نیست",
+    "action": "باز کردن تنظیمات گفتار",
+    "description": "تا وقتی این سرور ارائه‌دهندهٔ گفتار فعالی نداشته باشد، تولید صدا ناموفق خواهد بود. خلاصه‌های متنی تحت تأثیر قرار نمی‌گیرند."
   }
 }

@@ -381,7 +381,7 @@ async def test_generate_embeddings_batch_returns_partial_when_some_media_ids_mis
 
 @pytest.mark.asyncio
 async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     logger_stub = MagicMock()
 
@@ -391,7 +391,7 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
     monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         _raise_embedding_error,
     )
@@ -409,7 +409,7 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     logger_stub = MagicMock()
 
@@ -433,7 +433,7 @@ async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch)
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         _embedding_result,
     )
@@ -495,3 +495,41 @@ async def test_generate_embeddings_batch_raises_when_all_enqueues_fail_before_an
     assert excinfo.value.detail.get("error") == "batch_enqueue_failed"
     assert excinfo.value.detail.get("submitted") == 0
     assert excinfo.value.detail.get("failed_media_ids") == [456]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generate", "batch", "search"])
+async def test_media_routes_refuse_an_unimplemented_provider(monkeypatch, route):
+    class _Adapter:
+        def create_job(self, *_a, **_kw):
+            raise AssertionError("no job may be created for an unimplemented provider")
+
+    monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.jobs_adapter.EmbeddingsJobsAdapter", _Adapter)
+    db = _FakeMediaDB([1])
+    user = _user()
+    choice = {"embedding_model": "voyage-3", "embedding_provider": "voyage"}
+
+    if route == "generate":
+        call = media_embeddings.generate_embeddings(
+            media_id=1,
+            request=media_embeddings.GenerateEmbeddingsRequest(**choice),
+            db=db,
+            current_user=user,
+        )
+    elif route == "batch":
+        call = media_embeddings.generate_embeddings_batch(
+            request=media_embeddings.BatchMediaEmbeddingsRequest(media_ids=[1], **choice),
+            db=db,
+            current_user=user,
+        )
+    else:
+        call = media_embeddings.search_embeddings(
+            request=media_embeddings.EmbeddingsSearchRequest(query="q", **choice),
+            current_user=user,
+        )
+
+    with pytest.raises(HTTPException) as excinfo:
+        await call
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.detail == "Provider 'voyage' not implemented"

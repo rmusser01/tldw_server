@@ -14,22 +14,25 @@
   - Input: `CreateEmbeddingRequest` with `input` (str | list[str] | token arrays), `model`, optional `encoding_format`, `dimensions`
   - Output: `CreateEmbeddingResponse` (OpenAI-style) with `data[*].embedding` floats or base64
 - Related Endpoints:
-  - Create embeddings — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:1625
-  - List models — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2115
-  - Providers config — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:1240
-  - Cache clear — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2318
-  - Collections (create/list/delete/stats) — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2350,2405,2420,2438
-  - Health — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2488
-  - DLQ/state/control — tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2721,3071,3157
-  - Media embeddings — tldw_Server_API/app/api/v1/endpoints/media_embeddings.py:427 (generate), 367 (status), 658 (delete)
+  - Routes: `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py`
+  - Create embeddings — `create_embedding_endpoint`; batch — `create_embeddings_batch_endpoint`
+  - List models — `list_embedding_models`; model info — `get_embedding_model_info`; providers config — `get_embeddings_providers_config`
+  - Cache clear — `clear_cache`
+  - Collections (create/list/delete/stats) — `create_collection`, `list_collections`, `delete_collection`, `get_collection_stats`
+  - Health — `health_check`
+  - DLQ/state/control — `list_dlq_items`, `requeue_dlq_item`, `requeue_dlq_bulk`, `get_dlq_stats`, `set_dlq_state`, `control_stage`
+  - Media embeddings — tldw_Server_API/app/api/v1/endpoints/media_embeddings.py (`generate_embeddings`, `get_embeddings_status`, `delete_embeddings`)
 - Related Schemas:
-  - `CreateEmbeddingRequest` — tldw_Server_API/app/api/v1/schemas/embeddings_models.py:16
-  - `CreateEmbeddingResponse` — tldw_Server_API/app/api/v1/schemas/embeddings_models.py:42
+  - `CreateEmbeddingRequest` — tldw_Server_API/app/api/v1/schemas/embeddings_models.py
+  - `CreateEmbeddingResponse` — tldw_Server_API/app/api/v1/schemas/embeddings_models.py
 
 ## 2. Technical Details of Features
 
 - Architecture & Data Flow:
-  - API: `embeddings_v5_production_enhanced.py` handles request validation, caching, policy, circuit breaker, metrics, and admin ops
+  - API: `embeddings_v5_production_enhanced.py` holds the routes, request models and DLQ/admin handlers only
+  - Request flows: `api/v1/utils/embeddings_requests.py` (single and batch create, model info, backpressure and quotas, orchestrator path)
+  - Execution: `core/Embeddings/request_execution.py` (BYOK credentials, adapter calls, OAuth 401 retry), `request_policy.py` (allowlists, tokens, dimensions)
+  - Runtime: `core/Embeddings/provider_runtime.py` (`create_embeddings_batch_async`: cache, circuit breaker, vector validation)
   - Engine: `Embeddings_Server/Embeddings_Create.py` provides provider adapters, batching, warmup, and model storage resolution
   - Vector store: `ChromaDB_Library.py` manages per-user collections and safe pathing; pgvector via RAG vector store factory
   - Redis worker: `services/redis_worker.py` (media embeddings via Redis Streams; root Jobs status)
@@ -43,7 +46,7 @@
 - Data Models & DB:
   - ChromaDB per-user collections; helpers in `vector_store_meta_db.py`, `vector_store_batches_db.py`
 - Configuration:
-  - Throughput/limits: `EMBEDDINGS_MAX_BATCH_SIZE`, `EMBEDDINGS_CONNECTION_POOL_SIZE`, `EMBEDDINGS_REQUEST_TIMEOUT`, `EMBEDDINGS_MAX_RETRIES`
+  - Throughput/limits: `EMBEDDINGS_MAX_BATCH_SIZE`, `EMBEDDINGS_REQUEST_TIMEOUT`
   - Cache: `EMBEDDINGS_CACHE_TTL_SECONDS`, `EMBEDDINGS_CACHE_MAX_SIZE`, `EMBEDDINGS_CACHE_CLEANUP_INTERVAL`, `EMBEDDINGS_TTLCACHE_DAEMON`
   - Policy/fallback: `EMBEDDINGS_ENFORCE_POLICY`, `EMBEDDINGS_ENFORCE_POLICY_STRICT`, `EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER`
   - Dimensions: `EMBEDDINGS_DIMENSION_POLICY` (reduce|pad|ignore)

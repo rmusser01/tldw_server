@@ -118,6 +118,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("allows only GET for the bounded context read %s", (path) => {
     expect(isServicePromptRequestPath(path, "GET")).toBe(true)
@@ -129,7 +130,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/projects/project-a",
     "/api/v1/writing/manuscripts/scenes/scene-a/annotations",
-    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships/relationship-a",
     "/api/v1/writing/manuscripts/projects/%2e%2e/characters",
     "/api/v1/writing/manuscripts/scenes/a%2fb",
     "/api/v1/writing/manuscripts/scenes/a%5cb",

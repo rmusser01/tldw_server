@@ -3,9 +3,9 @@ import React from "react"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
   buildPresentationStudioPatchPayloadFromRecord,
-  mergePresentationStudioDraftWithRemote
+  mergePresentationStudioDraftWithRemote,
+  usePresentationStudioStore
 } from "@/store/presentation-studio"
-import { usePresentationStudioStore } from "@/store/presentation-studio"
 
 const AUTOSAVE_DELAY_MS = 800
 
@@ -16,71 +16,102 @@ const toErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message || "autosave_failed" : String(error || "autosave_failed")
 
 export const usePresentationStudioAutosave = (): void => {
-  const projectId = usePresentationStudioStore((state) => state.projectId)
-  const etag = usePresentationStudioStore((state) => state.etag)
-  const isDirty = usePresentationStudioStore((state) => state.isDirty)
-  const buildPatchPayload = usePresentationStudioStore((state) => state.buildPatchPayload)
-  const setAutosaveState = usePresentationStudioStore((state) => state.setAutosaveState)
-  const markPersisted = usePresentationStudioStore((state) => state.markPersisted)
-  const loadProject = usePresentationStudioStore((state) => state.loadProject)
+  const projectSession = usePresentationStudioStore((state) => state.projectSession)
+  const pendingEtag = usePresentationStudioStore((state) =>
+    state.isDirty && state.autosaveState === "idle" ? state.etag : null
+  )
+  const activeSave = React.useRef<symbol | null>(null)
 
   React.useEffect(() => {
-    if (!projectId || !etag || !isDirty) {
-      return
+    return () => {
+      const state = usePresentationStudioStore.getState()
+      if (activeSave.current === state.projectSession && state.autosaveState === "saving") {
+        state.setAutosaveState("idle")
+      }
+      activeSave.current = null
     }
+  }, [])
+
+  React.useEffect(() => {
+    if (!pendingEtag) return
 
     const timer = window.setTimeout(async () => {
-      const localDraft = buildPatchPayload()
-      setAutosaveState("saving")
+      const state = usePresentationStudioStore.getState()
+      const { projectId, etag } = state
+      if (
+        !projectId ||
+        etag !== pendingEtag ||
+        !state.isDirty ||
+        state.autosaveState !== "idle" ||
+        state.projectSession !== projectSession
+      ) {
+        return
+      }
+
+      activeSave.current = projectSession
+      const currentProject = () => {
+        const latest = usePresentationStudioStore.getState()
+        if (activeSave.current !== projectSession || latest.projectSession !== projectSession)
+          return null
+        return latest
+      }
+      let submittedRevision = state.editRevision
+      const draft = state.buildPatchPayload()
+      state.setAutosaveState("saving")
+
       try {
-        const updated = await tldwClient.patchPresentation(projectId, localDraft, {
-          ifMatch: etag
-        })
-        markPersisted(toEtag(updated.version), updated)
-      } catch (error) {
-        const message = toErrorMessage(error)
-        if (message.includes("412") || message.includes("precondition_failed")) {
-          try {
-            const detail = await tldwClient.getPresentation(projectId)
-            if (detail.record.content_kind !== "structured_slides") {
-              throw new Error("Structured presentation required")
-            }
-            if (!detail.etag) {
-              throw new Error("Presentation autosave conflict response missing ETag")
-            }
-            const latest = detail.record
-            const mergedProject = mergePresentationStudioDraftWithRemote(latest, localDraft)
-            const latestEtag = detail.etag
-            loadProject(mergedProject, {
-              etag: latestEtag,
-              preserveDirty: true
-            })
-            const updated = await tldwClient.patchPresentation(
-              projectId,
-              buildPresentationStudioPatchPayloadFromRecord(mergedProject),
-              {
-                ifMatch: latestEtag
-              }
-            )
-            markPersisted(toEtag(updated.version), updated)
-            return
-          } catch (reloadError) {
-            setAutosaveState("error", toErrorMessage(reloadError))
-            return
+        let updated
+        try {
+          updated = await tldwClient.patchPresentation(projectId, draft, { ifMatch: etag })
+        } catch (error) {
+          const message = toErrorMessage(error)
+          if (!currentProject()) return
+          if (!message.includes("412") && !message.includes("precondition_failed")) throw error
+
+          const detail = await tldwClient.getPresentation(projectId)
+          const local = currentProject()
+          if (!local) return
+          if (
+            detail.record.id !== projectId ||
+            detail.record.content_kind !== "structured_slides"
+          ) {
+            throw new Error("Structured presentation required")
           }
+          if (!detail.etag) throw new Error("Presentation autosave conflict response missing ETag")
+
+          const merged = mergePresentationStudioDraftWithRemote(
+            detail.record,
+            local.buildPatchPayload()
+          )
+          submittedRevision = local.editRevision
+          local.loadProject(merged, { etag: detail.etag, preserveDirty: true })
+          if (!currentProject()) return
+          updated = await tldwClient.patchPresentation(
+            projectId,
+            buildPresentationStudioPatchPayloadFromRecord(merged),
+            { ifMatch: detail.etag }
+          )
         }
-        setAutosaveState("error", message)
+
+        const local = currentProject()
+        if (!local) return
+        if (updated.id !== projectId || updated.content_kind !== "structured_slides") {
+          throw new Error("Structured presentation required")
+        }
+        local.markPersisted(toEtag(updated.version), updated, submittedRevision)
+      } catch (error) {
+        const local = currentProject()
+        if (!local) return
+        if (local.editRevision !== submittedRevision) {
+          local.setAutosaveState("idle")
+        } else {
+          local.setAutosaveState("error", toErrorMessage(error))
+        }
+      } finally {
+        if (activeSave.current === projectSession) activeSave.current = null
       }
     }, AUTOSAVE_DELAY_MS)
 
     return () => window.clearTimeout(timer)
-  }, [
-    buildPatchPayload,
-    etag,
-    isDirty,
-    loadProject,
-    markPersisted,
-    projectId,
-    setAutosaveState
-  ])
+  }, [projectSession, pendingEtag])
 }

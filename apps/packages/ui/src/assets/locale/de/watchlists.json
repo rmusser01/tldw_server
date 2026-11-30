@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Aktivstatus umschalten: {{name}}", "checkNow": "Jetzt prüfen: {{name}}", "openWebsite": "Quellwebsite öffnen: {{name}}", "openHealth": "Quellstatus öffnen: {{name}}", "edit": "Quelle bearbeiten: {{name}}", "delete": "Quelle löschen: {{name}}" },
-    "item": { "open": "Aktualisierung öffnen: {{title}}", "select": "Aktualisierung auswählen: {{title}}", "description": "{{state}}. Quelle: {{source}}." },
-    "output": { "openNewTab": "{{title}} in neuem Tab öffnen", "chat": "Über {{title}} chatten", "download": "{{title}} herunterladen", "close": "Vorschau schließen: {{title}}" },
-    "health": { "show": "Statusdetails der Watchlists anzeigen", "hide": "Statusdetails der Watchlists ausblenden", "refresh": "Watchlists-Status aktualisieren", "settings": "Watchlists-Einstellungen öffnen" },
-    "delivery": { "email": "Bei Aktivierung jeden Bericht an die konfigurierten Empfänger senden.", "chatbook": "Bei Aktivierung jeden Bericht in Chatbook veröffentlichen." },
-    "help": { "open": "Watchlists-Hilfe öffnen", "title": "Watchlists-Hilfe" }
-  },
-  "items": {
-    "queuedForBriefing": "Für Briefing vorgemerkt",
-    "includeInNextBriefing": "In nächstes Briefing aufnehmen",
-    "removeFromBriefingQueue": "Aus Briefing-Warteschlange entfernen",
-    "briefingAlreadyIncluded": "Dieses Element ist bereits in Briefing-Ausgaben enthalten.",
-    "briefingIncluded": "Zur nächsten Briefing-Warteschlange hinzugefügt.",
-    "briefingRemoved": "Aus der Briefing-Warteschlange entfernt.",
-    "briefingIncludeError": "Element konnte nicht in das Briefing aufgenommen werden.",
-    "queuedTag": "In Warteschlange",
-    "queue": {
-      "runPlaceholder": "Lauf auswählen",
-      "runOption": "Lauf #{{id}}",
-      "runRequired": "Wählen Sie einen Lauf aus, um einen Bericht aus der Warteschlange zu erstellen.",
-      "empty": "Keine Elemente in der Warteschlange für diesen Lauf gefunden.",
-      "generated": "Bericht aus {{count}} Warteschlangen-Element{{plural}} erstellt.",
-      "generateError": "Bericht aus Warteschlangen-Elementen konnte nicht erstellt werden.",
-      "generateReport": "Bericht aus Warteschlange erstellen"
+    "source": {
+      "toggleActive": "Aktivstatus umschalten: {{name}}",
+      "checkNow": "Jetzt prüfen: {{name}}",
+      "openWebsite": "Feed-Website öffnen: {{name}}",
+      "openHealth": "Feed-Status öffnen: {{name}}",
+      "edit": "Feed bearbeiten: {{name}}",
+      "delete": "Feed löschen: {{name}}"
+    },
+    "item": {
+      "open": "Aktualisierung öffnen: {{title}}",
+      "select": "Aktualisierung auswählen: {{title}}",
+      "description": "{{state}}. Quelle: {{source}}."
+    },
+    "output": {
+      "openNewTab": "{{title}} in neuem Tab öffnen",
+      "chat": "Über {{title}} chatten",
+      "download": "{{title}} herunterladen",
+      "close": "Vorschau schließen: {{title}}"
+    },
+    "health": {
+      "show": "Statusdetails der Watchlists anzeigen",
+      "hide": "Statusdetails der Watchlists ausblenden",
+      "refresh": "Watchlists-Status aktualisieren",
+      "settings": "Watchlists-Einstellungen öffnen"
+    },
+    "delivery": {
+      "email": "Bei Aktivierung jeden Bericht an die konfigurierten Empfänger senden.",
+      "chatbook": "Bei Aktivierung jeden Bericht in Chatbook veröffentlichen."
+    },
+    "help": {
+      "open": "Watchlists-Hilfe öffnen",
+      "title": "Watchlists-Hilfe"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Aus Ihren Feeds gesammelte Aktualisierungen"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Feeds, Gruppen, Tags und Importe"
   },
   "setupWizard": {
     "title": "Watchlist erstellen",
     "containerTitle": "Watchlist erstellen",
-    "containerHelp": "Benenne sie und wähle dann Quellen, Zeitplan, Format und Zustellung. Gespeichert wird erst beim Testen oder Aktivieren.",
+    "containerHelp": "Benennen Sie sie und wählen Sie dann Feeds, Zeitplan, Format und Zustellung. Gespeichert wird erst beim Testen oder Aktivieren.",
     "actions": {
-      "continue": "Weiter zu Quellen",
+      "continue": "Weiter zu Feeds",
       "createOnly": "Ohne Briefing erstellen"
     },
     "sections": {
@@ -67,7 +81,7 @@
     },
     "startModes": {
       "sources": {
-        "label": "Mit Quellen beginnen",
+        "label": "Mit Feeds beginnen",
         "description": "Erstellen Sie eine Watchlist mit ersten Feeds und einem optionalen Monitor."
       },
       "topic": {
@@ -76,7 +90,7 @@
       },
       "report_goal": {
         "label": "Mit Berichtsziel beginnen",
-        "description": "Definieren Sie zuerst das Briefing-Ziel und verbinden Sie dann Quellen und Vorlagen."
+        "description": "Definieren Sie zuerst das Briefing-Ziel und verbinden Sie dann Feeds und Vorlagen."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Verwenden Sie die Watchlist-Einrichtung oben, um den Projektcontainer zu erstellen, bevor Sie Feeds, Monitore oder Berichte hinzufügen."
+    },
+    "attention": {
+      "runs": "Läufe zu prüfen ({{count}})",
+      "outputs": "Berichte zu prüfen ({{count}})",
+      "heading": "Handlungsbedarf"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "{{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen, von {{total}} Beispielelementen."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Briefing einrichten",
       "open": "Briefing einrichten",
       "progress": "Schritte der Briefing-Einrichtung",
       "steps": {
-        "sources": "Quellen",
+        "sources": "Feeds",
         "cadence": "Rhythmus",
         "briefing": "Briefing",
         "delivery": "Zustellung",
@@ -99,35 +128,35 @@
         "next": "Weiter zu {{step}}"
       },
       "source": {
-        "existing": "Vorhandene Quellen verwenden",
-        "new": "Neue Quelle hinzufügen",
-        "fallback": "Quelle {{id}}"
+        "existing": "Vorhandene Feeds verwenden",
+        "new": "Neuen Feed hinzufügen",
+        "fallback": "Feed {{id}}"
       },
       "sources": {
-        "help": "Wählen Sie vorhandene Quellen oder fügen Sie eine hinzu und testen Sie dann die Verbindung.",
+        "help": "Wählen Sie vorhandene Feeds oder fügen Sie einen hinzu und testen Sie dann die Verbindung.",
         "urlsHelp": "Eine pro Zeile. Füge Feed-Adressen ein oder die Startseite einer Website und teste sie, um ihren Feed zu finden.",
         "nameOptional": "Optional (freiwillig)"
       },
-      "sourcesLoading": "Quellen werden geladen...",
+      "sourcesLoading": "Feeds werden geladen...",
       "sourcesError": "Feeds für den Einrichtungsassistenten konnten nicht geladen werden.",
       "sourceTest": {
-        "action": "Quelle testen",
-        "ready": "Quelle ist bereit.",
-        "cancelled": "Quellentest abgebrochen.",
-        "failed": "Quellentest fehlgeschlagen. {{message}}",
+        "action": "Feed testen",
+        "ready": "Feed ist bereit.",
+        "cancelled": "Feed-Test abgebrochen.",
+        "failed": "Feed-Test fehlgeschlagen. {{message}}",
         "summary": "{{ready}} bereit, {{filtered}} gefiltert",
         "sample": "Beispielelemente",
         "readyItem": "Bereit",
         "filteredItem": "Gefiltert",
         "untitled": "Element ohne Titel",
-        "empty": "Die Quelle ist erreichbar, lieferte aber keine Aktualisierungen. Prüfe, ob die URL auf einen Feed oder eine Listenseite verweist.",
-        "results": "Ergebnisse des Quellentests",
+        "empty": "Der Feed ist erreichbar, lieferte aber keine Aktualisierungen. Prüfen Sie, ob die Adresse auf einen Feed oder eine Listenseite verweist.",
+        "results": "Ergebnisse des Feed-Tests",
         "useFeed": "{{url}} verwenden"
       },
       "fields": {
-        "sources": "Quellen",
-        "sourceName": "Quellenname",
-        "sourceUrl": "Quellen-URL",
+        "sources": "Feeds",
+        "sourceName": "Feed-Name",
+        "sourceUrl": "Feed-URL",
         "monitorName": "Monitorname",
         "schedule": "Zeitplan",
         "timezone": "Zeitzone",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "Was möchten Sie erstellen?",
-        "help": "Wählen Sie die redaktionelle Form. Jede Option bleibt auf Ihren ausgewählten Quellen gegründet.",
+        "help": "Wählen Sie die redaktionelle Form. Jede Option stützt sich auf Ihre ausgewählten Feeds.",
         "advanced": "Erweiterte Briefing-Einstellungen"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "Zeitplan",
-          "sources": "Quellen",
+          "sources": "Feeds",
           "artifacts": "Artefakte",
           "format": "Format",
           "showName": "Sendungsname",
@@ -233,9 +262,9 @@
           "manual": "Nur manuell",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "{{count}} Quellen",
-        "sources_one": "{{count}} Quelle",
-        "sources_other": "{{count}} Quellen",
+        "sources": "{{count}} Feeds",
+        "sources_one": "{{count}} Feed",
+        "sources_other": "{{count}} Feeds",
         "artifacts": {
           "textReport": "Textbericht",
           "showNotes": "Sendungsnotizen",
@@ -278,7 +307,7 @@
         "audioTestRequired": "Erzeugen Sie vor der Aktivierung erfolgreich eine Audioprobe oder einen vollständigen Test.",
         "progress": "Testfortschritt",
         "stages": {
-          "collection": "Quellen sammeln",
+          "collection": "Feeds abrufen",
           "selection": "Aktualisierungen auswählen",
           "text": "Bericht erstellen",
           "audio": "Audio erstellen",
@@ -319,9 +348,9 @@
         "failed": "Zeitplan konnte nicht aktiviert werden. Ihr Entwurf wurde gespeichert. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Wählen Sie vor dem Fortfahren mindestens eine Quelle.",
-        "sourceNameRequired": "Geben Sie einen Quellennamen ein.",
-        "sourceUrlInvalid": "Geben Sie eine gültige HTTP- oder HTTPS-Quellen-URL ein.",
+        "sourcesRequired": "Wählen Sie vor dem Fortfahren mindestens einen Feed.",
+        "sourceNameRequired": "Geben Sie einen Feed-Namen ein.",
+        "sourceUrlInvalid": "Geben Sie eine gültige HTTP- oder HTTPS-Feed-URL ein.",
         "monitorNameRequired": "Geben Sie einen Monitornamen ein.",
         "timezoneInvalid": "Geben Sie eine gültige IANA-Zeitzone ein.",
         "intervalInvalid": "Geben Sie ein unterstütztes Zeitplanintervall ein.",
@@ -338,6 +367,10 @@
       },
       "validationError": "Prüfen Sie die markierten Felder, bevor Sie fortfahren."
     },
+    "failedRuns": {
+      "title": "Zuletzt fehlgeschlagene Läufe",
+      "viewRunAria": "Lauf anzeigen: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Neuestes Briefing",
@@ -345,22 +378,22 @@
       },
       "empty": {
         "scheduled": "Ihr erstes Briefing ist für {{date}} geplant.",
-        "manual": "Es wurde noch kein Briefing erstellt. Starte den Monitor, wenn du bereit bist."
+        "manual": "Es wurde noch kein Briefing erstellt. Starten Sie den Monitor, wenn Sie bereit sind."
       },
       "generatedAt": "Erstellt {{date}}",
-      "untitled": "Übersicht {{runId}}",
-      "artifacts": "Bericht / Audio",
+      "untitled": "Lauf {{runId}}",
+      "artifacts": "Artefaktstatus",
       "audio": "Audio",
       "audioFailed": "Audio fehlgeschlagen",
       "ready": "Bereit",
       "saved": "Gespeichert",
       "waiting": "Wartet",
-      "script": "Audio Bericht",
+      "script": "Audioskript",
       "stageWithStatus": "{{stage}}: {{status}}",
       "noUpdates": "Es wurden keine passenden Aktualisierungen gefunden. Ein Status-{{noun}} wurde gespeichert.",
       "nextRun": "Nächster Lauf: {{date}}",
-      "nextRunRelative": "Nächster Lauf: {{relative}}",
-      "counts": "Briefing: Enthalten, Ungelesen, Neu",
+      "nextRunRelative": "Startet {{relative}}",
+      "counts": "Briefing-Zahlen",
       "count": {
         "included": "Enthalten {{count}}",
         "unread": "Ungelesen {{count}}",
@@ -376,14 +409,14 @@
         "sources_other": "{{count}} verfolgte Quellen"
       },
       "delivery": {
-        "reports": "Alle Berichte anzeigen",
-        "retryAria": "Erneut versuchen {{adapter}}: {{name}}",
-        "retryUnknownAria": "Ergebnis unbekannt. Erneut versuchen {{adapter}}: {{name}}",
+        "reports": "Berichte",
+        "retryAria": "Zustellung über {{adapter}} erneut versuchen: {{name}}",
+        "retryUnknownAria": "Zustellung über {{adapter}} prüfen und erneut versuchen: {{name}}",
         "reviewRetry": "Prüfen und erneut versuchen",
         "unknownConfirmation": "Der Anbieter hat die Zustellung über {{adapter}} nicht bestätigt. Ein erneuter Versuch kann ein Duplikat senden. Prüfen Sie das Ziel und fahren Sie nur fort, wenn dieses Risiko vertretbar ist. ({{destination}})",
         "chatbookDestination": "Chatbook",
-        "confirmRetry": "Erneut versuchen Zustellung",
-        "confirmRetryAria": "Erneut versuchen {{adapter}} Zustellung",
+        "confirmRetry": "Zustellung erneut versuchen",
+        "confirmRetryAria": "Zustellung erneut versuchen: {{adapter}}",
         "recipientCount": "{{count}} Empfänger",
         "recipientCount_zero": "{{count}} Empfänger",
         "recipientCount_one": "{{count}} Empfänger",
@@ -392,55 +425,55 @@
         "recipientCount_many": "{{count}} Empfänger",
         "recipientCount_other": "{{count}} Empfänger",
         "reviewAcknowledgement": "Ich habe das Ziel geprüft und akzeptiere das Risiko einer doppelten Zustellung.",
-        "reviewSettings": "Prüfen Einstellungen",
-        "reviewTitle": "Prüfen {{adapter}} Zustellung"
+        "reviewSettings": "Zustellungseinstellungen prüfen",
+        "reviewTitle": "Erneute Zustellung über {{adapter}} prüfen"
       },
       "playback": {
-        "region": "Audio: {{name}}",
+        "region": "Audiowiedergabe für {{name}}",
         "playAria": "{{name}} abspielen",
         "pauseAria": "{{name}} pausieren",
         "resumeAria": "{{name}} fortsetzen",
-        "seekAria": "Audio: {{name}}",
+        "seekAria": "Wiedergabeposition: {{name}}",
         "loading": "Audio wird geladen",
-        "error": "Audio fehlgeschlagen. Öffnen Bericht / Neu erzeugen Audio.",
+        "error": "Audio konnte nicht abgespielt werden. Öffnen Sie den Bericht oder erzeugen Sie das Audio neu.",
         "play": "Abspielen",
         "pause": "Pause",
         "resume": "Fortsetzen",
-        "accessError": "Audio: Zugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung.",
-        "missing": "Audio ist nicht mehr verfügbar."
+        "accessError": "Audiozugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung.",
+        "missing": "Dieses Audio ist nicht mehr verfügbar."
       },
       "actions": {
-        "label": "Neuestes Briefing",
-        "openReport": "Öffnen {{report}}",
-        "openReportAria": "Öffnen {{report}}: {{name}}",
-        "regenerateAudio": "Neu erzeugen Audio",
-        "regenerateAudioAria": "Neu erzeugen {{style}} {{noun}} Audio: {{name}}",
+        "label": "Aktionen für das neueste Briefing",
+        "openReport": "{{report}} öffnen",
+        "openReportAria": "{{report}} öffnen: {{name}}",
+        "regenerateAudio": "Audio neu erzeugen",
+        "regenerateAudioAria": "Audio neu erzeugen: {{name}} ({{noun}}, {{style}})",
         "retry": "Erneut versuchen",
-        "retrySaveAria": "Erneut versuchen gespeichert Bericht: {{name}}",
-        "retryTextAria": "Erneut versuchen Bericht: {{name}}",
+        "retrySaveAria": "Speichern des Berichts erneut versuchen: {{name}}",
+        "retryTextAria": "Bericht erneut versuchen: {{name}}",
         "retryStage": "Erneut versuchen: {{stage}}",
         "inspect": "Lauf prüfen",
-        "inspectAria": "Lauf prüfen {{runId}}: {{name}}",
+        "inspectAria": "Lauf {{runId}} prüfen: {{name}}",
         "viewReports": "Alle Berichte anzeigen",
         "testNow": "Jetzt ausführen",
-        "downloadAudio": "Herunterladen Audio",
-        "downloadAudioAria": "Herunterladen Audio: {{name}}",
-        "retryExactAria": "Erneut versuchen {{stage}}: {{name}}",
-        "reviewScript": "Prüfen Audio Bericht",
-        "reviewScriptAria": "Prüfen Audio Bericht: {{name}}"
+        "downloadAudio": "Audio herunterladen",
+        "downloadAudioAria": "Audio herunterladen: {{name}}",
+        "retryExactAria": "Erneut versuchen: {{stage}} ({{name}})",
+        "reviewScript": "Skript prüfen",
+        "reviewScriptAria": "Skript prüfen: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} fehlgeschlagen. Lauf prüfen {{runId}}.",
-        "delivered": "{{name}}: zugestellt.",
-        "nextRunUpdated": "{{name}}: nächster lauf.",
-        "partialAudioFailure": "{{name}}: Shownotizen bereit, Audio fehlgeschlagen.",
-        "readyText": "{{name}}: Bericht bereit.",
-        "readyWithAudio": "{{name}}: Bereit. Audio / Shownotizen.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "blockingFailure": "{{name}} ist fehlgeschlagen. Prüfen Sie Lauf {{runId}}, um das Problem zu beheben.",
+        "delivered": "{{name}} wurde zugestellt.",
+        "nextRunUpdated": "Nächster Lauf von {{name}} wurde aktualisiert.",
+        "partialAudioFailure": "Shownotizen für {{name}} sind bereit, aber Audio ist fehlgeschlagen.",
+        "readyText": "{{name}} ist bereit. Der Bericht ist verfügbar.",
+        "readyWithAudio": "{{name}} ist bereit. Audio und Shownotizen sind verfügbar.",
+        "stageProgress": "{{name}}: {{stage}} – {{status}}.",
         "testQueued": "Lauf eingereiht. Der Fortschritt erscheint im neuesten Briefing."
       },
-      "retryError": "Erneut versuchen fehlgeschlagen. Lauf prüfen.",
-      "regenerateError": "Neu erzeugen Audio: fehlgeschlagen.",
+      "retryError": "Diese Briefing-Phase konnte nicht wiederholt werden. Details finden Sie im Lauf.",
+      "regenerateError": "Audio konnte nicht neu erzeugt werden. Details finden Sie im Lauf.",
       "testError": "Der Lauf konnte nicht gestartet werden.",
       "status": {
         "ready": "Bereit",
@@ -461,38 +494,525 @@
         "partial": "Teilweise"
       },
       "stages": {
-        "renderText": "Bericht",
-        "persistText": "Gespeichert Bericht",
-        "composeScript": "Audio Bericht",
-        "persistScript": "Gespeichert Audio Bericht",
+        "renderText": "Textbericht",
+        "persistText": "Bericht unter Berichte speichern",
+        "composeScript": "Audioskript",
+        "persistScript": "Audioskript speichern",
         "generateAudio": "Audio",
-        "persistAudio": "Gespeichert Audio"
+        "persistAudio": "Audio speichern"
       },
       "nouns": {
-        "briefing": "Übersicht",
+        "briefing": "Briefing",
         "episode": "Episode",
         "report": "Bericht",
         "showNotes": "Shownotizen"
       },
-      "scriptAccessError": "Audio Bericht: Zugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung.",
-      "scriptLoading": "Wird geladen Audio Bericht",
-      "scriptMissing": "Audio Bericht ist nicht mehr verfügbar.",
+      "scriptAccessError": "Skriptzugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung.",
+      "scriptLoading": "Skript wird geladen",
+      "scriptMissing": "Dieses Skript ist nicht mehr verfügbar.",
       "recovery": {
-        "renderText": "Wird erstellt Bericht",
-        "persistText": "Wird gespeichert Bericht",
-        "composeScript": "Wird verfasst Audio Bericht",
-        "persistScript": "Wird gespeichert Audio Bericht",
-        "generateAudio": "Wird erstellt Audio",
-        "persistAudio": "Wird gespeichert Audio"
+        "renderText": "Berichterstellung",
+        "persistText": "Speichern des Berichts",
+        "composeScript": "Verfassen des Audioskripts",
+        "persistScript": "Speichern des Audioskripts",
+        "generateAudio": "Audioerzeugung",
+        "persistAudio": "Speichern des Audios"
+      }
+    },
+    "firstBriefing": {
+      "help": "Wählen Sie Feeds, einen Zeitplan und ein Format für Ihr erstes Briefing."
+    },
+    "nextRunReaderTime": "{{time}} Ihrer Zeit",
+    "runNow": {
+      "confirmTitle": "Dieses Briefing ausführen und zustellen?",
+      "confirmBody": "Dieser Lauf wird auch gesendet an:",
+      "confirm": "Ausführen und zustellen"
+    },
+    "firstRun": {
+      "other": "Oder beginnen Sie mit Feeds und richten Sie das Briefing später ein.",
+      "addFeed": "Feed hinzufügen",
+      "importFeeds": "Feeds importieren"
+    },
+    "allClear": {
+      "scheduled": "Keine Probleme gefunden. {{nextRun}}.",
+      "manual": "Keine Probleme gefunden. Kein Monitor ist zur Ausführung geplant."
+    },
+    "stats": {
+      "feedProblems": "{{count}} mit Problemen",
+      "monitorsActive": "{{active}} von {{total}} aktiv",
+      "unread": "{{count}} ungelesen",
+      "running": "{{count}} laufend"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "Der Feed erfordert möglicherweise eine Anmeldung. Prüfen Sie Zugangsdaten oder Zugriffsregeln.",
+      "rateLimit": "Der Feed begrenzt die Anzahl der Anfragen. Verringern Sie die Häufigkeit im Zeitplan und versuchen Sie es erneut.",
+      "timeout": "Zeitüberschreitung bei der Feed-Anfrage. Versuchen Sie es erneut oder verringern Sie die Parallelität für diesen Feed.",
+      "dns": "Der Feed-Host konnte nicht aufgelöst werden. Prüfen Sie die Feed-URL und die DNS-Verfügbarkeit.",
+      "network": "Der Feed war nicht erreichbar. Prüfen Sie die Verbindung und die Verfügbarkeit des Endpunkts.",
+      "unknown": "Öffnen Sie die Laufdetails, um Protokolle zu prüfen und Feed- oder Filtereinstellungen anzupassen."
+    },
+    "stalledHint": "Öffnen Sie Aktivität, um Protokolle zu prüfen, und brechen Sie dann ab oder versuchen Sie es erneut.",
+    "runPartialTitle": "Lauf mit Problemen beendet",
+    "runPartialDescription": "Lauf #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Läufe mit Problemen beendet",
+    "runPartialGroupedDescription": "Bei {{count}} Läufen gab es Feeds mit Problemen.",
+    "runCompletedGroupedDescription_one": "{{count}} Lauf erfolgreich abgeschlossen.",
+    "runCompletedGroupedDescription_other": "{{count}} Läufe erfolgreich abgeschlossen.",
+    "runFailedGroupedDescription_one": "{{count}} Lauf fehlgeschlagen. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} Läufe fehlgeschlagen. {{hint}}",
+    "runStalledDescription_one": "{{count}} Lauf scheint zu hängen. {{hint}}",
+    "runStalledDescription_other": "{{count}} Läufe scheinen zu hängen. {{hint}}",
+    "runPartialGroupedDescription_one": "Bei {{count}} Lauf gab es Feeds mit Problemen.",
+    "runPartialGroupedDescription_other": "Bei {{count}} Läufen gab es Feeds mit Problemen."
+  },
+  "errors": {
+    "next": {
+      "dns": "Prüfen Sie, ob der Feed-Host korrekt aufgelöst wird, und versuchen Sie es erneut."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Feed hinzufügen",
+      "createMonitor": "Monitor hinzufügen",
+      "openOverview": "Übersicht öffnen",
+      "openAlerts": "Warnungen öffnen"
+    },
+    "keyHint": "Drücken Sie . auf dieser Seite, um die Befehle zu öffnen.",
+    "categories": {
+      "navigate": "Navigieren",
+      "create": "Erstellen",
+      "action": "Aktionen"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Tab wechseln",
+    "newEntity": "Feed hinzufügen (oder Monitor, unter Monitore)"
+  },
+  "alerts": {
+    "rulesDescription": "Lassen Sie sich benachrichtigen, wenn eine neue Aktualisierung zu einem Stichwort, Deskriptor, einer Klassifizierung, Entität oder Quelle passt. Fehlgeschlagene Läufe und Feed-Probleme werden unter Aktivität angezeigt.",
+    "form": {
+      "sourceTags": "Feed-Tags"
+    },
+    "filters": {
+      "feed": "Feed",
+      "allFeeds": "Alle Feeds"
+    },
+    "emptyInboxNoRules": "Warnungen erscheinen hier, wenn eine Aktualisierung einer Ihrer Regeln entspricht.",
+    "totalItems_one": "{{total}} Warnung",
+    "totalItems_other": "{{total}} Warnungen"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "Jede Ansicht als eigenen Tab anzeigen",
+    "feedsSummary_one": "{{count}} Feed",
+    "feedsSummary_other": "{{count}} Feeds",
+    "monitorsActive_one": "{{count}} Monitor aktiv",
+    "monitorsActive_other": "{{count}} Monitore aktiv",
+    "articlesPending_one": "{{count}} Aktualisierung ausstehend",
+    "articlesPending_other": "{{count}} Aktualisierungen ausstehend",
+    "attentionTooltip_one": "Handlungsbedarf bei {{count}} Element",
+    "attentionTooltip_other": "Handlungsbedarf bei {{count}} Elementen"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "Ausgewählte Feeds löschen?",
+    "bulkUpdated": "{{count}} Feeds aktualisiert",
+    "bulkDeleted": "{{count}} Feeds gelöscht",
+    "seenInfo": "Feed-Status",
+    "seenInfoForSourceAria": "Feed-Status für {{name}}",
+    "columns": {
+      "lastScraped": "Zuletzt geprüft"
+    },
+    "form": {
+      "testSourceError": "Feed-Test fehlgeschlagen",
+      "testSourceSummaryDescription": "{{count}} Vorschauelemente, {{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen.",
+      "tagsHelp": "Fügen Sie Tags hinzu, um Ihre Feeds zu ordnen und zu filtern",
+      "testSourceSummaryDescription_one": "{{count}} Vorschauelement, {{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen."
+    },
+    "unchangedChecks": "Keine neuen Elemente bei {{count}} Prüfungen",
+    "nextCheck": "Nächste Prüfung {{time}}",
+    "setUpBriefingCta": "Oder richten Sie ein Briefing in einem Durchgang ein",
+    "selectAllAria": "Alle Feeds auf dieser Seite auswählen",
+    "showAdvancedDetails": "Tags anzeigen",
+    "hideAdvancedDetails": "Tags ausblenden",
+    "totalItems_one": "{{total}} Feed",
+    "totalItems_other": "{{total}} Feeds",
+    "undoBulkDeleteTitle_one": "{{count}} Feed gelöscht",
+    "undoBulkDeleteTitle_other": "{{count}} Feeds gelöscht",
+    "bulkUpdated_one": "{{count}} Feed aktualisiert",
+    "bulkUpdated_other": "{{count}} Feeds aktualisiert",
+    "bulkDeleted_one": "{{count}} Feed gelöscht",
+    "bulkDeleted_other": "{{count}} Feeds gelöscht",
+    "undoBulkMoveTitle_one": "{{count}} Feed verschoben",
+    "undoBulkMoveTitle_other": "{{count}} Feeds verschoben",
+    "undoBulkToggleTitle_one": "{{count}} Feed aktualisiert",
+    "undoBulkToggleTitle_other": "{{count}} Feeds aktualisiert",
+    "statusLabels": {
+      "healthy": "In Ordnung",
+      "unchanged": "Keine Änderungen",
+      "running": "Läuft",
+      "pending": "Ausstehend",
+      "queued": "In Warteschlange",
+      "backoff": "Wartet vor neuem Versuch",
+      "deferred": "Zurückgestellt",
+      "stale": "Veraltet",
+      "warning": "Warnung",
+      "error": "Fehler",
+      "failed": "Fehlgeschlagen",
+      "unreachable": "Nicht erreichbar",
+      "forumsOff": "Foren deaktiviert",
+      "partial": "Einige Artikel nicht lesbar",
+      "skipped": "Übersprungen",
+      "unreadable": "Artikel nicht lesbar",
+      "notFound": "Nicht gefunden ({{code}})",
+      "denied": "Zugriff verweigert ({{code}})",
+      "tooManyRequests": "Zu viele Anfragen ({{code}})",
+      "serverError": "Serverfehler ({{code}})",
+      "errorCode": "Fehler ({{code}})",
+      "paused": "Nach Fehlern pausiert",
+      "pausedReason": "Pausiert: {{reason}}",
+      "inactive": "Inaktiv",
+      "unknown": "Unbekannt"
+    },
+    "health": {
+      "lastSuccess": "Letzte erfolgreiche Prüfung",
+      "lastChecked": "Zuletzt geprüft",
+      "failedChecks": "Fehlgeschlagene Prüfungen in Folge",
+      "nextCheck": "Nächste Prüfung",
+      "titleNamed": "Feed-Status: {{name}}",
+      "pausedHelp": "Bei diesem Feed sind {{count}} Prüfungen in Folge fehlgeschlagen, daher wurde er pausiert. Korrigieren Sie die Adresse oder setzen Sie ihn fort, um es erneut zu versuchen.",
+      "pausedHelp_one": "Bei diesem Feed ist {{count}} Prüfung fehlgeschlagen, daher wurde er pausiert. Korrigieren Sie die Adresse oder setzen Sie ihn fort, um es erneut zu versuchen."
+    },
+    "resume": "Feed fortsetzen",
+    "resumeAria": "Feed fortsetzen: {{name}}"
+  },
+  "groups": {
+    "all": "Alle Feeds",
+    "namePlaceholder": "Nachrichten-Feeds",
+    "emptyHint": "Ordnen Sie Feeds in Gruppen, um sie gemeinsam zu filtern."
+  },
+  "jobs": {
+    "showAdvancedDetails": "Alle Spalten anzeigen",
+    "hideAdvancedDetails": "Weniger Spalten anzeigen",
+    "form": {
+      "previewSummary": "{{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen, von {{total}} Beispielelementen."
+    },
+    "preview": {
+      "summary": "{{total}} Beispielelemente: {{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen"
+    },
+    "outputLinkage": {
+      "label": "Ausgabe",
+      "reportsTabOnly": "Wird unter Berichte abgelegt",
+      "templateDefault": "Standardlayout",
+      "templateNamed": "Layout: {{name}}"
+    },
+    "totalItems_one": "{{total}} Monitor",
+    "totalItems_other": "{{total}} Monitore"
+  },
+  "filters": {
+    "preview": {
+      "summary": "{{ingestable}} zu sammeln, {{filtered}} durch Filter ausgelassen, von {{total}} Beispielelementen."
+    }
+  },
+  "schedule": {
+    "overdue": "Überfällig, war {{time}} fällig"
+  },
+  "runs": {
+    "showAdvancedFilters": "Mehr Filter",
+    "hideAdvancedFilters": "Weniger Filter",
+    "attention": {
+      "title": "Bei einigen Läufen besteht Handlungsbedarf",
+      "failed": "{{count}} fehlgeschlagen.",
+      "stalled": "{{count}} ohne Fortschritt."
+    },
+    "statusLabels": {
+      "partial": "Teilweise abgeschlossen"
+    },
+    "progressAria": "Sammelfortschritt des Laufs: {{percent}} Prozent",
+    "live": {
+      "statusChangedMultiple_one": "Status von {{count}} Lauf geändert.",
+      "statusChangedMultiple_other": "Status von {{count}} Läufen geändert."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Gesammelt",
+        "sourceErrors": "Feeds mit Problemen"
+      },
+      "toggleReviewedAria": "Als gelesen oder ungelesen markieren: {{title}}",
+      "reviewed": "Gelesen",
+      "needsReview": "Ungelesen",
+      "remediationFallback": "Öffnen Sie die Protokolle, passen Sie die Feed- oder Monitoreinstellungen an und versuchen Sie es erneut.",
+      "openSources": "Feed-Einstellungen prüfen",
+      "commonCauses": {
+        "auth1": "Feed erfordert Anmeldung oder API-Schlüssel",
+        "rateLimit1": "Monitorzeitplan ist für diesen Feed zu häufig",
+        "rateLimit2": "Feed begrenzt Anfragen pro IP-Adresse",
+        "timeout1": "Feed antwortet langsam oder ist vorübergehend nicht verfügbar",
+        "network1": "Feed-Host ist nicht erreichbar oder hat sich geändert"
+      },
+      "itemsColumns": {
+        "reviewed": "Gelesen",
+        "created": "Gesammelt"
+      },
+      "reportsProduced": "Von diesem Lauf erstellte Berichte: {{count}}",
+      "reportsTitle": "Berichte und Einstellungen",
+      "remediationSources": "Bearbeiten oder entfernen Sie die oben markierten Feeds und versuchen Sie es erneut. Bereits gesammelte Aktualisierungen bleiben erhalten.",
+      "noLogsKept": "Für diesen Lauf wurde kein Protokoll gespeichert. Unter Statistik sehen Sie, was jeder Feed getan hat.",
+      "itemsStatusCollected": "Gesammelt",
+      "itemsStatusFiltered": "Durch Filter ausgeschlossen",
+      "itemsStatusSummaryOnly": "Nur Zusammenfassung",
+      "titleForMonitor": "{{monitor}}, Lauf #{{id}}",
+      "titleForRun": "Lauf #{{id}}",
+      "itemsTotal_one": "{{total}} Element",
+      "itemsTotal_other": "{{total}} Elemente"
+    },
+    "sources": {
+      "title": "Feeds in diesem Lauf",
+      "summary": "{{items}} Aktualisierungen aus {{working}} von {{total}} Feeds.",
+      "feed": "Feed",
+      "result": "Ergebnis",
+      "collected": "Gesammelt",
+      "actions": "Aktionen",
+      "unknown": "Unbekannter Feed",
+      "count": "{{ingested}} von {{found}}",
+      "edit": "Feed bearbeiten",
+      "editAria": "Feed bearbeiten: {{name}}"
+    },
+    "totalItems_one": "{{total}} Lauf",
+    "totalItems_other": "{{total}} Läufe"
+  },
+  "items": {
+    "sourcesError": "Feeds konnten nicht geladen werden",
+    "unreadToday": "Heute neu",
+    "today": "Heute gesammelt",
+    "reviewedOnly": "Gelesen",
+    "queuedForBriefing": "Für Briefing vorgemerkt",
+    "sourceCatalogCapHint": "Die ersten {{count}} Feeds werden angezeigt. Grenzen Sie die Liste mit den Filtern unter Feeds ein.",
+    "allFeedsHint": "Elemente aus allen Feeds durchsuchen",
+    "filters": {
+      "ingested": "Volltext",
+      "filtered": "Herausgefiltert",
+      "error": "Nur Zusammenfassung",
+      "label": "Gesammelter Text",
+      "summary": "Zusammenfassung"
+    },
+    "unknownSource": "Unbekannter Feed",
+    "reviewed": "Gelesen",
+    "rowStatusReviewed": "Gelesen",
+    "includeInNextBriefing": "In nächstes Briefing aufnehmen",
+    "removeFromBriefingQueue": "Aus Briefing-Warteschlange entfernen",
+    "briefingAlreadyIncluded": "Dieses Element ist bereits in Briefing-Ausgaben enthalten.",
+    "briefingIncluded": "Zur nächsten Briefing-Warteschlange hinzugefügt.",
+    "briefingRemoved": "Aus der Briefing-Warteschlange entfernt.",
+    "briefingIncludeError": "Element konnte nicht in das Briefing aufgenommen werden.",
+    "queuedTag": "In Warteschlange",
+    "queue": {
+      "runPlaceholder": "Lauf auswählen",
+      "runOption": "Lauf #{{id}}",
+      "runRequired": "Wählen Sie einen Lauf aus, um einen Bericht aus der Warteschlange zu erstellen.",
+      "empty": "Keine Elemente in der Warteschlange für diesen Lauf gefunden.",
+      "generated": "Bericht aus {{count}} Elementen der Warteschlange erstellt.",
+      "generateError": "Bericht aus Warteschlangen-Elementen konnte nicht erstellt werden.",
+      "generateReport": "Bericht aus Warteschlange erstellen",
+      "generated_one": "Bericht aus {{count}} Element der Warteschlange erstellt."
+    },
+    "markReviewed": "Als gelesen markieren",
+    "markUnreviewed": "Als ungelesen markieren",
+    "markedReviewed": "Als gelesen markiert",
+    "markedUnreviewed": "Als ungelesen markiert",
+    "batch": {
+      "markSelected": "Auswahl als gelesen markieren",
+      "markPage": "Seite als gelesen markieren",
+      "markAllFiltered": "Alle Treffer als gelesen markieren",
+      "scope": {
+        "selected": "ausgewählte Aktualisierungen",
+        "page": "Aktualisierungen auf dieser Seite",
+        "allFiltered": "alle gefilterten Aktualisierungen",
+        "selected_one": "ausgewählte Aktualisierung"
+      },
+      "noSelected": "Wählen Sie eine oder mehrere ungelesene Aktualisierungen aus.",
+      "noPage": "Alle Aktualisierungen auf dieser Seite sind bereits gelesen.",
+      "noFiltered": "Keine passenden ungelesenen Aktualisierungen.",
+      "confirmSelectedTitle": "Ausgewählte Aktualisierungen als gelesen markieren?",
+      "confirmPageTitle": "Aktualisierungen auf dieser Seite als gelesen markieren?",
+      "confirmAllFilteredTitle": "Alle gefilterten Aktualisierungen als gelesen markieren?",
+      "confirmDescriptionScoped": "Umfang: {{scope}}. {{count}} Aktualisierungen werden als gelesen markiert.",
+      "completedScoped": "Als gelesen markiert: {{scope}} ({{count}}).",
+      "incompleteScoped": "Als gelesen markiert: {{scope}} ({{success}}). Möglicherweise gibt es weitere passende Aktualisierungen.",
+      "partialScoped": "Als gelesen markiert: {{scope}} ({{success}}); {{failed}} fehlgeschlagen.",
+      "failedScoped": "Konnte nicht als gelesen markiert werden: {{scope}}.",
+      "progressLabel": "Aktualisierungen werden als gelesen markiert",
+      "progressComplete": "Fertig: {{succeeded}} als gelesen markiert, {{failed}} fehlgeschlagen.",
+      "progressIncomplete": "{{succeeded}} als gelesen markiert; möglicherweise gibt es weitere passende Aktualisierungen.",
+      "progressPartial": "Fertig: {{succeeded}} als gelesen markiert, {{failed}} fehlgeschlagen.",
+      "progressFailed": "{{failed}} Aktualisierungen konnten nicht als gelesen markiert werden.",
+      "failed": "Aktualisierungen konnten nicht als gelesen markiert werden.",
+      "confirmDescriptionScoped_one": "Umfang: {{scope}}. {{count}} Aktualisierung wird als gelesen markiert."
+    },
+    "savedViews": {
+      "saveDescription": "Speichern Sie die aktuellen Filter für Feed, Smart-Feed, Status und Suche.",
+      "defaults": {
+        "needsReview": "Alle ungelesenen"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Tastenkürzel: j/k navigieren, Leertaste markiert als gelesen oder ungelesen, o öffnet das Original, ? zeigt die Hilfe.",
+      "toggleReviewed": "Ausgewählte Aktualisierung als gelesen oder ungelesen markieren.",
+      "newFlow": "Neuen Feed anlegen („Feed hinzufügen“ öffnen)."
+    },
+    "filtersToggle": "Feeds und Filter: {{feed}}",
+    "toolsToggle": "Gespeicherte Ansichten und Sammelaktionen",
+    "backToList": "Zurück zur Liste",
+    "summaryOnly": {
+      "explain": "Der vollständige Artikel konnte nicht gelesen werden, daher sehen Sie die Zusammenfassung des Feeds. Die Website blockiert möglicherweise automatisches Lesen.",
+      "retry": "{{feed}} erneut prüfen",
+      "retried": "Feed geprüft. Neuer Text erscheint, wenn er gelesen werden konnte.",
+      "retryError": "Dieser Feed konnte nicht geprüft werden. Versuchen Sie es später erneut."
+    },
+    "totalItems_one": "{{total}} Element",
+    "totalItems_other": "{{total}} Elemente",
+    "stories": {
+      "group": "Nach Meldung gruppieren",
+      "error": "Meldungen konnten nicht gruppiert werden. Alle Aktualisierungen werden angezeigt.",
+      "none": "Keine Meldung auf dieser Seite kommt in mehr als einem Feed vor.",
+      "heading": "Gleiche Meldung in {{count}} Feeds"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Ausgelassenes auflisten",
+      "generate": "Bericht erstellen",
+      "created": "Bericht erstellt.",
+      "excludedTrail": "Ausgelassen",
+      "noExcluded": "In diesem Lauf wurde nichts ausgelassen.",
+      "runLabel": "{{monitor}}, {{time}} (Lauf #{{id}})",
+      "notStarted": "nicht gestartet",
+      "templateDefault": "Standardlayout",
+      "openUpdates": "Aktualisierungen für den Bericht auswählen"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Keine gespeicherten Belege"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} Quelle",
+      "sourceCount_other": "{{count}} Quellen",
+      "alertCount_one": "{{count}} Warnung",
+      "alertCount_other": "{{count}} Warnungen"
+    },
+    "evidence": {
+      "legacyTitle": "Keine gespeicherten Belege",
+      "reviewed": "Gelesen",
+      "needsReview": "Ungelesen",
+      "columns": {
+        "state": "Gelesen und vorgemerkt"
       }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} Berichte",
+    "showAdvancedFilters": "Mehr Filter",
+    "hideAdvancedFilters": "Weniger Filter",
     "openInNewTabAria": "In neuem Tab öffnen: {{title}}",
     "chatAboutAria": "Darüber chatten: {{title}}",
     "downloadAria": "Herunterladen: {{title}}",
-    "artifactMissing": "ist nicht mehr verfügbar.",
+    "artifactMissing": "Dieses Artefakt ist nicht mehr verfügbar",
     "artifactAuthError": "Zugriff verweigert. Prüfen Sie Ihre Anmeldung.",
-    "artifactAccessError": "Zugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung."
+    "artifactAccessError": "Zugriff fehlgeschlagen. Prüfen Sie Ihre Anmeldung und Serververbindung.",
+    "untitled": "Bericht #{{id}}",
+    "totalItems_one": "{{total}} Bericht",
+    "totalItems_other": "{{total}} Berichte"
+  },
+  "templates": {
+    "description": "Vorlagen bestimmen, wie Briefings und Berichte aussehen.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Briefing",
+        "description": "Nummerierte Liste der Aktualisierungen mit kurzen Zusammenfassungen."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Bedrohungsanalyse-Bericht",
+        "description": "Zusammenfassung für Entscheider, Erkenntnisse, Warnungstreffer und Belege."
+      },
+      "daily_md": {
+        "name": "Einfache Liste",
+        "description": "Nur nummerierte Überschriften."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Gruppiertes Briefing",
+        "description": "Gruppierte Aktualisierungen, mit einer Zusammenfassung für Entscheider, falls verfügbar."
+      },
+      "mece_markdown": {
+        "name": "Briefing nach Tag",
+        "description": "Jede Aktualisierung einmal, unter ihrem ersten Tag."
+      },
+      "news_briefing_markdown": {
+        "name": "Nachrichten-Briefing",
+        "description": "Was sich geändert hat, danach eine Zeitleiste und die verwendeten Quellen."
+      },
+      "newsletter_html": {
+        "name": "Newsletter (HTML)",
+        "description": "Ein Abschnitt pro Aktualisierung, bereit zum Versand per E-Mail."
+      },
+      "newsletter_markdown": {
+        "name": "Newsletter (Markdown)",
+        "description": "Ein Abschnitt pro Aktualisierung, mit Link zum vollständigen Artikel."
+      },
+      "reading_digest_suggestions": {
+        "name": "Leseübersicht",
+        "description": "Übersichtseinträge, gefolgt von Leseempfehlungen."
+      }
+    }
+  },
+  "settings": {
+    "description": "Wie lange Berichte aufbewahrt werden und welchen Themen Ihre Briefings folgen.",
+    "ttl": {
+      "title": "Aufbewahrungsdauer von Berichten",
+      "defaultOutput": "Berichte",
+      "temporaryOutput": "Temporäre Berichte und Vorschauen",
+      "note": "Wird auf dem Server von einem Administrator festgelegt.",
+      "keepForever": "Bis Sie sie löschen"
+    },
+    "clusters": {
+      "title": "Verwandte Themen",
+      "help": "Ein Thema fasst ähnliche Aussagen aus Ihren Feeds zusammen. Aktivieren Sie ein Thema für einen Monitor, um es in dessen Briefings aufzunehmen.",
+      "searchPlaceholder": "Themen suchen",
+      "selectJob": "Wählen Sie einen Monitor, um Themen ein- oder auszuschalten.",
+      "fetchError": "Themen konnten nicht geladen werden",
+      "updateError": "Thema konnte nicht aktualisiert werden",
+      "empty": "Noch keine Themen. Sie erscheinen, sobald Ihre Monitore Aktualisierungen sammeln.",
+      "columns": {
+        "cluster": "Thema",
+        "members": "Aussagen",
+        "subscribed": "Enthalten"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Watchlists",
+  "subViews": {
+    "collect": "Feeds und Monitore",
+    "review": "Aktualisierungen und Aktivität",
+    "reports": "Berichte und Vorlagen"
+  },
+  "containers": {
+    "delete": "Watchlist löschen",
+    "deleteTitle": "{{name}} löschen?",
+    "deleteBody": "Die Monitore werden nicht mehr ausgeführt und die Watchlist verschwindet aus dieser Liste. Feeds, Aktualisierungen und Berichte bleiben erhalten, und Sie können das Löschen direkt danach rückgängig machen.",
+    "deleted": "{{name}} gelöscht",
+    "undoDelete": "Rückgängig",
+    "deleteError": "Die Watchlist konnte nicht gelöscht werden",
+    "restoreError": "Die Watchlist konnte nicht wiederhergestellt werden",
+    "all": "Alle Watchlists",
+    "problems": "{{count}} Probleme",
+    "problems_one": "{{count}} Problem",
+    "unread": "{{count}} ungelesen",
+    "feedProblems": "Feeds mit Problemen: {{count}}",
+    "failingMonitors": "Fehlerhafte Monitore: {{count}}",
+    "noNextRun": "Kein geplanter Lauf"
+  },
+  "audioProvider": {
+    "title": "Kein Sprachsyntheseanbieter bereit",
+    "action": "Sprachsynthese-Einstellungen öffnen",
+    "description": "Audio schlägt fehl, bis dieser Server einen funktionierenden Sprachsyntheseanbieter hat. Schriftliche Briefings sind nicht betroffen."
   }
 }

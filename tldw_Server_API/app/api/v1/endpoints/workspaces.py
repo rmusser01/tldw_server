@@ -1272,6 +1272,7 @@ async def get_workspace_index(
         raise _membership_service_error_to_http(exc) from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace index") from exc
+    payload["workspace"] = _ws_to_response(payload["workspace"], db=db, current_user=current_user)
     return WorkspaceIndexResponse(**payload)
 
 

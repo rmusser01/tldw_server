@@ -1066,21 +1066,17 @@ export const getUserId = ensureLocalProfileId
 // Export/Import Functions
 export const exportChatHistory = async () => {
   const db = new PageAssistDatabase()
-  const chatHistories = await db.getChatHistories()
-  const results = await Promise.allSettled(
-    chatHistories.map(async (history) => {
+  return chatDB.transaction("r", [chatDB.chatHistories, chatDB.messages, chatDB.modelNickname, chatDB.sessionFiles], async () => {
+    const histories = await db.getChatHistories()
+    const attachments = await chatDB.sessionFiles.bulkGet(histories.map(history => history.id))
+    return Promise.all(histories.map(async (history, index) => {
       const messages = await db.getChatHistory(history.id)
       const publicHistory = { ...history }
       delete publicHistory.tldw_history_legacy_source
-      return { history: publicHistory, messages }
-    })
-  )
-  return results
-    .filter(
-      (r): r is PromiseFulfilledResult<{ history: (typeof chatHistories)[0]; messages: MessageHistory }> =>
-        r.status === "fulfilled"
-    )
-    .map((r) => r.value)
+      const sessionFiles = attachments[index]
+      return { history: publicHistory, messages, ...(sessionFiles ? { sessionFiles } : {}) }
+    }))
+  })
 }
 
 export const importChatHistory = async (

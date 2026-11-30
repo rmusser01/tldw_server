@@ -184,6 +184,31 @@ def _run_import_job(job_id: int) -> None:
     asyncio.run(_runner())
 
 
+def test_import_and_job_status_honor_captured_reader(client_with_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+
+    async def authenticated_reader(_request):
+        return SimpleNamespace(user_id=222)
+
+    monkeypatch.setattr(auth_deps, "get_auth_principal", authenticated_reader)
+    client = client_with_user
+    file = {"file": ("pocket.json", b'{"list": {}}', "application/json")}
+    wrong_reader = {"X-TLDW-Expected-User-ID": "223"}
+    current_reader = {"X-TLDW-Expected-User-ID": "222"}
+    rejected = client.post("/api/v1/reading/import", files=file, headers=wrong_reader)
+    assert rejected.status_code == 412
+    assert rejected.json()["detail"]["code"] == "request_config_scope_changed"
+    assert client.get("/api/v1/reading/import/jobs").json()["total"] == 0
+
+    accepted = client.post("/api/v1/reading/import", files=file, headers=current_reader)
+    assert accepted.status_code == 202
+    job_path = f"/api/v1/reading/import/jobs/{accepted.json()['job_id']}"
+    assert client.get(job_path, headers=wrong_reader).status_code == 412
+    assert client.get(job_path, headers=current_reader).json()["status"] == "queued"
+
+
 def test_reading_import_and_export(client_with_user):
     client = client_with_user
     payload = {

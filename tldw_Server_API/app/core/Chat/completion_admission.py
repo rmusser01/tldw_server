@@ -43,17 +43,16 @@ from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, M
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Moderation.review_service import (
     capture_moderation_review_item,
     is_moderation_review_capture_enabled,
 )
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
 from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import require_workspace_for_chat_creation
-
 
 _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -1146,7 +1145,7 @@ async def _moderate_chat_input(state: ChatCompletionCall, deps: Any) -> None:
             mon = get_topic_monitoring_service()
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
             mon = None
-        original_saved_content = (state.validation_request_data.messages[0].content
+        original_saved_content = (state.validation_request_data.messages[-1].content
             if state.request_data.tldw_history_server_existing_input_v1 is not None else None)
         await _chat_service.moderate_input_messages(
             request_data=state.validation_request_data,
@@ -1164,9 +1163,11 @@ async def _moderate_chat_input(state: ChatCompletionCall, deps: Any) -> None:
             chat_type=state.input_moderation_chat_type,
         )
         if state.request_data.tldw_history_server_existing_input_v1 is not None and (
-            len(state.validation_request_data.messages) != 1
-            or state.validation_request_data.messages[0].role != "user"
-            or state.validation_request_data.messages[0].content != original_saved_content
+            len(state.validation_request_data.messages) != len(state.request_data.messages) + 1
+            or [(m.role, m.content) for m in state.validation_request_data.messages[:-1]]
+            != [(m.role, m.content) for m in state.request_data.messages]
+            or state.validation_request_data.messages[-1].role != "user"
+            or state.validation_request_data.messages[-1].content != original_saved_content
         ):
             raise HTTPException(403, detail="The saved question cannot be replayed under the current input policy.")
     except MandatoryAuditWriteError as exc:

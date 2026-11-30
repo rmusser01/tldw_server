@@ -95,6 +95,14 @@ const useCompatibleRouteBlocker = (
   return useBlocker(when)
 }
 
+type StateDraft = { soulMd: string; identityMd: string; heartbeatMd: string }
+type StateOperation = "load" | "history" | "save" | "restore" | "archive"
+type StateRequests = {
+  personaId: string | null
+  pending: Partial<Record<StateOperation, AbortController>>
+  latestDocument?: AbortController
+}
+
 // ── Hook ──
 
 export function usePersonaStateDocs(
@@ -112,11 +120,25 @@ export function usePersonaStateDocs(
   const [savedHeartbeatMd, setSavedHeartbeatMd] = React.useState("")
   const [stateLastModified, setStateLastModified] = React.useState<string | null>(null)
 
+  const draft = { soulMd, identityMd, heartbeatMd }
+  const saved = { soulMd: savedSoulMd, identityMd: savedIdentityMd, heartbeatMd: savedHeartbeatMd }
+  const editorRef = React.useRef({ draft, saved })
+  editorRef.current = { draft, saved }
+  const selectedPersonaId = getTargetPersonaId()
+  const requestsRef = React.useRef<StateRequests | null>(null)
+
   // ── Loading / saving flags ──
   const [personaStateLoading, setPersonaStateLoading] = React.useState(false)
   const [personaStateSaving, setPersonaStateSaving] = React.useState(false)
   const [personaStateHistoryLoading, setPersonaStateHistoryLoading] = React.useState(false)
-  const [personaStateHistoryLoaded, setPersonaStateHistoryLoaded] = React.useState(false)
+  const [personaStateHistoryLoaded, publishHistoryLoaded] = React.useState(false)
+  const historyLoadedRef = React.useRef(false)
+  const setPersonaStateHistoryLoaded = React.useCallback((update: React.SetStateAction<boolean>) => {
+    // A save can settle before React renders a successful history load.
+    const loaded = typeof update === "function" ? update(historyLoadedRef.current) : update
+    historyLoadedRef.current = loaded
+    publishHistoryLoaded(loaded)
+  }, [])
 
   // ── History ──
   const [personaStateHistory, setPersonaStateHistory] = React.useState<
@@ -242,13 +264,14 @@ export function usePersonaStateDocs(
   // ── Apply payload ──
 
   const applyPersonaStatePayload = React.useCallback(
-    (payload: PersonaStateDocsResponse) => {
+    (payload: PersonaStateDocsResponse, original?: StateDraft) => {
       const nextSoulMd = String(payload?.soul_md ?? "")
       const nextIdentityMd = String(payload?.identity_md ?? "")
       const nextHeartbeatMd = String(payload?.heartbeat_md ?? "")
-      setSoulMd(nextSoulMd)
-      setIdentityMd(nextIdentityMd)
-      setHeartbeatMd(nextHeartbeatMd)
+      // Accept server normalization for each unchanged field and keep typing that came later.
+      setSoulMd(current => !original || current === original.soulMd ? nextSoulMd : current)
+      setIdentityMd(current => !original || current === original.identityMd ? nextIdentityMd : current)
+      setHeartbeatMd(current => !original || current === original.heartbeatMd ? nextHeartbeatMd : current)
       setSavedSoulMd(nextSoulMd)
       setSavedIdentityMd(nextIdentityMd)
       setSavedHeartbeatMd(nextHeartbeatMd)
@@ -258,6 +281,48 @@ export function usePersonaStateDocs(
     },
     []
   )
+
+  React.useLayoutEffect(() => {
+    const owner: StateRequests = { personaId: selectedPersonaId, pending: {} }
+    requestsRef.current = owner
+    applyPersonaStatePayload({})
+    setPersonaStateHistory([])
+    setPersonaStateHistoryLoaded(false)
+    setPersonaStateLoading(false)
+    setPersonaStateHistoryLoading(false)
+    setPersonaStateSaving(false)
+    setRestoringStateEntryId(null)
+    setArchivingStateEntryId(null)
+    return () => {
+      requestsRef.current = null
+      for (const controller of Object.values(owner.pending)) controller.abort()
+    }
+  }, [applyPersonaStatePayload, selectedPersonaId, setPersonaStateHistoryLoaded])
+
+  const startRequest = React.useCallback((personaId: string, kind: StateOperation) => {
+    const owner = requestsRef.current
+    if (!owner || owner.personaId !== personaId) return null
+    // The server replaces these documents as one write. Let one mutation settle before another begins.
+    if (kind !== "history" && (owner.pending.save || owner.pending.restore || owner.pending.archive)) return null
+    const controller = new AbortController()
+    if (kind === "history") {
+      owner.pending.history?.abort()
+    } else {
+      owner.pending.load?.abort()
+      owner.latestDocument = controller
+    }
+    owner.pending[kind] = controller
+    const ownsOperation = () => requestsRef.current === owner && owner.pending[kind] === controller
+    return {
+      signal: controller.signal,
+      current: () => ownsOperation() && (kind === "history" || owner.latestDocument === controller),
+      finish: () => {
+        if (!ownsOperation()) return false
+        delete owner.pending[kind]
+        return true
+      },
+    }
+  }, [])
 
   // ── Load ──
 
@@ -269,6 +334,9 @@ export function usePersonaStateDocs(
       if (!silent && !confirmDiscardUnsavedStateDrafts("reload_state")) {
         return false
       }
+      const request = startRequest(personaId, "load")
+      if (!request) return false
+      const original = silent ? editorRef.current.saved : editorRef.current.draft
       setPersonaStateLoading(true)
       if (!silent) {
         setError(null)
@@ -276,7 +344,7 @@ export function usePersonaStateDocs(
       try {
         const stateResp = await tldwClient.fetchWithAuth(
           `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state` as any,
-          { method: "GET" }
+          { method: "GET", signal: request.signal }
         )
         if (!stateResp.ok) {
           if (!silent) {
@@ -285,18 +353,19 @@ export function usePersonaStateDocs(
           return false
         }
         const statePayload = (await stateResp.json()) as PersonaStateDocsResponse
-        applyPersonaStatePayload(statePayload)
+        if (!request.current()) return false
+        applyPersonaStatePayload(statePayload, original)
         return true
       } catch (err: any) {
-        if (!silent) {
+        if (request.current() && !silent) {
           setError(String(err?.message || "Failed to load persona state docs"))
         }
         return false
       } finally {
-        setPersonaStateLoading(false)
+        if (request.finish()) setPersonaStateLoading(false)
       }
     },
-    [applyPersonaStatePayload, confirmDiscardUnsavedStateDrafts, getTargetPersonaId, setError]
+    [applyPersonaStatePayload, confirmDiscardUnsavedStateDrafts, getTargetPersonaId, setError, startRequest]
   )
 
   // ── Load history ──
@@ -305,17 +374,20 @@ export function usePersonaStateDocs(
     async (personaIdOverride?: string) => {
       const personaId = getTargetPersonaId(personaIdOverride)
       if (!personaId) return false
+      const request = startRequest(personaId, "history")
+      if (!request) return false
       setPersonaStateHistoryLoading(true)
       setError(null)
       try {
         const historyResp = await tldwClient.fetchWithAuth(
           `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state/history?include_archived=true&limit=30` as any,
-          { method: "GET" }
+          { method: "GET", signal: request.signal }
         )
         if (!historyResp.ok) {
           throw new Error(historyResp.error || "Failed to load persona state history")
         }
         const historyPayload = (await historyResp.json()) as PersonaStateHistoryResponse
+        if (!request.current()) return false
         const entries = Array.isArray(historyPayload?.entries)
           ? historyPayload.entries
           : []
@@ -323,13 +395,13 @@ export function usePersonaStateDocs(
         setPersonaStateHistoryLoaded(true)
         return true
       } catch (err: any) {
-        setError(String(err?.message || "Failed to load persona state history"))
+        if (request.current()) setError(String(err?.message || "Failed to load persona state history"))
         return false
       } finally {
-        setPersonaStateHistoryLoading(false)
+        if (request.finish()) setPersonaStateHistoryLoading(false)
       }
     },
-    [getTargetPersonaId, setError]
+    [getTargetPersonaId, setError, setPersonaStateHistoryLoaded, startRequest]
   )
 
   // ── Save ──
@@ -344,6 +416,9 @@ export function usePersonaStateDocs(
     ) {
       return true
     }
+    const request = startRequest(personaId, "save")
+    if (!request) return false
+    const original = { soulMd, identityMd, heartbeatMd }
     setPersonaStateSaving(true)
     setError(null)
     try {
@@ -353,6 +428,7 @@ export function usePersonaStateDocs(
         `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state` as any,
         {
           method: "PUT",
+          signal: request.signal,
           body: {
             soul_md: toNullable(soulMd),
             identity_md: toNullable(identityMd),
@@ -364,17 +440,18 @@ export function usePersonaStateDocs(
         throw new Error(saveResp.error || "Failed to save persona state docs")
       }
       const savePayload = (await saveResp.json()) as PersonaStateDocsResponse
-      applyPersonaStatePayload(savePayload)
-      if (personaStateHistoryLoaded) {
+      if (!request.current()) return false
+      applyPersonaStatePayload(savePayload, original)
+      if (historyLoadedRef.current || requestsRef.current?.pending.history) {
         void loadPersonaStateHistory(personaId)
       }
       appendLog("notice", "Saved persona state docs")
       return true
     } catch (err: any) {
-      setError(String(err?.message || "Failed to save persona state docs"))
+      if (request.current()) setError(String(err?.message || "Failed to save persona state docs"))
       return false
     } finally {
-      setPersonaStateSaving(false)
+      if (request.finish()) setPersonaStateSaving(false)
     }
   }, [
     appendLog,
@@ -383,125 +460,66 @@ export function usePersonaStateDocs(
     identityMd,
     getTargetPersonaId,
     loadPersonaStateHistory,
-    personaStateHistoryLoaded,
     personaStateSaving,
     savedHeartbeatMd,
     savedIdentityMd,
     savedSoulMd,
     setError,
     soulMd,
+    startRequest,
   ])
 
-  // ── Restore history entry ──
+  // ── Restore or archive a history entry ──
 
-  const restorePersonaStateHistoryEntry = React.useCallback(
-    async (entryId: string) => {
+  const changeHistoryEntry = React.useCallback(
+    async (kind: "restore" | "archive", entryId: string) => {
       const personaId = getTargetPersonaId()
       const trimmedEntryId = String(entryId || "").trim()
-      if (!personaId || !trimmedEntryId || restoringStateEntryId) return false
-      if (!confirmDiscardUnsavedStateDrafts("restore_state")) {
-        return false
-      }
-      setRestoringStateEntryId(trimmedEntryId)
+      if (!personaId || !trimmedEntryId || personaStateSaving || restoringStateEntryId || archivingStateEntryId) return false
+      if (!confirmDiscardUnsavedStateDrafts(kind === "restore" ? "restore_state" : "archive_state")) return false
+      if (kind === "archive" && !_confirmWithBrowserPrompt(t(
+        "sidepanel:persona.stateArchiveConfirm",
+        "Archive this active state version? This removes it from current Persona state without deleting history."
+      ))) return false
+
+      const request = startRequest(personaId, kind)
+      if (!request) return false
+      const original = editorRef.current.draft
+      const setPendingEntry = kind === "restore" ? setRestoringStateEntryId : setArchivingStateEntryId
+      const failure = `Failed to ${kind} persona state version`
+      setPendingEntry(trimmedEntryId)
       setError(null)
       try {
-        const restoreResp = await tldwClient.fetchWithAuth(
-          `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state/restore` as any,
-          {
-            method: "POST",
-            body: { entry_id: trimmedEntryId },
-          }
+        const reply = await tldwClient.fetchWithAuth(
+          `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state/${kind}` as any,
+          { method: "POST", signal: request.signal, body: { entry_id: trimmedEntryId } }
         )
-        if (!restoreResp.ok) {
-          throw new Error(
-            restoreResp.error || "Failed to restore persona state version"
-          )
-        }
-        const restorePayload =
-          (await restoreResp.json()) as PersonaStateDocsResponse
-        applyPersonaStatePayload(restorePayload)
+        if (!reply.ok) throw new Error(reply.error || failure)
+        const payload = (await reply.json()) as PersonaStateDocsResponse
+        if (!request.current()) return false
+        applyPersonaStatePayload(payload, original)
         await loadPersonaStateHistory(personaId)
-        appendLog("notice", "Restored persona state version")
+        if (!request.current()) return false
+        appendLog("notice", kind === "restore" ? "Restored persona state version" : "Archived persona state version")
         return true
       } catch (err: any) {
-        setError(
-          String(err?.message || "Failed to restore persona state version")
-        )
+        if (request.current()) setError(String(err?.message || failure))
         return false
       } finally {
-        setRestoringStateEntryId(null)
+        if (request.finish()) setPendingEntry(null)
       }
     },
     [
-      appendLog,
-      applyPersonaStatePayload,
-      confirmDiscardUnsavedStateDrafts,
-      getTargetPersonaId,
-      loadPersonaStateHistory,
-      restoringStateEntryId,
-      setError,
+      appendLog, applyPersonaStatePayload, archivingStateEntryId, confirmDiscardUnsavedStateDrafts,
+      getTargetPersonaId, loadPersonaStateHistory, personaStateSaving, restoringStateEntryId, setError,
+      startRequest, t,
     ]
   )
-
-  // ── Archive history entry ──
-
+  const restorePersonaStateHistoryEntry = React.useCallback(
+    (entryId: string) => changeHistoryEntry("restore", entryId), [changeHistoryEntry]
+  )
   const archivePersonaStateHistoryEntry = React.useCallback(
-    async (entryId: string) => {
-      const personaId = getTargetPersonaId()
-      const trimmedEntryId = String(entryId || "").trim()
-      if (!personaId || !trimmedEntryId || archivingStateEntryId) return false
-      if (!confirmDiscardUnsavedStateDrafts("archive_state")) {
-        return false
-      }
-      const confirmed = _confirmWithBrowserPrompt(
-        t(
-          "sidepanel:persona.stateArchiveConfirm",
-          "Archive this active state version? This removes it from current Persona state without deleting history."
-        )
-      )
-      if (!confirmed) {
-        return false
-      }
-      setArchivingStateEntryId(trimmedEntryId)
-      setError(null)
-      try {
-        const archiveResp = await tldwClient.fetchWithAuth(
-          `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/state/archive` as any,
-          {
-            method: "POST",
-            body: { entry_id: trimmedEntryId },
-          }
-        )
-        if (!archiveResp.ok) {
-          throw new Error(
-            archiveResp.error || "Failed to archive persona state version"
-          )
-        }
-        const archivePayload =
-          (await archiveResp.json()) as PersonaStateDocsResponse
-        applyPersonaStatePayload(archivePayload)
-        await loadPersonaStateHistory(personaId)
-        appendLog("notice", "Archived persona state version")
-        return true
-      } catch (err: any) {
-        setError(
-          String(err?.message || "Failed to archive persona state version")
-        )
-        return false
-      } finally {
-        setArchivingStateEntryId(null)
-      }
-    },
-    [
-      appendLog,
-      applyPersonaStatePayload,
-      archivingStateEntryId,
-      confirmDiscardUnsavedStateDrafts,
-      getTargetPersonaId,
-      loadPersonaStateHistory,
-      setError,
-      t,
-    ]
+    (entryId: string) => changeHistoryEntry("archive", entryId), [changeHistoryEntry]
   )
 
   // ── Revert ──

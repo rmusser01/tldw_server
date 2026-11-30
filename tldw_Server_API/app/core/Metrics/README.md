@@ -677,10 +677,10 @@ reg.register(
 - Endpoints
   - Core metrics (Prometheus): `tldw_Server_API/app/main.py:2701`
   - Core metrics (JSON): `tldw_Server_API/app/main.py:2758`
-  - Embeddings service metrics (admin): `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2608`
+  - Embeddings service metrics (admin): `get_metrics` in `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py`
   - Evaluations metrics endpoint: `tldw_Server_API/app/api/v1/endpoints/evaluations/evaluations_unified.py`
   - Media ingestion metrics usage: `tldw_Server_API/app/api/v1/endpoints/media/`
-  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py:708`, `tldw_Server_API/app/api/v1/endpoints/chat.py:3082`
+  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py` (the handler) and `tldw_Server_API/app/core/Chat/completion_execution.py` (the provider call, counters and response size)
   - HTTP middleware class: `tldw_Server_API/app/core/Metrics/http_middleware.py:10`
 - Schemas
   - N/A (metrics are exported via Prometheus and JSON; no dedicated Pydantic schemas)

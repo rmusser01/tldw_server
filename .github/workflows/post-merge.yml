@@ -1,0 +1,28 @@
+name: Post-merge
+
+# Push-time work that used to run in required-checks.yml (TASK-15788, review C1). A push run of the
+# orchestrator would publish `All required checks pass (v1)` and the legacy required names
+# (skipped counts as passing) on the pushed commit, which is also the head of the next release or
+# back-merge PR, and release.py reads those names on main's tip. Every job name here is prefixed
+# with this workflow's caller job, so none can match a context a ruleset requires.
+#
+# pre-commit checks what was pushed, and its run saves the hook cache that pull requests only
+# restore. No lane that installs Python dependencies runs here, so this saves no pip cache. Heavy
+# E2E never runs on push (owner decision, 2026-11-30); the nightly in
+# server-regression-nightly.yml dispatches every browser tier on dev.
+on:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to the same branch supersedes the run for the older one.
+  group: post-merge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pre-commit:
+    name: Pre-commit (post-merge)
+    uses: ./.github/workflows/pre-commit.yml

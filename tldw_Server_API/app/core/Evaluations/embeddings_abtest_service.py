@@ -132,7 +132,7 @@ def _model_allowed(model: str, allowed_models: list[str]) -> bool:
 
 def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | None = None) -> None:
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.request_policy import (
             _get_allowed_models,
             _get_allowed_providers,
             _should_enforce_policy,
@@ -231,7 +231,7 @@ async def _embed_texts(
     texts: list[str],
     metadata: dict[str, Any] | None = None,
 ) -> list[list[float]]:
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
     vectors = await create_embeddings_batch_async(

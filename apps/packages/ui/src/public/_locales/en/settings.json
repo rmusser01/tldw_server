@@ -560,6 +560,12 @@
   "generalSettings_systemData_export_button": {
     "message": "Export Data"
   },
+  "generalSettings_systemData_export_description": {
+    "message": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models."
+  },
+  "generalSettings_systemData_export_error": {
+    "message": "Backup failed. Select Export Data to try again."
+  },
   "generalSettings_systemData_export_success": {
     "message": "Export Success"
   },

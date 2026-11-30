@@ -651,6 +651,21 @@
     "fitWidth": "Fit width"
   },
   "writingPlayground": {
+    "analysisConnectionWeb": "Connection Web",
+    "connectionWeb": {
+      "selectProject": "Select a project first",
+      "accountError": "Could not verify the manuscript account. Check your connection and retry.",
+      "characters": "Characters",
+      "relationships": "Relationships",
+      "worldInfo": "World info",
+      "partial": "Some manuscript connections are unavailable.",
+      "failed": "Could not load the manuscript connections.",
+      "signedOut": "Sign in to view this manuscript data.",
+      "denied": "Request access to view this manuscript data.",
+      "missing": "This manuscript data is no longer available.",
+      "empty": "Add characters or world info to visualize connections",
+      "graph": "Manuscript connections"
+    },
     "title": "Writing Playground",
     "subtitle": "Draft long-form prompts, manage sessions, and generate with your tldw server.",
     "offlineTitle": "Server required",

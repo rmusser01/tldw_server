@@ -33,7 +33,7 @@ Skills manages user-defined skill bundles stored as `SKILL.md` plus optional sup
 
 - `app/api/v1/endpoints/skills.py` exposes the REST API for listing, reading, writing, importing, exporting, and executing skills.
 - `app/core/Chat/command_router.py` can execute skills from chat commands.
-- `app/api/v1/endpoints/chat.py` and `app/api/v1/endpoints/persona.py` use skill context integration when preparing chat/persona context.
+- `app/core/Chat/completion_admission.py` and `completion_preparation.py` (the `/chat/completions` use cases) and `app/core/Persona/live_stream_tools.py` (the persona live stream) use skill context integration when preparing chat/persona context.
 - ChaChaNotes stores registry metadata while the canonical editable content lives in per-user files.
 
 ## Extension Points

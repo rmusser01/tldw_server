@@ -1391,6 +1391,7 @@ class AcquireJobCommand:
     tie_break: str | None = None
     single_update: bool = False
     job_types: tuple[str, ...] | None = None
+    excluded_owner_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(

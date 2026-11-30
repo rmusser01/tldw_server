@@ -284,4 +284,124 @@ describe("BillingDashboardPage", () => {
       "You do not have permission to view the billing dashboard."
     )
   })
+
+  describe("connection lifecycle", () => {
+    const selectServer = (server: string, { apiKey = "test-key", authorityLoading = false } = {}) => {
+      mocks.useCanonicalConnectionConfig.mockReturnValue({
+        config: { serverUrl: `https://${server}.example.test`, authMode: "single-user", apiKey },
+        loading: authorityLoading,
+        authorityLoading
+      })
+    }
+    const spec = (supported: boolean) => ({
+      ok: true,
+      json: async () => ({ paths: supported ? { "/api/v1/admin/billing/overview": {} } : {} })
+    })
+    const plan = (name: string) => ({ plan_distribution: { [name]: 1 } })
+
+    beforeEach(() => {
+      selectServer("a")
+      fetchMock.mockReset().mockResolvedValue(spec(true))
+      mocks.getBillingOverview.mockReset().mockResolvedValue(plan("Current plan"))
+      mocks.getStorageQuotaSummary.mockReset().mockResolvedValue({})
+    })
+
+    it.each([
+      ["supported", "Current plan", 3],
+      ["absent", "Not available on this server", 3],
+      ["forbidden", "Access Denied", 0]
+    ] as const)("settles %s billing after StrictMode replays the pending probe", async (outcome, title, tabs) => {
+      let finish!: (result: ReturnType<typeof spec>) => void
+      fetchMock.mockReturnValue(new Promise(resolve => { finish = resolve }))
+      if (outcome === "forbidden") mocks.getBillingOverview.mockRejectedValue({ status: 403 })
+      render(<React.StrictMode><BillingDashboardPage /></React.StrictMode>)
+      await act(async () => finish(spec(outcome !== "absent")))
+
+      expect(await screen.findByText(title)).toBeVisible()
+      expect(screen.queryAllByRole("tab")).toHaveLength(tabs)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(["supported", "unknown"])("shows the next overview during discovery and after the probe reports %s", async (outcome) => {
+      let finish!: (value: { ok: boolean }) => void
+      fetchMock.mockResolvedValueOnce(spec(false)).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const view = render(<BillingDashboardPage />)
+      expect(await screen.findByText("Not available on this server")).toBeVisible()
+
+      selectServer("b")
+      mocks.getBillingOverview.mockResolvedValue(plan("B plan"))
+      view.rerender(<BillingDashboardPage />)
+      expect(screen.queryByText("Not available on this server")).not.toBeInTheDocument()
+      await screen.findByText("B plan")
+      await act(async () => finish(outcome === "supported" ? spec(true) : { ok: false }))
+      expect(screen.getByText("B plan")).toBeVisible()
+    })
+
+    it("keeps the new server's dashboard when the previous OpenAPI probe finishes late", async () => {
+      let finish!: (result: ReturnType<typeof spec>) => void
+      fetchMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const view = render(<BillingDashboardPage />)
+      await screen.findByText("Current plan")
+      selectServer("b")
+      view.rerender(<BillingDashboardPage />)
+      await act(async () => finish(spec(false)))
+      expect(fetchMock).toHaveBeenCalledWith("https://b.example.test/openapi.json")
+      expect(screen.getByText("Current plan")).toBeVisible()
+      expect(screen.queryByText("Not available on this server")).not.toBeInTheDocument()
+    })
+
+    it.each([403, 404])("ignores a late %i from an old subscription read and keeps the new server's overview", async (status) => {
+      let fail!: (error: unknown) => void
+      mocks.listAllSubscriptions.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+      const view = render(<BillingDashboardPage />)
+      await userEvent.setup().click(await screen.findByRole("tab", { name: "Subscriptions" }))
+      expect(mocks.listAllSubscriptions).toHaveBeenCalledOnce()
+
+      selectServer("b")
+      mocks.getBillingOverview.mockResolvedValue(plan("B plan"))
+      view.rerender(<BillingDashboardPage />)
+      await screen.findByText("B plan")
+      await act(async () => fail({ status }))
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+      expect(screen.getByText("B plan")).toBeVisible()
+    })
+
+    it.each([
+      ["server", "b", "test-key"],
+      ["API key on the same server", "a", "second-test-key"]
+    ])("clears a settled denial when switching to a new %s", async (_change, server, apiKey) => {
+      mocks.getBillingOverview.mockRejectedValueOnce({ status: 403 })
+      const view = render(<BillingDashboardPage />)
+      await screen.findByText("Access Denied")
+      selectServer(server, { apiKey })
+      view.rerender(<BillingDashboardPage />)
+      expect(await screen.findByText("Current plan")).toBeVisible()
+    })
+
+    it("retires a pending overview across A to B to A, including B's own denial", async () => {
+      let finish!: (value: ReturnType<typeof plan>) => void
+      mocks.getBillingOverview.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+        .mockRejectedValueOnce({ status: 403 }).mockResolvedValueOnce(plan("New A plan"))
+      const view = render(<BillingDashboardPage />)
+      selectServer("b")
+      view.rerender(<BillingDashboardPage />)
+      await screen.findByText("Access Denied")
+      selectServer("a")
+      view.rerender(<BillingDashboardPage />)
+      await screen.findByText("New A plan")
+      await act(async () => finish(plan("Retired A plan")))
+      expect(screen.queryByText("Retired A plan")).not.toBeInTheDocument()
+      expect(screen.getByText("New A plan")).toBeVisible()
+    })
+
+    it("clears the old dashboard while the replacement connection is being resolved", async () => {
+      const view = render(<BillingDashboardPage />)
+      await screen.findByText("Current plan")
+      selectServer("a", { authorityLoading: true })
+      view.rerender(<BillingDashboardPage />)
+      expect(screen.queryByText("Current plan")).not.toBeInTheDocument()
+      expect(screen.getByRole("status")).toHaveTextContent("Resolving admin connection")
+      expect(mocks.getBillingOverview).toHaveBeenCalledOnce()
+    })
+  })
 })

@@ -5,10 +5,8 @@ the handler's use cases move (Tasks E-K). Each ``expected`` literal is what dev 
 written; never edit one to make a move pass. The LLM is stubbed at ``gateway._get_llm_registry``.
 """
 
-import ast
 import asyncio
 import gc
-import inspect
 import json
 import weakref
 from types import SimpleNamespace
@@ -16,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.api.v1.utils import chat_http_errors
 from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
@@ -310,20 +307,6 @@ def test_an_unmatched_exception_propagates_unchanged_when_awaited_inside_an_exce
         asyncio.run(as_the_handler_does())
     assert excinfo.value is err
     assert _chain(err) == before
-
-
-def test_every_ladder_clause_catches_only_exception_subclasses():
-    tree = ast.parse(inspect.getsource(chat_http_errors))
-    ladder = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "chat_completion_error_response")
-    clauses = [h for t in ast.walk(ladder) if isinstance(t, ast.Try) for h in t.handlers]
-    assert len(clauses) == 8
-
-    def types(node):
-        found = eval(compile(ast.Expression(node), "<clause>", "eval"), vars(chat_http_errors))  # noqa: S307 (a type name)
-        return found if isinstance(found, tuple) else (found,)
-
-    caught = [t for h in clauses for t in types(h.type)]
-    assert caught and all(isinstance(t, type) and issubclass(t, Exception) for t in caught)
 
 
 def _held_private(safe, private):

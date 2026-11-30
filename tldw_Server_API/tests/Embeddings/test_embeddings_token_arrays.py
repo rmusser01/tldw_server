@@ -77,8 +77,8 @@ def test_token_array_uses_raw_token_length_for_limits(client, monkeypatch):
 
     app.dependency_overrides[get_request_user] = override_user
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
-    monkeypatch.setattr(emb_mod, "_get_model_max_tokens", lambda _provider, _model: 2)
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    monkeypatch.setattr(emb_policy, "_get_model_max_tokens", lambda _provider, _model: 2)
 
     payload = {
         "model": "text-embedding-3-small",
@@ -94,17 +94,18 @@ def test_token_array_uses_raw_token_length_for_limits(client, monkeypatch):
 @pytest.mark.unit
 def test_tokens_to_texts_decode_failure_raises_value_error(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
 
     class _BadEncoder:
         def decode(self, _tokens):
             raise ValueError("boom")
 
-    monkeypatch.setattr(emb_mod, "get_tokenizer", lambda _model: _BadEncoder())
+    monkeypatch.setattr(emb_policy, "get_tokenizer", lambda _model: _BadEncoder())
     warn = Mock()
     monkeypatch.setattr(emb_mod.logger, "warning", warn)
 
     with pytest.raises(ValueError, match="Invalid token array input"):
-        emb_mod.tokens_to_texts([1, 2], "text-embedding-3-small")
+        emb_policy.tokens_to_texts([1, 2], "text-embedding-3-small")
     assert warn.called
 
 
@@ -116,15 +117,16 @@ def test_embeddings_endpoint_decode_failure_short_circuits_downstream_creation(c
 
     app.dependency_overrides[get_request_user] = override_user
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     class _BadEncoder:
         def decode(self, _tokens):
             raise ValueError("boom")
 
-    monkeypatch.setattr(emb_mod, "get_tokenizer", lambda _model: _BadEncoder())
+    monkeypatch.setattr(emb_policy, "get_tokenizer", lambda _model: _BadEncoder())
     create_embeddings_mock = AsyncMock()
-    monkeypatch.setattr(emb_mod, "create_embeddings_batch_async", create_embeddings_mock)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", create_embeddings_mock)
 
     payload = {
         "model": "sentence-transformers/all-MiniLM-L6-v2",
@@ -162,8 +164,8 @@ def test_single_token_array_allows_large_length(client, monkeypatch):
 
     app.dependency_overrides[get_request_user] = override_user
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
-    monkeypatch.setattr(emb_mod, "_get_model_max_tokens", lambda _provider, _model: 4096)
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    monkeypatch.setattr(emb_policy, "_get_model_max_tokens", lambda _provider, _model: 4096)
 
     payload = {
         "model": "text-embedding-3-small",

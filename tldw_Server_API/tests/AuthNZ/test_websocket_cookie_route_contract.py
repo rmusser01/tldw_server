@@ -86,6 +86,18 @@ def test_first_party_websocket_route_inventory_is_complete():
     assert discovered == EXPECTED_WEBSOCKET_HANDLERS
 
 
+def files_naming(paths: list[Path], name: str) -> list[str]:
+    """The file names among ``paths`` whose source mentions ``name``."""
+    return [p.name for p in paths if name in p.read_text(encoding="utf-8")]
+
+
+def test_files_naming_reports_a_module_that_mentions_the_resolver(tmp_path: Path):
+    bad, good = tmp_path / "live_stream_events.py", tmp_path / "live_stream_state.py"
+    bad.write_text("from x import resolve_single_user_cookie_websocket\n")
+    good.write_text("pass\n")
+    assert files_naming([bad, good], "resolve_single_user_cookie_websocket") == ["live_stream_events.py"]
+
+
 def test_first_party_websocket_auth_files_use_shared_cookie_resolver():
     for relative_path in FIRST_PARTY_WEBSOCKET_AUTH_FILES:
         source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
@@ -107,6 +119,11 @@ def test_first_party_websocket_auth_files_use_shared_cookie_resolver():
             # tests/lint/test_auth_token_parsing_ratchet.py; TASK-13950.61 removes it).
             assert re.search(r"\bresolve_ws_principal_or_deprecated_query\b", source), relative_path
             assert "resolve_single_user_cookie_websocket" not in source, relative_path
+            if relative_path.endswith("endpoints/persona.py"):
+                # The live stream's auth revalidation moved to core/Persona (TASK-13950.26); it may not bring the resolver back.
+                live_modules = sorted((REPO_ROOT / "tldw_Server_API/app/core/Persona").glob("live_stream_*.py"))
+                assert live_modules, "no live_stream_*.py module found"
+                assert files_naming(live_modules, "resolve_single_user_cookie_websocket") == []
         elif relative_path.endswith(("endpoints/acp_multiplex.py", "prompt_studio/prompt_studio_websocket.py")):
             # ACP's _authenticate_ws: resolve_ws_principal behind the deprecated credential shim.
             assert "_authenticate_ws" in source, relative_path

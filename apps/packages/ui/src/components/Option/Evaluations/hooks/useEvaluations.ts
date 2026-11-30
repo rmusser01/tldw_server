@@ -12,7 +12,8 @@ import {
   getEvaluation,
   listEvaluations,
   updateEvaluation,
-  type CreateEvaluationPayload
+  type CreateEvaluationPayload,
+  type UpdateEvaluationPayload
 } from "@/services/evaluations"
 import {
   getEvaluationDefaults,
@@ -141,7 +142,7 @@ export function useUpdateEvaluation() {
   return useMutation({
     mutationFn: async (params: {
       evalId: string
-      payload: Partial<CreateEvaluationPayload>
+      payload: UpdateEvaluationPayload
     }) => ensureOk(await updateEvaluation(params.evalId, params.payload)),
     onSuccess: () => {
       void queryClient.invalidateQueries({

@@ -218,6 +218,12 @@ describe("option-watchlists keeps the URL in step with the page", () => {
     routeStateMocks.stateRef.current = state
   })
 
+  it("keeps All watchlists in the URL", async () => {
+    renderAt("/watchlists?watchlist=4&tab=all")
+    await waitFor(() => expect(routeStateMocks.setActiveTab).toHaveBeenCalledWith("all"))
+    expect(routeStateMocks.setSelectedWatchlistId).toHaveBeenCalledWith(4)
+  })
+
   it("writes the selected Watchlist and view, so reload and sharing keep the place", async () => {
     const { location } = renderLive(["/watchlists"])
 

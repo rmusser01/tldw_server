@@ -230,34 +230,28 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
 
 
 def test_coverage_required_is_path_conditional() -> None:
+    """The orchestrator runs the coverage lane only on main PRs that change a coverage path
+    (TASK-15788); both floors then run, and the lane's verdict needs both."""
     workflow = _load(".github/workflows/coverage-required.yml")
-    jobs = workflow["jobs"]
-    assert "coverage-required" in jobs
+    assert set(workflow["jobs"]) == {"global-coverage", "authnz-coverage"}
+    orchestrator = _load(".github/workflows/required-checks.yml")
+    assert orchestrator["jobs"]["coverage"]["if"] == "needs.detect.outputs.run_coverage == 'true'"
 
 
-def test_conditional_required_lanes_run_whenever_change_detection_ran() -> None:
-    """Not only when it succeeded: a failed `changes`, or a license wait that did not pass, used
-    to skip the required job, which GitHub counts as satisfied. The lane now runs and its first
-    steps fail it (TASK-13462, TASK-13502; truth table in test_merge_queue_gate_workflows.py)."""
+def test_conditional_required_lanes_run_whenever_they_are_called() -> None:
+    """A failed change detection, or a license wait that did not pass, used to skip the required
+    job, which GitHub counts as satisfied (TASK-13462, TASK-13502). Since TASK-15788 the
+    orchestrator's aggregate judges both, and never skips; a lane it calls runs in full."""
     for workflow_path, job_name in (
-        (".github/workflows/coverage-required.yml", "coverage-required"),
+        (".github/workflows/coverage-required.yml", "global-coverage"),
+        (".github/workflows/coverage-required.yml", "authnz-coverage"),
         (".github/workflows/e2e-required.yml", "e2e-required"),
     ):
         job = _load(workflow_path)["jobs"][job_name]
-        expected_needs = ["changes", "admission", "await_license"]
-        if job_name == "coverage-required":
-            expected_needs += ["global-coverage", "authnz-coverage"]
-        assert job["needs"] == expected_needs
-        condition = " ".join(job["if"].split())
-        assert "needs.changes.result" not in condition
-        assert (
-            "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-            "needs.await_license.outputs.license_passed != 'true'"
-        ) in condition
-        assert [step["name"] for step in job["steps"][:2]] == [
-            "Require the license audit to have passed",
-            "Require change detection to have succeeded",
-        ]
+        assert "needs" not in job and "if" not in job, (workflow_path, job_name)
+        names = [step.get("name") for step in job["steps"]]
+        assert "Require the license audit to have passed" not in names
+        assert "Require change detection to have succeeded" not in names
 
 
 @pytest.mark.parametrize("job_id", ["global-coverage", "authnz-coverage"])
@@ -328,8 +322,8 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     unit_job = jobs["frontend-unit-tests"]
     steps = unit_job["steps"]
 
-    # License-first: every gated job also waits on the license audit (await_license).
-    assert unit_job["needs"] == ["changes", "admission", "await_license"]
+    # License-first: the orchestrator runs this lane only after its license wait passed (TASK-15788).
+    assert "needs" not in unit_job
     assert unit_job["timeout-minutes"] == 60
     assert unit_job["strategy"] == {
         "fail-fast": False,
@@ -416,14 +410,14 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     assert Path("apps/patches/jsdom@28.1.0.patch").is_file()
 
     final_job = jobs["frontend-required"]
-    assert final_job["needs"] == ["changes", "admission", "frontend-unit-tests", "await_license"]
+    assert final_job["needs"] == ["frontend-unit-tests"]
     assert final_job["timeout-minutes"] == 120
     final_steps = final_job["steps"]
     assert not any(step.get("name") == "Run frontend unit tests" for step in final_steps)
     shard_guard = _get_step(final_steps, "Require frontend unit shard success")
     shard_guard_script = str(shard_guard.get("run") or "")
     assert shard_guard["env"] == {
-        "TLDW_FRONTEND_CHANGED": "${{ needs.changes.outputs.tldw_frontend_changed }}",
+        "TLDW_FRONTEND_CHANGED": "${{ inputs.tldw_frontend_changed }}",
         "UNIT_SHARDS_RESULT": "${{ needs.frontend-unit-tests.result }}",
     }
     assert "$TLDW_FRONTEND_CHANGED" in shard_guard_script
@@ -613,7 +607,8 @@ def test_e2e_smoke_uses_minimal_test_dependencies() -> None:
 
 
 def test_security_required_lane_exists_and_uses_threshold_policy() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    # security-required.yml holds only the queue kick now; the gate is security-lane.yml (TASK-15788).
+    workflow = _load(".github/workflows/security-lane.yml")
     jobs = workflow["jobs"]
     assert "security-required" in jobs
 
@@ -631,7 +626,7 @@ def test_required_gate_names_documented() -> None:
 
 
 def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     bandit_steps = [step for step in steps if step.get("name") == "Run Bandit scan"]
     assert bandit_steps, "Run Bandit scan step missing"
@@ -639,7 +634,7 @@ def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
 
 
 def test_security_required_includes_dependency_review_gate() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     dep_review_steps = [step for step in steps if step.get("name") == "Dependency review (high/critical)"]
     assert dep_review_steps, "Dependency review step missing"
@@ -2613,15 +2608,13 @@ def _run_ux_regression_scope(
 
 
 def test_ux_regression_scope_step_reads_only_event_scoped_shas() -> None:
-    """The merge commit is read only on pull_request; workflow_run uses the admitted SHAs."""
+    """The merge commit is read only on pull_request; no workflow_run path remains (TASK-15788)."""
     step = _ux_regression_scope_step()
     assert step["id"] == "scope"
     assert step["shell"] == "bash"
     assert step["env"] == {
         "EVENT_NAME": "${{ github.event_name }}",
         "MERGE_SHA": "${{ github.event_name == 'pull_request' && github.sha || '' }}",
-        "ADMITTED_BASE_SHA": "${{ needs.admission.outputs.base_sha }}",
-        "ADMITTED_HEAD_SHA": "${{ needs.admission.outputs.head_sha }}",
     }
 
 
@@ -2674,16 +2667,6 @@ def test_ux_regression_scope_diffs_the_pull_request_change_set(tmp_path: Path) -
     assert calls == [
         f"fetch --no-tags --depth=2 origin {merge}",
         f"diff --name-only {merge}^1 {merge}",
-    ]
-
-
-def test_ux_regression_scope_uses_admitted_shas_for_workflow_run(tmp_path: Path) -> None:
-    """An admitted workflow_run diffs the audited base/head pair."""
-    _, calls, _ = _run_ux_regression_scope(tmp_path, event_name="workflow_run")
-    base, head = "b" * 40, "c" * 40
-    assert calls == [
-        f"fetch --no-tags --depth=1 origin {base} {head}",
-        f"diff --name-only {base} {head}",
     ]
 
 

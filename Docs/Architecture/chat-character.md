@@ -8,8 +8,8 @@ All paths under `tldw_Server_API/` unless noted.
 
 | Concern | File | Key symbols |
 | --- | --- | --- |
-| General chat routes | `app/api/v1/endpoints/chat.py` | `POST /chat/completions`, conversations CRUD + tree + share links + analytics, RAG-context, citations, history selection |
-| Orchestration | `app/core/Chat/` | `chat_service.py` (the dispatch seam), completion/response pipelines, moderation, persistence, tool execution + auto-exec, streaming pipeline/utils, rate limiter, request queue, prompt templates, provider manager, history selection, native fork projection |
+| General chat routes | `app/api/v1/endpoints/chat.py` | `POST /chat/completions` (a shell that calls the `core/Chat/completion_*.py` use cases), conversations CRUD + tree + share links + analytics, RAG-context, citations, history selection |
+| Orchestration | `app/core/Chat/` | `chat_service.py` (the dispatch seam), `completion_admission.py` / `completion_preparation.py` / `completion_execution.py` (the `/chat/completions` use cases), completion/response pipelines, moderation, persistence, tool execution + auto-exec, streaming pipeline/utils, rate limiter, request queue, prompt templates, provider manager, history selection, native fork projection |
 | Character sessions | `app/api/v1/endpoints/character_chat_sessions.py` | `/api/v1/chats`: create/list/get, `complete` + `complete-v2` (streaming SSE), `completions/persist`, prompt preview, presets, greetings, author-note, lorebook diagnostics, export/restore |
 | Character core | `app/core/Character_Chat/` | session engine, card IO (V1/V2/V3 import), `ccv3_parser.validate_v3_card`, world-book manager, dictionaries, grammar, per-user rate limiter/limits, regex safety |
 | Characters CRUD | `app/api/v1/endpoints/characters_endpoint.py` | `/api/v1/characters`: import, CRUD, versions/diff/revert, exemplars, world books + entries; **export emits `chara_card_v2`** |

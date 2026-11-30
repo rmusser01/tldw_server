@@ -72,7 +72,7 @@ import {
   DEFAULT_PRESETS,
   type PresetMap,
 } from "./QuickIngest/presets"
-import { getEligibleQueueItems, restoreQueueFile } from "./QuickIngest/queue-items"
+import { classifyQueueItems, getEligibleQueueItems, restoreQueueFile } from "./QuickIngest/queue-items"
 import { canRetryWizardResult, canStartNewAttempt, getSavedMediaIds } from "./QuickIngest/result-actions"
 import type {
   CommonOptions,
@@ -1032,10 +1032,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   )
   const retryRequestsRef = useRef<ConferenceRetryRequestItem[]>(session.tracking?.retryItems ?? (session.tracking?.durableMode === "durable_collection" ? buildConferenceRetryRequestItems(results) : []))
   const retryCollectionIdRef = useRef<string | undefined>(session.tracking?.collectionId)
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
   const validQueueItems = useMemo(
     () =>
-      getEligibleQueueItems(queueItems).filter(item => (!retryIds || retryIds.includes(item.id)) && !results.some(result => result.id === item.id && result.status === "ok")),
-    [queueItems, retryIds, results]
+      eligibility.eligible.filter(item => (!retryIds || retryIds.includes(item.id)) && !results.some(result => result.id === item.id && result.status === "ok")),
+    [eligibility, retryIds, results]
   )
   const trackedQueueItems = useMemo(
     () => resolveTrackedQueueItems(queueItems, session.tracking),
@@ -2034,10 +2035,10 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     (itemIds: string[], requests?: ConferenceRetryRequestItem[]) => {
       if (!operation.isCurrent() || !isOnlineForIngest || isCheckingConnection) return
       const requested = new Set(requests?.map(item => item.resultId) ?? itemIds)
-      const failed = resultsRef.current.filter(item => requested.has(item.id) && canRetryWizardResult(item, queueItems))
+      const failed = resultsRef.current.filter(item => requested.has(item.id) && canRetryWizardResult(item, eligibility))
       beginRetry(failed.map(item => item.id))
     },
-    [beginRetry, isCheckingConnection, isOnlineForIngest, operation, queueItems]
+    [beginRetry, isCheckingConnection, isOnlineForIngest, operation, eligibility]
   )
 
   const handleReattach = useCallback((id: string, file: File) => {
@@ -2049,10 +2050,10 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   const handleStartNewAttempt = useCallback((id: string) => {
     if (!operation.isCurrent() || !isOnlineForIngest || isCheckingConnection) return
     const item = resultsRef.current.find(result => result.id === id)
-    if (item && canStartNewAttempt(item, queueItems, session.tracking?.durableMode === "durable_collection")) {
+    if (item && canStartNewAttempt(item, eligibility, session.tracking?.durableMode === "durable_collection")) {
       beginRetry([id])
     }
-  }, [beginRetry, isCheckingConnection, isOnlineForIngest, operation, queueItems, session.tracking?.durableMode])
+  }, [beginRetry, isCheckingConnection, isOnlineForIngest, operation, eligibility, session.tracking?.durableMode])
 
   const handleCorrectItems = useCallback((ids: string[], repairSource = false) => {
     if (!operation.isCurrent()) return

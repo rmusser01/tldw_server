@@ -27,20 +27,29 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError, ChatCon
 from tldw_Server_API.app.core.Chat.chat_service import inject_research_context_into_prompt, resolve_moderation_chat_type
 from tldw_Server_API.app.core.Chat.completion_admission import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
-from tldw_Server_API.app.core.Chat.persistence_service import assistant_generation_extra, save_workspace_chat_model_selection
-from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import extract_latest_user_turn_text as _extract_latest_user_turn_text
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import record_byok_missing_credentials
-from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
-
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError, InputError
+from tldw_Server_API.app.core.Chat.persistence_service import (
+    assistant_generation_extra,
+    save_workspace_chat_model_selection,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
+    extract_latest_user_turn_text as _extract_latest_user_turn_text,
+)
 from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import assemble_persona_exemplar_prompt
 from tldw_Server_API.app.core.Persona.exemplar_runtime import append_persona_exemplar_sections
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import record_byok_missing_credentials
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
     configured_provider_model_from_snapshot,
     mark_provider_credential_used,
 )
+from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 
 
 def _derive_endpoint_provenance(
@@ -342,8 +351,12 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
 
     # Centralized provider capabilities
     try:
-        from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved as _imported_provider_auth_is_resolved
-        from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key as _imported_provider_requires_api_key
+        from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
+            provider_auth_is_resolved as _imported_provider_auth_is_resolved,
+        )
+        from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
+            provider_requires_api_key as _imported_provider_requires_api_key,
+        )
         state.provider_auth_is_resolved = _imported_provider_auth_is_resolved
         state.provider_requires_api_key = _imported_provider_requires_api_key
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:

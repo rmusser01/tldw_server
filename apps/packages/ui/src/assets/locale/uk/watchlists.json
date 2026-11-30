@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Перемкнути активність: {{name}}", "checkNow": "Перевірити зараз: {{name}}", "openWebsite": "Відкрити сайт джерела: {{name}}", "openHealth": "Відкрити стан джерела: {{name}}", "edit": "Змінити джерело: {{name}}", "delete": "Видалити джерело: {{name}}" },
-    "item": { "open": "Відкрити оновлення: {{title}}", "select": "Вибрати оновлення: {{title}}", "description": "{{state}}. Джерело: {{source}}." },
-    "output": { "openNewTab": "Відкрити {{title}} у новій вкладці", "chat": "Обговорити {{title}}", "download": "Завантажити {{title}}", "close": "Закрити попередній перегляд: {{title}}" },
-    "health": { "show": "Показати відомості про стан списків спостереження", "hide": "Сховати відомості про стан списків спостереження", "refresh": "Оновити стан списків спостереження", "settings": "Відкрити налаштування списків спостереження" },
-    "delivery": { "email": "Коли ввімкнено, надсилати кожен звіт налаштованим одержувачам.", "chatbook": "Коли ввімкнено, публікувати кожен звіт у Chatbook." },
-    "help": { "open": "Відкрити довідку списків спостереження", "title": "Довідка списків спостереження" }
-  },
-  "items": {
-    "queuedForBriefing": "У черзі на брифінг",
-    "includeInNextBriefing": "Додати до наступного брифінгу",
-    "removeFromBriefingQueue": "Видалити з черги брифінгу",
-    "briefingAlreadyIncluded": "Цей елемент уже включено до матеріалів брифінгу.",
-    "briefingIncluded": "Додано до черги наступного брифінгу.",
-    "briefingRemoved": "Видалено з черги брифінгу.",
-    "briefingIncludeError": "Не вдалося додати елемент до брифінгу.",
-    "queuedTag": "У черзі",
-    "queue": {
-      "runPlaceholder": "Виберіть запуск",
-      "runOption": "Запуск #{{id}}",
-      "runRequired": "Виберіть запуск, щоб створити звіт із черги.",
-      "empty": "Для цього запуску не знайдено елементів у черзі.",
-      "generated": "Створено звіт із {{count}} елемент{{plural}} у черзі.",
-      "generateError": "Не вдалося створити звіт з елементів у черзі.",
-      "generateReport": "Створити звіт із черги"
+    "source": {
+      "toggleActive": "Перемкнути активність: {{name}}",
+      "checkNow": "Перевірити зараз: {{name}}",
+      "openWebsite": "Відкрити сайт стрічки: {{name}}",
+      "openHealth": "Відкрити стан стрічки: {{name}}",
+      "edit": "Змінити стрічку: {{name}}",
+      "delete": "Видалити стрічку: {{name}}"
+    },
+    "item": {
+      "open": "Відкрити оновлення: {{title}}",
+      "select": "Вибрати оновлення: {{title}}",
+      "description": "{{state}}. Джерело: {{source}}."
+    },
+    "output": {
+      "openNewTab": "Відкрити {{title}} у новій вкладці",
+      "chat": "Обговорити {{title}}",
+      "download": "Завантажити {{title}}",
+      "close": "Закрити попередній перегляд: {{title}}"
+    },
+    "health": {
+      "show": "Показати відомості про стан списків спостереження",
+      "hide": "Сховати відомості про стан списків спостереження",
+      "refresh": "Оновити стан списків спостереження",
+      "settings": "Відкрити налаштування списків спостереження"
+    },
+    "delivery": {
+      "email": "Коли ввімкнено, надсилати кожен звіт налаштованим одержувачам.",
+      "chatbook": "Коли ввімкнено, публікувати кожен звіт у Chatbook."
+    },
+    "help": {
+      "open": "Відкрити довідку списків спостереження",
+      "title": "Довідка списків спостереження"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "Оновлення, зібрані з ваших стрічок"
+  },
+  "mobileNav": {
+    "sourcesDescription": "Стрічки, групи, теги та імпорт"
   },
   "setupWizard": {
     "title": "Створити список спостереження",
     "containerTitle": "Створити список спостереження",
-    "containerHelp": "Назвіть його, потім виберіть джерела, розклад, формат і доставку. Нічого не зберігається, доки ви не перевірите чи не активуєте.",
+    "containerHelp": "Назвіть його, потім виберіть стрічки, розклад, формат і доставку. Нічого не зберігається, доки ви не перевірите чи не активуєте.",
     "actions": {
-      "continue": "Перейти до джерел",
+      "continue": "Перейти до стрічок",
       "createOnly": "Створити без зведення"
     },
     "sections": {
@@ -67,16 +81,16 @@
     },
     "startModes": {
       "sources": {
-        "label": "Почати з джерел",
-        "description": "Створіть список спостереження з початковими каналами й необов’язковим монітором."
+        "label": "Почати зі стрічок",
+        "description": "Створіть список спостереження з початковими стрічками й необов’язковим монітором."
       },
       "topic": {
         "label": "Почати з теми",
-        "description": "Спершу створіть мету списку, а потім додайте канали до початку збирання."
+        "description": "Спершу створіть мету списку, а потім додайте стрічки до початку збирання."
       },
       "report_goal": {
         "label": "Почати з мети звіту",
-        "description": "Спершу визначте мету зведення, а потім під’єднайте джерела й шаблони."
+        "description": "Спершу визначте мету зведення, а потім під’єднайте стрічки й шаблони."
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "Спершу створіть список спостереження за допомогою кнопки налаштування вище, а потім додавайте стрічки, монітори та звіти."
+    },
+    "attention": {
+      "runs": "Запуски потребують перевірки ({{count}})",
+      "outputs": "Звіти потребують перевірки ({{count}})",
+      "heading": "Потребує уваги"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "Прикладів матеріалів: {{total}}. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}."
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "Налаштувати зведення",
       "open": "Налаштувати зведення",
       "progress": "Кроки налаштування зведення",
       "steps": {
-        "sources": "Джерела",
+        "sources": "Стрічки",
         "cadence": "Періодичність",
         "briefing": "Зведення",
         "delivery": "Доставка",
@@ -99,35 +128,35 @@
         "next": "Перейти до кроку «{{step}}»"
       },
       "source": {
-        "existing": "Використати наявні джерела",
-        "new": "Додати нове джерело",
-        "fallback": "Джерело {{id}}"
+        "existing": "Використати наявні стрічки",
+        "new": "Додати нову стрічку",
+        "fallback": "Стрічка {{id}}"
       },
       "sources": {
-        "help": "Виберіть наявні джерела або додайте нове, а потім перевірте з’єднання.",
+        "help": "Виберіть наявні стрічки або додайте нову, а потім перевірте з’єднання.",
         "urlsHelp": "По одному в рядку. Вставте адреси стрічок або головну сторінку сайту й перевірте її, щоб знайти стрічку.",
         "nameOptional": "Необов'язково"
       },
-      "sourcesLoading": "Завантаження джерел...",
-      "sourcesError": "Не вдалося завантажити канали для налаштування.",
+      "sourcesLoading": "Завантаження стрічок...",
+      "sourcesError": "Не вдалося завантажити стрічки для налаштування.",
       "sourceTest": {
-        "action": "Перевірити джерело",
-        "ready": "Джерело готове.",
-        "cancelled": "Перевірку джерела скасовано.",
-        "failed": "Не вдалося перевірити джерело. {{message}}",
+        "action": "Перевірити стрічку",
+        "ready": "Стрічка готова.",
+        "cancelled": "Перевірку стрічки скасовано.",
+        "failed": "Не вдалося перевірити стрічку. {{message}}",
         "summary": "готово: {{ready}}, відфільтровано: {{filtered}}",
         "sample": "Приклади матеріалів",
         "readyItem": "Готово",
         "filteredItem": "Відфільтровано",
         "untitled": "Матеріал без назви",
-        "empty": "Джерело доступне, але не повернуло оновлень. Переконайтеся, що URL вказує на стрічку або сторінку зі списком.",
-        "results": "Результати перевірки джерел",
+        "empty": "Стрічка доступна, але не повернула оновлень. Переконайтеся, що URL вказує на стрічку або сторінку зі списком.",
+        "results": "Результати перевірки стрічок",
         "useFeed": "Використати {{url}}"
       },
       "fields": {
-        "sources": "Джерела",
-        "sourceName": "Назва джерела",
-        "sourceUrl": "URL джерела",
+        "sources": "Стрічки",
+        "sourceName": "Назва стрічки",
+        "sourceUrl": "URL стрічки",
         "monitorName": "Назва монітора",
         "schedule": "Розклад",
         "timezone": "Часовий пояс",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "Що ви створюєте?",
-        "help": "Виберіть редакційний формат. Усі варіанти спираються на вибрані джерела.",
+        "help": "Виберіть редакційний формат. Усі варіанти спираються на вибрані стрічки.",
         "advanced": "Розширені параметри зведення"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "Розклад",
-          "sources": "Джерела",
+          "sources": "Стрічки",
           "artifacts": "Артефакти",
           "format": "Формат",
           "showName": "Назва програми",
@@ -233,11 +262,11 @@
           "manual": "Лише вручну",
           "scheduled": "{{date}} ({{timezone}})"
         },
-        "sources": "Джерел: {{count}}",
-        "sources_one": "{{count}} джерело",
-        "sources_few": "{{count}} джерела",
-        "sources_many": "{{count}} джерел",
-        "sources_other": "{{count}} джерела",
+        "sources": "Стрічок: {{count}}",
+        "sources_few": "{{count}} стрічки",
+        "sources_many": "{{count}} стрічок",
+        "sources_one": "{{count}} стрічка",
+        "sources_other": "{{count}} стрічки",
         "artifacts": {
           "textReport": "текстовий звіт",
           "showNotes": "нотатки програми",
@@ -259,14 +288,14 @@
         },
         "programWithSpeakers": "{{format}}, {{speakers}}",
         "cast": "Учасників: {{count}}",
-        "cast_one": "{{count}} учасник",
         "cast_few": "{{count}} учасники",
         "cast_many": "{{count}} учасників",
+        "cast_one": "{{count}} учасник",
         "cast_other": "{{count}} учасника",
         "duration": "ціль — {{count}} хв.",
-        "duration_one": "ціль — {{count}} хвилина",
         "duration_few": "ціль — {{count}} хвилини",
         "duration_many": "ціль — {{count}} хвилин",
+        "duration_one": "ціль — {{count}} хвилина",
         "duration_other": "ціль — {{count}} хвилини",
         "destinations": {
           "email": "Пошта: {{recipients}}",
@@ -284,7 +313,7 @@
         "audioTestRequired": "Перед активацією успішно створіть аудіозразок або повний тест.",
         "progress": "Перебіг тесту",
         "stages": {
-          "collection": "Зібрати джерела",
+          "collection": "Зібрати стрічки",
           "selection": "Вибрати оновлення",
           "text": "Створити звіт",
           "audio": "Створити аудіо",
@@ -325,9 +354,9 @@
         "failed": "Не вдалося активувати розклад. Чернетку збережено. {{message}}"
       },
       "validation": {
-        "sourcesRequired": "Виберіть принаймні одне джерело.",
-        "sourceNameRequired": "Введіть назву джерела.",
-        "sourceUrlInvalid": "Введіть допустиму HTTP- або HTTPS-адресу джерела.",
+        "sourcesRequired": "Виберіть принаймні одну стрічку.",
+        "sourceNameRequired": "Введіть назву стрічки.",
+        "sourceUrlInvalid": "Введіть допустиму HTTP- або HTTPS-адресу стрічки.",
         "monitorNameRequired": "Введіть назву монітора.",
         "timezoneInvalid": "Введіть допустимий часовий пояс IANA.",
         "intervalInvalid": "Введіть підтримуваний інтервал розкладу.",
@@ -344,6 +373,10 @@
       },
       "validationError": "Перевірте виділені поля перед продовженням."
     },
+    "failedRuns": {
+      "title": "Останні невдалі запуски",
+      "viewRunAria": "Відкрити запуск: {{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "Останній дайджест",
@@ -354,19 +387,19 @@
         "manual": "Зведення ще не створено. Запустіть монітор, коли будете готові."
       },
       "generatedAt": "Створено {{date}}",
-      "untitled": "дайджест {{runId}}",
-      "artifacts": "звіт / аудіо",
-      "audio": "аудіо",
-      "audioFailed": "аудіо помилка",
+      "untitled": "Запуск {{runId}}",
+      "artifacts": "Стан артефактів",
+      "audio": "Аудіо",
+      "audioFailed": "Помилка аудіо",
       "ready": "Готово",
       "saved": "Збережено",
       "waiting": "Очікування",
-      "script": "аудіо звіт",
-      "stageWithStatus": "{{stage}}: {{status}}",
+      "script": "Аудіосценарій",
+      "stageWithStatus": "Етап «{{stage}}»: {{status}}",
       "noUpdates": "Відповідних оновлень не знайдено. Збережено статусний матеріал «{{noun}}».",
       "nextRun": "Наступний запуск: {{date}}",
-      "nextRunRelative": "Наступний запуск: {{relative}}",
-      "counts": "дайджест: Включено, Непрочитано, Нове",
+      "nextRunRelative": "Запуск {{relative}}",
+      "counts": "Показники дайджесту",
       "count": {
         "included": "Включено {{count}}",
         "unread": "Непрочитано {{count}}",
@@ -382,9 +415,9 @@
         "sources_other": "{{count}} відстежувані джерела"
       },
       "delivery": {
-        "reports": "Усі звіти",
-        "retryAria": "Повторити {{adapter}}: {{name}}",
-        "retryUnknownAria": "Результат невідомий. Повторити {{adapter}}: {{name}}",
+        "reports": "Звіти",
+        "retryAria": "Повторити доставку через {{adapter}}: {{name}}",
+        "retryUnknownAria": "Перевірити й повторити доставку через {{adapter}}: {{name}}",
         "reviewRetry": "Перевірити й повторити",
         "unknownConfirmation": "Провайдер не підтвердив доставку через {{adapter}}. Повторна спроба може надіслати дублікат. Перевірте місце призначення й продовжуйте, лише якщо цей ризик прийнятний. ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -402,13 +435,13 @@
         "reviewTitle": "Перевірити {{adapter}} доставку"
       },
       "playback": {
-        "region": "аудіо: {{name}}",
+        "region": "Відтворення аудіо: {{name}}",
         "playAria": "Відтворити {{name}}",
         "pauseAria": "Призупинити {{name}}",
         "resumeAria": "Продовжити {{name}}",
-        "seekAria": "аудіо: {{name}}",
+        "seekAria": "Перемотування: {{name}}",
         "loading": "Завантаження аудіо",
-        "error": "аудіо помилка. Відкрити звіт / Створити знову аудіо.",
+        "error": "Не вдалося відтворити аудіо. Відкрийте звіт або створіть аудіо знову.",
         "play": "Відтворити",
         "pause": "Пауза",
         "resume": "Продовжити",
@@ -416,11 +449,11 @@
         "missing": "аудіо більше недоступний."
       },
       "actions": {
-        "label": "Останній дайджест",
+        "label": "Дії з останнім дайджестом",
         "openReport": "Відкрити {{report}}",
         "openReportAria": "Відкрити {{report}}: {{name}}",
         "regenerateAudio": "Створити знову аудіо",
-        "regenerateAudioAria": "Створити знову {{style}} {{noun}} аудіо: {{name}}",
+        "regenerateAudioAria": "Створити аудіо знову ({{style}} {{noun}}): {{name}}",
         "retry": "Повторити",
         "retrySaveAria": "Повторити збережено звіт: {{name}}",
         "retryTextAria": "Повторити звіт: {{name}}",
@@ -436,17 +469,17 @@
         "reviewScriptAria": "Перевірити аудіо звіт: {{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}} помилка. Перевірити запуск {{runId}}.",
+        "blockingFailure": "{{name}}: помилка. Перевірте запуск {{runId}}, щоб виправити її.",
         "delivered": "{{name}}: доставлено.",
-        "nextRunUpdated": "{{name}}: наступний запуск.",
-        "partialAudioFailure": "{{name}}: нотатки до випуску готово, аудіо помилка.",
-        "readyText": "{{name}}: звіт готово.",
-        "readyWithAudio": "{{name}}: Готово. аудіо / нотатки до випуску.",
-        "stageProgress": "{{name}}: {{stage}} {{status}}.",
+        "nextRunUpdated": "{{name}}: наступний запуск оновлено.",
+        "partialAudioFailure": "{{name}}: нотатки до випуску готові, але аудіо створити не вдалося.",
+        "readyText": "{{name}}: готово. Звіт доступний.",
+        "readyWithAudio": "{{name}}: готово. Доступні аудіо та нотатки до випуску.",
+        "stageProgress": "{{name}}: етап «{{stage}}» — {{status}}.",
         "testQueued": "Запуск у черзі. Перебіг з'явиться в останньому зведенні."
       },
-      "retryError": "Повторити помилка. Перевірити запуск.",
-      "regenerateError": "Створити знову аудіо: помилка.",
+      "retryError": "Не вдалося повторити цей етап дайджесту. Подробиці дивіться в запуску.",
+      "regenerateError": "Не вдалося створити аудіо знову. Подробиці дивіться в запуску.",
       "testError": "Не вдалося почати запуск.",
       "status": {
         "ready": "Готово",
@@ -467,12 +500,12 @@
         "partial": "Частково"
       },
       "stages": {
-        "renderText": "звіт",
-        "persistText": "Збережено звіт",
-        "composeScript": "аудіо звіт",
-        "persistScript": "Збережено аудіо звіт",
-        "generateAudio": "аудіо",
-        "persistAudio": "Збережено аудіо"
+        "renderText": "Текстовий звіт",
+        "persistText": "Збереження звіту в розділі «Звіти»",
+        "composeScript": "Аудіосценарій",
+        "persistScript": "Збереження аудіосценарію",
+        "generateAudio": "Аудіо",
+        "persistAudio": "Збереження аудіо"
       },
       "nouns": {
         "briefing": "дайджест",
@@ -491,14 +524,559 @@
         "generateAudio": "Створення аудіо",
         "persistAudio": "Збереження аудіо"
       }
+    },
+    "firstBriefing": {
+      "help": "Виберіть стрічки, розклад і формат, щоб отримати перше зведення."
+    },
+    "nextRunReaderTime": "{{time}} за вашим часом",
+    "runNow": {
+      "confirmTitle": "Запустити й доставити це зведення?",
+      "confirmBody": "Результат цього запуску також буде надіслано сюди:",
+      "confirm": "Запустити й доставити"
+    },
+    "firstRun": {
+      "other": "Або почніть зі стрічок, а зведення налаштуйте пізніше.",
+      "addFeed": "Додати стрічку",
+      "importFeeds": "Імпортувати стрічки"
+    },
+    "allClear": {
+      "scheduled": "Проблем не знайдено. {{nextRun}}.",
+      "manual": "Проблем не знайдено. Запланованих моніторів немає."
+    },
+    "stats": {
+      "feedProblems": "З проблемами: {{count}}",
+      "monitorsActive": "Активно: {{active}} з {{total}}",
+      "unread": "Непрочитаних: {{count}}",
+      "running": "Виконується: {{count}}"
+    }
+  },
+  "notifications": {
+    "runCompletedGroupedDescription_few": "{{count}} запуски успішно завершено.",
+    "runCompletedGroupedDescription_many": "{{count}} запусків успішно завершено.",
+    "runFailedGroupedDescription_few": "{{count}} запуски завершилися помилкою. {{hint}}",
+    "runFailedGroupedDescription_many": "{{count}} запусків завершилися помилкою. {{hint}}",
+    "runStalledDescription_few": "{{count}} запуски, схоже, зависли. {{hint}}",
+    "runStalledDescription_many": "{{count}} запусків, схоже, зависли. {{hint}}",
+    "failureHints": {
+      "auth": "Можливо, стрічка потребує авторизації. Перевірте облікові дані або правила доступу.",
+      "rateLimit": "Стрічка обмежує частоту запитів. Зробіть розклад рідшим і спробуйте ще раз.",
+      "timeout": "Час очікування відповіді стрічки вичерпано. Спробуйте ще раз або зменште кількість паралельних запитів до неї.",
+      "dns": "Не вдалося визначити адресу вузла стрічки. Перевірте URL стрічки та роботу DNS.",
+      "network": "Стрічка недоступна. Перевірте з’єднання та доступність адреси.",
+      "unknown": "Відкрийте відомості про запуск, перегляньте журнал і змініть налаштування стрічки або фільтрів."
+    },
+    "stalledHint": "Відкрийте «Активність», перегляньте журнал, а потім скасуйте або повторіть запуск.",
+    "runPartialTitle": "Запуск завершено з проблемами",
+    "runPartialDescription": "Запуск #{{id}}: {{hint}}",
+    "runPartialGroupedTitle": "Запуски завершено з проблемами",
+    "runPartialGroupedDescription": "Запусків, у яких стрічки мали проблеми: {{count}}.",
+    "runPartialGroupedDescription_few": "У {{count}} запусках стрічки мали проблеми.",
+    "runPartialGroupedDescription_many": "У {{count}} запусках стрічки мали проблеми.",
+    "runCompletedGroupedDescription_one": "{{count}} запуск успішно завершено.",
+    "runCompletedGroupedDescription_other": "{{count}} запуску успішно завершено.",
+    "runFailedGroupedDescription_one": "{{count}} запуск завершився помилкою. {{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} запуску завершилося помилкою. {{hint}}",
+    "runStalledDescription_one": "{{count}} запуск, схоже, завис. {{hint}}",
+    "runStalledDescription_other": "{{count}} запуску, схоже, зависло. {{hint}}",
+    "runPartialGroupedDescription_one": "У {{count}} запуску стрічки мали проблеми.",
+    "runPartialGroupedDescription_other": "У {{count}} запуску стрічки мали проблеми."
+  },
+  "errors": {
+    "next": {
+      "dns": "Перевірте, чи правильно визначається адреса вузла стрічки, і спробуйте ще раз."
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "Додати стрічку",
+      "createMonitor": "Додати монітор",
+      "openOverview": "Відкрити «Огляд»",
+      "openAlerts": "Відкрити «Сповіщення»"
+    },
+    "keyHint": "Натисніть . на цій сторінці, щоб відкрити команди.",
+    "categories": {
+      "navigate": "Перехід",
+      "create": "Створення",
+      "action": "Дії"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "Перемкнути вкладку",
+    "newEntity": "Додати стрічку (або монітор у розділі «Монітори»)"
+  },
+  "alerts": {
+    "rulesDescription": "Отримуйте сповіщення, коли нове оновлення збігається з ключовим словом, дескриптором, класифікацією, сутністю або джерелом. Невдалі запуски та проблеми стрічок показано в розділі «Активність».",
+    "totalItems_few": "{{total}} сповіщення",
+    "totalItems_many": "{{total}} сповіщень",
+    "form": {
+      "sourceTags": "Теги стрічок"
+    },
+    "filters": {
+      "feed": "Стрічка",
+      "allFeeds": "Усі стрічки"
+    },
+    "emptyInboxNoRules": "Сповіщення з’являться тут, коли оновлення збіжиться з одним із ваших правил.",
+    "totalItems_one": "{{total}} сповіщення",
+    "totalItems_other": "{{total}} сповіщення"
+  },
+  "healthBar": {
+    "feedsSummary_few": "{{count}} стрічки",
+    "feedsSummary_many": "{{count}} стрічок",
+    "monitorsActive_few": "{{count}} монітори активні",
+    "monitorsActive_many": "{{count}} моніторів активні",
+    "articlesPending_few": "{{count}} оновлення очікують",
+    "articlesPending_many": "{{count}} оновлень очікують",
+    "attentionTooltip_few": "{{count}} елементи потребують уваги",
+    "attentionTooltip_many": "{{count}} елементів потребують уваги",
+    "showAllViewsTooltip": "Показати кожен розділ на окремій вкладці",
+    "feedsSummary_one": "{{count}} стрічка",
+    "feedsSummary_other": "{{count}} стрічки",
+    "monitorsActive_one": "{{count}} монітор активний",
+    "monitorsActive_other": "{{count}} монітора активно",
+    "articlesPending_one": "{{count}} оновлення очікує",
+    "articlesPending_other": "{{count}} оновлення очікує",
+    "attentionTooltip_one": "{{count}} елемент потребує уваги",
+    "attentionTooltip_other": "{{count}} елемента потребує уваги"
+  },
+  "sources": {
+    "totalItems_few": "{{total}} стрічки",
+    "totalItems_many": "{{total}} стрічок",
+    "undoBulkDeleteTitle_few": "Видалено {{count}} стрічки",
+    "undoBulkDeleteTitle_many": "Видалено {{count}} стрічок",
+    "undoBulkMoveTitle_few": "Переміщено {{count}} стрічки",
+    "undoBulkMoveTitle_many": "Переміщено {{count}} стрічок",
+    "bulkDeleteConfirm": "Видалити вибрані стрічки?",
+    "bulkUpdated": "Оновлено стрічок: {{count}}",
+    "bulkUpdated_few": "Оновлено {{count}} стрічки",
+    "bulkUpdated_many": "Оновлено {{count}} стрічок",
+    "bulkDeleted": "Видалено стрічок: {{count}}",
+    "bulkDeleted_few": "Видалено {{count}} стрічки",
+    "bulkDeleted_many": "Видалено {{count}} стрічок",
+    "undoBulkToggleTitle_few": "Оновлено {{count}} стрічки",
+    "undoBulkToggleTitle_many": "Оновлено {{count}} стрічок",
+    "seenInfo": "Стан стрічки",
+    "seenInfoForSourceAria": "Стан стрічки {{name}}",
+    "columns": {
+      "lastScraped": "Остання перевірка"
+    },
+    "form": {
+      "testSourceError": "Не вдалося перевірити стрічку",
+      "testSourceSummaryDescription": "Матеріалів у попередньому перегляді: {{count}}. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}.",
+      "testSourceSummaryDescription_few": "{{count}} матеріали в попередньому перегляді. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}.",
+      "testSourceSummaryDescription_many": "{{count}} матеріалів у попередньому перегляді. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}.",
+      "tagsHelp": "Додайте теги, щоб упорядковувати й фільтрувати стрічки",
+      "testSourceSummaryDescription_one": "{{count}} матеріал у попередньому перегляді. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}."
+    },
+    "unchangedChecks": "Перевірок без нових матеріалів: {{count}}",
+    "nextCheck": "Наступна перевірка {{time}}",
+    "setUpBriefingCta": "Або одразу налаштуйте зведення повністю",
+    "selectAllAria": "Вибрати всі стрічки на цій сторінці",
+    "showAdvancedDetails": "Показати теги",
+    "hideAdvancedDetails": "Сховати теги",
+    "totalItems_one": "{{total}} стрічка",
+    "totalItems_other": "{{total}} стрічки",
+    "undoBulkDeleteTitle_one": "Видалено {{count}} стрічку",
+    "undoBulkDeleteTitle_other": "Видалено {{count}} стрічки",
+    "bulkUpdated_one": "Оновлено {{count}} стрічку",
+    "bulkUpdated_other": "Оновлено {{count}} стрічки",
+    "bulkDeleted_one": "Видалено {{count}} стрічку",
+    "bulkDeleted_other": "Видалено {{count}} стрічки",
+    "undoBulkMoveTitle_one": "Переміщено {{count}} стрічку",
+    "undoBulkMoveTitle_other": "Переміщено {{count}} стрічки",
+    "undoBulkToggleTitle_one": "Оновлено {{count}} стрічку",
+    "undoBulkToggleTitle_other": "Оновлено {{count}} стрічки",
+    "statusLabels": {
+      "healthy": "Справно",
+      "unchanged": "Без змін",
+      "running": "Виконується",
+      "pending": "Очікування",
+      "queued": "У черзі",
+      "backoff": "Пауза перед повтором",
+      "deferred": "Відкладено",
+      "stale": "Застаріло",
+      "warning": "Попередження",
+      "error": "Помилка",
+      "failed": "Збій",
+      "unreachable": "Недоступно",
+      "forumsOff": "Форуми вимкнено",
+      "partial": "Частину статей не прочитано",
+      "skipped": "Пропущено",
+      "unreadable": "Не вдалося прочитати статті",
+      "notFound": "Не знайдено ({{code}})",
+      "denied": "Доступ заборонено ({{code}})",
+      "tooManyRequests": "Забагато запитів ({{code}})",
+      "serverError": "Помилка сервера ({{code}})",
+      "errorCode": "Помилка ({{code}})",
+      "paused": "Призупинено через помилки",
+      "pausedReason": "Призупинено: {{reason}}",
+      "inactive": "Неактивно",
+      "unknown": "Невідомо"
+    },
+    "health": {
+      "lastSuccess": "Остання успішна перевірка",
+      "lastChecked": "Остання перевірка",
+      "failedChecks": "Невдалих перевірок поспіль",
+      "nextCheck": "Наступна перевірка",
+      "titleNamed": "Стан стрічки: {{name}}",
+      "pausedHelp": "Стрічку призупинено після {{count}} невдалих перевірок поспіль. Виправте адресу або відновіть її, щоб спробувати ще раз.",
+      "pausedHelp_few": "Стрічку призупинено після {{count}} невдалих перевірок поспіль. Виправте адресу або відновіть її, щоб спробувати ще раз.",
+      "pausedHelp_many": "Стрічку призупинено після {{count}} невдалих перевірок поспіль. Виправте адресу або відновіть її, щоб спробувати ще раз.",
+      "pausedHelp_one": "Стрічку призупинено після {{count}} невдалої перевірки поспіль. Виправте адресу або відновіть її, щоб спробувати ще раз."
+    },
+    "resume": "Відновити стрічку",
+    "resumeAria": "Відновити стрічку: {{name}}"
+  },
+  "groups": {
+    "all": "Усі стрічки",
+    "namePlaceholder": "Стрічки новин",
+    "emptyHint": "Об’єднуйте стрічки в групи, щоб фільтрувати їх разом."
+  },
+  "jobs": {
+    "totalItems_few": "{{total}} монітори",
+    "totalItems_many": "{{total}} моніторів",
+    "showAdvancedDetails": "Показати всі стовпці",
+    "hideAdvancedDetails": "Показати менше стовпців",
+    "form": {
+      "previewSummary": "Прикладів матеріалів: {{total}}. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}."
+    },
+    "preview": {
+      "summary": "Прикладів матеріалів: {{total}}. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}"
+    },
+    "outputLinkage": {
+      "label": "Результат",
+      "reportsTabOnly": "Зберігається у «Звітах»",
+      "templateDefault": "Стандартний макет",
+      "templateNamed": "Макет: {{name}}"
+    },
+    "totalItems_one": "{{total}} монітор",
+    "totalItems_other": "{{total}} монітора"
+  },
+  "filters": {
+    "preview": {
+      "summary": "Прикладів матеріалів: {{total}}. Буде зібрано: {{ingestable}}, виключено фільтрами: {{filtered}}."
+    }
+  },
+  "schedule": {
+    "overdue": "Прострочено, очікувалося {{time}}"
+  },
+  "runs": {
+    "totalItems_few": "{{total}} запуски",
+    "totalItems_many": "{{total}} запусків",
+    "showAdvancedFilters": "Більше фільтрів",
+    "hideAdvancedFilters": "Менше фільтрів",
+    "attention": {
+      "title": "Деякі запуски потребують уваги",
+      "failed": "З помилкою: {{count}}.",
+      "stalled": "Зависло: {{count}}."
+    },
+    "statusLabels": {
+      "partial": "Завершено частково"
+    },
+    "progressAria": "Перебіг збирання: {{percent}} відсотків",
+    "live": {
+      "statusChangedMultiple_few": "{{count}} запуски змінили статус.",
+      "statusChangedMultiple_many": "{{count}} запусків змінили статус.",
+      "statusChangedMultiple_one": "{{count}} запуск змінив статус.",
+      "statusChangedMultiple_other": "{{count}} запуску змінило статус."
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "Зібрано",
+        "sourceErrors": "Стрічки з проблемами"
+      },
+      "itemsTotal_few": "{{total}} матеріали",
+      "itemsTotal_many": "{{total}} матеріалів",
+      "toggleReviewedAria": "Позначити прочитаним або непрочитаним: {{title}}",
+      "reviewed": "Прочитано",
+      "needsReview": "Не прочитано",
+      "remediationFallback": "Відкрийте журнал, змініть налаштування стрічки або монітора та спробуйте ще раз.",
+      "openSources": "Перевірити налаштування стрічки",
+      "commonCauses": {
+        "auth1": "Стрічка потребує авторизації або ключа API",
+        "rateLimit1": "Розклад монітора занадто частий для цієї стрічки",
+        "rateLimit2": "Стрічка обмежує кількість запитів з однієї IP-адреси",
+        "timeout1": "Стрічка повільно відповідає або тимчасово недоступна",
+        "network1": "Вузол стрічки недоступний або змінився"
+      },
+      "itemsColumns": {
+        "reviewed": "Прочитано",
+        "created": "Зібрано"
+      },
+      "reportsProduced": "Звітів створено цим запуском: {{count}}",
+      "reportsTitle": "Звіти та налаштування",
+      "remediationSources": "Змініть або видаліть позначені вище стрічки та спробуйте ще раз. Уже зібрані оновлення збережуться.",
+      "noLogsKept": "Журнал цього запуску не збережено. Результати кожної стрічки дивіться в статистиці.",
+      "itemsStatusCollected": "Зібрано",
+      "itemsStatusFiltered": "Виключено фільтрами",
+      "itemsStatusSummaryOnly": "Лише анонс",
+      "titleForMonitor": "{{monitor}}, запуск #{{id}}",
+      "titleForRun": "Запуск #{{id}}",
+      "itemsTotal_one": "{{total}} матеріал",
+      "itemsTotal_other": "{{total}} матеріалу"
+    },
+    "sources": {
+      "title": "Стрічки в цьому запуску",
+      "summary": "Оновлень: {{items}}. Спрацювало стрічок: {{working}} з {{total}}.",
+      "feed": "Стрічка",
+      "result": "Результат",
+      "collected": "Зібрано",
+      "actions": "Дії",
+      "unknown": "Невідома стрічка",
+      "count": "{{ingested}} з {{found}}",
+      "edit": "Змінити стрічку",
+      "editAria": "Змінити стрічку: {{name}}"
+    },
+    "totalItems_one": "{{total}} запуск",
+    "totalItems_other": "{{total}} запуску"
+  },
+  "items": {
+    "sourcesError": "Не вдалося завантажити стрічки",
+    "unreadToday": "Нове за сьогодні",
+    "today": "Зібрано сьогодні",
+    "reviewedOnly": "Прочитані",
+    "queuedForBriefing": "У черзі на брифінг",
+    "sourceCatalogCapHint": "Показано перші стрічки: {{count}}. Щоб звузити список, скористайтеся фільтрами в розділі «Стрічки».",
+    "allFeedsHint": "Переглядайте матеріали з усіх стрічок",
+    "filters": {
+      "ingested": "Повний текст",
+      "filtered": "Відфільтровано",
+      "error": "Лише анонс",
+      "label": "Зібраний текст",
+      "summary": "Анонс"
+    },
+    "unknownSource": "Невідома стрічка",
+    "totalItems_few": "{{total}} матеріали",
+    "totalItems_many": "{{total}} матеріалів",
+    "reviewed": "Прочитано",
+    "rowStatusReviewed": "Прочитано",
+    "includeInNextBriefing": "Додати до наступного брифінгу",
+    "removeFromBriefingQueue": "Видалити з черги брифінгу",
+    "briefingAlreadyIncluded": "Цей елемент уже включено до матеріалів брифінгу.",
+    "briefingIncluded": "Додано до черги наступного брифінгу.",
+    "briefingRemoved": "Видалено з черги брифінгу.",
+    "briefingIncludeError": "Не вдалося додати елемент до брифінгу.",
+    "queuedTag": "У черзі",
+    "queue": {
+      "runPlaceholder": "Виберіть запуск",
+      "runOption": "Запуск #{{id}}",
+      "runRequired": "Виберіть запуск, щоб створити звіт із черги.",
+      "empty": "Для цього запуску не знайдено елементів у черзі.",
+      "generated": "Звіт створено з черги. Оновлень: {{count}}.",
+      "generated_few": "Звіт створено з черги. Оновлень: {{count}}.",
+      "generated_many": "Звіт створено з черги. Оновлень: {{count}}.",
+      "generateError": "Не вдалося створити звіт з елементів у черзі.",
+      "generateReport": "Створити звіт із черги",
+      "generated_one": "Звіт створено з черги. Оновлень: {{count}}."
+    },
+    "markReviewed": "Позначити як прочитане",
+    "markUnreviewed": "Позначити як непрочитане",
+    "markedReviewed": "Позначено як прочитане",
+    "markedUnreviewed": "Позначено як непрочитане",
+    "batch": {
+      "markSelected": "Позначити вибрані як прочитані",
+      "markPage": "Позначити сторінку як прочитану",
+      "markAllFiltered": "Позначити всі відповідні як прочитані",
+      "scope": {
+        "selected": "вибрані оновлення",
+        "selected_few": "вибрані оновлення",
+        "selected_many": "вибрані оновлення",
+        "page": "оновлення на цій сторінці",
+        "allFiltered": "усі відфільтровані оновлення",
+        "selected_one": "вибране"
+      },
+      "noSelected": "Виберіть принаймні одне непрочитане оновлення.",
+      "noPage": "Усі оновлення на цій сторінці вже прочитано.",
+      "noFiltered": "Відповідних непрочитаних оновлень немає.",
+      "confirmSelectedTitle": "Позначити вибрані оновлення як прочитані?",
+      "confirmPageTitle": "Позначити оновлення на цій сторінці як прочитані?",
+      "confirmAllFilteredTitle": "Позначити всі відфільтровані оновлення як прочитані?",
+      "confirmDescriptionScoped": "Область: {{scope}}. Буде позначено прочитаними: {{count}}.",
+      "confirmDescriptionScoped_few": "Область: {{scope}}. {{count}} оновлення буде позначено як прочитані.",
+      "confirmDescriptionScoped_many": "Область: {{scope}}. {{count}} оновлень буде позначено як прочитані.",
+      "completedScoped": "Позначено прочитаними: {{count}} ({{scope}}).",
+      "incompleteScoped": "Позначено прочитаними: {{success}} ({{scope}}). Могли залишитися ще відповідні оновлення.",
+      "partialScoped": "Позначено прочитаними: {{success}} ({{scope}}). Не вдалося: {{failed}}.",
+      "failedScoped": "Не вдалося позначити прочитаними: {{scope}}.",
+      "progressLabel": "Оновлення позначаються як прочитані",
+      "progressComplete": "Готово. Позначено прочитаними: {{succeeded}}, не вдалося: {{failed}}.",
+      "progressIncomplete": "Позначено прочитаними: {{succeeded}}. Могли залишитися ще відповідні оновлення.",
+      "progressPartial": "Готово. Позначено прочитаними: {{succeeded}}, не вдалося: {{failed}}.",
+      "progressFailed": "Не вдалося позначити прочитаними оновлень: {{failed}}.",
+      "failed": "Не вдалося позначити оновлення як прочитані.",
+      "confirmDescriptionScoped_one": "Область: {{scope}}. {{count}} оновлення буде позначено як прочитане."
+    },
+    "savedViews": {
+      "saveDescription": "Зберегти поточні фільтри за стрічкою, розумною стрічкою, статусом і пошуком.",
+      "defaults": {
+        "needsReview": "Усі непрочитані"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "Клавіші: j/k — перехід, пробіл — прочитано чи не прочитано, o — відкрити оригінал, ? — довідка.",
+      "toggleReviewed": "Позначити вибране оновлення прочитаним або непрочитаним.",
+      "newFlow": "Відкрити вікно додавання нової стрічки."
+    },
+    "filtersToggle": "Стрічки й фільтри: {{feed}}",
+    "toolsToggle": "Збережені подання та масові дії",
+    "backToList": "Назад до списку",
+    "summaryOnly": {
+      "explain": "Не вдалося прочитати статтю повністю, тому показано анонс зі стрічки. Можливо, сайт блокує автоматичне читання.",
+      "retry": "Перевірити {{feed}} ще раз",
+      "retried": "Стрічку перевірено. Якщо текст вдалося прочитати, він з’явиться.",
+      "retryError": "Не вдалося перевірити цю стрічку. Спробуйте пізніше."
+    },
+    "totalItems_one": "{{total}} матеріал",
+    "totalItems_other": "{{total}} матеріалу",
+    "stories": {
+      "group": "Групувати за сюжетами",
+      "error": "Не вдалося згрупувати сюжети. Показано всі оновлення.",
+      "none": "На цій сторінці немає сюжетів, що трапляються в кількох стрічках.",
+      "heading": "Той самий сюжет, стрічок: {{count}}"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "Перелічити те, що не ввійшло",
+      "generate": "Створити звіт",
+      "created": "Звіт створено.",
+      "excludedTrail": "Не ввійшло",
+      "noExcluded": "У цьому запуску нічого не виключено.",
+      "runLabel": "{{monitor}}, {{time}} (запуск #{{id}})",
+      "notStarted": "не розпочато",
+      "templateDefault": "Стандартний макет",
+      "openUpdates": "Вибрати оновлення для включення"
+    },
+    "readiness": {
+      "legacyLiveOnly": "Немає збережених підтверджень"
+    },
+    "table": {
+      "sourceCount_few": "{{count}} джерела",
+      "sourceCount_many": "{{count}} джерел",
+      "alertCount_few": "{{count}} сповіщення",
+      "alertCount_many": "{{count}} сповіщень",
+      "sourceCount_one": "{{count}} джерело",
+      "sourceCount_other": "{{count}} джерела",
+      "alertCount_one": "{{count}} сповіщення",
+      "alertCount_other": "{{count}} сповіщення"
+    },
+    "evidence": {
+      "legacyTitle": "Немає збережених підтверджень",
+      "reviewed": "Прочитано",
+      "needsReview": "Не прочитано",
+      "columns": {
+        "state": "Прочитання та черга"
+      }
     }
   },
   "outputs": {
+    "totalItems": "Звітів: {{total}}",
+    "totalItems_few": "{{total}} звіти",
+    "totalItems_many": "{{total}} звітів",
+    "showAdvancedFilters": "Більше фільтрів",
+    "hideAdvancedFilters": "Менше фільтрів",
     "openInNewTabAria": "Відкрити в новій вкладці: {{title}}",
     "chatAboutAria": "Обговорити: {{title}}",
     "downloadAria": "Завантажити: {{title}}",
     "artifactMissing": "більше недоступний.",
     "artifactAuthError": "Доступ заборонено. Перевірте вхід.",
-    "artifactAccessError": "Помилка доступу. Перевірте вхід і з’єднання із сервером."
+    "artifactAccessError": "Помилка доступу. Перевірте вхід і з’єднання із сервером.",
+    "untitled": "Звіт #{{id}}",
+    "totalItems_one": "{{total}} звіт",
+    "totalItems_other": "{{total}} звіту"
+  },
+  "templates": {
+    "description": "Шаблони визначають вигляд зведень і звітів.",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "Зведення",
+        "description": "Нумерований список оновлень зі стислими викладами."
+      },
+      "cti_osint_report_markdown": {
+        "name": "Звіт про загрози",
+        "description": "Резюме, висновки, збіги сповіщень і підтвердження."
+      },
+      "daily_md": {
+        "name": "Простий список",
+        "description": "Лише нумеровані заголовки."
+      },
+      "grouped_briefing_markdown": {
+        "name": "Згруповане зведення",
+        "description": "Оновлення за групами та загальне резюме, якщо воно доступне."
+      },
+      "mece_markdown": {
+        "name": "Зведення за тегами",
+        "description": "Кожне оновлення вказано один раз, під своїм першим тегом."
+      },
+      "news_briefing_markdown": {
+        "name": "Зведення новин",
+        "description": "Що змінилося, потім хронологія та використані джерела."
+      },
+      "newsletter_html": {
+        "name": "Розсилка (HTML)",
+        "description": "Окремий розділ для кожного оновлення, готово до надсилання поштою."
+      },
+      "newsletter_markdown": {
+        "name": "Розсилка (Markdown)",
+        "description": "Окремий розділ для кожного оновлення з посиланням на повну статтю."
+      },
+      "reading_digest_suggestions": {
+        "name": "Дайджест для читання",
+        "description": "Матеріали дайджесту, потім рекомендації для читання."
+      }
+    }
+  },
+  "settings": {
+    "description": "Скільки зберігаються звіти та за якими темами стежать ваші зведення.",
+    "ttl": {
+      "title": "Термін зберігання звітів",
+      "defaultOutput": "Звіти",
+      "temporaryOutput": "Тимчасові звіти та попередні перегляди",
+      "note": "Задає адміністратор на сервері.",
+      "keepForever": "Доки ви їх не видалите"
+    },
+    "clusters": {
+      "title": "Пов’язані теми",
+      "help": "Тема об’єднує схожі твердження з ваших стрічок. Увімкніть тему для монітора, щоб вона потрапляла до його зведень.",
+      "searchPlaceholder": "Пошук тем",
+      "selectJob": "Виберіть монітор, щоб вмикати й вимикати теми.",
+      "fetchError": "Не вдалося завантажити теми",
+      "updateError": "Не вдалося оновити тему",
+      "empty": "Тем поки немає. Вони з’являться, коли монітори зберуть оновлення.",
+      "columns": {
+        "cluster": "Тема",
+        "members": "Твердження",
+        "subscribed": "Включено"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | Списки спостереження",
+  "subViews": {
+    "collect": "Стрічки й монітори",
+    "review": "Оновлення й активність",
+    "reports": "Звіти й шаблони"
+  },
+  "containers": {
+    "delete": "Видалити список спостереження",
+    "deleteTitle": "Видалити «{{name}}»?",
+    "deleteBody": "Його монітори перестануть запускатися, і він зникне з цього переліку. Стрічки, оновлення та звіти збережуться, а видалення можна одразу скасувати.",
+    "deleted": "Видалено: {{name}}",
+    "undoDelete": "Скасувати видалення",
+    "deleteError": "Не вдалося видалити список спостереження",
+    "restoreError": "Не вдалося відновити список спостереження",
+    "all": "Усі списки спостереження",
+    "problems": "Проблем: {{count}}",
+    "problems_few": "{{count}} проблеми",
+    "problems_many": "{{count}} проблем",
+    "problems_one": "{{count}} проблема",
+    "unread": "Непрочитаних: {{count}}",
+    "feedProblems": "Стрічки з проблемами: {{count}}",
+    "failingMonitors": "Монітори з помилками: {{count}}",
+    "noNextRun": "Немає запланованих запусків"
+  },
+  "audioProvider": {
+    "title": "Немає готового постачальника синтезу мовлення",
+    "action": "Відкрити налаштування мовлення",
+    "description": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає."
   }
 }

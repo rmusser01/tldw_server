@@ -52,7 +52,7 @@ vi.mock("react-router-dom", () => ({
 }))
 
 vi.mock("@tanstack/react-query", () => ({
-  keepPreviousData: {},
+  useQueryClient: () => ({ resetQueries: mocks.refetch }),
   useQuery: () => ({
     data: {
       items: [],

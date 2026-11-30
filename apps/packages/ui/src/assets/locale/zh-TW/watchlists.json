@@ -1,37 +1,51 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "切換啟用狀態：{{name}}", "checkNow": "立即檢查：{{name}}", "openWebsite": "開啟來源網站：{{name}}", "openHealth": "開啟來源狀態：{{name}}", "edit": "編輯來源：{{name}}", "delete": "刪除來源：{{name}}" },
-    "item": { "open": "開啟更新：{{title}}", "select": "選取更新：{{title}}", "description": "{{state}}。來源：{{source}}。" },
-    "output": { "openNewTab": "在新分頁中開啟 {{title}}", "chat": "討論 {{title}}", "download": "下載 {{title}}", "close": "關閉預覽：{{title}}" },
-    "health": { "show": "顯示監視清單狀態詳情", "hide": "隱藏監視清單狀態詳情", "refresh": "重新整理監視清單狀態", "settings": "開啟監視清單設定" },
-    "delivery": { "email": "啟用後，將每份報告傳送給已設定的收件者。", "chatbook": "啟用後，將每份報告發佈到 Chatbook。" },
-    "help": { "open": "開啟監視清單說明", "title": "監視清單說明" }
-  },
-  "items": {
-    "queuedForBriefing": "已加入簡報佇列",
-    "includeInNextBriefing": "加入下一次簡報",
-    "removeFromBriefingQueue": "從簡報佇列移除",
-    "briefingAlreadyIncluded": "此項目已包含在簡報輸出中。",
-    "briefingIncluded": "已加入下一次簡報佇列。",
-    "briefingRemoved": "已從簡報佇列移除。",
-    "briefingIncludeError": "無法將項目加入簡報。",
-    "queuedTag": "已排入佇列",
-    "queue": {
-      "runPlaceholder": "選擇執行",
-      "runOption": "執行 #{{id}}",
-      "runRequired": "請選擇一個執行以從佇列產生報告。",
-      "empty": "此執行找不到佇列項目。",
-      "generated": "已從 {{count}} 個佇列項目{{plural}}建立報告。",
-      "generateError": "無法從佇列項目產生報告。",
-      "generateReport": "從佇列產生報告"
+    "source": {
+      "toggleActive": "切換啟用狀態：{{name}}",
+      "checkNow": "立即檢查：{{name}}",
+      "openWebsite": "開啟訂閱來源網站：{{name}}",
+      "openHealth": "開啟訂閱來源狀態：{{name}}",
+      "edit": "編輯訂閱來源：{{name}}",
+      "delete": "刪除訂閱來源：{{name}}"
+    },
+    "item": {
+      "open": "開啟更新：{{title}}",
+      "select": "選取更新：{{title}}",
+      "description": "{{state}}。來源：{{source}}。"
+    },
+    "output": {
+      "openNewTab": "在新分頁中開啟 {{title}}",
+      "chat": "討論 {{title}}",
+      "download": "下載 {{title}}",
+      "close": "關閉預覽：{{title}}"
+    },
+    "health": {
+      "show": "顯示監視清單狀態詳情",
+      "hide": "隱藏監視清單狀態詳情",
+      "refresh": "重新整理監視清單狀態",
+      "settings": "開啟監視清單設定"
+    },
+    "delivery": {
+      "email": "啟用後，將每份報告傳送給已設定的收件者。",
+      "chatbook": "啟用後，將每份報告發佈到 Chatbook。"
+    },
+    "help": {
+      "open": "開啟監視清單說明",
+      "title": "監視清單說明"
     }
+  },
+  "tabs": {
+    "itemsTooltip": "從您的訂閱來源收集的更新"
+  },
+  "mobileNav": {
+    "sourcesDescription": "訂閱來源、群組、標籤和匯入"
   },
   "setupWizard": {
     "title": "建立監視清單",
     "containerTitle": "建立監視清單",
-    "containerHelp": "為其命名，然後選擇來源、排程、格式和傳送方式。在測試或啟用之前不會儲存任何內容。",
+    "containerHelp": "為其命名，然後選擇訂閱來源、排程、格式和傳送方式。在測試或啟用之前不會儲存任何內容。",
     "actions": {
-      "continue": "繼續前往來源",
+      "continue": "繼續前往訂閱來源",
       "createOnly": "建立但不設簡報"
     },
     "sections": {
@@ -67,16 +81,16 @@
     },
     "startModes": {
       "sources": {
-        "label": "從來源開始",
-        "description": "使用初始資訊提供和選用監視器建立監視清單。"
+        "label": "從訂閱來源開始",
+        "description": "使用初始訂閱來源和選用監視器建立監視清單。"
       },
       "topic": {
         "label": "從主題開始",
-        "description": "先建立監視清單目標，再於收集開始前新增資訊提供。"
+        "description": "先建立監視清單目標，再於收集開始前新增訂閱來源。"
       },
       "report_goal": {
         "label": "從報告目標開始",
-        "description": "先定義簡報目標，再連接來源和範本。"
+        "description": "先定義簡報目標，再連接訂閱來源和範本。"
       }
     },
     "boundaries": {
@@ -84,12 +98,27 @@
     }
   },
   "overview": {
+    "noWatchlist": {
+      "description": "請先使用上方的監視清單設定動作建立專案容器，再新增訂閱來源、監視器或報告。"
+    },
+    "attention": {
+      "runs": "需要檢查的執行（{{count}}）",
+      "outputs": "需要檢查的報告（{{count}}）",
+      "heading": "需要注意"
+    },
+    "onboarding": {
+      "quickSetup": {
+        "candidatePreview": {
+          "summary": "共 {{total}} 個範例項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個。"
+        }
+      }
+    },
     "pipelineSetup": {
       "title": "設定簡報",
       "open": "設定簡報",
       "progress": "簡報設定步驟",
       "steps": {
-        "sources": "來源",
+        "sources": "訂閱來源",
         "cadence": "頻率",
         "briefing": "簡報",
         "delivery": "傳送",
@@ -99,35 +128,35 @@
         "next": "繼續前往{{step}}"
       },
       "source": {
-        "existing": "使用現有來源",
-        "new": "新增來源",
-        "fallback": "來源 {{id}}"
+        "existing": "使用現有訂閱來源",
+        "new": "新增訂閱來源",
+        "fallback": "訂閱來源 {{id}}"
       },
       "sources": {
-        "help": "選擇現有來源或新增一個來源，然後測試連線。",
+        "help": "選擇現有訂閱來源或新增一個，然後測試連線。",
         "urlsHelp": "每行一個。貼上訂閱來源網址，或貼上網站首頁並測試以尋找其訂閱來源。",
         "nameOptional": "選填"
       },
-      "sourcesLoading": "正在載入來源...",
-      "sourcesError": "無法為設定工具載入資訊提供。",
+      "sourcesLoading": "正在載入訂閱來源...",
+      "sourcesError": "無法為設定工具載入訂閱來源。",
       "sourceTest": {
-        "action": "測試來源",
-        "ready": "來源已就緒。",
-        "cancelled": "來源測試已取消。",
-        "failed": "來源測試失敗。{{message}}",
+        "action": "測試訂閱來源",
+        "ready": "訂閱來源已就緒。",
+        "cancelled": "訂閱來源測試已取消。",
+        "failed": "訂閱來源測試失敗。{{message}}",
         "summary": "已就緒 {{ready}} 個，已篩選 {{filtered}} 個",
         "sample": "範例項目",
         "readyItem": "已就緒",
         "filteredItem": "已篩選",
         "untitled": "無標題項目",
-        "empty": "可以連線到該來源，但沒有傳回任何更新。請確認該網址指向訂閱來源或列表頁面。",
-        "results": "來源測試結果",
+        "empty": "可以連線到該訂閱來源，但沒有傳回任何更新。請確認該網址指向訂閱來源或列表頁面。",
+        "results": "訂閱來源測試結果",
         "useFeed": "使用 {{url}}"
       },
       "fields": {
-        "sources": "來源",
-        "sourceName": "來源名稱",
-        "sourceUrl": "來源 URL",
+        "sources": "訂閱來源",
+        "sourceName": "訂閱來源名稱",
+        "sourceUrl": "訂閱來源 URL",
         "monitorName": "監視器名稱",
         "schedule": "排程",
         "timezone": "時區",
@@ -183,7 +212,7 @@
       },
       "briefing": {
         "question": "您要製作什麼？",
-        "help": "請選擇編輯形式。每個選項都以您選擇的來源為依據。",
+        "help": "請選擇編輯形式。每個選項都以您選擇的訂閱來源為依據。",
         "advanced": "進階簡報設定"
       },
       "formats": {
@@ -221,7 +250,7 @@
       "receipt": {
         "labels": {
           "schedule": "排程",
-          "sources": "來源",
+          "sources": "訂閱來源",
           "artifacts": "成果",
           "format": "格式",
           "showName": "節目名稱",
@@ -233,9 +262,9 @@
           "manual": "僅手動",
           "scheduled": "{{date}}（{{timezone}}）"
         },
-        "sources": "{{count}} 個來源",
-        "sources_one": "{{count}} 個來源",
-        "sources_other": "{{count}} 個來源",
+        "sources": "{{count}} 個訂閱來源",
+        "sources_one": "{{count}} 個訂閱來源",
+        "sources_other": "{{count}} 個訂閱來源",
         "artifacts": {
           "textReport": "文字報告",
           "showNotes": "節目說明",
@@ -278,7 +307,7 @@
         "audioTestRequired": "啟用前，請成功產生音訊樣本或完整測試。",
         "progress": "測試進度",
         "stages": {
-          "collection": "收集來源",
+          "collection": "收集訂閱來源",
           "selection": "選擇更新",
           "text": "建立報告",
           "audio": "建立音訊",
@@ -319,9 +348,9 @@
         "failed": "無法啟用排程。草稿已儲存。{{message}}"
       },
       "validation": {
-        "sourcesRequired": "請至少選擇一個來源再繼續。",
-        "sourceNameRequired": "請輸入來源名稱。",
-        "sourceUrlInvalid": "請輸入有效的 HTTP 或 HTTPS 來源 URL。",
+        "sourcesRequired": "請至少選擇一個訂閱來源再繼續。",
+        "sourceNameRequired": "請輸入訂閱來源名稱。",
+        "sourceUrlInvalid": "請輸入有效的 HTTP 或 HTTPS 訂閱來源 URL。",
         "monitorNameRequired": "請輸入監視器名稱。",
         "timezoneInvalid": "請輸入有效的 IANA 時區。",
         "intervalInvalid": "請輸入支援的排程間隔。",
@@ -338,6 +367,10 @@
       },
       "validationError": "請檢查醒目顯示的欄位再繼續。"
     },
+    "failedRuns": {
+      "title": "最近失敗的執行",
+      "viewRunAria": "查看執行：{{monitor}}"
+    },
     "latest": {
       "heading": {
         "briefing": "最新簡報",
@@ -348,19 +381,19 @@
         "manual": "尚未產生簡報。準備好後執行監控。"
       },
       "generatedAt": "產生於 {{date}}",
-      "untitled": "簡報 {{runId}}",
-      "artifacts": "報告／音訊",
+      "untitled": "執行 {{runId}}",
+      "artifacts": "成果狀態",
       "audio": "音訊",
       "audioFailed": "音訊產生失敗",
       "ready": "就緒",
       "saved": "已儲存",
       "waiting": "等待中",
       "script": "音訊腳本",
-      "stageWithStatus": "{{stage}}：{{status}}",
+      "stageWithStatus": "{{stage}}狀態：{{status}}",
       "noUpdates": "找不到符合條件的更新。已儲存狀態{{noun}}。",
       "nextRun": "下次執行：{{date}}",
-      "nextRunRelative": "下次執行：{{relative}}",
-      "counts": "簡報：已包含、未讀、新增",
+      "nextRunRelative": "{{relative}}開始",
+      "counts": "簡報統計",
       "count": {
         "included": "已包含 {{count}}",
         "unread": "未讀 {{count}}",
@@ -376,9 +409,9 @@
         "sources_other": "{{count}} 個追蹤來源"
       },
       "delivery": {
-        "reports": "查看所有報告",
-        "retryAria": "重試 {{adapter}}: {{name}}",
-        "retryUnknownAria": "結果未知. 重試 {{adapter}}: {{name}}",
+        "reports": "報告",
+        "retryAria": "重試 {{adapter}} 傳送：{{name}}",
+        "retryUnknownAria": "檢查並重試 {{adapter}} 傳送：{{name}}",
         "reviewRetry": "檢查後重試",
         "unknownConfirmation": "提供者未確認透過 {{adapter}} 送達。重試可能會傳送重複內容。請檢查目的地，僅在可接受此風險時繼續。 ({{destination}})",
         "chatbookDestination": "Chatbook",
@@ -396,13 +429,13 @@
         "reviewTitle": "檢查 {{adapter}} 送達"
       },
       "playback": {
-        "region": "音訊: {{name}}",
+        "region": "音訊播放：{{name}}",
         "playAria": "播放 {{name}}",
         "pauseAria": "暫停 {{name}}",
         "resumeAria": "繼續播放 {{name}}",
-        "seekAria": "音訊: {{name}}",
+        "seekAria": "調整播放位置：{{name}}",
         "loading": "正在載入音訊",
-        "error": "音訊產生失敗。請開啟報告或重新產生音訊。",
+        "error": "無法播放音訊。請開啟報告或重新產生音訊。",
         "play": "播放",
         "pause": "暫停",
         "resume": "繼續",
@@ -410,7 +443,7 @@
         "missing": "音訊 已無法使用."
       },
       "actions": {
-        "label": "最新簡報",
+        "label": "最新簡報動作",
         "openReport": "開啟 {{report}}",
         "openReportAria": "開啟{{report}}：{{name}}",
         "regenerateAudio": "重新產生音訊",
@@ -418,9 +451,9 @@
         "retry": "重試",
         "retrySaveAria": "重試 已儲存 報告: {{name}}",
         "retryTextAria": "重試 報告: {{name}}",
-        "retryStage": "重試: {{stage}}",
+        "retryStage": "重試：{{stage}}",
         "inspect": "檢查執行",
-        "inspectAria": "檢查執行 {{runId}}: {{name}}",
+        "inspectAria": "檢查執行 {{runId}}：{{name}}",
         "viewReports": "查看所有報告",
         "testNow": "立即執行",
         "downloadAudio": "下載音訊",
@@ -430,17 +463,17 @@
         "reviewScriptAria": "檢查音訊腳本：{{name}}"
       },
       "announcements": {
-        "blockingFailure": "{{name}}失敗。請檢查執行{{runId}}。",
-        "delivered": "{{name}}：已送達。",
+        "blockingFailure": "{{name}}失敗。請檢查執行 {{runId}} 以進行復原。",
+        "delivered": "{{name}}已送達。",
         "nextRunUpdated": "{{name}}：已更新下次執行時間。",
-        "partialAudioFailure": "{{name}}：節目說明已就緒，音訊產生失敗。",
-        "readyText": "{{name}}：報告已就緒。",
-        "readyWithAudio": "{{name}}：音訊與節目說明已就緒。",
-        "stageProgress": "{{name}}：{{stage}}{{status}}。",
+        "partialAudioFailure": "{{name}}：節目說明已就緒，但音訊產生失敗。",
+        "readyText": "{{name}}已就緒，可以查看報告。",
+        "readyWithAudio": "{{name}}已就緒，可以收聽音訊並查看節目說明。",
+        "stageProgress": "{{name}}：{{stage}}的狀態為{{status}}。",
         "testQueued": "執行已排入佇列。進度會顯示在最新簡報中。"
       },
-      "retryError": "重試 失敗. 檢查執行.",
-      "regenerateError": "重新產生 音訊: 失敗.",
+      "retryError": "無法重試此簡報階段。請檢查執行以了解詳情。",
+      "regenerateError": "無法重新產生音訊。請檢查執行以了解詳情。",
       "testError": "無法開始執行。",
       "status": {
         "ready": "就緒",
@@ -461,12 +494,12 @@
         "partial": "部分完成"
       },
       "stages": {
-        "renderText": "報告",
-        "persistText": "已儲存 報告",
+        "renderText": "文字報告",
+        "persistText": "將報告儲存到「報告」",
         "composeScript": "音訊腳本",
-        "persistScript": "已儲存音訊腳本",
+        "persistScript": "儲存音訊腳本",
         "generateAudio": "音訊",
-        "persistAudio": "已儲存 音訊"
+        "persistAudio": "儲存音訊"
       },
       "nouns": {
         "briefing": "簡報",
@@ -485,14 +518,501 @@
         "generateAudio": "正在產生 音訊",
         "persistAudio": "正在儲存 音訊"
       }
+    },
+    "firstBriefing": {
+      "help": "選擇訂閱來源、排程和格式，即可取得您的第一份簡報。"
+    },
+    "nextRunReaderTime": "您的當地時間 {{time}}",
+    "runNow": {
+      "confirmTitle": "要執行並傳送此簡報嗎？",
+      "confirmBody": "這次執行的結果也會傳送到：",
+      "confirm": "執行並傳送"
+    },
+    "firstRun": {
+      "other": "或者先新增訂閱來源，稍後再設定簡報。",
+      "addFeed": "新增訂閱來源",
+      "importFeeds": "匯入訂閱來源"
+    },
+    "allClear": {
+      "scheduled": "未發現問題。{{nextRun}}。",
+      "manual": "未發現問題。目前沒有已排程的監視器。"
+    },
+    "stats": {
+      "feedProblems": "{{count}} 個有問題",
+      "monitorsActive": "已啟用 {{active}} 個，共 {{total}} 個",
+      "unread": "{{count}} 則未讀",
+      "running": "{{count}} 個執行中"
+    }
+  },
+  "notifications": {
+    "failureHints": {
+      "auth": "訂閱來源可能需要驗證身分。請檢查憑證或存取規則。",
+      "rateLimit": "訂閱來源正在限制請求頻率。請降低排程頻率後重試。",
+      "timeout": "訂閱來源請求逾時。請重試，或降低此訂閱來源的並行數。",
+      "dns": "無法解析訂閱來源主機。請檢查訂閱來源 URL 和 DNS 是否可用。",
+      "network": "無法連線到訂閱來源。請檢查網路連線和端點是否可用。",
+      "unknown": "開啟執行詳情以查看記錄，並調整訂閱來源或篩選器設定。"
+    },
+    "stalledHint": "開啟「活動」查看記錄，然後取消或重試。",
+    "runPartialTitle": "執行已結束，但有問題",
+    "runPartialDescription": "執行 #{{id}}：{{hint}}",
+    "runPartialGroupedTitle": "多次執行已結束，但有問題",
+    "runPartialGroupedDescription": "{{count}} 次執行中有訂閱來源發生問題。",
+    "runCompletedGroupedDescription_one": "{{count}} 次執行已成功完成。",
+    "runCompletedGroupedDescription_other": "{{count}} 次執行已成功完成。",
+    "runFailedGroupedDescription_one": "{{count}} 次執行失敗。{{hint}}",
+    "runFailedGroupedDescription_other": "{{count}} 次執行失敗。{{hint}}",
+    "runStalledDescription_one": "{{count}} 次執行似乎已停滯。{{hint}}",
+    "runStalledDescription_other": "{{count}} 次執行似乎已停滯。{{hint}}",
+    "runPartialGroupedDescription_one": "{{count}} 次執行中有訂閱來源發生問題。",
+    "runPartialGroupedDescription_other": "{{count}} 次執行中有訂閱來源發生問題。"
+  },
+  "errors": {
+    "next": {
+      "dns": "請確認訂閱來源主機可以正確解析，然後重試。"
+    }
+  },
+  "commandPalette": {
+    "commands": {
+      "createFeed": "新增訂閱來源",
+      "createMonitor": "新增監視器",
+      "openOverview": "開啟概覽",
+      "openAlerts": "開啟提醒"
+    },
+    "keyHint": "在此頁面按 . 可開啟指令。",
+    "categories": {
+      "navigate": "導覽",
+      "create": "建立",
+      "action": "動作"
+    }
+  },
+  "keyboardShortcuts": {
+    "switchTab": "切換分頁",
+    "newEntity": "新增訂閱來源（在「監視器」中則新增監視器）"
+  },
+  "alerts": {
+    "rulesDescription": "當新更新符合關鍵字、描述詞、分類、實體或來源時收到通知。失敗的執行和訂閱來源問題會顯示在「活動」中。",
+    "form": {
+      "sourceTags": "訂閱來源標籤"
+    },
+    "filters": {
+      "feed": "訂閱來源",
+      "allFeeds": "所有訂閱來源"
+    },
+    "emptyInboxNoRules": "當有更新符合您的某項規則時，提醒會顯示在這裡。",
+    "totalItems_one": "{{total}} 則提醒",
+    "totalItems_other": "{{total}} 則提醒"
+  },
+  "healthBar": {
+    "showAllViewsTooltip": "讓每個檢視都有自己的分頁",
+    "feedsSummary_one": "{{count}} 個訂閱來源",
+    "feedsSummary_other": "{{count}} 個訂閱來源",
+    "monitorsActive_one": "{{count}} 個監視器已啟用",
+    "monitorsActive_other": "{{count}} 個監視器已啟用",
+    "articlesPending_one": "{{count}} 則更新待處理",
+    "articlesPending_other": "{{count}} 則更新待處理",
+    "attentionTooltip_one": "{{count}} 項需要注意",
+    "attentionTooltip_other": "{{count}} 項需要注意"
+  },
+  "sources": {
+    "bulkDeleteConfirm": "要刪除所選的訂閱來源嗎？",
+    "bulkUpdated": "已更新 {{count}} 個訂閱來源",
+    "bulkDeleted": "已刪除 {{count}} 個訂閱來源",
+    "seenInfo": "訂閱來源狀態",
+    "seenInfoForSourceAria": "{{name}} 的訂閱來源狀態",
+    "columns": {
+      "lastScraped": "上次檢查"
+    },
+    "form": {
+      "testSourceError": "訂閱來源測試失敗",
+      "testSourceSummaryDescription": "{{count}} 個預覽項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個。",
+      "tagsHelp": "新增標籤以整理和篩選您的訂閱來源",
+      "testSourceSummaryDescription_one": "{{count}} 個預覽項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個。"
+    },
+    "unchangedChecks": "連續 {{count}} 次檢查都沒有新項目",
+    "nextCheck": "下次檢查：{{time}}",
+    "setUpBriefingCta": "或一次完成簡報設定",
+    "selectAllAria": "選取此頁的所有訂閱來源",
+    "showAdvancedDetails": "顯示標籤",
+    "hideAdvancedDetails": "隱藏標籤",
+    "totalItems_one": "{{total}} 個訂閱來源",
+    "totalItems_other": "{{total}} 個訂閱來源",
+    "undoBulkDeleteTitle_one": "已刪除 {{count}} 個訂閱來源",
+    "undoBulkDeleteTitle_other": "已刪除 {{count}} 個訂閱來源",
+    "bulkUpdated_one": "已更新 {{count}} 個訂閱來源",
+    "bulkUpdated_other": "已更新 {{count}} 個訂閱來源",
+    "bulkDeleted_one": "已刪除 {{count}} 個訂閱來源",
+    "bulkDeleted_other": "已刪除 {{count}} 個訂閱來源",
+    "undoBulkMoveTitle_one": "已移動 {{count}} 個訂閱來源",
+    "undoBulkMoveTitle_other": "已移動 {{count}} 個訂閱來源",
+    "undoBulkToggleTitle_one": "已更新 {{count}} 個訂閱來源",
+    "undoBulkToggleTitle_other": "已更新 {{count}} 個訂閱來源",
+    "statusLabels": {
+      "healthy": "正常",
+      "unchanged": "沒有變更",
+      "running": "執行中",
+      "pending": "待處理",
+      "queued": "已排入佇列",
+      "backoff": "等待重試",
+      "deferred": "已延後",
+      "stale": "已過期",
+      "warning": "警告",
+      "error": "錯誤",
+      "failed": "失敗",
+      "unreachable": "無法連線",
+      "forumsOff": "論壇功能已關閉",
+      "partial": "部分文章無法讀取",
+      "skipped": "已略過",
+      "unreadable": "無法讀取文章",
+      "notFound": "找不到（{{code}}）",
+      "denied": "存取遭拒（{{code}}）",
+      "tooManyRequests": "請求過多（{{code}}）",
+      "serverError": "伺服器錯誤（{{code}}）",
+      "errorCode": "錯誤（{{code}}）",
+      "paused": "多次發生錯誤後已暫停",
+      "pausedReason": "已暫停：{{reason}}",
+      "inactive": "未啟用",
+      "unknown": "未知"
+    },
+    "health": {
+      "lastSuccess": "上次成功檢查",
+      "lastChecked": "上次檢查",
+      "failedChecks": "連續檢查失敗次數",
+      "nextCheck": "下次檢查",
+      "titleNamed": "訂閱來源狀態：{{name}}",
+      "pausedHelp": "此訂閱來源連續 {{count}} 次檢查失敗，因此已暫停。請修正其網址，或恢復以重試。",
+      "pausedHelp_one": "此訂閱來源連續 {{count}} 次檢查失敗，因此已暫停。請修正其網址，或恢復以重試。"
+    },
+    "resume": "恢復訂閱來源",
+    "resumeAria": "恢復訂閱來源：{{name}}"
+  },
+  "groups": {
+    "all": "所有訂閱來源",
+    "namePlaceholder": "新聞訂閱來源",
+    "emptyHint": "將訂閱來源分組，以便一起篩選。"
+  },
+  "jobs": {
+    "showAdvancedDetails": "顯示所有欄位",
+    "hideAdvancedDetails": "顯示較少欄位",
+    "form": {
+      "previewSummary": "共 {{total}} 個範例項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個。"
+    },
+    "preview": {
+      "summary": "{{total}} 個範例項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個"
+    },
+    "outputLinkage": {
+      "label": "輸出",
+      "reportsTabOnly": "儲存在「報告」中",
+      "templateDefault": "標準版面",
+      "templateNamed": "版面：{{name}}"
+    },
+    "totalItems_one": "{{total}} 個監視器",
+    "totalItems_other": "{{total}} 個監視器"
+  },
+  "filters": {
+    "preview": {
+      "summary": "共 {{total}} 個範例項目：將收集 {{ingestable}} 個，篩選器排除 {{filtered}} 個。"
+    }
+  },
+  "schedule": {
+    "overdue": "已逾期，原定時間：{{time}}"
+  },
+  "runs": {
+    "showAdvancedFilters": "更多篩選條件",
+    "hideAdvancedFilters": "較少篩選條件",
+    "attention": {
+      "title": "部分執行需要注意",
+      "failed": "{{count}} 次失敗。",
+      "stalled": "{{count}} 次停滯。"
+    },
+    "statusLabels": {
+      "partial": "部分完成"
+    },
+    "progressAria": "執行收集進度：{{percent}}%",
+    "live": {
+      "statusChangedMultiple_one": "{{count}} 次執行的狀態已變更。",
+      "statusChangedMultiple_other": "{{count}} 次執行的狀態已變更。"
+    },
+    "detail": {
+      "statsLabels": {
+        "itemsIngested": "已收集",
+        "sourceErrors": "有問題的訂閱來源"
+      },
+      "toggleReviewedAria": "標為已讀或未讀：{{title}}",
+      "reviewed": "已讀",
+      "needsReview": "未讀",
+      "remediationFallback": "開啟記錄並調整訂閱來源或監視器設定，然後重試。",
+      "openSources": "檢查訂閱來源設定",
+      "commonCauses": {
+        "auth1": "訂閱來源需要驗證身分或 API 金鑰",
+        "rateLimit1": "監視器的排程對此訂閱來源來說過於頻繁",
+        "rateLimit2": "訂閱來源依 IP 限制請求頻率",
+        "timeout1": "訂閱來源回應緩慢或暫時無法使用",
+        "network1": "訂閱來源主機無法連線或已變更"
+      },
+      "itemsColumns": {
+        "reviewed": "已讀",
+        "created": "收集時間"
+      },
+      "reportsProduced": "這次執行產生的報告：{{count}} 份",
+      "reportsTitle": "報告和設定",
+      "remediationSources": "編輯或移除上方標示的訂閱來源，然後重試。已收集的更新會保留。",
+      "noLogsKept": "這次執行未保留記錄。請在「統計」中查看每個訂閱來源的處理情況。",
+      "itemsStatusCollected": "已收集",
+      "itemsStatusFiltered": "已由篩選器排除",
+      "itemsStatusSummaryOnly": "僅摘要",
+      "titleForMonitor": "{{monitor}}，執行 #{{id}}",
+      "titleForRun": "執行 #{{id}}",
+      "itemsTotal_one": "{{total}} 個項目",
+      "itemsTotal_other": "{{total}} 個項目"
+    },
+    "sources": {
+      "title": "這次執行中的訂閱來源",
+      "summary": "共 {{total}} 個訂閱來源，其中 {{working}} 個正常，收集了 {{items}} 則更新。",
+      "feed": "訂閱來源",
+      "result": "結果",
+      "collected": "已收集",
+      "actions": "動作",
+      "unknown": "未知的訂閱來源",
+      "count": "{{ingested}} 則，共 {{found}} 則",
+      "edit": "編輯訂閱來源",
+      "editAria": "編輯訂閱來源：{{name}}"
+    },
+    "totalItems_one": "{{total}} 次執行",
+    "totalItems_other": "{{total}} 次執行"
+  },
+  "items": {
+    "sourcesError": "載入訂閱來源失敗",
+    "unreadToday": "今日新增",
+    "today": "今日收集",
+    "reviewedOnly": "已讀",
+    "queuedForBriefing": "已加入簡報佇列",
+    "sourceCatalogCapHint": "僅顯示前 {{count}} 個訂閱來源。請使用「訂閱來源」中的篩選器縮小清單範圍。",
+    "allFeedsHint": "瀏覽所有訂閱來源的項目",
+    "filters": {
+      "ingested": "全文",
+      "filtered": "已篩除",
+      "error": "僅摘要",
+      "label": "已收集的文字",
+      "summary": "摘要"
+    },
+    "unknownSource": "未知的訂閱來源",
+    "reviewed": "已讀",
+    "rowStatusReviewed": "已讀",
+    "includeInNextBriefing": "加入下一次簡報",
+    "removeFromBriefingQueue": "從簡報佇列移除",
+    "briefingAlreadyIncluded": "此項目已包含在簡報輸出中。",
+    "briefingIncluded": "已加入下一次簡報佇列。",
+    "briefingRemoved": "已從簡報佇列移除。",
+    "briefingIncludeError": "無法將項目加入簡報。",
+    "queuedTag": "已排入佇列",
+    "queue": {
+      "runPlaceholder": "選擇執行",
+      "runOption": "執行 #{{id}}",
+      "runRequired": "請選擇一個執行以從佇列產生報告。",
+      "empty": "此執行找不到佇列項目。",
+      "generated": "已從 {{count}} 個佇列項目建立報告。",
+      "generateError": "無法從佇列項目產生報告。",
+      "generateReport": "從佇列產生報告",
+      "generated_one": "已從 {{count}} 個佇列項目建立報告。"
+    },
+    "markReviewed": "標為已讀",
+    "markUnreviewed": "標為未讀",
+    "markedReviewed": "已標為已讀",
+    "markedUnreviewed": "已標為未讀",
+    "batch": {
+      "markSelected": "將所選標為已讀",
+      "markPage": "將本頁標為已讀",
+      "markAllFiltered": "將所有符合項目標為已讀",
+      "scope": {
+        "selected": "所選更新",
+        "page": "本頁更新",
+        "allFiltered": "所有篩選出的更新",
+        "selected_one": "所選更新"
+      },
+      "noSelected": "請選取一則或多則未讀更新。",
+      "noPage": "本頁的更新皆已讀。",
+      "noFiltered": "沒有符合的未讀更新。",
+      "confirmSelectedTitle": "要將所選更新標為已讀嗎？",
+      "confirmPageTitle": "要將本頁更新標為已讀嗎？",
+      "confirmAllFilteredTitle": "要將所有篩選出的更新標為已讀嗎？",
+      "confirmDescriptionScoped": "範圍：{{scope}}。這會將 {{count}} 則更新標為已讀。",
+      "completedScoped": "已將{{scope}}標為已讀（共 {{count}} 則）。",
+      "incompleteScoped": "已將{{scope}}中的 {{success}} 則標為已讀；可能還有其他符合的更新。",
+      "partialScoped": "已將{{scope}}中的 {{success}} 則標為已讀；{{failed}} 則失敗。",
+      "failedScoped": "無法將{{scope}}標為已讀。",
+      "progressLabel": "正在將更新標為已讀",
+      "progressComplete": "完成：{{succeeded}} 則已標為已讀，{{failed}} 則失敗。",
+      "progressIncomplete": "{{succeeded}} 則已標為已讀；可能還有其他符合的更新。",
+      "progressPartial": "完成：{{succeeded}} 則已標為已讀，{{failed}} 則失敗。",
+      "progressFailed": "無法將 {{failed}} 則更新標為已讀。",
+      "failed": "無法將更新標為已讀。",
+      "confirmDescriptionScoped_one": "範圍：{{scope}}。這會將 {{count}} 則更新標為已讀。"
+    },
+    "savedViews": {
+      "saveDescription": "儲存目前的訂閱來源、智慧訂閱來源、狀態和搜尋篩選條件。",
+      "defaults": {
+        "needsReview": "全部未讀"
+      }
+    },
+    "shortcuts": {
+      "hintStrip": "快速鍵：j/k 導覽，空白鍵標為已讀或未讀，o 開啟原文，? 顯示說明。",
+      "toggleReviewed": "將所選更新標為已讀或未讀。",
+      "newFlow": "開啟「新增訂閱來源」，開始新增訂閱來源。"
+    },
+    "filtersToggle": "訂閱來源和篩選器：{{feed}}",
+    "toolsToggle": "已儲存的檢視和批次動作",
+    "backToList": "返回清單",
+    "summaryOnly": {
+      "explain": "無法讀取文章全文，因此這裡顯示的是訂閱來源提供的摘要。該網站可能封鎖了自動讀取。",
+      "retry": "重新檢查 {{feed}}",
+      "retried": "已檢查訂閱來源。如果能夠讀取，新的內文會顯示出來。",
+      "retryError": "無法檢查此訂閱來源。請稍後再試。"
+    },
+    "totalItems_one": "{{total}} 個項目",
+    "totalItems_other": "{{total}} 個項目",
+    "stories": {
+      "group": "依新聞事件分組",
+      "error": "無法依新聞事件分組。正在顯示所有更新。",
+      "none": "本頁沒有被多個訂閱來源報導的新聞事件。",
+      "heading": "{{count}} 個訂閱來源報導了同一新聞事件"
+    }
+  },
+  "reports": {
+    "builder": {
+      "includeExcluded": "列出未納入的內容",
+      "generate": "產生報告",
+      "created": "報告已產生。",
+      "excludedTrail": "未納入",
+      "noExcluded": "這次執行的內容已全部納入。",
+      "runLabel": "{{monitor}}，{{time}}（執行 #{{id}}）",
+      "notStarted": "未開始",
+      "templateDefault": "標準版面",
+      "openUpdates": "選擇要包含的更新"
+    },
+    "readiness": {
+      "legacyLiveOnly": "沒有已儲存的證據"
+    },
+    "table": {
+      "sourceCount_one": "{{count}} 個來源",
+      "sourceCount_other": "{{count}} 個來源",
+      "alertCount_one": "{{count}} 則提醒",
+      "alertCount_other": "{{count}} 則提醒"
+    },
+    "evidence": {
+      "legacyTitle": "沒有已儲存的證據",
+      "reviewed": "已讀",
+      "needsReview": "未讀",
+      "columns": {
+        "state": "閱讀和佇列狀態"
+      }
     }
   },
   "outputs": {
+    "totalItems": "{{total}} 份報告",
+    "showAdvancedFilters": "更多篩選條件",
+    "hideAdvancedFilters": "較少篩選條件",
     "openInNewTabAria": "在新分頁中開啟: {{title}}",
     "chatAboutAria": "討論此內容: {{title}}",
     "downloadAria": "下載: {{title}}",
     "artifactMissing": "已無法使用.",
     "artifactAuthError": "存取遭拒。請檢查登入狀態。",
-    "artifactAccessError": "存取失敗. 請檢查登入狀態與伺服器連線。"
+    "artifactAccessError": "存取失敗. 請檢查登入狀態與伺服器連線。",
+    "untitled": "報告 #{{id}}",
+    "totalItems_one": "{{total}} 份報告",
+    "totalItems_other": "{{total}} 份報告"
+  },
+  "templates": {
+    "description": "範本決定簡報和報告的外觀。",
+    "versionOption": "v{{version}}",
+    "builtIn": {
+      "briefing_markdown": {
+        "name": "簡報",
+        "description": "附編號的更新清單，含簡短摘要。"
+      },
+      "cti_osint_report_markdown": {
+        "name": "威脅情資報告",
+        "description": "執行摘要、調查發現、提醒比對結果和證據。"
+      },
+      "daily_md": {
+        "name": "簡易清單",
+        "description": "僅包含附編號的標題。"
+      },
+      "grouped_briefing_markdown": {
+        "name": "分組簡報",
+        "description": "將更新分組顯示，並在可用時附上執行摘要。"
+      },
+      "mece_markdown": {
+        "name": "依標籤分類的簡報",
+        "description": "每則更新僅列出一次，歸入其第一個標籤。"
+      },
+      "news_briefing_markdown": {
+        "name": "新聞簡報",
+        "description": "先列出變化內容，再列出時間軸和使用的來源。"
+      },
+      "newsletter_html": {
+        "name": "電子報（HTML）",
+        "description": "每則更新一個區塊，可直接以電子郵件寄送。"
+      },
+      "newsletter_markdown": {
+        "name": "電子報（Markdown）",
+        "description": "每則更新一個區塊，附全文連結。"
+      },
+      "reading_digest_suggestions": {
+        "name": "閱讀摘要",
+        "description": "摘要項目，後附推薦閱讀。"
+      }
+    }
+  },
+  "settings": {
+    "description": "報告的保留時間，以及您的簡報關注的主題。",
+    "ttl": {
+      "title": "報告保留時間",
+      "defaultOutput": "報告",
+      "temporaryOutput": "暫時報告和預覽",
+      "note": "由管理員在伺服器上設定。",
+      "keepForever": "直到您將其刪除"
+    },
+    "clusters": {
+      "title": "相關主題",
+      "help": "主題會將您各訂閱來源中的相似陳述歸為一組。為監視器開啟某個主題，即可將其納入該監視器的簡報。",
+      "searchPlaceholder": "搜尋主題",
+      "selectJob": "選擇一個監視器以開啟或關閉主題。",
+      "fetchError": "載入主題失敗",
+      "updateError": "更新主題失敗",
+      "empty": "尚無主題。監視器收集更新後，主題會顯示在這裡。",
+      "columns": {
+        "cluster": "主題",
+        "members": "陳述",
+        "subscribed": "已納入"
+      }
+    }
+  },
+  "documentTitle": "{{name}} | 監視清單",
+  "subViews": {
+    "collect": "訂閱來源和監視器",
+    "review": "更新和活動",
+    "reports": "報告和範本"
+  },
+  "containers": {
+    "delete": "刪除監視清單",
+    "deleteTitle": "要刪除「{{name}}」嗎？",
+    "deleteBody": "其監視器會停止執行，該監視清單也會從此清單中移除。訂閱來源、更新和報告會保留，刪除後可立即復原。",
+    "deleted": "已刪除「{{name}}」",
+    "undoDelete": "復原",
+    "deleteError": "無法刪除監視清單",
+    "restoreError": "無法復原監視清單",
+    "all": "所有監視清單",
+    "problems": "{{count}} 個問題",
+    "problems_one": "{{count}} 個問題",
+    "unread": "{{count}} 則未讀",
+    "feedProblems": "有問題的訂閱來源：{{count}}",
+    "failingMonitors": "執行失敗的監視器：{{count}}",
+    "noNextRun": "沒有已排程的執行"
+  },
+  "audioProvider": {
+    "title": "沒有可用的語音供應商",
+    "action": "開啟語音設定",
+    "description": "在此伺服器設定好可用的語音供應商之前，音訊產生會失敗。文字簡報不受影響。"
   }
 }

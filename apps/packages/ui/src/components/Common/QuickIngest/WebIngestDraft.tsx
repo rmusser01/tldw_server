@@ -5,7 +5,7 @@ import { getQuickIngestAnalysisProviderWarning } from "@/services/tldw/quick-ing
 import { AddContentStep } from "./AddContentStep"
 import { WizardConfigureStep } from "./WizardConfigureStep"
 import { useIngestWizard } from "./IngestWizardContext"
-import { getQueueItemExclusionReason } from "./queue-items"
+import { classifyQueueItems } from "./queue-items"
 import type { WizardQueueItem } from "./types"
 
 type WebIngestDraftProps = {
@@ -47,8 +47,9 @@ export function WebIngestDraft({
       (!repairIds || repairIds.includes(item.id)) &&
       !state.results.some(result => result.id === item.id && result.status === "ok")
     )
+    const { reasons } = classifyQueueItems(queueItems)
     const canInclude = remaining.some(item => {
-      const reason = getQueueItemExclusionReason(item, queueItems)
+      const reason = reasons.get(item)
       return reason === "unselected" || reason === "duplicate"
     })
     emptyQueueHint = canInclude ? t("includeSourceHint", "Include a source to continue.")

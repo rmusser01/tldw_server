@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import os
+import sqlite3
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
@@ -31,6 +33,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
 )
 from tldw_Server_API.app.core.exceptions import (
     BadRequestError,
+    DatabaseError,
     ResourceNotFoundError,
     raise_detached_error,
 )
@@ -1555,17 +1558,16 @@ class McpHubService:
         workspace_set = await self.repo.get_workspace_set_object(workspace_set_object_id)
         if not workspace_set:
             return _workspace_source_readiness_summary()
+        members = await self.repo.list_workspace_set_members(workspace_set_object_id)
+        workspace_ids = _unique(_as_str_list([row.get("workspace_id") for row in members]))
+        return await self._workspace_set_readiness_for_members(workspace_set, workspace_ids)
+
+    async def _workspace_set_readiness_for_members(
+        self, workspace_set: dict[str, Any], workspace_ids: list[str],
+    ) -> dict[str, Any]:
         owner_scope_type = str(workspace_set.get("owner_scope_type") or "user").strip().lower()
         owner_scope_id = workspace_set.get("owner_scope_id")
         trust_source = "shared_registry" if owner_scope_type != "user" else "user_local"
-        workspace_ids = _unique(
-            _as_str_list(
-                [
-                    row.get("workspace_id")
-                    for row in await self.repo.list_workspace_set_members(workspace_set_object_id)
-                ]
-            )
-        )
         resolved_roots: list[tuple[str, Path]] = []
         unresolved_workspace_ids: list[str] = []
         for workspace_id in workspace_ids:
@@ -2036,10 +2038,25 @@ class McpHubService:
         owner_scope_type: str | None = None,
         owner_scope_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        return await self.repo.list_workspace_set_objects(
+        rows = await self.repo.list_workspace_set_objects(
             owner_scope_type=owner_scope_type,
             owner_scope_id=owner_scope_id,
         )
+        if not rows:
+            return []
+        try:
+            members = await self.repo.list_workspace_set_member_ids_by_scope(
+                owner_scope_type=owner_scope_type, owner_scope_id=owner_scope_id,
+            )
+        except (DatabaseError, sqlite3.Error, asyncpg.PostgresError, OSError) as exc:
+            # Keep the visible objects available. Each member list can be retried independently.
+            logger.warning("MCP workspace set catalog membership unavailable: {}", type(exc).__name__)
+            return rows
+        for row in rows:
+            ids = members.get(row["id"], [])
+            row["member_workspace_ids"] = ids
+            row["readiness_summary"] = await self._workspace_set_readiness_for_members(row, ids)
+        return rows
 
     async def get_workspace_set_object(self, workspace_set_object_id: int) -> dict[str, Any] | None:
         return await self.repo.get_workspace_set_object(workspace_set_object_id)

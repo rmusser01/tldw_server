@@ -426,7 +426,7 @@
     "message": "Test Summary"
   },
   "sources_form_testSourceSummaryDescription": {
-    "message": "{{total}} preview item{{plural}}, {{ingestable}} to collect, {{filtered}} left out by filters."
+    "message": "{{count}} preview items, {{ingestable}} to collect, {{filtered}} left out by filters."
   },
   "sources_form_type": {
     "message": "Type"
@@ -1198,15 +1198,6 @@
   },
   "items_batch_confirmAllFilteredTitle": {
     "message": "Mark all filtered updates as read?"
-  },
-  "items_batch_confirmDescription": {
-    "message": "This will mark {{count}} update{{plural}} as read."
-  },
-  "items_batch_completed": {
-    "message": "Marked {{count}} item{{plural}} as read."
-  },
-  "items_batch_partial": {
-    "message": "Marked {{success}} item{{successPlural}} as read; {{failed}} failed."
   },
   "items_batch_failed": {
     "message": "Failed to mark updates as read."
@@ -3414,7 +3405,7 @@
     "message": "Selected: {{selected}} unread • This page: {{page}} unread • All filtered: {{allFiltered}} unread."
   },
   "items_batch_scope_selected": {
-    "message": "selected item{{plural}}"
+    "message": "selected updates"
   },
   "items_batch_scope_page": {
     "message": "updates on this page"
@@ -3423,7 +3414,7 @@
     "message": "all filtered updates"
   },
   "items_batch_confirmDescriptionScoped": {
-    "message": "Scope: {{scope}}. This will mark {{count}} update{{plural}} as read."
+    "message": "Scope: {{scope}}. This will mark {{count}} updates as read."
   },
   "items_batch_completedScoped": {
     "message": "Marked {{count}} {{scope}} as read."
@@ -5238,7 +5229,7 @@
     "message": "No queued items found for this run."
   },
   "items_queue_generated": {
-    "message": "Created report from {{count}} queued item{{plural}}."
+    "message": "Created report from {{count}} queued items."
   },
   "items_queue_generateError": {
     "message": "Failed to generate report from queued items."
@@ -5986,5 +5977,161 @@
   },
   "sources_undoBulkToggleTitle_other": {
     "message": "Updated {{count}} feeds"
+  },
+  "sources_statusLabels_healthy": {
+    "message": "Healthy"
+  },
+  "sources_statusLabels_unchanged": {
+    "message": "No changes"
+  },
+  "sources_statusLabels_running": {
+    "message": "Running"
+  },
+  "sources_statusLabels_pending": {
+    "message": "Pending"
+  },
+  "sources_statusLabels_queued": {
+    "message": "Queued"
+  },
+  "sources_statusLabels_backoff": {
+    "message": "Backoff"
+  },
+  "sources_statusLabels_deferred": {
+    "message": "Deferred"
+  },
+  "sources_statusLabels_stale": {
+    "message": "Stale"
+  },
+  "sources_statusLabels_warning": {
+    "message": "Warning"
+  },
+  "sources_statusLabels_error": {
+    "message": "Error"
+  },
+  "sources_statusLabels_failed": {
+    "message": "Failed"
+  },
+  "sources_statusLabels_unreachable": {
+    "message": "Unreachable"
+  },
+  "sources_statusLabels_forumsOff": {
+    "message": "Forums turned off"
+  },
+  "sources_statusLabels_partial": {
+    "message": "Some articles unreadable"
+  },
+  "sources_statusLabels_skipped": {
+    "message": "Skipped"
+  },
+  "sources_statusLabels_unreadable": {
+    "message": "Could not read articles"
+  },
+  "sources_statusLabels_notFound": {
+    "message": "Not found ({{code}})"
+  },
+  "sources_statusLabels_denied": {
+    "message": "Access denied ({{code}})"
+  },
+  "sources_statusLabels_tooManyRequests": {
+    "message": "Too many requests ({{code}})"
+  },
+  "sources_statusLabels_serverError": {
+    "message": "Server error ({{code}})"
+  },
+  "sources_statusLabels_errorCode": {
+    "message": "Error ({{code}})"
+  },
+  "sources_statusLabels_paused": {
+    "message": "Paused after errors"
+  },
+  "sources_statusLabels_pausedReason": {
+    "message": "Paused: {{reason}}"
+  },
+  "sources_statusLabels_inactive": {
+    "message": "Inactive"
+  },
+  "sources_statusLabels_unknown": {
+    "message": "Unknown"
+  },
+  "sources_health_lastSuccess": {
+    "message": "Last successful check"
+  },
+  "sources_health_lastChecked": {
+    "message": "Last checked"
+  },
+  "sources_health_failedChecks": {
+    "message": "Failed checks in a row"
+  },
+  "sources_health_nextCheck": {
+    "message": "Next check"
+  },
+  "sources_health_titleNamed": {
+    "message": "Feed health: {{name}}"
+  },
+  "sources_health_pausedHelp": {
+    "message": "This feed failed {{count}} checks in a row, so it was paused. Fix its address, or resume to try again."
+  },
+  "sources_resume": {
+    "message": "Resume feed"
+  },
+  "sources_resumeAria": {
+    "message": "Resume feed: {{name}}"
+  },
+  "audioProvider_title": {
+    "message": "No speech provider is ready"
+  },
+  "audioProvider_action": {
+    "message": "Open speech settings"
+  },
+  "audioProvider_description": {
+    "message": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
+  },
+  "containers_all": {
+    "message": "All watchlists"
+  },
+  "containers_problems": {
+    "message": "{{count}} problems"
+  },
+  "containers_problems_one": {
+    "message": "{{count}} problem"
+  },
+  "containers_unread": {
+    "message": "{{count}} unread"
+  },
+  "containers_feedProblems": {
+    "message": "Feeds with problems: {{count}}"
+  },
+  "containers_failingMonitors": {
+    "message": "Failing monitors: {{count}}"
+  },
+  "containers_noNextRun": {
+    "message": "No scheduled run"
+  },
+  "sources_health_pausedHelp_one": {
+    "message": "This feed failed {{count}} check, so it was paused. Fix its address, or resume to try again."
+  },
+  "items_stories_group": {
+    "message": "Group by story"
+  },
+  "items_stories_error": {
+    "message": "Stories could not be grouped. Showing every update."
+  },
+  "items_stories_none": {
+    "message": "No story on this page is in more than one feed."
+  },
+  "items_stories_heading": {
+    "message": "Same story in {{count}} feeds"
+  },
+  "items_batch_scope_selected_one": {
+    "message": "selected update"
+  },
+  "items_batch_confirmDescriptionScoped_one": {
+    "message": "Scope: {{scope}}. This will mark {{count}} update as read."
+  },
+  "sources_form_testSourceSummaryDescription_one": {
+    "message": "{{count}} preview item, {{ingestable}} to collect, {{filtered}} left out by filters."
+  },
+  "items_queue_generated_one": {
+    "message": "Created report from {{count}} queued item."
   }
 }

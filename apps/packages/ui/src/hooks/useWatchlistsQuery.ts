@@ -28,7 +28,7 @@ export const useWatchlistsQuery = <T>(
   resource: string,
   params: unknown,
   queryFn: QueryFunction<T>,
-  options?: Pick<UseQueryOptions<T>, "enabled" | "refetchInterval" | "refetchIntervalInBackground" | "gcTime">
+  options?: Pick<UseQueryOptions<T>, "enabled" | "refetchInterval" | "refetchIntervalInBackground" | "gcTime" | "placeholderData">
 ) => {
   const generation = useWatchlistsAccountGeneration()
   return useQuery({

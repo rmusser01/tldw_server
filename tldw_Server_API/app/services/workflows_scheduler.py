@@ -26,6 +26,7 @@ from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -122,6 +123,17 @@ async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None
 
 
 _CRON_LEASE = "workflows:recurring-cron"
+
+
+def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
+    """Next fire time of ``schedule`` as ISO text, or None when it cannot be computed."""
+    try:
+        tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
+        trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+        nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
+        return nxt.isoformat() if nxt else None
+    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+        return None
 
 
 class _WFRecurringScheduler:
@@ -515,6 +527,14 @@ class _WFRecurringScheduler:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return
 
+        if await blocked_owners.owner_blocked_async(user_id):
+            logger.debug("Workflows scheduler: ACP schedule {} skipped, owner {} is {}", schedule_id, user_id, blocked_owners.OWNER_BLOCKED_REASON)
+            try:
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
+            return
+
         # Record last_run_at and pending status
         try:
             from datetime import timezone as _tz
@@ -597,6 +617,13 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             fallback_owner_id = 1
         owner_user_id = self._resolve_schedule_owner_id(s, fallback_user_id=fallback_owner_id)
+        if await blocked_owners.owner_blocked_async(owner_user_id):
+            logger.debug("Workflows scheduler: schedule {} skipped, owner {} is {}", schedule_id, owner_user_id, blocked_owners.OWNER_BLOCKED_REASON)
+            try:
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
+            return
         # Record last_run_at and pending status
         try:
             from datetime import timezone
@@ -613,11 +640,7 @@ class _WFRecurringScheduler:
                 if not sessions:
                     # mark skipped and compute next run time
                     try:
-                        tz = s.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-                        trigger = CronTrigger.from_crontab(s.cron, timezone=tz)
-                        now = datetime.now(trigger.timezone)
-                        nxt = trigger.get_next_fire_time(None, now)
-                        db.set_history(schedule_id, last_status="skipped_offline", next_run_at=(nxt.isoformat() if nxt else None))
+                        db.set_history(schedule_id, last_status="skipped_offline", next_run_at=_next_run_iso(s))
                     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                         db.set_history(schedule_id, last_status="skipped_offline")
                     return

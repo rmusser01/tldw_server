@@ -13,6 +13,7 @@ and yield OpenAI-compatible SSE lines for streaming.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterable
@@ -261,6 +262,19 @@ class EmbeddingsAdapterUnavailableError(NotImplementedError):
     """Signal that an embedding adapter declined before any provider dispatch."""
 
 
+class EmbeddingsUpstreamError(Exception):
+    """An embeddings upstream refused or returned an unusable reply.
+
+    Deliberately not a ``RuntimeError``: noncritical-exception tuples must not
+    swallow it. ``message`` is fixed text and never carries upstream content.
+    """
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
 class EmbeddingsProvider(ABC):
     """Abstract base for embeddings providers.
 
@@ -269,6 +283,12 @@ class EmbeddingsProvider(ABC):
     """
 
     name: str = "embeddings_provider"
+    # False: the adapter has no usable synchronous ``embed`` (the flagged path skips it).
+    supports_sync_embed: bool = True
+
+    async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Async entry the endpoint's default path calls; runs ``embed`` in the default executor."""
+        return await asyncio.get_running_loop().run_in_executor(None, self.embed, request)
 
     @abstractmethod
     def capabilities(self) -> dict[str, Any]:
