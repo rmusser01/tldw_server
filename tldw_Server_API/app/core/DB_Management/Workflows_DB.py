@@ -13,7 +13,7 @@ import os
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,6 +22,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from .backends.base import (
     BackendType,
@@ -243,6 +244,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_research_wait_lookup ON workflow_researc
         body_json TEXT,
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at TIMESTAMPTZ,
+        lease_token TEXT,
         last_error TEXT,
         created_at TIMESTAMPTZ NOT NULL
     );
@@ -250,7 +252,16 @@ CREATE INDEX IF NOT EXISTS idx_workflow_research_wait_lookup ON workflow_researc
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _sqlite_workflow_utc(value: str | None) -> str | None:
+    """Normalize historical SQLite retry timestamps without losing their microseconds."""
+    try:
+        instant = parse_iso_utc(value)
+    except OverflowError:
+        return None
+    return instant.isoformat(timespec="microseconds") if instant is not None else None
 
 
 def _json_default(value: Any) -> str:
@@ -514,7 +525,7 @@ class WorkflowRun:
 
 
 class WorkflowsDatabase:
-    _CURRENT_SCHEMA_VERSION = 9
+    _CURRENT_SCHEMA_VERSION = 10
     """Workflow persistence adapter supporting SQLite and DatabaseBackend instances."""
 
     def __init__(
@@ -553,6 +564,7 @@ class WorkflowsDatabase:
         # Shared statement caches can return another thread's row (CPython #118172).
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False, cached_statements=0)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
         self._enable_wal()
         self._create_schema()
         # Optional lightweight SQLite connection pool for high-churn operations
@@ -747,7 +759,7 @@ class WorkflowsDatabase:
                 "wait_status,wait_payload_json,active_poll_seconds,created_at,updated_at,resumed_at "
                 "FROM public.workflow_research_waits LIMIT 0",
                 "SELECT run_id,next_seq FROM public.workflow_event_counters LIMIT 0",
-                "SELECT id,tenant_id,run_id,url,body_json,attempts,next_attempt_at,last_error,created_at "
+                "SELECT id,tenant_id,run_id,url,body_json,attempts,next_attempt_at,last_error,created_at,lease_token "
                 "FROM public.workflow_webhook_dlq LIMIT 0",
             ):
                 self.backend.execute(query, connection=conn)
@@ -924,6 +936,7 @@ class WorkflowsDatabase:
             7: self._backend_migrate_to_v7,
             8: self._backend_migrate_to_v8,
             9: self._backend_migrate_to_v9,
+            10: self._backend_migrate_to_v10,
         }
 
     def _backend_migrate_to_v1(self, conn) -> None:
@@ -1305,6 +1318,11 @@ class WorkflowsDatabase:
             connection=conn,
         )
 
+    def _backend_migrate_to_v10(self, conn) -> None:
+        self._execute_backend(
+            "ALTER TABLE workflow_webhook_dlq ADD COLUMN IF NOT EXISTS lease_token TEXT", connection=conn,
+        )
+
     def _initialize_schema_backend(self) -> None:
         if not self.backend:
             return
@@ -1478,6 +1496,17 @@ class WorkflowsDatabase:
             self._sqlite_migrate_to_v9()
             self._set_sqlite_schema_version(9)
             applied_version = 9
+        if applied_version < 10 <= target_version:
+            # Other workers can have observed the same v9 before obtaining the write lock.
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                lease_column = self._conn.execute(
+                    "SELECT 1 FROM pragma_table_info('workflow_webhook_dlq') WHERE name = 'lease_token'"
+                ).fetchone()
+                if not lease_column:
+                    self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
+                self._conn.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
+            applied_version = 10
         return applied_version
 
     def _sqlite_migrate_to_v9(self) -> None:
@@ -1689,6 +1718,7 @@ class WorkflowsDatabase:
                 body_json TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 next_attempt_at TEXT,
+                lease_token TEXT,
                 last_error TEXT,
                 created_at TEXT NOT NULL
             );
@@ -3594,160 +3624,105 @@ class WorkflowsDatabase:
             else:
                 raise
 
-    def list_webhook_dlq_due(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Return DLQ rows that are due for retry (next_attempt_at is null or <= now).
+    _DLQ_SELECT = (
+        "SELECT id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at "
+        "FROM workflow_webhook_dlq "
+    )
 
-        Results are ordered by next_attempt_at (nulls first via COALESCE to created_at) then id for stability.
-        """
+    def _webhook_dlq_rows(self, query: str, params: tuple) -> list[dict[str, Any]]:
+        # The backend adapter preserves the column names and native TIMESTAMPTZ values.
         if self._using_backend():
-            query = (
-                "SELECT id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at "
-                "FROM workflow_webhook_dlq "
-                "WHERE next_attempt_at IS NULL OR next_attempt_at <= NOW() "
-                "ORDER BY COALESCE(next_attempt_at, created_at) ASC, id ASC "
-                "LIMIT %s"
-            )
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                rows = self._fetchall_backend(query, (limit,), connection=conn)
-            return [dict(r) if isinstance(r, dict) else {
-                "id": r[0], "tenant_id": r[1], "run_id": r[2], "url": r[3], "body_json": r[4],
-                "attempts": r[5], "next_attempt_at": r[6], "last_error": r[7], "created_at": r[8]
-            } for r in rows or []]
-        cur = self._conn.cursor()
-        cur.execute(
-            """
-            SELECT id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at
-            FROM workflow_webhook_dlq
-            -- datetime() normalises the ISO 'T' form the worker writes; compared as raw text
-            -- 'T' sorts after ' ', so a retry due later today looked not-due until tomorrow.
-            WHERE next_attempt_at IS NULL OR datetime(next_attempt_at) <= datetime('now')
-            ORDER BY COALESCE(next_attempt_at, created_at) ASC, id ASC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-        rows = cur.fetchall()
-        out: list[dict[str, Any]] = []
-        for r in rows or []:
-            try:
-                out.append({
-                    "id": r[0],
-                    "tenant_id": r[1],
-                    "run_id": r[2],
-                    "url": r[3],
-                    "body_json": r[4],
-                    "attempts": r[5],
-                    "next_attempt_at": r[6],
-                    "last_error": r[7],
-                    "created_at": r[8],
-                })
-            except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                # Attempt dict row style access (when using row_factory)
-                out.append({
-                    "id": r.get("id"),
-                    "tenant_id": r.get("tenant_id"),
-                    "run_id": r.get("run_id"),
-                    "url": r.get("url"),
-                    "body_json": r.get("body_json"),
-                    "attempts": r.get("attempts"),
-                    "next_attempt_at": r.get("next_attempt_at"),
-                    "last_error": r.get("last_error"),
-                    "created_at": r.get("created_at"),
-                })
-        return out
-
-    def delete_webhook_dlq(self, *, dlq_id: int) -> None:
-        if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend("DELETE FROM workflow_webhook_dlq WHERE id = %s", (dlq_id,), connection=conn)
-            return
-        cur = self._conn.cursor()
-        cur.execute("DELETE FROM workflow_webhook_dlq WHERE id = ?", (dlq_id,))
-        self._conn.commit()
-
-    def update_webhook_dlq_failure(self, *, dlq_id: int, last_error: str, next_attempt_at_iso: str | None, attempts: int | None = None) -> None:
-        """Update DLQ row after a failed attempt.
-
-        If attempts is provided, set to that value; else increment by 1.
-        """
-        if self._using_backend():
-            if attempts is None:
-                query = (
-                    "UPDATE workflow_webhook_dlq SET attempts = attempts + 1, last_error = %s, next_attempt_at = %s WHERE id = %s"
-                )
-                params = (last_error, next_attempt_at_iso, dlq_id)
-            else:
-                query = (
-                    "UPDATE workflow_webhook_dlq SET attempts = %s, last_error = %s, next_attempt_at = %s WHERE id = %s"
-                )
-                params = (attempts, last_error, next_attempt_at_iso, dlq_id)
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
-            return
-        cur = self._conn.cursor()
-        if attempts is None:
-            cur.execute(
-                "UPDATE workflow_webhook_dlq SET attempts = attempts + 1, last_error = ?, next_attempt_at = ? WHERE id = ?",
-                (last_error, next_attempt_at_iso, dlq_id),
-            )
+            rows = self._rows_from_result(self._execute_backend(query, params))
         else:
-            cur.execute(
-                "UPDATE workflow_webhook_dlq SET attempts = ?, last_error = ?, next_attempt_at = ? WHERE id = ?",
-                (attempts, last_error, next_attempt_at_iso, dlq_id),
-            )
-        self._conn.commit()
+            rows = self._conn.execute(query, params).fetchall()
+        return [self._row_to_dict(row) for row in rows]
+
+    def _webhook_dlq_write(self, query: str, params: tuple) -> bool:
+        """Commit one conditional mutation before releasing the claim or starting HTTP."""
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                return self._execute_backend(query, params, connection=conn).rowcount == 1
+        with self._conn:
+            return self._conn.execute(query, params).rowcount == 1
+
+    def _webhook_due_condition(self) -> tuple[str, tuple]:
+        if self._using_backend():
+            return "(next_attempt_at IS NULL OR next_attempt_at <= NOW())", ()
+        return "(next_attempt_at IS NULL OR workflow_utc(next_attempt_at) <= workflow_utc(?))", (_utcnow_iso(),)
+
+    def list_webhook_dlq_due(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """List ready rows by retry instant (creation instant for an unscheduled row), then ID."""
+        due, params = self._webhook_due_condition()
+        order = "COALESCE(next_attempt_at, created_at)"
+        if not self._using_backend():
+            order = "workflow_utc(COALESCE(next_attempt_at, created_at))"
+        return self._webhook_dlq_rows(
+            self._DLQ_SELECT + "WHERE " + due + " ORDER BY " + order + ", id LIMIT ?", (*params, limit),
+        )
 
     def list_webhook_dlq_all(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
-        """List all DLQ rows with stable ordering (admin UI)."""
-        if self._using_backend():
-            query = (
-                "SELECT id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at "
-                "FROM workflow_webhook_dlq ORDER BY created_at ASC, id ASC LIMIT %s OFFSET %s"
-            )
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                rows = self._fetchall_backend(query, (int(limit), int(offset)), connection=conn)
-            return [dict(r) if isinstance(r, dict) else {
-                "id": r[0], "tenant_id": r[1], "run_id": r[2], "url": r[3], "body_json": r[4],
-                "attempts": r[5], "next_attempt_at": r[6], "last_error": r[7], "created_at": r[8]
-            } for r in rows or []]
-        cur = self._conn.cursor()
-        cur.execute(
-            """
-            SELECT id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at
-            FROM workflow_webhook_dlq
-            ORDER BY created_at ASC, id ASC
-            LIMIT ? OFFSET ?
-            """,
-            (int(limit), int(offset)),
+        """List all DLQ rows in stable creation order for the admin UI."""
+        order = "created_at" if self._using_backend() else "workflow_utc(created_at)"
+        return self._webhook_dlq_rows(
+            self._DLQ_SELECT + "ORDER BY " + order + ", id LIMIT ? OFFSET ?", (limit, offset),
         )
-        rows = cur.fetchall()
-        out: list[dict[str, Any]] = []
-        for r in rows or []:
-            try:
-                out.append({
-                    "id": r[0],
-                    "tenant_id": r[1],
-                    "run_id": r[2],
-                    "url": r[3],
-                    "body_json": r[4],
-                    "attempts": r[5],
-                    "next_attempt_at": r[6],
-                    "last_error": r[7],
-                    "created_at": r[8],
-                })
-            except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                out.append({
-                    "id": r.get("id"),
-                    "tenant_id": r.get("tenant_id"),
-                    "run_id": r.get("run_id"),
-                    "url": r.get("url"),
-                    "body_json": r.get("body_json"),
-                    "attempts": r.get("attempts"),
-                    "next_attempt_at": r.get("next_attempt_at"),
-                    "last_error": r.get("last_error"),
-                    "created_at": r.get("created_at"),
-                })
-        return out
+
+    def get_webhook_dlq(self, *, dlq_id: int) -> dict[str, Any] | None:
+        """Read the one row requested for an explicit admin replay."""
+        rows = self._webhook_dlq_rows(self._DLQ_SELECT + "WHERE id = ?", (dlq_id,))
+        return rows[0] if rows else None
+
+    def claim_webhook_dlq(
+        self, *, dlq_id: int, attempts: int, timeout: float, spend_attempt: bool = True, replay: bool = False,
+    ) -> str | None:
+        """Acquire a fresh lease only if the observed generation is still eligible.
+
+        A manual replay may bypass backoff, but must wait for a live delivery. Claim
+        only the row about to be sent so later items in a batch never wait out their lease.
+        """
+        due, params = self._webhook_due_condition()
+        eligible = "(lease_token IS NULL OR " + due + ")" if replay else due
+        token = uuid4().hex
+        # HTTP has a total timeout. Leave room for the response and commit before
+        # the next process recovers a claim after an uncertain acknowledgement.
+        lease_seconds = max(30.0, timeout * 2)
+        if self._using_backend():
+            deadline = "NOW() + (? * INTERVAL '1 second')"
+            lease = lease_seconds
+        else:
+            deadline = "?"
+            lease = (datetime.fromisoformat(params[0]) + timedelta(seconds=lease_seconds)).isoformat()
+        changed = self._webhook_dlq_write(
+            "UPDATE workflow_webhook_dlq SET lease_token = ?, attempts = attempts + ?, next_attempt_at = "  # nosec B608
+            + deadline + " WHERE id = ? AND attempts = ? AND " + eligible,
+            (token, int(spend_attempt), lease, dlq_id, attempts, *params),
+        )
+        return token if changed else None
+
+    def _webhook_lease_condition(self, token: str | None) -> tuple[str, tuple]:
+        if token is None:
+            return "lease_token IS NULL", ()
+        due, params = self._webhook_due_condition()
+        return "lease_token = ? AND NOT " + due, (token, *params)
+
+    def delete_webhook_dlq(self, *, dlq_id: int, lease_token: str | None = None) -> bool:
+        """Acknowledge a delivery only while its claim is live."""
+        owned, params = self._webhook_lease_condition(lease_token)
+        return self._webhook_dlq_write(
+            "DELETE FROM workflow_webhook_dlq WHERE id = ? AND " + owned, (dlq_id, *params),  # nosec B608
+        )
+
+    def update_webhook_dlq_failure(
+        self, *, dlq_id: int, last_error: str, next_attempt_at_iso: str | None,
+        attempts: int | None = None, lease_token: str | None = None,
+    ) -> bool:
+        """Release an owned claim into backoff, or update an unclaimed legacy row."""
+        owned, params = self._webhook_lease_condition(lease_token)
+        return self._webhook_dlq_write(
+            "UPDATE workflow_webhook_dlq SET attempts = COALESCE(?, attempts + 1), last_error = ?, "  # nosec B608
+            "next_attempt_at = ?, lease_token = NULL WHERE id = ? AND " + owned,
+            (attempts, last_error, next_attempt_at_iso, dlq_id, *params),
+        )
 
     def reject_step_decision(
         self,
