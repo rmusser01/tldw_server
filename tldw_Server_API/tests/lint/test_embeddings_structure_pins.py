@@ -439,3 +439,48 @@ def test_the_execution_scan_sees_an_import_and_a_new_runtime_read() -> None:
     assert len(endpoint_forbidden_imports(bad)) == 3
     assert runtime_reads(bad) == {"embedding_cache", "something_new"}
     assert endpoint_forbidden_imports(ast.parse("import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime\n")) == []
+
+
+# ---- adapters post through the egress-checked client (TASK-13950.220) ---------------------------
+
+ADAPTER_DIR = "core/LLM_Calls/providers"
+RAW_CLIENT_NAMES = frozenset({"create_client", "create_async_client", "Client", "AsyncClient"})
+
+
+def raw_http_client_uses(root: Path) -> list[str]:
+    """``create_client`` and raw ``httpx`` clients named in the embeddings adapters, which must use ``http_client.fetch``."""
+    hits: list[str] = []
+    for rel, tree in _trees(root):
+        if not (rel.startswith(ADAPTER_DIR + "/") and "embeddings" in rel.rsplit("/", 1)[-1]):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                hits += [f"{rel}:{node.lineno}:{a.name}" for a in node.names if a.name in RAW_CLIENT_NAMES]
+            elif isinstance(node, ast.Attribute) and node.attr in RAW_CLIENT_NAMES:
+                hits.append(f"{rel}:{node.lineno}:{node.attr}")
+            elif isinstance(node, ast.Name) and node.id in RAW_CLIENT_NAMES:
+                hits.append(f"{rel}:{node.lineno}:{node.id}")
+    return sorted(set(hits))
+
+
+def test_embeddings_adapters_build_no_raw_http_client() -> None:
+    assert raw_http_client_uses(APP_ROOT) == []
+    # not vacuous: the adapters this pins exist
+    assert len([rel for rel, _ in _trees(APP_ROOT) if rel.startswith(ADAPTER_DIR + "/") and "embeddings" in rel]) >= 5
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from tldw_Server_API.app.core.http_client import create_client\n",
+        "from tldw_Server_API.app.core import http_client\nwith http_client.create_client() as c:\n    pass\n",
+        "import httpx\nhttpx.Client()\n",
+    ],
+)
+def test_the_raw_client_scan_sees_each_form(tmp_path: Path, source: str) -> None:
+    path = tmp_path / ADAPTER_DIR / "google_embeddings_adapter.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    (tmp_path / ADAPTER_DIR / "chat_adapter.py").write_text("from x import create_client\n")
+    assert [hit.rsplit(":", 2)[0] for hit in raw_http_client_uses(tmp_path)] == [f"{ADAPTER_DIR}/google_embeddings_adapter.py"]
+

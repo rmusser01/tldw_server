@@ -28,6 +28,10 @@ and this project adheres to Some kind of Versioning
 - **Turning two-factor authentication on needs your current password (multi-user mode).** `POST /api/v1/auth/mfa/verify` takes `current_password` and answers 403 `current_password_required` or `current_password_invalid` without the right one; API clients that enrol MFA must send it. An account that signs in only by emailed link or SSO sets a password through forgot-password first (TASK-15680).
 - **The background pause reaches more work of a locked or deactivated account.** A WebSub hub's push is answered 503 with `Retry-After` and not stored, WebSub subscriptions are not renewed until the unlock, and claims-alert evaluation and email are skipped. A skipped audio briefing shows as failed with reason `owner_blocked` on its run, and a skipped scheduled-task automation leaves a run of status `skipped`. Reads of the blocked accounts no longer run on the caller's thread (TASK-15852).
 
+### Security
+
+- **The Google and Hugging Face embeddings adapters' synchronous path applies the egress policy.** It opened a raw HTTP client and posted to the configured base URL without the outbound host check that every other provider call makes; Notes semantic indexing reached it in a default install. It now posts through `http_client.fetch` (egress check and DNS pinning, one attempt, no redirects, as before) (TASK-13950.220). **Before upgrading:** where egress is restricted (`EGRESS_ALLOWLIST`, `EGRESS_DENYLIST`, or the strict egress profile, the default when `ENVIRONMENT` is `production`, which needs an allowlist match), Notes indexing to a Google or Hugging Face endpoint outside the policy now fails, as OpenAI's already did; add that host to the allowlist.
+
 ### Fixed
 
 - **The administrator's workflow webhook retry list on a PostgreSQL content database.** It called a helper that did not exist and failed on every call. The retry worker's own read has the same defect and is not changed here (TASK-15683; the worker is TASK-15894).
