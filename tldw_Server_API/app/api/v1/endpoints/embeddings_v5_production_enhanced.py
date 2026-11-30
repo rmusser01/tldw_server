@@ -482,68 +482,16 @@ async def create_embeddings_batch_endpoint(
     if provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
         if not _execution._should_skip_missing_key(provider, credentials):
             _execution._raise_missing_embeddings_key(provider)
-    active_credentials = credentials
-    try:
-        embeddings = await _execution._create_owned_provider_batches(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=payload.dimensions,
-            credentials=active_credentials,
-            metadata=user_metadata,
-        )
-    except HTTPException as auth_exc:
-        if not (
-            provider == "openai"
-            and getattr(active_credentials, "auth_source", None) == "oauth"
-            and _execution._is_http_401_error(auth_exc)
-        ):
-            provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
-            if provider_auth_status is not None:
-                _runtime._raise_provider_auth_http_exception(provider_auth_status)
-            raise
-        try:
-            active_credentials = await _execution._resolve_embeddings_byok(
-                provider,
-                current_user,
-                request,
-                model=model,
-                force_oauth_refresh=True,
-                rejected_credentials=active_credentials,
-            )
-        except HTTPException:
-            _execution._record_oauth_401_retry(provider, "refresh_failed")
-            raise
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            _execution._record_oauth_401_retry(provider, "refresh_failed")
-            _runtime._raise_provider_auth_http_exception(
-                _runtime._provider_auth_status_code(auth_exc)
-            )
-        if not active_credentials.api_key:
-            _execution._record_oauth_401_retry(provider, "refresh_missing_api_key")
-            _runtime._raise_provider_auth_http_exception(
-                _runtime._provider_auth_status_code(auth_exc)
-            )
-        try:
-            embeddings = await _execution._create_owned_provider_batches(
-                texts,
-                provider=provider,
-                model=model,
-                dimensions=payload.dimensions,
-                credentials=active_credentials,
-                metadata=user_metadata,
-            )
-        except HTTPException as retry_exc:
-            retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
-            if retry_auth_status is not None:
-                if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
-                    _execution._record_oauth_401_retry(provider, "retry_auth_failed")
-                else:
-                    _execution._record_oauth_401_retry(provider, "retry_failed")
-                _runtime._raise_provider_auth_http_exception(retry_auth_status)
-            _execution._record_oauth_401_retry(provider, "retry_failed")
-            raise
-        _execution._record_oauth_401_retry(provider, "success")
+    embeddings = await _execution._create_owned_batches_with_oauth_retry(
+        texts,
+        provider=provider,
+        model=model,
+        dimensions=payload.dimensions,
+        credentials=credentials,
+        metadata=user_metadata,
+        current_user=current_user,
+        request=request,
+    )
 
     if payload.dimensions is not None:
         embeddings = _policy.adjust_dimensions(embeddings, payload.dimensions, provider, model)
@@ -636,71 +584,16 @@ async def get_embedding_model_info(
         )
         if resolved_provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
             _execution._raise_missing_embeddings_key(resolved_provider)
-        active_credentials = credentials
-        try:
-            vectors = await _execution._create_owned_provider_batches(
-                ["model probe"],
-                provider=resolved_provider,
-                model=model,
-                dimensions=None,
-                credentials=active_credentials,
-                metadata=user_metadata,
-            )
-        except HTTPException as auth_exc:
-            if not (
-                resolved_provider == "openai"
-                and getattr(active_credentials, "auth_source", None) == "oauth"
-                and _execution._is_http_401_error(auth_exc)
-            ):
-                provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
-                if provider_auth_status is not None:
-                    _runtime._raise_provider_auth_http_exception(provider_auth_status)
-                raise
-            try:
-                active_credentials = await _execution._resolve_embeddings_byok(
-                    resolved_provider,
-                    current_user,
-                    request,
-                    model=model,
-                    force_oauth_refresh=True,
-                    rejected_credentials=active_credentials,
-                )
-            except HTTPException:
-                _execution._record_oauth_401_retry(resolved_provider, "refresh_failed")
-                raise
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                _execution._record_oauth_401_retry(resolved_provider, "refresh_failed")
-                _runtime._raise_provider_auth_http_exception(
-                    _runtime._provider_auth_status_code(auth_exc)
-                )
-            if not active_credentials.api_key:
-                _execution._record_oauth_401_retry(resolved_provider, "refresh_missing_api_key")
-                _runtime._raise_provider_auth_http_exception(
-                    _runtime._provider_auth_status_code(auth_exc)
-                )
-            try:
-                vectors = await _execution._create_owned_provider_batches(
-                    ["model probe"],
-                    provider=resolved_provider,
-                    model=model,
-                    dimensions=None,
-                    credentials=active_credentials,
-                    metadata=user_metadata,
-                )
-            except HTTPException as retry_exc:
-                retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
-                if retry_auth_status is not None:
-                    if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
-                        _execution._record_oauth_401_retry(
-                            resolved_provider,
-                            "retry_auth_failed",
-                        )
-                    else:
-                        _execution._record_oauth_401_retry(resolved_provider, "retry_failed")
-                    _runtime._raise_provider_auth_http_exception(retry_auth_status)
-                _execution._record_oauth_401_retry(resolved_provider, "retry_failed")
-                raise
-            _execution._record_oauth_401_retry(resolved_provider, "success")
+        vectors = await _execution._create_owned_batches_with_oauth_retry(
+            ["model probe"],
+            provider=resolved_provider,
+            model=model,
+            dimensions=None,
+            credentials=credentials,
+            metadata=user_metadata,
+            current_user=current_user,
+            request=request,
+        )
     except HTTPException:
         raise
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:

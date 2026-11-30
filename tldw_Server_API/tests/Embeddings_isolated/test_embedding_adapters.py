@@ -856,3 +856,100 @@ def test_adapters_flag_declines_engine_providers_without_a_slot(monkeypatch, pro
             )
         )
     assert result is None
+
+
+# --- one OpenAI OAuth 401 retry for owned batches (PR F) ------------------------------------------
+# Expected outcomes are read off the two route blocks at ee7ee4ed8a, not off the helper.
+
+
+def _oauth(api_key: str | None = "k", auth_source: str = "oauth") -> types.SimpleNamespace:
+    return types.SimpleNamespace(api_key=api_key, auth_source=auth_source)
+
+
+def _auth(upstream: int):
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _EmbeddingProviderAuthenticationHTTPException
+
+    return _EmbeddingProviderAuthenticationHTTPException(upstream)
+
+
+# case -> (first creds, refresh result, retry result, expected (status, upstream) or "ok",
+#          outcomes recorded, batch calls, refresh calls)
+_OAUTH_CASES = {
+    "refresh_ok": (_oauth(), _oauth("new"), [[1.0]], "ok", ["success"], 2, 1),
+    "refresh_http_error": (_oauth(), HTTPException(503, "down"), None, (503, None), ["refresh_failed"], 1, 1),
+    "refresh_crash": (_oauth(), RuntimeError("boom"), None, (502, 401), ["refresh_failed"], 1, 1),
+    "no_key": (_oauth(), _oauth(None), None, (502, 401), ["refresh_missing_api_key"], 1, 1),
+    "retry_401": (_oauth(), _oauth("new"), HTTPException(401, "x"), (502, 401), ["retry_auth_failed"], 2, 1),
+    "retry_403": (_oauth(), _oauth("new"), HTTPException(403, "x"), (502, 403), ["retry_failed"], 2, 1),
+    "retry_500": (_oauth(), _oauth("new"), HTTPException(500, "x"), (500, None), ["retry_failed"], 2, 1),
+    "not_oauth": (_oauth(auth_source="api_key"), None, None, (502, 401), [], 1, 0),
+}
+
+
+@pytest.mark.parametrize("case", list(_OAUTH_CASES))
+def test_owned_batches_retry_one_openai_oauth_401(monkeypatch, case):
+    import tldw_Server_API.app.core.Embeddings.request_execution as execution
+
+    first, refresh, retry, expected, outcomes, batch_calls, refresh_calls = _OAUTH_CASES[case]
+    replies = [HTTPException(401, "expired"), retry]
+    seen: dict[str, list[Any]] = {"batches": [], "refresh": [], "outcomes": []}
+
+    async def batches(texts, **kwargs):
+        seen["batches"].append(kwargs["credentials"])
+        reply = replies[len(seen["batches"]) - 1]
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    async def resolve(provider, user, request, **kwargs):
+        seen["refresh"].append((provider, user, request, kwargs))
+        if isinstance(refresh, BaseException):
+            raise refresh
+        return refresh
+
+    monkeypatch.setattr(execution, "_create_owned_provider_batches", batches)
+    monkeypatch.setattr(execution, "_resolve_embeddings_byok", resolve)
+    monkeypatch.setattr(execution, "_record_oauth_401_retry", lambda provider, outcome: seen["outcomes"].append((provider, outcome)))
+    user, req = object(), object()
+
+    def run():
+        return _run(
+            execution._create_owned_batches_with_oauth_retry(
+                ["a"], provider="openai", model="m", dimensions=None, credentials=first,
+                metadata=None, current_user=user, request=req,
+            )
+        )
+
+    if expected == "ok":
+        assert run() == [[1.0]]
+    else:
+        with pytest.raises(HTTPException) as caught:
+            run()
+        assert caught.value.status_code == expected[0]
+        assert getattr(caught.value, "upstream_status_code", None) == expected[1]
+    assert seen["outcomes"] == [("openai", o) for o in outcomes]
+    assert len(seen["batches"]) == batch_calls and len(seen["refresh"]) == refresh_calls
+    if refresh_calls:
+        assert seen["refresh"][0][3] == {"model": "m", "force_oauth_refresh": True, "rejected_credentials": first}
+    if batch_calls == 2:
+        assert seen["batches"][1] is refresh
+
+
+def test_owned_batches_do_not_retry_other_providers(monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.request_execution as execution
+
+    calls = []
+
+    async def batches(texts, **kwargs):
+        calls.append(1)
+        raise HTTPException(401, "x")
+
+    monkeypatch.setattr(execution, "_create_owned_provider_batches", batches)
+    with pytest.raises(HTTPException) as caught:
+        _run(
+            execution._create_owned_batches_with_oauth_retry(
+                ["a"], provider="cohere", model="m", dimensions=None, credentials=_oauth(),
+                metadata=None, current_user=object(), request=None,
+            )
+        )
+    assert caught.value.status_code == 502 and len(calls) == 1

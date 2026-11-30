@@ -1350,3 +1350,80 @@ def _orchestrator_backend_identity(
         return _runtime._normalize_cache_backend_identity(config, provider)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         return None
+
+
+async def _create_owned_batches_with_oauth_retry(
+    texts: list[str],
+    *,
+    provider: str,
+    model: str,
+    dimensions: int | None,
+    credentials: ResolvedByokCredentials,
+    metadata: dict[str, Any] | None,
+    current_user: User,
+    request: Request | None,
+) -> list[list[float]]:
+    """Create owned batches; on an OpenAI OAuth 401 refresh the credentials once and retry once."""
+    active_credentials = credentials
+    try:
+        embeddings = await _create_owned_provider_batches(
+            texts,
+            provider=provider,
+            model=model,
+            dimensions=dimensions,
+            credentials=active_credentials,
+            metadata=metadata,
+        )
+    except HTTPException as auth_exc:
+        if not (
+            provider == "openai"
+            and getattr(active_credentials, "auth_source", None) == "oauth"
+            and _is_http_401_error(auth_exc)
+        ):
+            provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
+            if provider_auth_status is not None:
+                _runtime._raise_provider_auth_http_exception(provider_auth_status)
+            raise
+        try:
+            active_credentials = await _resolve_embeddings_byok(
+                provider,
+                current_user,
+                request,
+                model=model,
+                force_oauth_refresh=True,
+                rejected_credentials=active_credentials,
+            )
+        except HTTPException:
+            _record_oauth_401_retry(provider, "refresh_failed")
+            raise
+        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+            _record_oauth_401_retry(provider, "refresh_failed")
+            _runtime._raise_provider_auth_http_exception(
+                _runtime._provider_auth_status_code(auth_exc)
+            )
+        if not active_credentials.api_key:
+            _record_oauth_401_retry(provider, "refresh_missing_api_key")
+            _runtime._raise_provider_auth_http_exception(
+                _runtime._provider_auth_status_code(auth_exc)
+            )
+        try:
+            embeddings = await _create_owned_provider_batches(
+                texts,
+                provider=provider,
+                model=model,
+                dimensions=dimensions,
+                credentials=active_credentials,
+                metadata=metadata,
+            )
+        except HTTPException as retry_exc:
+            retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
+            if retry_auth_status is not None:
+                if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
+                    _record_oauth_401_retry(provider, "retry_auth_failed")
+                else:
+                    _record_oauth_401_retry(provider, "retry_failed")
+                _runtime._raise_provider_auth_http_exception(retry_auth_status)
+            _record_oauth_401_retry(provider, "retry_failed")
+            raise
+        _record_oauth_401_retry(provider, "success")
+    return embeddings
