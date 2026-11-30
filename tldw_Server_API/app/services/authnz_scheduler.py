@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.DB_Management.privilege_snapshot_retention import prune_privilege_snapshots
 from tldw_Server_API.app.core.Metrics import set_gauge
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
 
@@ -457,123 +458,10 @@ class AuthNZScheduler:
                 int(getattr(self.settings, "PRIVILEGE_SNAPSHOT_WEEKLY_RETENTION_DAYS", 365)),
                 retention_days,
             )
-            now = datetime.now(timezone.utc)
-            weekly_cutoff = now - timedelta(days=weekly_retention_days) if weekly_retention_days > 0 else None
-            primary_cutoff = now - timedelta(days=retention_days) if retention_days > 0 else None
-
-            def _normalize_rowcount(value: Optional[int]) -> int:
-                if value is None:
-                    return 0
-                try:
-                    count = int(value)
-                except (TypeError, ValueError):
-                    return 0
-                return count if count > 0 else 0
-
-            purged_legacy = 0
-            purged_duplicates = 0
-
-            async with db_pool.transaction() as conn:
-                is_postgres = bool(getattr(db_pool, "pool", None))
-
-                # Purge anything older than the weekly retention window
-                if weekly_cutoff is not None:
-                    if is_postgres:
-                        result = await conn.execute(
-                            "DELETE FROM privilege_snapshots WHERE generated_at::timestamptz < $1",
-                            weekly_cutoff,
-                        )
-                        if isinstance(result, str):
-                            try:
-                                purged_legacy = int(result.split()[-1])
-                            except (ValueError, IndexError):
-                                purged_legacy = 0
-                    else:
-                        # SQLite's datetime() doesn't reliably parse ISO8601 with timezone offsets.
-                        # Compare ISO strings directly (stored as ISO8601) for robust behavior.
-                        cursor = await conn.execute(
-                            "DELETE FROM privilege_snapshots WHERE generated_at < ?",
-                            (weekly_cutoff.isoformat(),),
-                        )
-                        purged_legacy = _normalize_rowcount(getattr(cursor, "rowcount", None))
-
-                # Downsample older snapshots (retain first per ISO week per org/team)
-                if (
-                    primary_cutoff is not None
-                    and weekly_cutoff is not None
-                    and weekly_retention_days > retention_days
-                ):
-                    if is_postgres:
-                        dedupe_sql = """
-                        WITH ranked AS (
-                            SELECT
-                                snapshot_id,
-                                COALESCE(org_id, '__global__') AS org_bucket,
-                                COALESCE(team_id, '__none__') AS team_bucket,
-                                to_char(generated_at::timestamptz, 'IYYY-IW') AS iso_week,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY
-                                        COALESCE(org_id, '__global__'),
-                                        COALESCE(team_id, '__none__'),
-                                        to_char(generated_at::timestamptz, 'IYYY-IW')
-                                    ORDER BY generated_at::timestamptz ASC
-                                ) AS rn
-                            FROM privilege_snapshots
-                            WHERE generated_at::timestamptz < $1
-                              AND generated_at::timestamptz >= $2
-                        )
-                        DELETE FROM privilege_snapshots
-                        WHERE snapshot_id IN (
-                            SELECT snapshot_id FROM ranked WHERE rn > 1
-                        )
-                        """
-                        result = await conn.execute(dedupe_sql, primary_cutoff, weekly_cutoff)
-                        if isinstance(result, str):
-                            try:
-                                purged_duplicates = int(result.split()[-1])
-                            except (ValueError, IndexError):
-                                purged_duplicates = 0
-                    else:
-                        # Use string-based comparisons and ISO week bucketing compatible with ISO8601 strings.
-                        # SQLite lacks native ISO week formatting, so anchor each date to its ISO-week Thursday.
-                        dedupe_sql = """
-                        WITH normalized AS (
-                            SELECT
-                                snapshot_id,
-                                COALESCE(org_id, '__global__') AS org_bucket,
-                                COALESCE(team_id, '__none__') AS team_bucket,
-                                date(
-                                    replace(replace(generated_at, 'Z',''), '+00:00',''),
-                                    '-3 days',
-                                    'weekday 4'
-                                ) AS iso_week_anchor,
-                                generated_at
-                            FROM privilege_snapshots
-                            WHERE generated_at < ?
-                              AND generated_at >= ?
-                        ),
-                        ranked AS (
-                            SELECT
-                                snapshot_id,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY
-                                        org_bucket,
-                                        team_bucket,
-                                        strftime('%Y', iso_week_anchor) || '-' || printf('%02d', cast((strftime('%j', iso_week_anchor) - 1) / 7 + 1 as integer))
-                                    ORDER BY generated_at ASC
-                                ) AS rn
-                            FROM normalized
-                        )
-                        DELETE FROM privilege_snapshots
-                        WHERE snapshot_id IN (
-                            SELECT snapshot_id FROM ranked WHERE rn > 1
-                        )
-                        """
-                        cursor = await conn.execute(
-                            dedupe_sql,
-                            (primary_cutoff.isoformat(), weekly_cutoff.isoformat()),
-                        )
-                        purged_duplicates = _normalize_rowcount(getattr(cursor, "rowcount", None))
+            is_postgres = db_pool.pool is not None
+            purged_legacy, purged_duplicates = await prune_privilege_snapshots(
+                db_pool, now=datetime.now(timezone.utc), primary_days=retention_days, weekly_days=weekly_retention_days,
+            )
 
             row_count = await db_pool.fetchval("SELECT COUNT(*) FROM privilege_snapshots") or 0
             size_bytes = None
