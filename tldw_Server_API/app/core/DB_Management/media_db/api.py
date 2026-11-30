@@ -823,23 +823,19 @@ def get_distinct_media_types(
     *,
     include_deleted: bool = False,
     include_trash: bool = False,
+    limit: int | None = None,
 ) -> list[str]:
     """Return distinct media types through the package-level read contract."""
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
-        return MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types(
-            include_deleted=include_deleted,
-            include_trash=include_trash,
-        )
-    reader = _require_read_method(
-        db,
-        "get_distinct_media_types",
-        error_message="db must expose the Media DB read contract.",
-    )
-    return reader.get_distinct_media_types(
-        include_deleted=include_deleted,
-        include_trash=include_trash,
-    )
+        read_types = MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types
+    else:
+        read_types = _require_read_method(
+            db, "get_distinct_media_types", error_message="db must expose the Media DB read contract."
+        ).get_distinct_media_types
+    # Existing read adapters may implement only the original unbounded signature.
+    limit_options = {"limit": limit} if limit is not None else {}
+    return read_types(include_deleted=include_deleted, include_trash=include_trash, **limit_options)
 
 
 def get_unvectorized_chunk_count(

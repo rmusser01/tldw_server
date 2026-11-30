@@ -134,11 +134,14 @@ def get_distinct_media_types(
     self,
     include_deleted: bool = False,
     include_trash: bool = False,
+    *,
+    limit: int | None = None,
 ) -> list[str]:
     return media_db_api.get_distinct_media_types(
         self,
         include_deleted=include_deleted,
         include_trash=include_trash,
+        limit=limit,
     )
 
 
