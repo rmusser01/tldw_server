@@ -16,6 +16,7 @@
 ####################
 
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Any, Callable, Optional, Union
 
 import numpy as np
 from loguru import logger
+
+from .stt_execution_contract import is_transcription_error_message
 
 logger = logger
 
@@ -48,8 +51,11 @@ def _token_from_mapping(token: Any) -> Optional[dict[str, Any]]:
     if not isinstance(token, dict):
         return None
     text = str(token.get("text", "") or "")
-    start = _safe_float(token.get("start"), 0.0)
-    end = _safe_float(token.get("end"), start)
+    duration = _safe_float(token.get("duration"), math.nan)
+    start = _safe_float(token.get("start"), _safe_float(token.get("end"), math.nan) - duration)
+    end = _safe_float(token.get("end"), start + duration)
+    if not math.isfinite(start) or not math.isfinite(end):
+        return None
     if end < start:
         end = start
     duration = _safe_float(token.get("duration"), max(end - start, 0.0))
@@ -85,7 +91,10 @@ def _extract_tokens_from_mlx_artifact(artifact: Any) -> list[dict[str, Any]]:
         for sentence in raw_sentences:
             if not isinstance(sentence, dict):
                 continue
-            for token in sentence.get("tokens", []):
+            raw_words = sentence.get("tokens")
+            if not isinstance(raw_words, list):
+                continue
+            for token in raw_words:
                 token_norm = _token_from_mapping(token)
                 if token_norm is not None:
                     tokens.append(token_norm)
@@ -101,163 +110,151 @@ def _token_match(a: dict[str, Any], b: dict[str, Any], overlap_duration: float) 
     )
 
 
-def _merge_tokens_midpoint(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Merge token lists by splitting at the midpoint of overlap boundaries."""
-    if not existing:
-        return incoming
-    if not incoming:
-        return existing
-    existing_end = _safe_float(existing[-1].get("end"), 0.0)
-    incoming_start = _safe_float(incoming[0].get("start"), 0.0)
-    cutoff_time = (existing_end + incoming_start) / 2.0
-    return [token for token in existing if _safe_float(token.get("end"), 0.0) <= cutoff_time] + [
-        token for token in incoming if _safe_float(token.get("start"), 0.0) >= cutoff_time
-    ]
+def _longest_contiguous_end(
+    left: list[dict[str, Any]], right: list[dict[str, Any]], duration: float
+) -> Optional[tuple[int, int]]:
+    """Return the ends of the longest accepted run, keeping the first equal run."""
+    previous = [0] * (len(right) + 1)
+    best = 0
+    best_end = None
+    for i, a in enumerate(left):
+        row = [0] * len(previous)
+        for j, b in enumerate(right):
+            if _token_match(a, b, duration):
+                length = previous[j] + 1
+                row[j + 1] = length
+                # For equal lengths, ends have the same row-major order as starts.
+                if length > best:
+                    best, best_end = length, (i, j)
+        previous = row
+    return best_end if best >= len(left) // 2 else None
 
 
-def _merge_tokens_longest_contiguous(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-    *,
-    overlap_duration: float,
-) -> list[dict[str, Any]]:
-    """Merge token lists using the longest contiguous overlap run."""
-    if not existing or not incoming:
-        return existing if existing else incoming
-
-    existing_end = _safe_float(existing[-1].get("end"), float("-inf"))
-    incoming_start = _safe_float(incoming[0].get("start"), float("inf"))
-    if existing_end <= incoming_start:
-        return existing + incoming
-
-    overlap_existing = [
-        token
-        for token in existing
-        if _safe_float(token.get("end"), float("-inf")) > incoming_start - overlap_duration
-    ]
-    overlap_incoming = [
-        token
-        for token in incoming
-        if _safe_float(token.get("start"), float("inf")) < existing_end + overlap_duration
-    ]
-    enough_pairs = len(overlap_existing) // 2
-    if len(overlap_existing) < 2 or len(overlap_incoming) < 2:
-        return _merge_tokens_midpoint(existing, incoming)
-
-    best_contiguous: list[tuple[int, int]] = []
-    for i in range(len(overlap_existing)):
-        for j in range(len(overlap_incoming)):
-            if _token_match(overlap_existing[i], overlap_incoming[j], overlap_duration):
-                current: list[tuple[int, int]] = []
-                k, incoming_idx = i, j
-                while (
-                    k < len(overlap_existing)
-                    and incoming_idx < len(overlap_incoming)
-                    and _token_match(overlap_existing[k], overlap_incoming[incoming_idx], overlap_duration)
-                ):
-                    current.append((k, incoming_idx))
-                    k += 1
-                    incoming_idx += 1
-                if len(current) > len(best_contiguous):
-                    best_contiguous = current
-
-    if len(best_contiguous) < enough_pairs or not best_contiguous:
-        return _merge_tokens_midpoint(existing, incoming)
-
-    existing_overlap_start_idx = len(existing) - len(overlap_existing)
-    overlap_indices_existing = [existing_overlap_start_idx + pair[0] for pair in best_contiguous]
-    overlap_indices_incoming = [pair[1] for pair in best_contiguous]
-
-    merged: list[dict[str, Any]] = []
-    merged.extend(existing[: overlap_indices_existing[0]])
-    for idx in range(len(best_contiguous)):
-        idx_existing = overlap_indices_existing[idx]
-        idx_incoming = overlap_indices_incoming[idx]
-        merged.append(existing[idx_existing])
-        if idx < len(best_contiguous) - 1:
-            next_existing = overlap_indices_existing[idx + 1]
-            next_incoming = overlap_indices_incoming[idx + 1]
-            gap_existing = existing[idx_existing + 1 : next_existing]
-            gap_incoming = incoming[idx_incoming + 1 : next_incoming]
-            merged.extend(gap_incoming if len(gap_incoming) > len(gap_existing) else gap_existing)
-    merged.extend(incoming[overlap_indices_incoming[-1] + 1 :])
-    return merged
-
-
-def _merge_tokens_longest_common_subsequence(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-    *,
-    overlap_duration: float,
-) -> list[dict[str, Any]]:
-    """Merge token lists by aligning the overlap region with LCS matching."""
-    if not existing or not incoming:
-        return existing if existing else incoming
-
-    existing_end = _safe_float(existing[-1].get("end"), float("-inf"))
-    incoming_start = _safe_float(incoming[0].get("start"), float("inf"))
-    if existing_end <= incoming_start:
-        return existing + incoming
-
-    overlap_existing = [
-        token
-        for token in existing
-        if _safe_float(token.get("end"), float("-inf")) > incoming_start - overlap_duration
-    ]
-    overlap_incoming = [
-        token
-        for token in incoming
-        if _safe_float(token.get("start"), float("inf")) < existing_end + overlap_duration
-    ]
-    if len(overlap_existing) < 2 or len(overlap_incoming) < 2:
-        return _merge_tokens_midpoint(existing, incoming)
-
-    dp = [[0 for _ in range(len(overlap_incoming) + 1)] for _ in range(len(overlap_existing) + 1)]
-    for i in range(1, len(overlap_existing) + 1):
-        for j in range(1, len(overlap_incoming) + 1):
-            if _token_match(overlap_existing[i - 1], overlap_incoming[j - 1], overlap_duration):
+def _subsequence_pairs(
+    left: list[dict[str, Any]], right: list[dict[str, Any]], duration: float
+) -> list[tuple[int, int]]:
+    """Align the overlap, retaining the existing leftward backtracking tie break."""
+    dp = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
+    for i, a in enumerate(left, 1):
+        for j, b in enumerate(right, 1):
+            if _token_match(a, b, duration):
                 dp[i][j] = dp[i - 1][j - 1] + 1
             else:
                 dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
-
-    pairs: list[tuple[int, int]] = []
-    i = len(overlap_existing)
-    j = len(overlap_incoming)
-    while i > 0 and j > 0:
-        if _token_match(overlap_existing[i - 1], overlap_incoming[j - 1], overlap_duration):
-            pairs.append((i - 1, j - 1))
-            i -= 1
-            j -= 1
+    pairs = []
+    i, j = len(left), len(right)
+    while i and j:
+        if _token_match(left[i - 1], right[j - 1], duration):
+            i, j = i - 1, j - 1
+            pairs.append((i, j))
         elif dp[i - 1][j] > dp[i][j - 1]:
             i -= 1
         else:
             j -= 1
-
     pairs.reverse()
-    if not pairs:
-        return _merge_tokens_midpoint(existing, incoming)
+    return pairs
 
-    existing_overlap_start_idx = len(existing) - len(overlap_existing)
-    overlap_indices_existing = [existing_overlap_start_idx + pair[0] for pair in pairs]
-    overlap_indices_incoming = [pair[1] for pair in pairs]
 
-    merged: list[dict[str, Any]] = []
-    merged.extend(existing[: overlap_indices_existing[0]])
-    for idx in range(len(pairs)):
-        idx_existing = overlap_indices_existing[idx]
-        idx_incoming = overlap_indices_incoming[idx]
-        merged.append(existing[idx_existing])
-        if idx < len(pairs) - 1:
-            next_existing = overlap_indices_existing[idx + 1]
-            next_incoming = overlap_indices_incoming[idx + 1]
-            gap_existing = existing[idx_existing + 1 : next_existing]
-            gap_incoming = incoming[idx_incoming + 1 : next_incoming]
-            merged.extend(gap_incoming if len(gap_incoming) > len(gap_existing) else gap_existing)
-    merged.extend(incoming[overlap_indices_incoming[-1] + 1 :])
-    return merged
+class _TimedTokenBuffer:
+    """Retain the settled prefix and index the earliest token a new window could affect."""
+
+    def __init__(self, tokens: list[dict[str, Any]]) -> None:
+        self.tokens = tokens
+        self._max_ends: list[float] = []
+        self._index(tokens)
+
+    def _index(self, tokens: list[dict[str, Any]]) -> None:
+        maximum = self._max_ends[-1] if self._max_ends else -math.inf
+        for token in tokens:
+            end = _safe_float(token.get("end"), 0.0)
+            # A NaN must be checked by the midpoint filter. A prefix maximum
+            # remains searchable even when individual token ends move backward.
+            maximum = max(maximum, end) if not math.isnan(end) else math.inf
+            self._max_ends.append(maximum)
+
+    def text_after(self, start: float) -> str:
+        """Read the previous timed words that can appear in an overlapping text-only window."""
+        first = bisect_right(self._max_ends, start)
+        return "".join(self.tokens[i]["text"] for i in range(first, len(self.tokens)) if self.tokens[i]["end"] > start)
+
+    def _replace_tail(self, start: int, tail: list[dict[str, Any]]) -> None:
+        self.tokens[start:] = tail
+        del self._max_ends[start:]
+        self._index(tail)
+
+    def _midpoint(self, incoming: list[dict[str, Any]]) -> None:
+        midpoint = (_safe_float(self.tokens[-1].get("end")) + _safe_float(incoming[0].get("start"))) / 2
+        # NaN does not satisfy <=, even for a malformed token with a NaN end.
+        start = bisect_right(self._max_ends, midpoint) if math.isfinite(midpoint) else 0
+        tail = [t for t in self.tokens[start:] if _safe_float(t.get("end")) <= midpoint]
+        tail.extend(t for t in incoming if _safe_float(t.get("start")) >= midpoint)
+        self._replace_tail(start, tail)
+
+    def merge(self, incoming: list[dict[str, Any]], duration: float, strategy: "MergeAlgorithm") -> None:
+        if not incoming:
+            return
+        existing = self.tokens
+        if (
+            not existing
+            or strategy == MergeAlgorithm.SIMPLE
+            or _safe_float(existing[-1].get("end"), -math.inf) <= _safe_float(incoming[0].get("start"), math.inf)
+        ):
+            self._replace_tail(len(existing), incoming)
+            return
+
+        cutoff = _safe_float(incoming[0].get("start"), math.inf) - duration
+        start = bisect_right(self._max_ends, cutoff)
+        left = [
+            existing[i] for i in range(start, len(existing)) if _safe_float(existing[i].get("end"), -math.inf) > cutoff
+        ]
+        limit = _safe_float(existing[-1].get("end"), -math.inf) + duration
+        right = [t for t in incoming if _safe_float(t.get("start"), math.inf) < limit]
+        # Preserve the historical mapping from filtered overlaps to the two raw
+        # lists, including inputs with missing or out-of-order timestamps.
+        offset = len(existing) - len(left)
+        if min(len(left), len(right)) >= 2:
+            if strategy == MergeAlgorithm.LCS:
+                pairs = _subsequence_pairs(left, right, duration)
+                if pairs:
+                    self._splice_pairs(offset, incoming, pairs)
+                    return
+            else:
+                end = _longest_contiguous_end(left, right, duration)
+                if end is not None:
+                    i, j = end
+                    self._replace_tail(offset + i + 1, incoming[j + 1 :])
+                    return
+        self._midpoint(incoming)
+
+    def _splice_pairs(self, offset: int, incoming: list[dict[str, Any]], pairs: list[tuple[int, int]]) -> None:
+        start = offset + pairs[0][0] + 1
+        tail: list[dict[str, Any]] = []
+        for (i, j), (next_i, next_j) in zip(pairs, pairs[1:]):
+            if next_j - j > next_i - i:
+                tail.extend(incoming[j + 1 : next_j])
+            else:
+                tail.extend(self.tokens[offset + i + 1 : offset + next_i])
+            tail.append(self.tokens[offset + next_i])
+        tail.extend(incoming[pairs[-1][1] + 1 :])
+        self._replace_tail(start, tail)
+
+
+def _merge_tokens_longest_contiguous(
+    existing: list[dict[str, Any]], incoming: list[dict[str, Any]], *, overlap_duration: float
+) -> list[dict[str, Any]]:
+    """Merge two independent token lists without modifying either input."""
+    buffer = _TimedTokenBuffer(list(existing))
+    buffer.merge(incoming, overlap_duration, MergeAlgorithm.MIDDLE)
+    return buffer.tokens
+
+
+def _merge_tokens_longest_common_subsequence(
+    existing: list[dict[str, Any]], incoming: list[dict[str, Any]], *, overlap_duration: float
+) -> list[dict[str, Any]]:
+    """Merge two independent token lists with the LCS alignment."""
+    buffer = _TimedTokenBuffer(list(existing))
+    buffer.merge(incoming, overlap_duration, MergeAlgorithm.LCS)
+    return buffer.tokens
 
 
 def _tokens_to_sentence_dicts(tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -668,14 +665,203 @@ class LCSMergeTranscriber(BufferedTranscriber):
         return L[m][n]
 
 
+@dataclass
+class _RecognitionSpan:
+    """A run of timed tokens or text recognized within an actual audio window."""
+
+    start: float
+    end: float
+    text: str = ""
+    timed: Optional[_TimedTokenBuffer] = None
+    sentence_timing: bool = False
+    partial_tokens: Optional[list[dict[str, Any]]] = None
+
+
+def _overlapping_words(spans: list[_RecognitionSpan], incoming: str, start: float) -> int:
+    """Count words shared by the incoming prefix and the still-overlapping transcript suffix."""
+    right = incoming.split()
+    remaining = len(right)
+    suffix = []
+    for span in reversed(spans):
+        if not remaining or span.end <= start:
+            break
+        text = span.text if span.timed is None else span.timed.text_after(start)
+        words = text.rsplit(maxsplit=remaining)[-remaining:]
+        suffix.append(words)
+        remaining -= len(words)
+
+    # Longest prefix of the incoming words which is also a suffix of the left
+    # boundary. A separator prevents matching past the end of the incoming words.
+    sequence = [*right, None, *(word for part in reversed(suffix) for word in part)]
+    prefix = [0] * len(sequence)
+    for i in range(1, len(sequence)):
+        matched = prefix[i - 1]
+        while matched and sequence[i] != sequence[matched]:
+            matched = prefix[matched - 1]
+        prefix[i] = matched + int(sequence[i] == sequence[matched])
+    return prefix[-1]
+
+
+def _word_evidence_in_text(text: str, tokens: list[dict[str, Any]], first: int, stop: int) -> list[dict[str, Any]]:
+    """Keep observed words that occur, in order, within the retained slice of a partial transcript."""
+    retained = []
+    position = 0
+    for token in tokens:
+        value = token["text"].strip()
+        if not value:
+            continue
+        found = text.find(value, position)
+        if found >= 0:
+            position = found + len(value)
+            if first <= found and position <= stop:
+                retained.append(token)
+    return retained
+
+
+def _trim_previous_words(spans: list[_RecognitionSpan], shared: int, *, include_sentences: bool) -> int:
+    """Remove repeated text when the incoming recognition supplies better timing."""
+    while shared and spans:
+        span = spans[-1]
+        if span.timed is not None or ((span.partial_tokens or span.sentence_timing) and not include_sentences):
+            break
+        parts = span.text.rsplit(maxsplit=shared)
+        if len(parts) > shared:
+            if span.partial_tokens:
+                span.partial_tokens = _word_evidence_in_text(span.text, span.partial_tokens, 0, len(parts[0]))
+            span.text = parts[0]
+            return 0
+        shared -= len(parts)
+        spans.pop()
+    return shared
+
+
+def _append_text_spans(spans: list[_RecognitionSpan], incoming: list[_RecognitionSpan], dedupe: bool) -> None:
+    """Match only the boundary between calls. Repetitions within a call are speech."""
+    shared = 0
+    if dedupe and spans and spans[-1].end > incoming[0].start:
+        boundary = [part for part in incoming if part.start < spans[-1].end]
+        shared = _overlapping_words(spans, " ".join(part.text for part in boundary), incoming[0].start)
+        if all(part.sentence_timing or part.partial_tokens for part in boundary):
+            shared = _trim_previous_words(spans, shared, include_sentences=False)
+    for part in incoming:
+        if shared:
+            remainder = part.text.split(maxsplit=shared)
+            if len(remainder) <= shared:
+                shared -= len(remainder)
+                if spans and spans[-1].timed is None and not spans[-1].sentence_timing:
+                    spans[-1].end = max(spans[-1].end, part.end)
+                continue
+            if part.partial_tokens:
+                # Only retain word evidence for the suffix that will be published.
+                cut = len(part.text) - len(remainder[-1])
+                part.partial_tokens = _word_evidence_in_text(part.text, part.partial_tokens, cut, len(part.text))
+            part.text = remainder[-1]
+            shared = 0
+        spans.append(part)
+
+
+def _window_parts(result: Any, start: float, end: float) -> list[_RecognitionSpan]:
+    """Separate complete timing, partial word evidence and text within one provider call."""
+    if not isinstance(result, dict):
+        text = str(result or "").strip()
+        return [_RecognitionSpan(start, end, text=text)] if text else []
+
+    def piece(row: dict[str, Any], words: list[dict[str, Any]], *, sentence: bool) -> _RecognitionSpan:
+        text = str(row.get("text") or "").strip()
+        raw = row.get("tokens")
+        if not text and isinstance(raw, list):
+            text = "".join(str(t.get("text") or "") for t in raw if isinstance(t, dict)).strip()
+        timed_text = "".join(word["text"] for word in words).strip()
+        for word in words:
+            word["start"] += start
+            word["end"] += start
+            word["duration"] = max(word["end"] - word["start"], 0.0)
+        if words and (not text or text.split() == timed_text.split()):
+            return _RecognitionSpan(start, end, timed=_TimedTokenBuffer(words))
+        if words:
+            words = _word_evidence_in_text(text, words, 0, len(text))
+        begin = _safe_float(row.get("start"), math.nan)
+        finish = _safe_float(row.get("end"), math.nan)
+        if sentence and 0 <= begin < finish and math.isfinite(finish):
+            return _RecognitionSpan(
+                start + begin, start + finish, text=text, sentence_timing=True, partial_tokens=words
+            )
+        return _RecognitionSpan(start, end, text=text, partial_tokens=words)
+
+    words = _extract_tokens_from_mlx_artifact(result)
+    text = str(result.get("text") or "").strip()
+    if words and text and text.split() == "".join(t["text"] for t in words).split():
+        return [piece(result, words, sentence=False)]
+    sentences = result.get("sentences")
+    if isinstance(sentences, list) and sentences:
+        rows = [s for s in sentences if isinstance(s, dict) and str(s.get("text") or "").strip()]
+        sentence_text = " ".join(str(s["text"]).strip() for s in rows)
+        if rows and (not text or text.split() == sentence_text.split()):
+            # The normalizer also exposes sentence tokens as a flat list. Use
+            # the sentence structure if it accounts for all the word evidence.
+            groups = [_extract_tokens_from_mlx_artifact(row) for row in rows]
+            if [word for group in groups for word in group] == words:
+                parts = [piece(row, group, sentence=True) for row, group in zip(rows, groups)]
+                if any(part.timed is None for part in parts):
+                    return parts
+    part = piece(result, words, sentence=False)
+    return [part] if part.text or part.timed is not None else []
+
+
+def _append_span(
+    spans: list[_RecognitionSpan], part: _RecognitionSpan, overlap: float, strategy: MergeAlgorithm
+) -> None:
+    buffer = part.timed
+    if buffer is None:
+        _append_text_spans(spans, [part], strategy != MergeAlgorithm.SIMPLE)
+        return
+    tokens, start, end = buffer.tokens, part.start, part.end
+    if spans and spans[-1].timed is None and spans[-1].end > start and strategy != MergeAlgorithm.SIMPLE:
+        # Remove duplicated words from coarse windows, keeping the recognizer's
+        # timing for those words in the incoming window.
+        boundary = "".join(t["text"] for t in tokens if t["start"] < spans[-1].end)
+        shared = _overlapping_words(spans, boundary, start)
+        _trim_previous_words(spans, shared, include_sentences=True)
+    if spans and spans[-1].timed is not None:
+        spans[-1].timed.merge(tokens, overlap, strategy)
+        spans[-1].end = end
+    else:
+        spans.append(part)
+
+
+def _buffered_artifact(spans: list[_RecognitionSpan]) -> dict[str, Any]:
+    """Include untimed speech in public sentence order, retaining only observed word times."""
+    text_parts: list[str] = []
+    tokens: list[dict[str, Any]] = []
+    sentences: list[dict[str, Any]] = []
+    for span in spans:
+        if span.timed is None:
+            text_parts.append(span.text)
+            words = span.partial_tokens or []
+            tokens.extend(words)
+            sentence = {"text": span.text, "start": span.start, "end": span.end, "tokens": words}
+            if not span.sentence_timing:
+                sentence["timing_source"] = "chunk"
+            sentences.append(sentence)
+        else:
+            observed = span.timed.tokens
+            tokens.extend(observed)
+            text = "".join(t["text"] for t in observed).strip()
+            if text:
+                text_parts.append(text)
+            sentences.extend(_tokens_to_sentence_dicts(observed))
+    has_timing = bool(tokens) or any(span.sentence_timing for span in spans)
+    return {"text": " ".join(text_parts), "tokens": tokens, "sentences": sentences if has_timing else []}
+
+
 def transcribe_long_audio(
     audio_path: Union[str, Path, np.ndarray],
-    model_name: str = 'parakeet',
-    variant: str = 'mlx',
+    model_name: str = "parakeet",
+    variant: str = "mlx",
     chunk_duration: float = 30.0,
     total_buffer: Optional[float] = None,
-    merge_algo: str = 'middle',
-    device: str = 'cpu',
+    merge_algo: str = "middle",
+    device: str = "cpu",
     progress_callback: Optional[Callable[[int, int], None]] = None,
     *,
     return_structured: bool = False,
@@ -782,72 +968,29 @@ def transcribe_long_audio(
 
         chunks = transcriber._create_chunks(audio_data)
         total_chunks = len(chunks)
-        merged_tokens: list[dict[str, Any]] = []
-        fallback_text_chunks: list[str] = []
+        spans: list[_RecognitionSpan] = []
 
         for idx, chunk in enumerate(chunks):
-            chunk_result = transcribe_chunk(chunk["audio"])
+            result = transcribe_chunk(chunk["audio"])
             if progress_callback:
                 progress_callback(idx + 1, total_chunks)
+            if is_transcription_error_message(result):
+                return result
+            start = _safe_float(chunk.get("start"))
+            end = _safe_float(chunk.get("end"), start + len(chunk["audio"]) / sample_rate)
+            parts = _window_parts(result, start, end)
+            if not parts:
+                continue
+            strategy = config.merge_algo
+            if all(part.timed is None for part in parts):
+                _append_text_spans(spans, parts, strategy != MergeAlgorithm.SIMPLE)
+                continue
+            overlap = max(_safe_float(chunk.get("overlap_start")), _safe_float(chunk.get("overlap_end")), 0.0)
+            for part in parts:
+                _append_span(spans, part, overlap, strategy)
+                strategy = MergeAlgorithm.SIMPLE
 
-            if isinstance(chunk_result, dict):
-                tokens = _extract_tokens_from_mlx_artifact(chunk_result)
-                if tokens:
-                    chunk_start = _safe_float(chunk.get("start"), 0.0)
-                    for token in tokens:
-                        token["start"] = _safe_float(token.get("start"), 0.0) + chunk_start
-                        token["end"] = _safe_float(token.get("end"), token["start"]) + chunk_start
-                        if token["end"] < token["start"]:
-                            token["end"] = token["start"]
-                        token["duration"] = max(token["end"] - token["start"], 0.0)
-
-                    if not merged_tokens:
-                        merged_tokens = tokens
-                    else:
-                        overlap_for_merge = max(
-                            _safe_float(chunk.get("overlap_start"), 0.0),
-                            _safe_float(chunk.get("overlap_end"), 0.0),
-                            0.0,
-                        )
-                        if config.merge_algo == MergeAlgorithm.LCS:
-                            merged_tokens = _merge_tokens_longest_common_subsequence(
-                                merged_tokens,
-                                tokens,
-                                overlap_duration=overlap_for_merge,
-                            )
-                        elif config.merge_algo == MergeAlgorithm.SIMPLE:
-                            merged_tokens.extend(tokens)
-                        else:
-                            merged_tokens = _merge_tokens_longest_contiguous(
-                                merged_tokens,
-                                tokens,
-                                overlap_duration=overlap_for_merge,
-                            )
-                else:
-                    chunk_text = str(chunk_result.get("text", "")).strip()
-                    if chunk_text:
-                        fallback_text_chunks.append(chunk_text)
-            else:
-                chunk_text = str(chunk_result).strip()
-                if chunk_text:
-                    fallback_text_chunks.append(chunk_text)
-
-        if merged_tokens:
-            sentences = _tokens_to_sentence_dicts(merged_tokens)
-            text = "".join(str(token.get("text", "")) for token in merged_tokens).strip()
-            if not text and sentences:
-                text = " ".join(str(sentence.get("text", "")) for sentence in sentences).strip()
-            return {
-                "text": text,
-                "sentences": sentences,
-                "tokens": merged_tokens,
-            }
-
-        return {
-            "text": " ".join(fallback_text_chunks).strip(),
-            "sentences": [],
-            "tokens": [],
-        }
+        return _buffered_artifact(spans)
 
     # Process audio with legacy text merge
     return transcriber.process_audio(
