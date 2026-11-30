@@ -2578,6 +2578,20 @@ class CharactersRAGDB:
             return TransactionContextManager(self)
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
 
+    @contextlib.contextmanager
+    def savepoint_transaction(self) -> Iterator[Any]:
+        """Keep one compound operation atomic, including within a caller-owned transaction."""
+        with self.transaction() as conn:
+            conn.execute("SAVEPOINT chacha_compound_write")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chacha_compound_write")
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+                raise
+            else:
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+
     # --- Schema Initialization and Migration ---
     @classmethod
     def _prepare_sqlite_schema_drift_fixture(
@@ -2915,20 +2929,6 @@ class CharactersRAGDB:
             row,
             ["capture_metadata_json", "analysis_json", "content_budget_json"],
         ) if row else None
-
-    @contextlib.contextmanager
-    def savepoint_transaction(self) -> Iterator[Any]:
-        """Keep one compound operation atomic, including within a caller-owned transaction."""
-        with self.transaction() as conn:
-            conn.execute("SAVEPOINT chacha_compound_write")
-            try:
-                yield conn
-            except BaseException:
-                conn.execute("ROLLBACK TO SAVEPOINT chacha_compound_write")
-                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
-                raise
-            else:
-                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
 
     def lock_note_clipper_state(self, clip_id: str, *, conn: Any) -> tuple[dict, dict] | None:
         """Lock the live owner note before its sidecar, as note delete/restore also do."""
