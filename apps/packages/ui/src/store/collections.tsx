@@ -32,6 +32,8 @@ interface ReadingListState {
   itemsPageSize: number
   itemsSearch: string
   selectedItemId: string | null
+  // Reopening the same item starts a new visit and invalidates the previous drawer's work.
+  itemDetailVisit: number
   currentItem: ReadingItem | null
   currentItemLoading: boolean
   // Filters
@@ -142,8 +144,8 @@ interface ReadingListActions {
   setSortOrder: (order: "asc" | "desc") => void
   setAvailableTags: (tags: string[]) => void
   addItem: (item: ReadingItemSummary) => void
-  updateItemInList: (id: string, updates: Partial<ReadingItemSummary>) => void
-  removeItem: (id: string) => void
+  updateItemInList: (id: string, updates: Partial<ReadingItem>, updateDetail?: boolean) => void
+  removeItem: (id: string, updateDetail?: boolean) => void
   resetFilters: () => void
 }
 
@@ -253,6 +255,7 @@ const initialReadingListState: ReadingListState = {
   itemsPageSize: 20,
   itemsSearch: "",
   selectedItemId: null,
+  itemDetailVisit: 0,
   currentItem: null,
   currentItemLoading: false,
   filterStatus: "all",
@@ -341,7 +344,7 @@ const initialState = {
 // Store
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set) => ({
+export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set, get) => ({
   ...initialState,
   readingImports: new Map(),
 
@@ -356,7 +359,12 @@ export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set
   setItemsPage: (itemsPage) => set({ itemsPage }),
   setItemsPageSize: (itemsPageSize) => set({ itemsPageSize, itemsPage: 1 }),
   setItemsSearch: (itemsSearch) => set({ itemsSearch, itemsPage: 1 }),
-  setSelectedItemId: (selectedItemId) => set({ selectedItemId }),
+  setSelectedItemId: (selectedItemId) => {
+    const state = get()
+    if (!state.itemDetailOpen) return set({ selectedItemId })
+    if (selectedItemId) state.openItemDetail(selectedItemId)
+    else state.closeItemDetail()
+  },
   setCurrentItem: (currentItem) => set({ currentItem }),
   setCurrentItemLoading: (currentItemLoading) => set({ currentItemLoading }),
   setFilterStatus: (filterStatus) => set({ filterStatus, itemsPage: 1 }),
@@ -375,23 +383,23 @@ export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set
       itemsTotal: state.itemsTotal + 1
     })),
 
-  updateItemInList: (id, updates) =>
+  updateItemInList: (id, updates, updateDetail = true) =>
     set((state) => ({
       items: state.items.map((item) =>
         item.id === id ? { ...item, ...updates } : item
       ),
       currentItem:
-        state.currentItem?.id === id
+        updateDetail && state.currentItem?.id === id
           ? { ...state.currentItem, ...updates }
           : state.currentItem
     })),
 
-  removeItem: (id) =>
+  removeItem: (id, updateDetail = true) =>
     set((state) => ({
       items: state.items.filter((item) => item.id !== id),
       itemsTotal: Math.max(0, state.itemsTotal - 1),
-      selectedItemId: state.selectedItemId === id ? null : state.selectedItemId,
-      currentItem: state.currentItem?.id === id ? null : state.currentItem
+      selectedItemId: updateDetail && state.selectedItemId === id ? null : state.selectedItemId,
+      currentItem: updateDetail && state.currentItem?.id === id ? null : state.currentItem
     })),
 
   resetFilters: () =>
@@ -556,11 +564,25 @@ export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set
 
   setActiveTab: (activeTab) => set({ activeTab }),
 
-  openItemDetail: (id) =>
-    set({ itemDetailOpen: true, selectedItemId: id }),
+  openItemDetail: (id) => {
+    const state = get()
+    if (state.itemDetailOpen && state.selectedItemId === id) return
+    set({
+      itemDetailOpen: true,
+      selectedItemId: id,
+      itemDetailVisit: state.itemDetailVisit + 1,
+      currentItem: null,
+      currentItemLoading: true
+    })
+  },
 
   closeItemDetail: () =>
-    set({ itemDetailOpen: false, selectedItemId: null, currentItem: null }),
+    set({
+      itemDetailOpen: false,
+      selectedItemId: null,
+      currentItem: null,
+      currentItemLoading: false
+    }),
 
   openAddUrlModal: () => set({ addUrlModalOpen: true }),
 
@@ -605,7 +627,7 @@ export const useCollectionsStore = createWithEqualityFn<CollectionsState>()((set
       deleteTargetType: null
     }),
 
-  resetStore: () => set(initialState)
+  resetStore: () => set((state) => ({ ...initialState, itemDetailVisit: state.itemDetailVisit }))
 }))
 
 /** Compare the pending submission or accepted job before updating this owner's receipt. */
