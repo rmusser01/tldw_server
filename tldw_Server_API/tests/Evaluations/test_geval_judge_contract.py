@@ -81,7 +81,9 @@ async def test_mounted_selection_matches_paid_calls_returned_and_stored_scores(
     assert stored["metrics"] == dict.fromkeys(expected, 2.0)
 
 
-@pytest.mark.parametrize("status,expected_calls,successful", [(404, 1, False), (503, 3, False), (503, 3, True)])
+@pytest.mark.parametrize("status,expected_calls,successful", [
+    (404, 1, False), (501, 1, False), (505, 1, False), (429, 3, False), (503, 3, False), (503, 3, True),
+])
 def test_provider_retries_only_transient_faults(monkeypatch, status, expected_calls, successful):
     attempts = 0
 
