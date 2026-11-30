@@ -104,6 +104,9 @@ export const isServicePromptRequestPath = (
   const pathname = readCanonicalPathname(path)
   if (!pathname) return false
   const requestMethod = String(method || "GET").toUpperCase()
+  if (pathname === "/api/v1/reading/items" || pathname === "/api/v1/reading/highlights" ||
+    /^\/api\/v1\/reading\/items\/[1-9][0-9]*\/highlights$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/reading\/highlights\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
   if (requestMethod === "GET" && /^\/api\/v1\/storage\/files\/[1-9][0-9]*\/download$/.test(pathname)) return true
   if (requestMethod === "GET" && (
     pathname === "/api/v1/agent-orchestration/projects" ||

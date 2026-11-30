@@ -1517,6 +1517,7 @@ export type ApiPath =
   | "/api/v1/reading/digests/schedules"
   | "/api/v1/reading/digests/schedules/{schedule_id}"
   | "/api/v1/reading/export"
+  | "/api/v1/reading/highlights"
   | "/api/v1/reading/highlights/{highlight_id}"
   | "/api/v1/reading/import"
   | "/api/v1/reading/import/jobs"
