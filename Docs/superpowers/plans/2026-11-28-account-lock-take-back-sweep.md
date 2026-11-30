@@ -534,12 +534,22 @@ async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkey
   - The audit metadata carries `since`, at most 50 ids per kind and `paused_counts`.
   - A take-back that swept something and did not finish logs a warning with the counts.
   - The test fixture makes the content backend resolve to none; test helpers close their PostgreSQL scheduler pools.
-  - Found by the PostgreSQL test of the retry drop: `WorkflowsDatabase.list_webhook_dlq_due` and `list_webhook_dlq_all` called a `_fetchall_backend` that did not exist, so on a PostgreSQL content database the retry worker and the retry list failed on every call. The helper is added; the both-backends test reads through it.
+  - Found by the PostgreSQL test of the retry drop: `WorkflowsDatabase.list_webhook_dlq_all` and `list_webhook_dlq_due` called a `_fetchall_backend` that did not exist, so on a PostgreSQL content database the retry list and the retry worker failed on every call. `list_webhook_dlq_all`, which the sweep reads, now reads through `_execute_backend`. The worker's read is left as it is: with it repaired the worker would run on PostgreSQL for the first time, and its path there has two more defects (follow-up `TASK-NEW-2`).
+- After the re-review of the fix round (2026-11-30; no Critical or Important finding), these of its minor points were taken up before the review that precedes the push:
+  - Each worker-thread step is given a `stop` event, set when its kind is over, and checks it before each row: a worker that outlived its deadline went on pausing and cancelling after the unlock.
+  - The notice shows the count of what was removed also for a kind a later attempt could not check.
+  - A workspace share whose `updated_at` cannot be read is revoked, as the rule for unreadable times says.
+  - Characters that look like a double quote are replaced inside a name; the notice write has the same 20 seconds as a sweep step; the warning for a take-back that wrote no notice no longer says it did not finish.
+  - A test forces a cancel that is refused twice; the fixture also clears `TLDW_CONTENT_DB_BACKEND`.
 
 ## Known limits after this PR
 
 - The link refusals read the blocked-owner snapshot of the background pause: a link of an owner blocked in another process works for up to about 30 seconds more, and while the snapshot cannot be read the links are served.
-- The prototype workspace tables do not exist on a PostgreSQL store, so there are no prototype collaborators to revoke there; the sweep counts a table that was never created as checked.
+- The prototype workspace tables do not exist on a PostgreSQL store, so there are no prototype collaborators to revoke there; the collaborator read treats tables that were never created as no rows.
+- Workspace shares to a team or an organisation of a locked or deactivated owner keep serving during the lock: only public share links and prototype collaborator tokens are refused.
+- The take-back notice is an ordinary notification: a credential that survives the take-back can mark it read or dismiss it, a read one is pruned after 30 days, and two take-backs that finish in the same second share one notice key (the second notice is not written).
+- For the kinds that are counted, what a step had removed before it failed is not counted.
+- On a PostgreSQL content database nothing retries a failed completion webhook: the retry worker cannot read its due rows there (older than this change; `TASK-NEW-2`). The sweep still deletes the account's rows.
 
 - A take-back that gives up after three lost compare-and-sets, fails after its sweep (another account took the address meanwhile, `TakeBackUnavailableError`, or the SSO link deletion raised) or is cancelled leaves the account locked with its automations paused and writes no notice (a warning with the counts is logged). If it had not yet restored the address, a later take-back sweeps again, finds them already paused and its notice does not list them. If it had, no later take-back is possible: the next link is a plain unlock and no notice is ever written (ADR 104, Known limits).
 - During the sweep the account's automations stop at once only in the process running the take-back; other processes see the lock up to 30 seconds later, and a fire that read `enabled` before the sweep's write runs once.
@@ -547,7 +557,7 @@ async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkey
 - A take-back request cancelled after its compare-and-set (during its final wait of up to a second, the audit write or the notice write) leaves the account unlocked and swept, and the audit event, the notice or both unwritten.
 - A paused automation turned back on runs as the intruder left it: inputs, URLs, delivery addresses, and an agent trigger's secret until the owner changes it. A watchlist job keeps showing active while its schedule is disabled, until the owner edits it (`api/v1/endpoints/watchlists.py:3987-3996` copies `active` into the schedule).
 - Every automation of the account is paused once, including the owner's own (owner decision 1).
-- A store that fails, or does not answer within the 20 seconds each kind gets, is named in the notice and the audit event; nothing retries it. A step past its deadline may still finish in its worker thread.
+- A store that fails, or does not answer within the 20 seconds each kind gets, is named in the notice and the audit event; nothing retries it. A step past its deadline is told to stop and stops before its next row; the statement it is in may still finish.
 - Queued jobs of the account, including any the intruder queued before the lock, run within 30 seconds of the take-back, and one stale slot per reminder, reading digest, connector sync and ingestion source runs (owner decision 3; a recurring question is a paused definition and its queued job skips). They work inside the account and spend its quota; the owner sees and can cancel them. Jobs already running finish. Cancelling them was considered and not built: it would wedge reminders and probably digests, leave Chatbooks and VN export records showing queued, and delete staged uploads (the facts under owner decision 3).
 - A workflow run the take-back cancels while it is mid-step stops at its next boundary, and a run it cancels while it waits runs the step it was waiting before once (`core/Workflows/engine.py`, the wait returns on the cancel request). Only runs of tenant `default` are listed: the users table holds no tenant claim, so a run created under another tenant claim is not reached.
 - A plain unlock sweeps nothing and does not list what was created during the lock (owner decision 2).
