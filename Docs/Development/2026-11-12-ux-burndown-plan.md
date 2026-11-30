@@ -230,6 +230,22 @@ merge order is 8A, 8B, 8C.
 - A new chat's first load no longer flashes "Loading selected history";
   other loads show it after 300 ms.
 
+### Waves 9–12: after Wave 8
+
+Wave 8 landed P5 and CM-14 (#3611). Its other items were waiting on #3435,
+#3226 and D7 P7. #3435 merged on 2026-11-16, and #3226 is parked [24], so
+they run in this order, one wave at a time:
+
+- **Wave 9:** XP-16 duplicate reads (the rest after #3435), using the
+  bootstrap's verified principal [25], plus the four KnowledgeQA and
+  ResearchWorkspace smooth-scroll files.
+- **Wave 10:** Notes: NO-03, NL-06 [17], NL-10 [18], the G08 Notes side,
+  XP-03, XS-13 slice 1, the XP-04 note side and the backlink resolving state.
+  NL-10 and XP-18 share one server-side pin field [13].
+- **Wave 11:** D7 P7 (side-panel tabs become views, snapshot v3) plus the
+  XP-18 tab pins.
+- **Wave 12:** #3182, the Sync v2 outbox (backend, L) [20].
+
 ## Owner decisions
 
 **Answered 2026-11-19:** the owner accepted the recommended answer for every
@@ -283,6 +299,16 @@ question below ("go with your recommendations"):
 23. Replies that stay client-settled keep losing the output-limit marker and
     model after a reload. This is accepted and documented; the client does not
     write generation metadata (D7 §4.2(d)). Revisit with #3182.
+
+**Answered 2026-11-29** (sequencing after Wave 8, both as recommended):
+
+24. #3226 (Notes structured editing): the owner's draft has been untouched
+    since 11-02, conflicts with dev, and uses migrations 78 and 82, which dev
+    has long since taken (dev is at 86/92). It is parked like #3071/#3159
+    [21]: it stays open but holds nothing up. NO-03, NL-06, NL-10, the G08
+    Notes side and #3182 go ahead on dev.
+25. XP-16: the Notes graph-authority check may reuse the principal that the
+    bootstrap verified, for the same token generation.
 
 The original questions:
 
@@ -738,4 +764,6 @@ review fixes went on the lanes. The lanes were merged into
 | 5 | Landed (#3461, 2026-11-13) |
 | 6 | Landed (#3526, 2026-11-22) |
 | 7 | Landed (#3559, 2026-11-22) |
-| 8 | P5 and CM-14 integrated, PR pending; the rest blocked |
+| 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
+| 9 | Next: XP-16 |
+| 10–12 | Planned (see "Waves 9–12") |
