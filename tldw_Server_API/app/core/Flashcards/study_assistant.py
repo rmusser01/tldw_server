@@ -101,12 +101,9 @@ def _normalize_string_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def _normalize_history(
-    messages: list[dict[str, Any]], *, max_history_messages: int, max_field_chars: int
-) -> list[dict[str, Any]]:
-    recent = messages[-max(0, int(max_history_messages)) :] if max_history_messages >= 0 else list(messages)
+def _normalize_history(messages: list[dict[str, Any]], *, max_field_chars: int) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
-    for item in recent:
+    for item in messages:
         normalized.append(
             {
                 "id": item.get("id"),
@@ -148,7 +145,7 @@ def build_flashcard_assistant_context(
         context_type="flashcard",
         flashcard_uuid=flashcard_uuid,
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
     provenance_store = FlashcardProvenanceStore(db)
     provenance = provenance_store.read_flashcard_provenance(flashcard_uuid)
     study_pack_summary = provenance_store.get_study_pack_summary(flashcard_uuid)
@@ -171,11 +168,7 @@ def build_flashcard_assistant_context(
             "reverse": bool(flashcard.get("reverse")),
             "version": flashcard.get("version"),
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
     return {
@@ -212,7 +205,7 @@ def build_quiz_attempt_question_context(
         quiz_attempt_id=int(quiz_attempt_id),
         question_id=int(question_id),
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
 
     return {
         "context_type": "quiz_attempt_question",
@@ -237,12 +230,61 @@ def build_quiz_attempt_question_context(
             "points_awarded": answer.get("points_awarded") if answer else None,
             "hint_used": bool(answer.get("hint_used")) if answer else False,
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
+    }
+
+
+def save_study_assistant_turn(
+    db: CharactersRAGDB,
+    *,
+    thread_id: int,
+    action: str,
+    input_modality: str,
+    user_content: str,
+    context_snapshot: dict[str, Any],
+    provider: str | None,
+    model: str | None,
+    expected_thread_version: int | None,
+    reply: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Publish a generated pair and its thread version together after inference."""
+    structured_payload = reply.get("structured_payload") or {}
+    with db.transaction():
+        user_message = db.append_study_assistant_message(
+            thread_id=thread_id,
+            role="user",
+            action_type=action,
+            input_modality=input_modality,
+            content=user_content,
+            structured_payload={"action": action},
+            context_snapshot=context_snapshot,
+            provider=provider,
+            model=model,
+            expected_thread_version=expected_thread_version,
+        )
+        assistant_message = db.append_study_assistant_message(
+            thread_id=thread_id,
+            role="assistant",
+            action_type=action,
+            input_modality="text",
+            content=str(reply.get("assistant_text") or "").strip(),
+            structured_payload=structured_payload,
+            context_snapshot=context_snapshot,
+            provider=str(reply.get("provider") or provider or "default"),
+            model=reply.get("model") or model,
+        )
+        thread = db.get_study_assistant_thread(thread_id)
+        if thread is None:
+            raise ConflictError(
+                "Study assistant thread not found", entity="study_assistant_threads", identifier=thread_id
+            )
+    return {
+        "thread": thread,
+        "user_message": user_message,
+        "assistant_message": assistant_message,
+        "structured_payload": structured_payload,
+        "context_snapshot": context_snapshot,
     }
 
 

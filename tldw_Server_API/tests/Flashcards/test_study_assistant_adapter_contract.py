@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from configparser import ConfigParser
 from types import SimpleNamespace
 
@@ -385,3 +387,212 @@ def test_a_model_off_the_allowlist_runs_only_on_the_users_own_key(
     payload = {"action": "follow_up", "message": "Which day?", "provider": "openai", "model": "remote-explicit"}
     response = study_route.client.post(study_route.path + "/respond", json=payload)
     assert (response.status_code, len(provider_boundary.calls)) == expected
+
+
+@pytest.mark.integration
+def test_study_history_and_provider_use_the_latest_window(study_route, provider_boundary, monkeypatch):
+    route = study_route
+    thread_id = route.initial["thread"]["id"]
+    with route.db.transaction():
+        for index in range(1, 121):
+            route.db.append_study_assistant_message(
+                thread_id=thread_id,
+                role="user",
+                action_type="freeform",
+                input_modality="text",
+                content=f"history-{index:03}",
+                structured_payload={"index": index},
+            )
+    expected = [f"history-{i:03}" for i in range(113, 121)]
+    assert [m["content"] for m in route.db.list_study_assistant_messages(thread_id, limit=-1, offset=118)] == [
+        "history-119",
+        "history-120",
+    ]
+    assert route.db.list_study_assistant_messages(thread_id, limit=0, latest=True) == []
+    decoded = []
+    deserialize = route.db._deserialize_row_fields
+
+    def observe_message(row, fields):
+        if "structured_payload_json" in fields:
+            decoded.append(row["content"])
+        return deserialize(row, fields)
+
+    monkeypatch.setattr(route.db, "_deserialize_row_fields", observe_message)
+    read = route.client.get(route.path)
+    assert read.status_code == 200
+    assert sorted(decoded) == expected
+    before_inference = []
+    original = study_assistant.generate_study_assistant_reply
+
+    async def observe_generation(**kwargs):
+        connection = route.db.get_connection()
+        if route.db.backend_type.value == "postgresql":
+            before_inference.append(connection._connection.info.transaction_status.name)
+        else:
+            before_inference.append("ACTIVE" if connection.in_transaction else "IDLE")
+        return await original(**kwargs)
+
+    monkeypatch.setattr(study_assistant, "generate_study_assistant_reply", observe_generation)
+    reply = route.client.post(route.path + "/respond", json={"action": "freeform", "message": "Next turn"})
+    assert reply.status_code == 200, reply.text
+    assert before_inference == ["IDLE"]
+    assert [item["content"] for item in read.json()["messages"]] == expected
+    prompt = provider_boundary.calls[0][1]["messages"][0]["content"]
+    assert all(content in prompt for content in expected)
+    assert "history-112" not in prompt
+    saved = reply.json()
+    assert [item["content"] for item in route.client.get(route.path).json()["messages"]] == [
+        *expected[2:],
+        "Next turn",
+        saved["assistant_message"]["content"],
+    ]
+
+
+@pytest.mark.integration
+def test_database_rejection_of_second_message_restores_turn_and_allows_retry(study_route):
+    route = study_route
+    thread_id = route.initial["thread"]["id"]
+    route.db.append_study_assistant_message(
+        thread_id=thread_id, role="assistant", action_type="freeform", input_modality="text", content="Previous answer"
+    )
+    before = route.client.get(route.path).json()
+    with route.db.transaction() as conn:
+        conn.execute(
+            "CREATE UNIQUE INDEX test_one_assistant_message ON study_assistant_messages(thread_id) "
+            "WHERE role = 'assistant'"
+        )
+    payload = {"action": "freeform", "message": "New question", "expected_thread_version": before["thread"]["version"]}
+    rejected = route.client.post(route.path + "/respond", json=payload)
+    assert rejected.status_code == 500
+    assert rejected.json()["detail"] == "Failed to generate study assistant response"
+    after = route.client.get(route.path).json()
+    assert (after["messages"], after["thread"]) == (before["messages"], before["thread"])
+    with route.db.transaction() as conn:
+        conn.execute("DROP INDEX test_one_assistant_message")
+    retry = route.client.post(route.path + "/respond", json=payload)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["thread"]["message_count"] == before["thread"]["message_count"] + 2
+    assert retry.json()["thread"]["version"] == before["thread"]["version"] + 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("versioned", [False, True], ids=["unversioned", "versioned"])
+def test_concurrent_public_replies_keep_messages_and_version_together(study_route, monkeypatch, versioned):
+    route = study_route
+    initial = route.initial["thread"]
+    # Advance one millisecond per publication timestamp even on a fast native database.
+    ticks = iter(range(1000))
+    monkeypatch.setattr(route.db, "_get_current_utc_timestamp_iso", lambda: f"2026-01-01T00:00:00.{next(ticks):03}Z")
+    first_user_written = threading.Event()
+    second_in_provider = threading.Event()
+    allow_second = threading.Event()
+    second_generated = threading.Event()
+    release_first = threading.Event()
+    competing_thread_read = threading.Event()
+    postgres = route.db.backend_type.value == "postgresql"
+    if postgres:
+        # Observe the second writer reaching the thread row while the first still holds it.
+        wrapper = type(route.db.get_connection())
+        execute = wrapper.execute
+
+        def observe_thread_read(connection, query, params=None):
+            if second_generated.is_set() and query.startswith("SELECT") and "FROM study_assistant_threads" in query:
+                competing_thread_read.set()
+            return execute(connection, query, params)
+
+        monkeypatch.setattr(wrapper, "execute", observe_thread_read)
+    original_append = route.db.append_study_assistant_message
+    original_generate = study_assistant.generate_study_assistant_reply
+
+    def pause_after_first_user(**kwargs):
+        result = original_append(**kwargs)
+        if kwargs["role"] == "user" and kwargs["content"] == "First question":
+            first_user_written.set()
+            if not release_first.wait(10):
+                raise TimeoutError("Timed out waiting for the concurrent reader")
+        return result
+
+    async def record_generation(**kwargs):
+        if kwargs["message"] == "Second question":
+            second_in_provider.set()
+            if not await asyncio.to_thread(allow_second.wait, 10):
+                raise TimeoutError("Timed out waiting for the first request")
+        result = await original_generate(**kwargs)
+        if kwargs["message"] == "Second question":
+            second_generated.set()
+        return {**result, "assistant_text": "Reply to " + kwargs["message"]}
+
+    monkeypatch.setattr(route.db, "append_study_assistant_message", pause_after_first_user)
+    monkeypatch.setattr(study_assistant, "generate_study_assistant_reply", record_generation)
+
+    def send(question):
+        payload = {"action": "freeform", "message": question, "input_modality": "voice_transcript"}
+        if versioned:
+            payload["expected_thread_version"] = initial["version"]
+        # Each request has its own event loop and PostgreSQL operation, like separate workers.
+        with TestClient(route.client.app, raise_server_exceptions=False) as client:
+            return client.post(route.path + "/respond", json=payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        second = pool.submit(send, "Second question")
+        try:
+            assert second_in_provider.wait(10)
+            first = pool.submit(send, "First question")
+            assert first_user_written.wait(10)
+            during = route.client.get(route.path)
+            allow_second.set()
+            assert second_generated.wait(10)
+            if postgres:
+                assert competing_thread_read.wait(10)
+        finally:
+            allow_second.set()
+            release_first.set()
+        first_response, second_response = first.result(timeout=10), second.result(timeout=10)
+
+    assert during.status_code == 200
+    assert (during.json()["thread"], during.json()["messages"]) == (initial, [])
+    assert first_response.status_code == 200, first_response.text
+    assert second_response.status_code == (409 if versioned else 200), second_response.text
+    responses = [first_response.json()]
+    if versioned:
+        assert second_response.json()["detail"] == "Study assistant thread version mismatch"
+    else:
+        responses.append(second_response.json())
+    history = route.client.get(route.path).json()
+    timestamps = [item["created_at"] for item in history["messages"]]
+    assert timestamps == sorted(timestamps)
+    assert [item["content"] for item in history["messages"]] == [
+        item
+        for question in ["First question", "Second question"][: len(responses)]
+        for item in (question, "Reply to " + question)
+    ]
+    for index, body in enumerate(responses, start=1):
+        assert (body["thread"]["message_count"], body["thread"]["version"]) == (
+            2 * index,
+            initial["version"] + 2 * index,
+        )
+        user, assistant = history["messages"][2 * index - 2 : 2 * index]
+        assert (body["user_message"], body["assistant_message"]) == (user, assistant)
+        assert (user["role"], user["input_modality"], assistant["role"], assistant["input_modality"]) == (
+            "user",
+            "voice_transcript",
+            "assistant",
+            "text",
+        )
+
+
+@pytest.mark.integration
+def test_quiz_attempt_read_preserves_a_caller_owned_transaction(study_database):
+    db = study_database
+    quiz = db.create_quiz(name="Transaction owner")
+    db.create_question(
+        quiz_id=quiz, question_type="multiple_choice", question_text="One?", correct_answer=0, options=["Yes", "No"]
+    )
+    attempt_id = db.start_attempt(quiz)["id"]
+    before = db.get_attempt(attempt_id)
+    with pytest.raises(ValueError, match="roll back the caller"):
+        with db.transaction() as conn:
+            conn.execute("UPDATE quiz_attempts SET score = ? WHERE id = ?", (37, attempt_id))
+            assert db.get_attempt(attempt_id)["score"] == 37
+            raise ValueError("roll back the caller")
+    assert db.get_attempt(attempt_id) == before

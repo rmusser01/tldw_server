@@ -1881,6 +1881,8 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
             "model": "gpt-test",
         }
 
+    assistant_url = f"/api/v1/quizzes/attempts/{attempt_id}/questions/{question_id}/assistant"
+    before = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = quizzes_db.append_study_assistant_message
     call_count = 0
 
@@ -1905,6 +1907,9 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_quiz_attempt_question_assistant_respond_returns_400_for_input_error(
