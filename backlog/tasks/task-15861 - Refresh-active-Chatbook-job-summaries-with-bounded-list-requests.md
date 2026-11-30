@@ -1,11 +1,14 @@
 ---
 id: TASK-15861
 title: Refresh active Chatbook job summaries with bounded list requests
-status: In Progress
+status: Done
 labels:
 - webui
 - chatbooks
 - performance
+references:
+- https://github.com/rmusser01/tldw_server/pull/3829
+- https://github.com/rmusser01/tldw_server/pull/3732
 ---
 
 ## Description
@@ -32,15 +35,15 @@ Red/green verification: prior mounted five-per-kind run performed no timed overv
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Chatbook history now refreshes its first 50 export and import summaries with two concurrent list calls per active round. Existing technical details and actions use those fields, terminal jobs stop polling, and an older or abandoned response cannot replace a newer refresh. A failed list retains its last usable rows while the other list updates.
+PR #3829 refreshes the first 50 export and import summaries using two list calls per active polling round. A failed list retains its usable rows, stale responses cannot overwrite a newer refresh, and terminal jobs stop polling. Both Chromium routes observed two initial and two timed calls, zero individual status reads and zero further calls through the next interval. The 52 WebUI and 21 backend regression tests passed.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
