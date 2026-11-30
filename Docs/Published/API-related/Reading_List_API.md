@@ -331,6 +331,8 @@ Sample template snippet:
 
 ### List digest outputs
 
+Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
 `GET /api/v1/reading/digests/outputs`
 
 Response:
@@ -420,8 +422,6 @@ JSONL line example:
 ```
 
 ## Archive
-
-Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
 
 `POST /api/v1/reading/items/{id}/archive`
 
