@@ -192,6 +192,24 @@ describe("TldwAuthService verified principal reuse", () => {
     expect(authMeCalls()).toBe(2)
   })
 
+  it("does not let a slow verification from an older generation replace a fresh one", async () => {
+    const auth = new TldwAuthService()
+    let resolveSlow: (value: unknown) => void = () => {}
+    mocks.bgRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve })
+    )
+    const slow = auth.getCurrentUser()
+    await vi.waitFor(() => expect(authMeCalls()).toBe(1))
+
+    generation += 1
+    await auth.getCurrentUser()
+    resolveSlow(user(7))
+    await slow
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
   it("does not reuse a principal after a logout", async () => {
     const auth = new TldwAuthService()
     await auth.getCurrentUser()

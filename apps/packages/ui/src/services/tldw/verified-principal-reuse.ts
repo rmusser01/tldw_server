@@ -112,6 +112,9 @@ export const rememberVerifiedPrincipal = (
   principal: object
 ): void => {
   if (verification.forgetEpoch !== forgetEpoch) return
+  // A verification from an older generation could never be reused, and
+  // keeping it would replace a newer one that can.
+  if (!readGeneration || readGeneration() !== verification.generation) return
   let copy: object
   try {
     copy = structuredClone(principal)
