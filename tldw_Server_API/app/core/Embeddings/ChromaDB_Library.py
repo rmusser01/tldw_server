@@ -2347,7 +2347,7 @@ class _InMemoryChromaClient:
 
     def get_collection(self, name: str) -> _InMemoryCollection:
         if name not in self._collections:
-            raise KeyError(f"Collection {name} does not exist")
+            raise NotFoundError(f"Collection {name} does not exist")
         return self._collections[name]
 
     def delete_collection(self, name: str) -> None:
