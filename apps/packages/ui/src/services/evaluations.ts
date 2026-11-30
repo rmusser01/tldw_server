@@ -32,6 +32,7 @@ export type EvaluationListResponse = {
   object?: "list"
   data: EvaluationSummary[]
   has_more?: boolean
+  next_cursor?: string | null
   first_id?: string | null
   last_id?: string | null
 }
