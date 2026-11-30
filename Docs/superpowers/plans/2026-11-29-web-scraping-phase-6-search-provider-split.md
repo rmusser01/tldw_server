@@ -173,7 +173,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Move the remaining live search orchestration after all providers have parity.
 - **Success Criteria:** Facade users and the new internal owners see the same results, accounting and cancellation. No back-edge imports.
 - **Tests:** Facade imports, exact module gates, real analyzer handoff, and consumer suites.
-- **Status:** In Progress
+- **Status:** Complete
 
 ### Task 9: Move dispatch and workflow without reimplementing either
 
@@ -194,7 +194,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Verify the whole branch without expanding the refactor scope.
 - **Success Criteria:** Existing protected source is unchanged; offline tests, inventory, lint and scoped security checks pass.
 - **Tests:** Dependency direction in both import orders and the full set of affected defensive and compatibility gates.
-- **Status:** Not Started
+- **Status:** In Progress
 
 ### Task 10: Verify layering and publish the ownership docs locally
 
