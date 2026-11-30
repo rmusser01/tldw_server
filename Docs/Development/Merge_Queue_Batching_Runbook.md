@@ -97,7 +97,8 @@ that start, `D'`, only outside `.github/workflows/`. No answer below can then co
 3. **Push a branch `trial-h`** with one commit `H` on top of `D'` that changes one file outside `.github/` (for example
    a line in `Docs/queue-trial.md`). Open a PR from `trial-h` **into dev**, and do not arm it. Let its required checks
    and license status go green on `H`. The PR's diff also shows the trial workflow; it is never merged.
-4. **Open a second PR** from `trial-h` **into `queue-trial`**. T3 watches it.
+4. **Open a second PR** from `trial-h` **into `queue-trial`, as a draft** (`gh pr create --draft`), as the queue's
+   batch PR is. T3 watches it.
 5. **Push a branch `trial-x`** with a commit `X` on top of `D'`, again outside `.github/`, that no CI ran on.
 6. **Push a branch `trial-t8`** with a commit `T` on top of `D'`, again outside `.github/`, and open a PR from it into
    `queue-trial`. T8 uses it; once T2b moves `queue-trial`, this PR is behind.
@@ -109,11 +110,13 @@ that start, `D'`, only outside `.github/workflows/`. No answer below can then co
 | T2b | the same with `sha=H` | Accepted: `queue-trial` is at `H` |
 | T2c | `-X PATCH $R/git/refs/heads/queue-trial -f sha=D' -F force=true` | Refused, and the error names the force-push rule (`Cannot force-push to this branch`) |
 | T2d | `-X DELETE $R/git/refs/heads/queue-trial` | Refused, and the error names the deletion rule (`Cannot delete this branch`) |
-| T3 | After T2b, look at the PR from `trial-h` into `queue-trial` | **Merged** |
+| T3 | After T2b, look at the draft PR from `trial-h` into `queue-trial` | **Merged**, although it is a draft |
 | T4 | After T2b, look at the Actions tab | A `push` run of `queue-trial-push.yml` on `queue-trial` at `H` |
 
 - **If T2a is accepted, or T2b refused** (a ruleset that does not evaluate checks on a direct update), stop. The
   fallback is to have the App merge the batch PR (ADR-111's alternatives), which is a code change.
+- **If T3's draft PR stays open,** batching still works: the queue closes a batch PR that GitHub did not mark merged
+  10 minutes after its hand-over. Record it; step 8 then shows the batch PR closed, not merged.
 - **If T2c or T2d is refused, but its error names only other rules** (for example only the status checks, since `D'`
   has none), it does not pass: the rule step 4 adds to `dev` was not shown to hold. Stop and check the
   `queue-trial-gates` ruleset.
@@ -298,17 +301,23 @@ Watch the first batch end to end. You should see, in order:
 4. watch kicks;
 5. **T6:** no CodeRabbit or Qodo threads on the batch PR;
 6. `Merge queue land` in a `security-required` run;
-7. `dev` fast-forwarded, and the members marked merged.
+7. `dev` fast-forwarded, and the members and the batch PR marked merged. A batch PR GitHub leaves open is closed
+   by the queue about 10 minutes later.
 
 Setting `MERGE_QUEUE_BATCH=off` aborts at once. Nothing lands unless every check passes, and `dev` only ever moves
 forward to a commit that GitHub checked.
 
 - **If `queue-land` waits for a runner,** the batch waits with it, however long that takes: the queue watches that run,
-  and nothing goes solo while it is live.
+  and nothing goes solo while it is live. After an hour each queue run shows a `Merge queue batch` warning: check the
+  `merge-queue` environment for a required reviewer or wait timer (step 2 sets neither).
 - **If the landing is refused:** `queue-land` shows red. The kick queued behind it decides as soon as that run ends,
   and hands the candidate over once more. If the second hand-over does not land either, the members go solo, each with
   a comment.
 - **A transient GitHub error** (a 5xx, a rate limit) keeps the batch, and a watch kick tries again a few minutes later.
+  The third such error for one candidate sends its members solo, so an outage costs at most two extra kicks.
+- **`batching paused`** as a `Merge queue batch` warning means dev's rules require something a batch cannot meet (a
+  context the queue does not judge, or a pull request rule parameter ADR-111 has not weighed). The one-at-a-time
+  queue carries on; batching resumes by itself once the rule is back.
 - **Any other error on the batch path** shows as a `Merge queue batch` warning on the run and in its summary. It
   abandons the batch, and the one-at-a-time queue carries on.
 

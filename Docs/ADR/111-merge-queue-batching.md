@@ -23,8 +23,9 @@ The queue may test up to `MERGE_QUEUE_BATCH_MAX` armed PRs together and land the
 - **Batches that do not land.** A red batch, a landing refused twice, a candidate held from landing three times, or a
   license status that never appears sends the members through the one-at-a-time path.
 - **Errors.** A transient GitHub error (a 5xx, a rate limit, a network failure) keeps the batch and tries again
-  shortly. Any other error on the batch path is shown as a workflow warning, abandons the batch, and lets the
-  one-at-a-time path run, so batching never stops the queue.
+  shortly, at most twice for one candidate; the third sends its members solo. Any other error on the batch path is
+  shown as a workflow warning, abandons the batch, and lets the one-at-a-time path run, so batching never stops the
+  queue.
 - **The switch.** `MERGE_QUEUE_BATCH` (unset/`off`, `dry`, `on`) is the switch. Unset is today's queue, unchanged.
 
 This **amends ADR-063's rule that the queue uses only `GITHUB_TOKEN` and holds no App key**. The amended rule has three
@@ -83,9 +84,10 @@ The queue still never arms auto-merge and never merges a PR through GitHub's mer
 
   The queue does not ask the owner to accept that. By default it never batches or lands a PR whose `reviewDecision`
   is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, and the trial (T8) checks that the field reflects those parameters.
-  The landing checks also refuse while dev's `pull_request` rule has a parameter outside this list, requires thread
+  The landing checks also refuse while dev's `pull_request` rule sets a parameter outside this list, requires thread
   resolution, names required reviewers, or does not allow merge commits: the first two are not shown by
-  `reviewDecision`, and each member lands as a merge commit.
+  `reviewDecision`, and each member lands as a merge commit. Planning checks the same, so batching pauses (and the
+  one-at-a-time path runs) rather than spending a CI cycle on a batch that could not land.
 - **Hand-made merges.** A merge pushed to `queue/batch` by hand could carry content its parents do not. Both the
   license gate's batch mode and the landing checks re-merge every member with `git merge-tree` on a blobless clone,
   and fail closed on any difference.

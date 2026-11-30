@@ -101,6 +101,15 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
   - M10: the trial is step 3, before any dev ruleset edit, and ends by deleting app.pem.
   - M11: merge_problems requires exactly two parents, and git runs with no system or global config and no attributes.
   - M12: with batching off, main makes no batch call and skips a leftover watch value.
+
+**Third review round (2026-11-29, no Critical; one Important, six Minor).** Fixed as new commits; each item has tests.
+- I-new, bounded keeps. A transient error that never clears (every queue run died on one 502 on 2026-11-30) could have kept a batch and re-kicked for ever. The manifest now counts keeps (kept, never reset, so a good pass needs no extra write); the keep that would reach KEEP_CAP = 3 sends the members solo, and a kick is dispatched only after a counted keep. With nothing to count on (the batch PRs unread, a build failed part-way, no manifest) the pass ends with no kick and events drive the next one. Chosen over a cap since built_at: a slow but healthy candidate (queue-land waiting for a runner) must not be cut off by its age.
+- m1: a batch PR that GitHub leaves open after dev reached the candidate (a draft might not be marked merged) gets a watch-0 kick, and is closed best-effort LANDED_GRACE (10 minutes) after its hand-over. The runbook's T3 PR is a draft, and step 8.7 expects the batch PR marked merged.
+- m2: planning checks dev's rules once it has members (rule_problems: an unjudged required context, or a PR-rule problem) and pauses batching with a warning. An unknown PR-rule parameter that is off (false, 0, empty) is ignored.
+- m3: the re-read after the tree check (_moved) also re-reads member_infos, so a review decision, solo label or base change made during the clone stops the landing.
+- m4: a hand-over whose run is still live an hour after land_at (LAND_SLOW) is a workflow warning on every pass.
+- m5: the kick budget test counts TASK-15791's line retries (#3831: 25 a page, 3 tries, waits 5 s and 15 s): every page of a 250-PR line needing every 10-second try is 500 s. That does not fit a 15-minute kick with a 7-minute watch, so the kick's timeout is now 25 minutes (merge-queue.yml's job stays at 15). WATCH_TRIES is unchanged: shorter watches mean more kicks, and each kick re-reads the line, the query whose load caused the 502s. The test reads #3831's constants when they are present and uses its values until then.
+- m6: license_gate_batch.py no longer says a network blip never fails a batch: a second unchecked run for one candidate uses up LICENSE_DISPATCH_CAP and the members go solo.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -108,12 +117,12 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Batching is built behind MERGE_QUEUE_BATCH, which ships unset, so the queue is unchanged until the owner applies the runbook's settings, runs the trial, and switches it on.
 
-Verification (2026-11-29, local, after the second review round):
-- tldw_Server_API/tests/CI: 1687 passed, 6 skipped (1650 after the first round; 1383 passed, 6 skipped before the new files). The batch files hold 300 tests:
+Verification (2026-11-29, local, after the third review round):
+- tldw_Server_API/tests/CI: 1701 passed, 6 skipped (1687 after the second round, 1650 after the first; 1383 passed, 6 skipped before the new files). The batch files hold 314 tests:
   - test_merge_queue_batch_plan: 82;
-  - test_merge_queue_batch_actions: 146, of which 44 are the off-switch table;
+  - test_merge_queue_batch_actions: 159, of which 44 are the off-switch table;
   - test_merge_queue_batch_guards: 14;
-  - test_merge_queue_batch_workflows: 12;
+  - test_merge_queue_batch_workflows: 13;
   - test_merge_queue_batch_trees: 18 (real git);
   - test_license_gate_batch: 28.
 - batch_trees with the pinned configuration re-merged the last 118 checkable first-parent merges on dev to their own trees (0 mismatches).

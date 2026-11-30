@@ -58,9 +58,14 @@ unchanged.
 **Batching never stops the queue.** Errors on the batch path are of two kinds.
 
 - **Transient** (`merge_queue._transient`: a 5xx, a rate limit, a network failure; 502s do happen here). The batch
-  is kept. With a batch open, or possibly opened by this pass, the pass ends with the decisions taken so far, so the
-  one-at-a-time pass leaves the members alone, and a `watch-0` kick tries again. With no batch open, the
-  one-at-a-time pass runs.
+  is kept, a bounded number of times, and a transient error that never clears (every queue run died on one 502 on
+  2026-11-30) cannot hold a runner for ever:
+  - an open batch: the pass ends with the decisions taken so far, so the one-at-a-time pass leaves the members
+    alone. The manifest counts the keep (`kept`) and a `watch-0` kick tries again. The third keep (`KEEP_CAP`) sends
+    the members solo instead, and a count that cannot be written wakes nothing;
+  - nothing to count on (the batch PRs could not be read, a build failed part-way, or the batch PR has no
+    manifest): the pass ends with no kick, and the next event reads it all again;
+  - no batch open: the one-at-a-time pass runs.
 - **Anything else** (GitHub refused, an answer the queue cannot read, a local failure such as the output file). It
   is shown as a workflow warning and a job-summary line, and abandons the batch, best-effort:
   - the build's claim is released;
@@ -125,7 +130,7 @@ A PR is not batchable when:
 | State | Action |
 |---|---|
 | No readable manifest | Close the batch PR; the one-at-a-time pass runs in the same queue run |
-| `dev` is at the candidate | **Landed**: nothing to do. GitHub marks the batch PR and the members merged, and their events wake the next pass |
+| `dev` is at the candidate | **Landed**: nothing to do. GitHub marks the batch PR and the members merged, and their events wake the next pass. A batch PR still open (GitHub may not mark a draft merged) gets a `watch-0` kick, and once 10 minutes have passed since its hand-over (`LANDED_GRACE`) the queue closes it, best-effort, and the one-at-a-time pass runs |
 | `queue/batch` or the PR head is not the manifest's candidate | Rebuild |
 | A member left the line or has a new head | Rebuild without it; close if fewer than 2 remain |
 | `dev` moved | Rebuild the same members on the new tip |
@@ -133,7 +138,7 @@ A PR is not batchable when:
 | License status missing, last dispatch older than 15 minutes | Dispatch the license batch mode again; after 2 dispatches, solo |
 | A required run has not appeared 10 minutes after the build | Rebuild once (`no-run`), then solo |
 | Running or missing | Watch |
-| All green, already handed over (`land_attempts` ≥ 1), and that hand-over's run (`land_run`) is still live | Watch that run. `queue-land` may wait a long time for a runner; no fixed grace applies |
+| All green, already handed over (`land_attempts` ≥ 1), and that hand-over's run (`land_run`) is still live | Watch that run. `queue-land` may wait a long time for a runner; no fixed grace applies. After an hour (`LAND_SLOW`) each pass also shows a warning: a required reviewer or wait timer on the `merge-queue` environment would hold the job |
 | All green, handed over, that run finished, `dev` not at the candidate | The fast-forward was refused or failed. Hand over once more (`LAND_TRIES` = 2); after the second, solo |
 | All green | In the kick: verify (section 7). A tree or chain mismatch goes solo. A state problem (including a tree check that could not run) is a *hold*: recorded in the manifest, with a `watch-0` kick to look again; the third hold goes solo (`HOLD_CAP`). Otherwise record `land_at`, the attempt and `land_run` (this run's id), hand over, and dispatch a watch kick on this run. Elsewhere: wake a kick |
 
@@ -156,10 +161,12 @@ one-at-a-time path. Every build uses its own scratch branch and deletes it.
 therefore followed by *watch kicks*: the normal kick, dispatched with `wait_run=watch-<run id>`.
 
 - A watch kick waits, polling once a minute and for 7 minutes at most, for one live required run on the candidate (or
-  the hand-over's run), then runs the queue. After that wait a kick makes one pass: the one-at-a-time pass with an
+  the hand-over's run), then runs the queue. It reads the line, whose pages are retried after transient errors
+  (TASK-15791: three tries a page, waiting 5 s and 15 s). It then makes one pass: the one-at-a-time pass with an
   UNKNOWN front settled once (2 minutes; a front the batch pass settled is not settled again) and its 4-minute
-  budget, or a hand-over, whose tree check is bounded as a whole at 5 minutes (`TREE_BUDGET_S`). Either fits the
-  kick's 15-minute timeout.
+  budget, or a hand-over, whose tree check is bounded as a whole at 5 minutes (`TREE_BUDGET_S`). The kick's timeout
+  is 25 minutes, more than `merge-queue.yml`'s 15: the worst case, a full watch and a 250-PR line whose every page
+  needs every try, adds up to about 22.
 - `watch-0` sleeps 3 minutes.
 - GitHub keeps one kick running and one pending, so a chain costs one runner at a time.
 - A failed gate's tick still wakes a kick as today.
@@ -189,8 +196,8 @@ path. `frontend-license-gate.yml` gains:
   - Every git command has a timeout, and one candidate's whole check is bounded at 5 minutes.
   - *Could not check* is kept apart from a mismatch. A clone, a blob fetch or a timeout that fails says nothing
     about the candidate: the verdict is `unchecked` and nothing is published, so the status stays pending, goes
-    stale after 15 minutes, and the queue dispatches the batch mode again (two dispatches in all, then solo). A
-    network blip never fails a batch.
+    stale after 15 minutes, and the queue dispatches the batch mode again. One unchecked run fails nothing; a second
+    for the same candidate uses up the two dispatches, and the members go solo.
 - **The non-batch dispatch job refuses the batch PR** with an error and posts nothing.
 - **A narrower audit job.** The `pull_request_target` audit job skips only the queue's own batch PR (head `queue/batch`,
   this repository, author `github-actions[bot]`), so a human edit to it cannot post a racing result.
@@ -213,9 +220,13 @@ path. `frontend-license-gate.yml` gains:
     label, and no blocking review decision;
   - every judged context is `passed` on the candidate;
   - dev's rules require no context the queue does not judge;
-  - dev's `pull_request` rules hold only parameters ADR-111 weighs, with thread resolution off, no named required
-    reviewers, and merge commits allowed;
-  - after the tree check, `queue/batch`, `dev` and every member are read again, so the write follows a fresh read.
+  - dev's `pull_request` rules hold no parameter outside those ADR-111 weighs that is set (one that is off, such as
+    `false` or an empty list, asks nothing), with thread resolution off, no named required reviewers, and merge
+    commits allowed. Planning checks these two rule conditions too, once it has members: while either fails,
+    batching pauses with a warning, and the one-at-a-time pass runs, so no CI cycle is spent on a batch that could
+    not land;
+  - after the tree check, `queue/batch`, `dev` and every member are read again, including each member's review
+    decision, labels and base, so the write follows a fresh read.
 - **`queue-land` exits 1 whenever it does not land**, so a refusal shows red.
 - **What GitHub does not check on members.** For an indirect merge, GitHub checks no per-member rule. The candidate's
   checks cover the combined tree; `dev` requires no conversation resolution.

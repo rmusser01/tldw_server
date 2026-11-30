@@ -528,8 +528,10 @@ on one CI cycle and lands them together:
   license status missing after 2 dispatches gives every member one `batch-solo` comment. Each then goes through the
   one-at-a-time path, which retries a failure once and evicts on the second. A hand-over waits as long as its
   `queue-land` run is live (it may wait for a runner); a kick queued behind that run decides as soon as it ends.
-- **Errors.** A transient GitHub error (a 5xx, a rate limit) keeps the batch, and a watch kick tries again. Any other
-  error on the batch path shows as a `Merge queue batch` warning, closes the batch, and the one-at-a-time pass runs.
+- **Errors.** A transient GitHub error (a 5xx, a rate limit) keeps the batch, and a watch kick tries again; the third
+  for one candidate sends its members solo. Any other error on the batch path shows as a `Merge queue batch` warning,
+  closes the batch, and the one-at-a-time pass runs. While dev's rules require something a batch cannot meet,
+  batching pauses with a warning.
 - **Waking.** A passing required run wakes nothing, so watch kicks (`wait_run=watch-<run id>`) follow a candidate, one
   at a time.
 
