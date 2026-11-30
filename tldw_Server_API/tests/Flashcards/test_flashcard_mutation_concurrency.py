@@ -568,12 +568,16 @@ def test_implicit_review_can_start_after_many_historical_sessions_expired(databa
     scope = f"due:deck:{deck}"
     old = "2019-01-01T00:00:00.000Z"
     with db.transaction() as conn:
+        # The historical catalog at SQLite 86/PostgreSQL 92 had no partial scope index.
+        conn.execute("DROP INDEX IF EXISTS uq_flashcard_active_review_scope")
         for _ in range(40):
             conn.execute(
                 "INSERT INTO flashcard_review_sessions(deck_id, review_mode, scope_key, status, started_at, last_activity_at, client_id) "
                 "VALUES (?, 'due', ?, 'active', ?, ?, ?)",
                 (deck, scope, old, old, db.client_id),
             )
+    # Reopen the catalog through the ordinary schema initializer before a new review.
+    db._initialize_schema()
     if db.backend_type == BackendType.SQLITE:
         # The old set-based expiry worked even under a small native bind ceiling.
         conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 24)
