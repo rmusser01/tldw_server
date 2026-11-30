@@ -368,25 +368,12 @@ class ResourceDailyLedger:
                 # asyncpg returns 'INSERT 0 1' on insert; 'INSERT 0 0' on conflict/no-op
                 return str(res).endswith(" 1")
             else:
-                # Robust idempotency for SQLite: check existence before insert.
-                exists_q = (
-                    "SELECT 1 FROM resource_daily_ledger WHERE day_utc = ? AND entity_scope = ? AND entity_value = ? AND category = ? AND op_id = ? LIMIT 1"
-                )
-                exists = await self.db_pool.fetchval(
-                    exists_q,
-                    day,
-                    entry.entity_scope,
-                    entry.entity_value,
-                    entry.category,
-                    entry.op_id,
-                )
-                if exists:
-                    return False
                 q = (
                     "INSERT INTO resource_daily_ledger (day_utc, entity_scope, entity_value, category, units, op_id, occurred_at, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now')) "
+                    "ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING"
                 )
-                await self.db_pool.execute(
+                result = await self.db_pool.execute(
                     q,
                     day,
                     entry.entity_scope,
@@ -396,7 +383,7 @@ class ResourceDailyLedger:
                     entry.op_id,
                     entry.occurred_at.isoformat(),
                 )
-                return True
+                return self._affected_rows(result) == 1
         except Exception as e:
             logger.error(f"ResourceDailyLedger.add failed: {e}")
             raise
