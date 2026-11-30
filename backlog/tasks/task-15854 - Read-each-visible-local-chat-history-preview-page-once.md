@@ -10,6 +10,7 @@ references:
 - TASK-15723.404
 - TASK-15723.408
 - TASK-13523
+- https://github.com/rmusser01/tldw_server/pull/3815
 ---
 
 ## Description
@@ -35,6 +36,7 @@ Current dev c5549047dd retains the local history sources from 99bb66c1ae. f7ecb4
 Red controls: the owned list requested [first,second] again after [first], the server-only drawer executed an invisible local page query, and an equal-timestamp preview read two full rows. The page-keyed query test also verifies retained excerpts on failure, keyboard retry, duplicate IDs, cross-profile late completions, and refreshed excerpts after a real Dexie mutation notification.
 Native Chromium + production Dexie IndexedDB: seeded 30 histories × 50 messages × 2,048 characters each. Dev materialized 60 message objects (122,880 chars) for 30 correct summaries and 62 objects (126,976 chars) to append the 31st chat. The replacement reads 30 (61,440 chars) then 1 (2,048 chars). Correct results for 0/29/30/31/60/61 across both adapters, scoped history, title search, equal timestamps, empty histories, public rename/delete/undo and 52 restored messages. Search of known content and server mirror ownership covered by neighboring tests.
 Verification: 854 shared UI and 77 WebUI layout tests passed on the receiving dev base; scoped TypeScript, package ESLint, git diff --check and duplicate Backlog ID check passed. Source and tests are TypeScript/TSX; Bandit has no changed Python input. This fixes internal reads, so user/API documentation is unaffected.
+Review opened against dev: https://github.com/rmusser01/tldw_server/pull/3815. Implementation commit 8e1b42599a9af32d9c79f13256e7bb8a90b56ab9.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
