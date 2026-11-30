@@ -48,7 +48,10 @@ function mountSearch() {
   vi.mocked(bgRequest).mockImplementation(
     (request) =>
       new Promise((resolve, reject) => {
-        pending.push({ path: String(request.path), signal: request.abortSignal, resolve, reject })
+        const url = new URL(String(request.path), "http://localhost")
+        // Both listing variants return the same page of media rows.
+        if (url.pathname === "/api/v1/media/") url.searchParams.delete("include_media_types")
+        pending.push({ path: url.pathname + url.search, signal: request.abortSignal, resolve, reject })
       })
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
