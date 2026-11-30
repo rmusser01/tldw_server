@@ -2,12 +2,15 @@
 id: TASK-15801
 title: Retain revocable recipient library links for imported workspace and Chatbook
   shares
-status: In Progress
+status: Done
 labels:
 - webui
 - sharing
 - authnz
 - high-priority
+references:
+- https://github.com/rmusser01/tldw_server/pull/3819
+- https://github.com/rmusser01/tldw_server/pull/3732
 ---
 
 ## Description
@@ -36,15 +39,15 @@ Full packages/ui typecheck reports the two pre-existing Watchlists fixture type 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Protected and ordinary workspace and Chatbook imports create a distinct, revocable receipt for the signed-in recipient. A first successful import and its use commit atomically. The recipient can reopen the original owner content from Shared With Me while the token and source remain live. Accepted team grants and successful explicit clones retain their separate lifecycles.
+Implemented in PR #3819 against dev (https://github.com/rmusser01/tldw_server/pull/3819). A successful ordinary or protected workspace or Chatbook import creates a revocable receipt in Shared With Me and atomically consumes one use. The recipient opens the owner resource while the token, source and required permissions remain live. Existing explicit grants and completed clones follow their independent rules. Verification includes 642 SQLite tests, 14 PostgreSQL 18 cases, 46 WebUI tests and the authenticated three-account Uvicorn run. The two pre-existing Watchlists typecheck diagnostics are listed above.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
