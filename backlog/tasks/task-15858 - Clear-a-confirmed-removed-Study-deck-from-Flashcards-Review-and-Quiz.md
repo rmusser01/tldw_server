@@ -8,6 +8,7 @@ labels:
 references:
 - TASK-15723.531
 - https://github.com/rmusser01/tldw_server/pull/3269
+- https://github.com/rmusser01/tldw_server/pull/3822
 ---
 
 ## Description
@@ -31,6 +32,7 @@ Four mounted behavior tests failed on dev c5549047dd and against the exact manag
 Review now retires a selected deck when its current visibility catalogue confirms absence. A full first page requires sequential reads starting at offset 100 until the selected deck appears or a short page ends the list. A new deep link refreshes the catalogue. A later selection cancels the preceding lookup. Quiz navigation takes the live Review selection and preserves independent quiz, attempt and workspace parameters.
 Passing verification includes 343 Vitest cases across 28 manager, hook, Review and service suites, three existing FastAPI SQLite endpoint tests for versioned removal, stale conflict and workspace visibility, scoped TypeScript, and ESLint with zero errors and five existing warnings. Bandit found zero Python lines in the changed TypeScript scope. The fix changes no backend endpoint or schema.
 Two native Chromium cases against a disposable real single-user FastAPI/SQLite server passed without intercepted HTTP. A stale DELETE returned 409. The correct version returned 200, a real refresh omitted the deck, and keyboard activation opened Quiz with the real quiz and attempt only. A surviving deck could be selected. A second deep link read 100 + 1 decks across real offsets 0 and 100; after deleting the last deck it read 100 + 0 and disabled the deck-only handoff. Loading, failed reads and late page cancellation are independently covered by the mounted suite.
+Published against dev in PR #3822. The verified implementation is e0f7a035f2c63661db3b1b10b424e50c0e769634.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
