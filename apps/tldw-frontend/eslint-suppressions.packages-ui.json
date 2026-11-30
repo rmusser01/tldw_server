@@ -934,7 +934,7 @@
   },
   "packages/ui/src/routes/hooks/usePersonaStateDocs.ts": {
     "no-restricted-syntax": {
-      "count": 5
+      "count": 4
     },
     "react-hooks/rules-of-hooks": {
       "count": 1

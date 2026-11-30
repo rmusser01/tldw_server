@@ -6845,6 +6845,8 @@ describe("SidepanelPersona", () => {
 
   it("loads, saves, restores, and archives persona state docs from sidepanel controls", async () => {
     const confirmSpy = vi.spyOn(window, "confirm")
+    let acknowledgeSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => { acknowledgeSave = resolve })
     mocks.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
@@ -6906,7 +6908,7 @@ describe("SidepanelPersona", () => {
       }
       if (path.includes("/persona/profiles/research_assistant/state")) {
         if (method === "PUT") {
-          return Promise.resolve({
+          return pendingSave.then(() => ({
             ok: true,
             json: async () => ({
               persona_id: "research_assistant",
@@ -6915,7 +6917,7 @@ describe("SidepanelPersona", () => {
               heartbeat_md: init?.body?.heartbeat_md ?? null,
               last_modified: "2026-02-22T08:00:00Z"
             })
-          })
+          }))
         }
         return Promise.resolve({
           ok: true,
@@ -6994,6 +6996,20 @@ describe("SidepanelPersona", () => {
           (putCall?.[1] as { body?: { soul_md?: string } } | undefined)?.body?.soul_md
         ).toBe("updated soul draft")
       })
+
+      fireEvent.change(soulInput, { target: { value: "typed while saving" } })
+      await act(async () => { acknowledgeSave() })
+      expect(soulInput).toHaveValue("typed while saving")
+      expect(screen.getByTestId("persona-state-dirty-tag")).toHaveTextContent("unsaved")
+
+      fireEvent.click(screen.getByTestId("persona-state-save-button"))
+      await waitFor(() => {
+        expect(screen.getByTestId("persona-state-dirty-tag")).toHaveTextContent(/^saved$/)
+      })
+      expect(mocks.fetchWithAuth).toHaveBeenCalledWith(
+        "/api/v1/persona/profiles/research_assistant/state",
+        expect.objectContaining({ method: "PUT", body: expect.objectContaining({ soul_md: "typed while saving" }) })
+      )
 
       fireEvent.click(screen.getByTestId("persona-state-history-button"))
       await screen.findByText("archived soul version")
