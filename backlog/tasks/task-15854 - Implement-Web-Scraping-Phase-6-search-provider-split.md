@@ -1,0 +1,48 @@
+---
+id: TASK-15854
+title: Implement Web Scraping Phase 6 search provider split
+status: In Progress
+labels:
+- web-scraping
+- refactor
+dependencies:
+- TASK-15703
+references:
+- Docs/superpowers/specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md
+- Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Execute the approved staged live WebSearch provider and workflow split. Preserve public behavior and shared outbound safeguards. The RAG double-parse fix, parallel legacy WebSearch, and canonical scraper and analyzer are out of scope.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Verify the generated inventory and offline API and analyzer handoff evidence on the implementation baseline before moving production code.
+- [ ] #2 Move the live providers with their request, parser, configuration and egress contracts and pass each reviewed checkpoint.
+- [ ] #3 Move search workflow and dispatch while retaining facade exports and preserving crawler, scraper, preflight and RAG source.
+- [ ] #4 Verify consumers, dependency layering, import inventory, lint, and scoped Bandit; independently review the final branch.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no new ADR. Implement the approved refactor architecture; ADR-090 and ADR-105 are unchanged. Immutable execution dev baseline: 37c94bba522a6a2c0833bdb0c3671abf2fc4dd74. Plan: Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

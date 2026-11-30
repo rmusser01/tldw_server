@@ -8,7 +8,7 @@
 
 **Tech Stack:** Existing Python, pytest, FastAPI TestClient, checked HTTP client, and governed Web Scraping runtime. No new dependencies.
 
-**Spec:** [Approved Phase 6 design](../specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md). **Tracking:** Planning TASK-15703; design TASK-15702. **Status:** Approved for subagent-driven execution on 2026-11-30.
+**Spec:** [Approved Phase 6 design](../specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md). **Tracking:** Implementation TASK-15854; planning TASK-15703; design TASK-15702. **Status:** Approved for subagent-driven execution on 2026-11-30.
 
 ## Global Constraints
 
@@ -56,7 +56,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Establish trustworthy evidence before moving production code.
 - **Success Criteria:** Exact import inventory is green; new end-to-end and direct-call fixtures pass against the existing code.
 - **Tests:** Exact import inventory, raw/aggregate endpoint flow, normalized results, and both cancellation modes.
-- **Status:** Not Started
+- **Status:** In Progress
 
 ### Task 1: Verify the implementation base and repair generated inventory
 
