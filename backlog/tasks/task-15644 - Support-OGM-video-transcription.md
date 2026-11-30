@@ -34,6 +34,8 @@ Verification passed for 85 backend tests (one expected failure; 11 HTML cases om
 Renumbered for the dev PR because open PR #3615 already holds TASK-15642. The dev port preserves the shared standard video upload size cap.
 Verified the dev port with 16 focused backend tests, 170 shared UI tests, and a real OGM-to-PCM smoke test with stubbed speech recognition. Bandit and Python syntax checks passed on the touched production scope.
 PR #3624 backend CI found save_uploaded_files at 480 lines against a 479-line ceiling. Moving the video extension set to module scope reduced the function to 465 lines and preserved upload classification. The size ratchet and OGM upload regressions passed locally, as did Ruff, Bandit, and Python syntax checks.
+PR #3624 landing follow-up: independent review reproduced a retained uppercase direct OGM URL downloaded as .unknown_video after a generic HTTP media type. ADR required: no (ADR-022). Use the recognized suffix only at the existing video staging boundary while verifying downloaded bytes, limits, and path containment.
+The retained OGM regression failed with the placeholder suffix before the fix. Afterward 38 focused backend cases and 69 UI cases passed. A genuine Ogg payload normalized to .ogm without changing bytes and FFmpeg decoded it to 16 kHz mono PCM. Nine unrelated HTML validator failures reproduced identically on current dev. No Bandit findings in the four touched production modules.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
