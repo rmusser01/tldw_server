@@ -752,3 +752,37 @@ async def test_main_loads_the_override_store_before_taking_jobs(monkeypatch):
     await jobs_worker.main()
 
     assert order == ["hooks", "store-enter", "run", "store-exit"]
+
+
+class _UnreadableStore:
+    async def __aenter__(self):
+        from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+            LLMProviderOverridesRefreshError,
+        )
+
+        raise LLMProviderOverridesRefreshError()
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_it_needs():
+    import contextlib
+
+    from loguru import logger as loguru_logger
+
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    messages: list[str] = []
+    sink = loguru_logger.add(lambda message: messages.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(LLMProviderOverridesRefreshError):
+            async with contextlib.AsyncExitStack() as stack:
+                await jobs_worker._enter_override_store(stack, _UnreadableStore())
+    finally:
+        loguru_logger.remove(sink)
+    text = "".join(messages)
+    for name in ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY"):
+        assert name in text
+

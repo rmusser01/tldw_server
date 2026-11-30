@@ -103,6 +103,23 @@ def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
     )
 
 
+_OVERRIDE_STORE_SETTINGS = (
+    "Embeddings worker cannot read the admin provider-override store and stops. Give it the API's AUTH_MODE and "
+    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user)."
+)
+
+
+async def _enter_override_store(stack: contextlib.AsyncExitStack, store: Any) -> None:
+    """Enter the override store on ``stack``; when it cannot be read, log which settings the worker needs and re-raise."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    try:
+        await stack.enter_async_context(store)
+    except LLMProviderOverridesRefreshError:
+        logger.error(_OVERRIDE_STORE_SETTINGS)
+        raise
+
+
 def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
     from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider as refuse
 
@@ -1283,7 +1300,8 @@ async def main() -> None:
     # Every embeddings call refuses until the override store is loaded (ADR-086); a store that cannot be read
     # stops the worker before it takes a job.
     register_moderation_gateway_hooks()
-    async with standalone_llm_provider_overrides():
+    async with contextlib.AsyncExitStack() as stack:
+        await _enter_override_store(stack, standalone_llm_provider_overrides())
         sdk = WorkerSDK(_jobs_manager(), cfg)
         logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
         await sdk.run(handler=_handle_job)

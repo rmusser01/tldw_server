@@ -326,12 +326,9 @@ async def main() -> None:
     # (ADR-086). Load it before any stage task exists; a store that cannot be read stops the worker.
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    store = (
-        standalone_llm_provider_overrides()
-        if args.stage in {"embedding", "content", "all"}
-        else contextlib.nullcontext()
-    )
-    async with store:
+    async with contextlib.AsyncExitStack() as stack:
+        if args.stage in {"embedding", "content", "all"}:
+            await jobs_worker._enter_override_store(stack, standalone_llm_provider_overrides())
         tasks = []
         for stage in stages:
             count = _env_int(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", 1)
