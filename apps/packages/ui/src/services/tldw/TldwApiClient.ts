@@ -2851,11 +2851,23 @@ export class TldwApiClientBase {
     })
   }
 
+  /**
+   * The saved preferences of the verified owner. Concurrent reads for one
+   * scope, such as the chat composer's and the default Character's, share a
+   * request (XP-16).
+   */
+  async getProfilePreferences(options: {
+    requestScope: ServicePromptRequestScope
+  }): Promise<ProfilePreferences> {
+    return await readScopedProfilePreferences(options.requestScope)
+  }
+
   async updateCurrentUserProfile(payload: {
     updates: UserProfileUpdateEntry[]
     profile_version?: string
     dry_run?: boolean
   }): Promise<UserProfileUpdateResponse> {
+    forgetPendingProfilePreferenceReads()
     return await this.request<UserProfileUpdateResponse>({
       path: "/api/v1/users/me/profile",
       method: "PATCH",
@@ -2996,14 +3008,18 @@ export class TldwApiClientBase {
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {
-    const profile = options?.requestScope ? await bgRequest<{ preferences?: Record<string, unknown> }>({
-      path: "/api/v1/users/me/profile?sections=preferences",
-      method: "GET",
-      ...requestScopeFields(options.requestScope),
-      abortSignal: options.signal
-    }) : await this.getCurrentUserProfile({
-      sections: "preferences"
-    })
+    const readProfile = (): Promise<ProfilePreferences> => {
+      if (!options?.requestScope) return this.getCurrentUserProfile({ sections: "preferences" })
+      // A cancellable read cannot share a request another caller still needs.
+      if (!options.signal) return readScopedProfilePreferences(options.requestScope)
+      return bgRequest<ProfilePreferences>({
+        path: "/api/v1/users/me/profile?sections=preferences",
+        method: "GET",
+        ...requestScopeFields(options.requestScope),
+        abortSignal: options.signal
+      })
+    }
+    const profile = await readProfile()
     const raw = profile?.preferences?.[DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY]
     if (
       raw &&
@@ -3023,6 +3039,7 @@ export class TldwApiClientBase {
     options?: ScopedRequestOptions
   ): Promise<UserProfileUpdateResponse> {
     const normalizedCharacterId = normalizeDefaultCharacterPreferenceId(characterId)
+    forgetPendingProfilePreferenceReads()
     if (options?.requestScope) {
       return bgRequest<UserProfileUpdateResponse>({
         path: "/api/v1/users/me/profile", method: "PATCH",
@@ -5611,6 +5628,11 @@ import {
   servicePromptMethods,
   type ServicePromptRequestScope
 } from "./domains/service-prompts"
+import {
+  forgetPendingProfilePreferenceReads,
+  readScopedProfilePreferences,
+  type ProfilePreferences
+} from "./profile-preferences-read"
 
 export type {
   TldwSpeechDetailedResult,

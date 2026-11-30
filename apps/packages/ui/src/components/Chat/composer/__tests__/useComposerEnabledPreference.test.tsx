@@ -3,14 +3,26 @@ import type { JSDOM } from "jsdom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  getCurrentUserProfile: vi.fn(),
+  getProfilePreferences: vi.fn(),
   updateCurrentUserProfile: vi.fn(),
+  resolveServicePromptScope: vi.fn(),
+}))
+
+const verifiedScope = {
+  config: { serverUrl: "https://chat.example.test", authMode: "multi-user" as const },
+  userId: 7,
+}
+
+// The composer reads its saved preferences for the account it verified.
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: (...args: unknown[]) =>
+    mocks.resolveServicePromptScope(...args),
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getCurrentUserProfile: (...args: unknown[]) =>
-      mocks.getCurrentUserProfile(...args),
+    getProfilePreferences: (...args: unknown[]) =>
+      mocks.getProfilePreferences(...args),
     updateCurrentUserProfile: (...args: unknown[]) =>
       mocks.updateCurrentUserProfile(...args),
   },
@@ -30,9 +42,11 @@ const preference = (value: boolean) => ({
 describe("useComposerEnabledPreference", () => {
   beforeEach(() => {
     window.localStorage.clear()
-    mocks.getCurrentUserProfile.mockReset()
+    mocks.getProfilePreferences.mockReset()
     mocks.updateCurrentUserProfile.mockReset()
-    mocks.getCurrentUserProfile.mockResolvedValue({ preferences: {} })
+    mocks.resolveServicePromptScope.mockReset()
+    mocks.resolveServicePromptScope.mockResolvedValue(verifiedScope)
+    mocks.getProfilePreferences.mockResolvedValue({ preferences: {} })
     mocks.updateCurrentUserProfile.mockResolvedValue({})
   })
 
@@ -87,7 +101,7 @@ describe("useComposerEnabledPreference", () => {
   })
 
   it("hydrates true from server profile on mount", async () => {
-    mocks.getCurrentUserProfile.mockResolvedValue({
+    mocks.getProfilePreferences.mockResolvedValue({
       preferences: { [COMPOSER_ENABLED_PROFILE_KEY]: true },
     })
     const { result } = renderHook(() => useComposerEnabledPreference())
@@ -100,23 +114,23 @@ describe("useComposerEnabledPreference", () => {
   })
 
   it("ignores non-boolean server values", async () => {
-    mocks.getCurrentUserProfile.mockResolvedValue({
+    mocks.getProfilePreferences.mockResolvedValue({
       preferences: { [COMPOSER_ENABLED_PROFILE_KEY]: "yes" },
     })
     const { result } = renderHook(() => useComposerEnabledPreference())
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     expect(result.current[0]).toBe(false)
   })
 
   it("survives a server fetch failure", async () => {
-    mocks.getCurrentUserProfile.mockRejectedValue(new Error("network down"))
+    mocks.getProfilePreferences.mockRejectedValue(new Error("network down"))
     window.localStorage.setItem(COMPOSER_ENABLED_PREFERENCE_KEY, "1")
     const { result } = renderHook(() => useComposerEnabledPreference())
     expect(result.current[0]).toBe(true)
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     expect(result.current[0]).toBe(true)
   })
@@ -124,7 +138,7 @@ describe("useComposerEnabledPreference", () => {
   it("setEnabled fires PATCH with the catalog key + boolean value", async () => {
     const { result } = renderHook(() => useComposerEnabledPreference())
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     act(() => {
       result.current[1](true)
@@ -140,7 +154,7 @@ describe("useComposerEnabledPreference", () => {
     )
     const { result } = renderHook(() => useComposerEnabledPreference())
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     expect(() =>
       act(() => {
@@ -157,7 +171,7 @@ describe("useComposerEnabledPreference", () => {
     act(() => {
       result.current[1](true)
     })
-    expect(mocks.getCurrentUserProfile).not.toHaveBeenCalled()
+    expect(mocks.getProfilePreferences).not.toHaveBeenCalled()
     expect(mocks.updateCurrentUserProfile).not.toHaveBeenCalled()
   })
 
@@ -170,7 +184,7 @@ describe("useComposerEnabledPreference", () => {
         resolveProfile = resolve
       }
     )
-    mocks.getCurrentUserProfile.mockReturnValue(pendingProfile)
+    mocks.getProfilePreferences.mockReturnValue(pendingProfile)
 
     const { result } = renderHook(() => useComposerEnabledPreference())
 
