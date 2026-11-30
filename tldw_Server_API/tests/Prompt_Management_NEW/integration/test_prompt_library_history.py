@@ -8,6 +8,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from tldw_Server_API.app.api.v1.schemas.prompt_schemas import PromptVersionResponse
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 
 from . import test_recipe_persistence_boundaries as boundaries
@@ -25,6 +26,15 @@ def _history(client, prompt_id):
 
 def _restore(client, prompt_id, version):
     return client.post(f"/api/v1/prompts/{prompt_id}/versions/{version}/restore")
+
+
+def test_history_extensions_remain_optional_for_generated_clients():
+    schema = PromptVersionResponse.model_json_schema()
+    assert schema["required"] == ["version"]
+    assert "default" not in schema["properties"]["prompt_format"]
+    assert "default" not in schema["properties"]["restorable"]
+    legacy = PromptVersionResponse(version=1)
+    assert (legacy.prompt_format, legacy.restorable) == ("legacy", False)
 
 
 @pytest.mark.parametrize("overwrite", [False, True], ids=["update", "overwrite"])
