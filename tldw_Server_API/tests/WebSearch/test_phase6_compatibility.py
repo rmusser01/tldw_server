@@ -311,6 +311,19 @@ def test_phase6_archive_option_precedence(
     assert "error" not in result
 
 
+def test_phase6_fourchan_archive_numeric_subclass(monkeypatch, phase6_config, phase6_dns):
+    class ArchiveFlag(float):
+        def __ne__(self, other):
+            return 0
+
+    monkeypatch.setattr(http_client, "fetch_json", Mock(return_value=[]))
+    result = websearch.search_web_4chan(
+        "fixture", search_params={"boards": ["g"], "include_archived": ArchiveFlag(1)}
+    )
+
+    assert result["include_archived"] is True
+
+
 def test_phase6_fourchan_exports():
     owner = import_module(f"{search_support.__package__}.search_providers.fourchan")
     for name in ("search_web_4chan", "parse_4chan_results"):

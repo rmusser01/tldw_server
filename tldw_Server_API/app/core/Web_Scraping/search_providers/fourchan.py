@@ -25,6 +25,9 @@ from tldw_Server_API.app.core.Web_Scraping.search_support import (
 def _archive_flag_is_set(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on", "y"}
+    if isinstance(value, (int, float)) and type(value) not in (bool, int, float):
+        # Numeric subclasses can define inequality differently from truth testing.
+        return bool(value)
     return parse_bool(value, default=False)
 
 
