@@ -74,8 +74,12 @@ def unlock_token_from(outbox: list[tuple[str, str]], address: str) -> str:
 def take_back_stores_in_tmp(tmp_path, monkeypatch):
     """Point every store a take-back sweep can open at ``tmp_path`` (TASK-15683).
 
-    Without it a take-back in a test would open the developer's own ACP, Jobs and workflows databases.
+    Without it a take-back in a test would open the developer's own ACP, Jobs and workflows databases. The content
+    backend resolves to none, so the workflows store is a SQLite file here also on a machine whose environment
+    names a PostgreSQL content database (the sweep cancels runs and deletes retry rows by user id).
     """
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: None)
+    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: None)
     base = tmp_path / "user_databases"
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
     monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
@@ -84,4 +88,4 @@ def take_back_stores_in_tmp(tmp_path, monkeypatch):
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
     monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
-    monkeypatch.setattr(DB_Manager, "single_user_workflows_path", str(tmp_path / "workflows.db"), raising=False)
+    monkeypatch.setattr(DB_Manager, "single_user_workflows_path", str(tmp_path / "workflows.db"))

@@ -4,9 +4,9 @@
 Every enabled or configured automation of the account is paused and every active workflow run cancelled, whatever
 its age; Telegram links, share links, workspace shares and prototype collaborators made in the take-back's window
 are removed or revoked, and the webhook retries the lock held are dropped (queued jobs are left alone). Each kind
-runs on its own: a store that cannot be reached is logged and named in
-``SweepReport.not_checked`` and never fails the take-back. A cancellation is not caught, so the account stays
-locked and the next take-back sweeps again.
+runs on its own, for at most ``SWEEP_STEP_SECONDS``: a store that fails or does not answer in that time is logged
+and named in ``SweepReport.not_checked`` and never fails the take-back. A cancellation is not caught, so the account
+stays locked.
 
 This module must not import ``account_lock`` (which imports it).
 """
@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any
 
 import asyncpg
+import psycopg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
@@ -42,8 +43,11 @@ from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 TAKE_BACK_ACTOR = "account-take-back"
 TAKEN_BACK_ERROR = "account_taken_back"  # the last_error of a meetings dispatch the sweep failed
+SWEEP_STEP_SECONDS = 20.0  # one kind's share of the take-back request; a stalled store must not hold the owner out
 _PAGE = 200
 _RETRY_PAGE = 100
+_RETRY_PASSES = 5
+_AUDIT_IDS_LIMIT = 50
 _ACTIVE_RUN_STATUSES = ("queued", "running", "paused", "waiting_human", "waiting_approval")
 
 # The inbox notice (NotificationKind "account_taken_back" in api/v1/schemas/reminders_schemas.py).
@@ -81,6 +85,7 @@ _SWEEP_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     asyncpg.PostgresError,
     asyncpg.InterfaceError,  # a closed pool; not a PostgresError
+    psycopg.Error,  # the sync PostgreSQL stores: a pool that hands out no connection raises it unwrapped
     OSError,
     RuntimeError,
     ValueError,
@@ -110,29 +115,34 @@ class SweepReport:
     since: datetime | None = None
     paused: list[PausedItem] = field(default_factory=list)
     removed: dict[str, int] = field(default_factory=dict)  # "telegram_link", "webhook_retry", "share_link", ...
-    not_checked: set[str] = field(default_factory=set)
-    checked: set[str] = field(default_factory=set)
+    not_checked: set[str] = field(default_factory=set)  # the kinds whose last attempt failed or ran out of time
 
     def audit_metadata(self) -> dict[str, Any]:
+        """For the unlock's audit event: at most 50 ids per kind, with the full count beside them."""
         paused: dict[str, list[str]] = {}
         for item in self.paused:
             paused.setdefault(item.kind, []).append(item.item_id)
-        return {"paused": paused, "removed": dict(self.removed), "not_checked": sorted(self.not_checked)}
+        return {
+            "since": self.since.isoformat() if self.since is not None else None,
+            "paused": {kind: ids[:_AUDIT_IDS_LIMIT] for kind, ids in paused.items()},
+            "paused_counts": {kind: len(ids) for kind, ids in paused.items()},
+            "removed": dict(self.removed),
+            "not_checked": sorted(self.not_checked),
+        }
 
 
-def pause_workflow_schedules(user_id: int) -> list[PausedItem]:
-    """Disable the user's enabled workflow schedules (runs in a worker thread)."""
+def pause_workflow_schedules(user_id: int, found: list[PausedItem]) -> None:
+    """Disable the user's enabled workflow schedules, adding each to ``found`` as it goes (worker thread)."""
     db = WorkflowsSchedulerDB(user_id=user_id)
-    paused: list[PausedItem] = []
     try:
         offset = 0
         while True:
             page = db.list_all_schedules(user_id=str(user_id), limit=_PAGE, offset=offset)
             for schedule in page:
                 if schedule.enabled and db.update_schedule(schedule.id, {"enabled": False}):
-                    paused.append(PausedItem("workflow_schedule", schedule.id, schedule.name or ""))
+                    found.append(PausedItem("workflow_schedule", schedule.id, schedule.name or ""))
             if len(page) < _PAGE:
-                return paused
+                return
             offset += _PAGE
     finally:
         # A SQLite backend is the process-wide shared instance and is never closed.
@@ -140,17 +150,19 @@ def pause_workflow_schedules(user_id: int) -> list[PausedItem]:
             db.backend.get_pool().close_all()
 
 
-def pause_scheduled_tasks(user_id: int) -> list[PausedItem]:
-    """Pause the user's configured scheduled-task definitions (runs in a worker thread)."""
+def pause_scheduled_tasks(user_id: int, found: list[PausedItem]) -> None:
+    """Pause the user's configured scheduled-task definitions, adding each to ``found`` (worker thread)."""
     db = ScheduledTasksDatabase.for_user(user_id)
     if not db.db_path.exists() or not db.schema_present():
-        return []
-    paused: list[PausedItem] = []
+        return
     done: set[str] = set()
     while True:
-        # A paused row leaves the "configured" filter, so the offset stays 0.
+        # A paused row leaves the "configured" filter, so the offset stays 0; the loop ends when a page brings
+        # nothing new (not on a short page: the store may clamp the page size).
         rows, _total = db.list_definitions(user_id, lifecycle="configured", limit=_PAGE, offset=0)
         fresh = [row for row in rows if row.id not in done]
+        if not fresh:
+            return
         for row in fresh:
             done.add(row.id)
             db.update_definition(
@@ -167,20 +179,16 @@ def pause_scheduled_tasks(user_id: int) -> list[PausedItem]:
                 before={"lifecycle": "configured"},
                 after={"lifecycle": "paused"},
             )
-            paused.append(PausedItem("scheduled_task", row.id, row.name or ""))
-        if len(rows) < _PAGE or not fresh:  # no fresh row: a full page that stayed configured must not loop
-            return paused
+            found.append(PausedItem("scheduled_task", row.id, row.name or ""))
 
 
-def disable_agent_triggers(user_id: int) -> list[PausedItem]:
-    """Disable the user's enabled agent webhook triggers (runs in a worker thread)."""
+def disable_agent_triggers(user_id: int, found: list[PausedItem]) -> None:
+    """Disable the user's enabled agent webhook triggers, adding each to ``found`` (worker thread)."""
     db = ACPSessionsDB()
     try:
-        paused = []
         for trigger in db.list_webhook_triggers(user_id):
             if trigger.get("enabled") and db.update_webhook_trigger(trigger["id"], {"enabled": 0}):
-                paused.append(PausedItem("agent_trigger", str(trigger["id"]), str(trigger.get("name") or "")))
-        return paused
+                found.append(PausedItem("agent_trigger", str(trigger["id"]), str(trigger.get("name") or "")))
     finally:
         db.close()  # its thread-local connection is otherwise never closed
 
@@ -210,17 +218,23 @@ def drop_webhook_retries(user_id: int) -> int:
     dropped = 0
     db = _open_workflows_db()
     try:
-        offset = 0  # advances by the rows kept: a deleted row shifts the ones after it
-        while True:
-            page = db.list_webhook_dlq_all(limit=_RETRY_PAGE, offset=offset)
-            for row in page:
-                run = db.get_run(str(row.get("run_id") or ""))
-                if run is not None and str(run.user_id) == owner:
-                    db.delete_webhook_dlq(dlq_id=int(row["id"]))
-                    dropped += 1
-                else:
-                    offset += 1
-            if len(page) < _RETRY_PAGE:
+        # The retry worker deletes other users' delivered rows meanwhile, which shifts the rows after them, so the
+        # scan runs again until a pass drops nothing.
+        for _ in range(_RETRY_PASSES):
+            before = dropped
+            offset = 0  # advances by the rows kept: a deleted row shifts the ones after it
+            while True:
+                page = db.list_webhook_dlq_all(limit=_RETRY_PAGE, offset=offset)
+                for row in page:
+                    run = db.get_run(str(row.get("run_id") or ""))
+                    if run is not None and str(run.user_id) == owner:
+                        db.delete_webhook_dlq(dlq_id=int(row["id"]))
+                        dropped += 1
+                    else:
+                        offset += 1
+                if len(page) < _RETRY_PAGE:
+                    break
+            if dropped == before:
                 break
     finally:
         _close_workflows_db(db)
@@ -230,6 +244,7 @@ def drop_webhook_retries(user_id: int) -> int:
     try:
         for status in ("queued", "retrying"):  # a "processing" dispatch is claimed by a worker and left alone
             while True:
+                # A failed row leaves the filter, so the offset stays 0; the loop ends when a page fails nothing.
                 rows = meetings.list_integration_dispatches(status=status, user_id=user_id, limit=_PAGE, offset=0)
                 failed = sum(
                     1
@@ -243,26 +258,27 @@ def drop_webhook_retries(user_id: int) -> int:
                     )
                 )
                 dropped += failed
-                if len(rows) < _PAGE or not failed:  # a failed row leaves the filter, so the offset stays 0
+                if not failed:
                     break
     finally:
         meetings.close_connection()
     return dropped
 
 
-def cancel_active_workflow_runs(user_id: int) -> list[PausedItem]:
-    """Cancel the user's workflow runs that are still active (worker thread).
+def cancel_active_workflow_runs(user_id: int, found: list[PausedItem]) -> None:
+    """Cancel the user's workflow runs that are still active, adding each to ``found`` (worker thread).
 
     A blocked owner's run is otherwise cancelled only at its next start, resume or step attempt, so a run that is
     mid-step or waiting would go on after the unlock. The reason is the lock's: the engine sends no completion
     webhook for a run cancelled with it. Only tenant "default" is read: the users table holds no tenant claim.
+    Raises when a run is still active after two tries, so the kind is reported as not checked.
     """
     from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
 
     db = _open_workflows_db()
     try:
         engine = WorkflowEngine(db=db)
-        cancelled: list[PausedItem] = []
+        still_active = 0
         offset = 0  # advances by the runs kept: a cancelled run leaves the status filter
         while True:
             runs = db.list_runs(
@@ -273,20 +289,32 @@ def cancel_active_workflow_runs(user_id: int) -> list[PausedItem]:
                 offset=offset,
             )
             for run in runs:
-                if engine.cancel(run.run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
-                    cancelled.append(PausedItem("workflow_run", run.run_id, run.run_id))
-                else:
-                    offset += 1
+                result = engine.cancel(run.run_id, reason=blocked_owners.OWNER_BLOCKED_REASON)
+                if result == "invalid_state":  # its status changed under the cancel: once more, against the new one
+                    result = engine.cancel(run.run_id, reason=blocked_owners.OWNER_BLOCKED_REASON)
+                if result == "applied":
+                    found.append(PausedItem("workflow_run", run.run_id, run.run_id))
+                    continue
+                offset += 1
+                if result == "invalid_state":
+                    now = db.get_run(run.run_id)
+                    still_active += now is not None and now.status in _ACTIVE_RUN_STATUSES
             if len(runs) < _RETRY_PAGE:
-                return cancelled
+                break
+        if still_active:
+            raise RuntimeError(f"{still_active} workflow run(s) still active after a cancel")
     finally:
         _close_workflows_db(db)
 
 
 async def _revoke_in_window(
-    rows: list[dict[str, Any]], since: datetime, revoke: Callable[[Any], Awaitable[Any]]
+    rows: list[dict[str, Any]],
+    since: datetime,
+    revoke: Callable[[Any], Awaitable[Any]],
+    *,
+    changed: str | None = None,
 ) -> int:
-    """Revoke the rows created after ``since`` and return how many were.
+    """Revoke the rows created after ``since`` (or, with ``changed``, changed after it); return how many were.
 
     A blank or unparseable ``created_at`` counts as inside the window: the row is revoked, not skipped. The filter is
     in Python so that both backends run the same code (a PostgreSQL datetime, SQLite ISO text).
@@ -294,38 +322,38 @@ async def _revoke_in_window(
     count = 0
     for row in rows:
         created = parse_iso_utc(row.get("created_at"))
-        if (created is None or created > since) and await revoke(row["id"]):
+        latest = max(filter(None, (created, parse_iso_utc(row.get(changed)) if changed else None)), default=None)
+        if (created is None or latest > since) and await revoke(row["id"]):
             count += 1
     return count
 
 
-def _table_never_created(exc: BaseException) -> bool:
-    """A store whose table does not exist holds nothing of the account (a PostgreSQL store has no prototype tables)."""
-    return isinstance(exc, asyncpg.UndefinedTableError) or (
-        isinstance(exc, sqlite3.OperationalError) and str(exc).startswith("no such table")
-    )
-
-
 async def _sweep_kind(user_id: int, report: SweepReport, kind: str, work: Callable[[], Awaitable[None]]) -> None:
-    """Run one kind; a store error is logged and, unless an earlier attempt completed the kind, reported."""
+    """Run one kind for at most ``SWEEP_STEP_SECONDS``; a failure is logged and named in the report.
+
+    ``not_checked`` says how each kind's last attempt went: a later attempt exists because another unlock changed
+    the lock, so a kind that completed earlier and fails now is reported too.
+    """
     try:
-        await work()
+        await asyncio.wait_for(work(), SWEEP_STEP_SECONDS)
     except _SWEEP_NONCRITICAL_EXCEPTIONS as exc:
-        if not _table_never_created(exc):
-            logger.warning("Take-back sweep of user {}: {} not checked ({})", user_id, kind, type(exc).__name__)
-            if kind not in report.checked:
-                report.not_checked.add(kind)
-            return
+        logger.warning("Take-back sweep of user {}: {} not checked ({})", user_id, kind, type(exc).__name__)
+        logger.opt(exception=exc).debug("Take-back sweep of user {}: {} failed", user_id, kind)
+        report.not_checked.add(kind)
+        return
     report.not_checked.discard(kind)
-    report.checked.add(kind)
 
 
 async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -> None:
     """Pause the account's automations and remove what was bound since ``since``; see the module docstring."""
 
-    def _paused(pause: Callable[[int], list[PausedItem]]) -> Callable[[], Awaitable[None]]:
+    def _paused(step: Callable[[int, list[PausedItem]], None]) -> Callable[[], Awaitable[None]]:
         async def work() -> None:
-            report.paused.extend(await asyncio.to_thread(pause, user_id))
+            found: list[PausedItem] = []
+            try:
+                await asyncio.to_thread(step, user_id, found)
+            finally:  # also what a step did before it failed or ran out of time
+                report.paused.extend(found)
 
         return work
 
@@ -348,7 +376,8 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
     async def workspace_shares() -> None:
         repo = SharedWorkspaceRepo(db_pool=await get_db_pool())
         rows = await repo.list_active_shares_for_owner(user_id)
-        _removed("workspace_share", await _revoke_in_window(rows, since, repo.revoke_share))
+        # also a share changed in the window: raising an old share's access level moves only updated_at
+        _removed("workspace_share", await _revoke_in_window(rows, since, repo.revoke_share, changed="updated_at"))
 
     async def shared_actors() -> None:
         repo = PrototypeWorkspacesRepo(db_pool=await get_db_pool())
@@ -367,8 +396,12 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
 
 
 def _clean(name: str) -> str:
-    """A name as the notice shows it: control characters and line breaks become spaces, cut to 60 characters."""
-    return "".join(ch if ch.isprintable() else " " for ch in name)[:_NAME_LIMIT]
+    """A name as the notice shows it: cut to 60 characters and put in double quotes, so that it reads as a name.
+
+    Control characters and line breaks become spaces, and a double quote inside it a single one.
+    """
+    shown = "".join(ch if ch.isprintable() else " " for ch in name)[:_NAME_LIMIT]
+    return '"' + shown.replace('"', "'") + '"'
 
 
 def _listed(names: list[str]) -> str:
@@ -400,8 +433,8 @@ def take_back_notice_message(report: SweepReport) -> str:
         parts.append(
             f"These automations were paused; review each before you turn it back on: {'; '.join(automations)}."
         )
-    else:
-        parts.append("No automations were active.")
+    elif not report.not_checked.intersection(kind for kind, _words in _PAUSED_WORDS):
+        parts.append("No automations were paused by this take-back.")  # left out when the sweep does not know
     if by_kind.get("workflow_run"):
         parts.append(f"Workflow runs cancelled: {_listed(by_kind['workflow_run'])}.")
     if automations:

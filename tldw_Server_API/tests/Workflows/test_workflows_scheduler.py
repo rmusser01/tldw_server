@@ -372,7 +372,10 @@ def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_d
             db.create_schedule(id=f"s{owner}", tenant_id="default", user_id=owner, workflow_id=None,
                                name=f"s{owner}", cron="*/5 * * * *", timezone="UTC", inputs={})
 
-        assert [p.item_id for p in pause_workflow_schedules(7)] == ["s7"]
+        paused = []
+        pause_workflow_schedules(7, paused)
+
+        assert [p.item_id for p in paused] == ["s7"]
 
         assert (bool(db.get_schedule("s7").enabled), bool(db.get_schedule("s8").enabled)) == (False, True)
     finally:

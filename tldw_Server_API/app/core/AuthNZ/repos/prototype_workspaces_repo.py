@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import asyncpg
+from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
@@ -15,7 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _flatten_params,
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
 
 _VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
@@ -521,16 +524,25 @@ class PrototypeWorkspacesRepo:
         return await self.get_shared_actor(shared_actor_id)
 
     async def list_active_shared_actors_for_owner(self, *, owner_user_id: int) -> list[dict[str, Any]]:
-        """The unrevoked shared actors of every prototype workspace the user owns (id, display_name, created_at)."""
-        rows = await self.db_pool.fetchall(
-            """
-            SELECT a.id, a.display_name, a.created_at
-            FROM prototype_shared_actors a
-            JOIN prototype_workspaces w ON w.id = a.prototype_workspace_id
-            WHERE w.owner_user_id = ? AND a.revoked_at IS NULL
-            """,
-            (int(owner_user_id),),
-        )
+        """The unrevoked shared actors of every prototype workspace the user owns (id, display_name, created_at).
+
+        Empty when the tables were never created: no migration creates them on PostgreSQL.
+        """
+        try:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT a.id, a.display_name, a.created_at
+                FROM prototype_shared_actors a
+                JOIN prototype_workspaces w ON w.id = a.prototype_workspace_id
+                WHERE w.owner_user_id = ? AND a.revoked_at IS NULL
+                """,
+                (int(owner_user_id),),
+            )
+        except (asyncpg.UndefinedTableError, sqlite3.OperationalError) as exc:
+            if not is_missing_table(exc):
+                raise
+            logger.debug("Prototype workspace tables do not exist; no shared actors to list")
+            return []
         return [self._row_to_dict(row) for row in rows]
 
     async def update_shared_actor_expiry(

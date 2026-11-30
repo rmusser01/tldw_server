@@ -418,7 +418,20 @@ async def redeem_unlock(
         logger.info("Take-back link of user {} is past its window; nothing unlocked", user_id)
         return False
     report = SweepReport() if take_back is not None else None  # a take-back also sweeps the account's automations
-    valid_after = await clear_lock(user_id, take_back=take_back, sweep=report)
+    valid_after = None
+    try:
+        valid_after = await clear_lock(user_id, take_back=take_back, sweep=report)
+    finally:
+        if valid_after is None and report is not None and (report.paused or report.removed):
+            # No notice is written for a take-back that did not finish; this line is what an operator can go by.
+            swept = report.audit_metadata()
+            logger.warning(
+                "Take-back of user {} did not finish; its sweep had paused {} and removed {} (not checked: {})",
+                user_id,
+                swept["paused_counts"],
+                swept["removed"],
+                swept["not_checked"],
+            )
     if valid_after is None:
         return False
     metadata: dict[str, Any] = {"via": via, "took_back_address": take_back is not None}

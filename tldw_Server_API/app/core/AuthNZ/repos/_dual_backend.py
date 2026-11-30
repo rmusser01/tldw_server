@@ -9,8 +9,10 @@ SQLite (``execute(sql, params)`` returning a cursor). Queries are written once w
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any, TypeVar
 
+import asyncpg
 from loguru import logger
 
 _Container = TypeVar("_Container", dict, list)
@@ -32,6 +34,13 @@ def affected_rows(result: Any) -> int:
         if parts and parts[-1].isdigit():
             return int(parts[-1])
     return 0
+
+
+def is_missing_table(exc: BaseException) -> bool:
+    """Whether ``exc`` says the statement's table does not exist on this store."""
+    return isinstance(exc, asyncpg.UndefinedTableError) or (
+        isinstance(exc, sqlite3.OperationalError) and str(exc).startswith("no such table")
+    )
 
 
 def row_dict(row: Any) -> dict[str, Any]:
