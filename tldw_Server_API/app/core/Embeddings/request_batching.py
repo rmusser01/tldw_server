@@ -307,7 +307,10 @@ class RequestBatcher:
                 logger.debug(f"Processing task for queue {queue_key} cancelled; shutting down.")
                 raise
             except _BATCHER_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Error processing batch queue {queue_key}: {e}")
+                # The exception text can carry request input or a key: log its type only.
+                logger.error(
+                    "Embeddings batch queue failed queue={} error_type={}", self._queue_label(queue_key), type(e).__name__
+                )
                 # Don't crash the processing task
                 await asyncio.sleep(0.1)
 
@@ -447,7 +450,14 @@ class RequestBatcher:
             )
 
         except _BATCHER_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error processing batch: {e}")
+            # The exception text can carry request input or a key: log its type only.
+            logger.error(
+                "Embeddings batch failed provider={} model={} size={} error_type={}",
+                provider,
+                model,
+                len(batch),
+                type(e).__name__,
+            )
 
             # Set error for all requests
             for req in batch:
