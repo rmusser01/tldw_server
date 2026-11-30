@@ -513,15 +513,21 @@ With `MERGE_QUEUE_BATCH=on` (and `MERGE_QUEUE=on`), the queue tests up to `MERGE
 on one CI cycle and lands them together:
 
 - **Who is batched.** The front PR, when it is behind `dev`, plus the next armed PRs that are green on their own head.
-  A PR is never batched if it touches `.github/workflows/`, has `ci:full` or `run-e2e`, or carries a `batch-solo`
-  comment.
+  A PR is never batched if it:
+  - touches `.github/workflows/`;
+  - has `ci:full` or `run-e2e`;
+  - is waiting for a review the PR rule asks for (`reviewDecision` `REVIEW_REQUIRED` or `CHANGES_REQUESTED`);
+  - carries a `batch-solo` comment.
 - **Candidate.** The queue merges each member's current head (not rebased) onto `dev`'s tip on `queue/batch`. A draft
   PR, `[merge-queue batch] #a #b ...`, runs the required CI on it. The queue approves its held gate runs and dispatches
   `frontend-license-gate.yml` in batch mode, which judges each member's paths with that member's own author.
-- **Green.** The queue kick's `queue-land` job fast-forwards `dev` to the candidate with the merge queue App's token,
-  never forced. GitHub checks dev's required statuses on that update and marks every member (and the batch PR) merged.
-- **Red.** Every member gets one `batch-solo` comment and goes through the one-at-a-time path, which retries a failure
-  once and evicts on the second.
+- **Green.** The queue kick re-checks everything, including that each merge is the clean merge of its parents. Its
+  `queue-land` job then fast-forwards `dev` to the candidate with the merge queue App's token, never forced. GitHub
+  checks dev's required statuses on that update and marks every member (and the batch PR) merged.
+- **Red, refused or stuck.** A red batch, a landing that did not happen within 5 minutes, or a license status missing
+  after 2 dispatches gives every member one `batch-solo` comment. Each then goes through the one-at-a-time path, which
+  retries a failure once and evicts on the second.
+- **Errors.** Any error on the batch path closes the batch, and the one-at-a-time pass runs.
 - **Waking.** A passing required run wakes nothing, so watch kicks (`wait_run=watch-<run id>`) follow a candidate, one
   at a time.
 

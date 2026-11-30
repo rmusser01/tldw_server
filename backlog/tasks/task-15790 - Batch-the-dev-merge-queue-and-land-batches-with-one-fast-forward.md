@@ -50,6 +50,35 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 **Failure policy.** Red sends every member solo: a batch-solo comment on its head, after which it is not batched again. This was modelled at 1.6x for a batch of 4 at the measured p=0.08 and f=0.04, against 1.5x for halving and 1.7x for suspect-first, and it needs no state between batches.
 
 **Racing runs.** A landing wakes a push run plus one closed run per member. queue/lock-<digest> lets exactly one of them build. The digest covers base, previous candidate, members and a 15-minute window, so a run that died after claiming blocks that batch for one window at most.
+
+**Review round (2026-11-30, verdict "with fixes").** Fixed as new commits; each item below has tests.
+- I1, one module copy. `python -m` ran merge_queue as __main__, a second module copy. Both __main__ blocks now run main() in the importable module (runpy tests).
+- I2, batching never stops the queue.
+  - Any batch-path GhError abandons the batch, best-effort: the claim is released, the batch PR closed, and queue/batch deleted. The one-at-a-time pass then runs.
+  - queue/batch is created fresh per build and deleted on close, never moved.
+  - A foreign PR from queue/batch pauses batching.
+- I3, no stuck states.
+  - The manifest records land_at, land_attempts and license_dispatches.
+  - A green candidate handed over but not landed after LAND_GRACE (5 minutes) goes solo.
+  - A license status missing after 2 dispatches goes solo.
+  - The kick runs verify_landing before the hand-over.
+  - queue-land exits 1 when it does not land.
+- I4, no laundering through hand-made merges. batch_trees.py re-merges every member with git merge-tree --write-tree on a blobless full-history clone, and fails closed on any tree difference. Both the license batch evaluate and verify_landing run it. It is tested against real git with clean, evil, conflicting and wrong-parent merges.
+- I5 and I6, runbook.
+  - Phase A now follows the reviewer's recipe: a green throwaway PR into dev, closed unmerged, and the App's forced update and delete refused.
+  - T5 runs from a push-triggered workflow with GITHUB_TOKEN.
+  - The ruleset edits now add before they remove.
+- I7, review decisions. Members whose reviewDecision is REVIEW_REQUIRED or CHANGES_REQUESTED are never batched or landed. ADR-111 lists the PR-rule parameters an indirect merge skips.
+- Minor items.
+  - merge_queue.main runs a watch wait only when batch_mode is on.
+  - An UNKNOWN front is settled once for both passes, and WATCH_TRIES is now 7, so the kick's timeout holds.
+  - Rebuilds keep titles and re-check labels, review decision and base; verify_landing re-checks them too.
+  - The claim is released when a build fails.
+  - The non-batch license dispatch job refuses the batch PR.
+  - MQ_LAND_TOKEN is popped after it is read.
+  - The leaked-key consequences now include pushes to armed PR branches and releases, and the runbook suggests an optional tag ruleset.
+  - The runbook's rollback and step order are fixed.
+  - _assert_exact_queue_land is also called from test_merge_queue_batch_workflows.py.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -58,15 +87,16 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 Batching is built behind MERGE_QUEUE_BATCH, which ships unset, so the queue is unchanged until the owner applies the runbook's settings, runs the trial, and switches it on.
 
 Verification (2026-11-30, local):
-- tldw_Server_API/tests/CI: 1598 passed, 6 skipped (1383 passed, 6 skipped before the new files). The new files add 215 tests:
-  - test_merge_queue_batch_plan: 69;
-  - test_merge_queue_batch_actions: 102, of which 44 are the off-switch table;
-  - test_merge_queue_batch_guards: 9;
-  - test_merge_queue_batch_workflows: 10;
-  - test_license_gate_batch: 25.
+- tldw_Server_API/tests/CI: 1650 passed, 6 skipped after the review fixes (1383 passed, 6 skipped before the new files). The new files add 263 tests:
+  - test_merge_queue_batch_plan: 78;
+  - test_merge_queue_batch_actions: 122, of which 44 are the off-switch table;
+  - test_merge_queue_batch_guards: 14;
+  - test_merge_queue_batch_workflows: 11;
+  - test_merge_queue_batch_trees: 11 (real git);
+  - test_license_gate_batch: 27.
 - actionlint 1.7.12 with shellcheck 0.11.0 is clean on every workflow.
 - ruff is clean on the new files.
-- bandit -q reports nothing on merge_queue_batch.py, license_gate_batch.py and merge_queue.py.
+- bandit -q reports nothing on merge_queue_batch.py, license_gate_batch.py, batch_trees.py and merge_queue.py.
 
 Not pushed.
 <!-- SECTION:FINAL_SUMMARY:END -->

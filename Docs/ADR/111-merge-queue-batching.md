@@ -20,7 +20,10 @@ The queue may test up to `MERGE_QUEUE_BATCH_MAX` armed PRs together and land the
 - **Land.** When everything required is green, one job (`security-required.yml`'s `queue-land`) fast-forwards `dev`
   to the candidate with a GitHub App installation token (Contents: write), never forced. GitHub then marks every
   member merged.
-- **Red batches.** A red batch sends its members through the one-at-a-time path.
+- **Batches that do not land.** A red batch, a refused landing, or a license status that never appears sends the
+  members through the one-at-a-time path.
+- **Errors.** Any error on the batch path abandons the batch and lets that path run, so batching never stops the
+  queue.
 - **The switch.** `MERGE_QUEUE_BATCH` (unset/`off`, `dry`, `on`) is the switch. Unset is today's queue, unchanged.
 
 This **amends ADR-063's rule that the queue uses only `GITHUB_TOKEN` and holds no App key**. The amended rule has three
@@ -65,14 +68,38 @@ The queue still never arms auto-merge and never merges a PR through GitHub's mer
 
 - **Throughput and cost.** Modelled at the measured failure rates (about 0.08 persistent, about 0.04 flaky), a batch of
   4 lands about 1.6 times as many PRs an hour, with about 40 % fewer CI cycles per landed PR.
-- **Per-PR rules.** A batched PR is merged indirectly, so GitHub checks no per-PR rule on it. The queue's own checks and
-  the candidate's required checks take their place.
+- **Per-PR rules.** A batched PR is merged indirectly, so GitHub checks no per-PR rule on it. The candidate's
+  required checks and the queue's own checks take their place.
+- **Which PR-rule parameters a batched PR skips.** It is never merged through its own PR, so it skips every parameter
+  of dev's "Require a pull request before merging" rule:
+  - `required_approving_review_count` (0 today);
+  - `dismiss_stale_reviews_on_push`;
+  - `require_code_owner_review`;
+  - `require_last_push_approval`;
+  - `required_review_thread_resolution` (off today);
+  - `require_extra_approval_for_unattributed_changes` (on: one more approval for unattributed Copilot PRs);
+  - `allowed_merge_methods` (merge only; each member still lands as a merge commit).
+
+  The queue does not ask the owner to accept that. By default it never batches or lands a PR whose `reviewDecision`
+  is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, and the trial (T8) checks that the field reflects those parameters.
+- **Hand-made merges.** A merge pushed to `queue/batch` by hand could carry content its parents do not. Both the
+  license gate's batch mode and the landing checks re-merge every member with `git merge-tree` on a blobless clone,
+  and fail closed on any difference.
 - **Who can be batched.** PRs that change workflow files, carry `ci:full` or `run-e2e`, or are not green on their own
   head are never batched.
 - **Waking.** A passing required run still wakes nothing. Until the single required check's tick also fires on success
   for `queue/batch`, a chain of watch kicks follows a candidate, one runner at a time.
-- **Settings.** The owner creates the App, the environment, a ruleset for dev's PR rule with the App as its only bypass
-  actor, and `non_fast_forward` and `deletion` rules for `dev`.
+- **Settings.** The owner creates:
+  - the App and the environment;
+  - a ruleset for dev's PR rule, with the App as its only bypass actor;
+  - `non_fast_forward` and `deletion` rules for `dev`.
+
+  The PR rule is added before the old one is removed. The owner's own admin bypass is unchanged.
+- **The App key.** It is a maintainer credential. Besides a fast-forward of `dev` to an already-green commit, it
+  could:
+  - move unprotected branches, including an armed PR's head, whose next green CI the queue would land;
+  - create releases, which start the image-publishing workflows. An optional tag ruleset limits tag creation to the
+    owner.
 - **Agent rule.** While `MERGE_QUEUE=on`, agent sessions land PRs only by arming them. Merges outside the queue
   invalidate whole batches.
 
