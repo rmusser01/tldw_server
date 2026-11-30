@@ -33,6 +33,7 @@ import { quickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { downloadBlob } from "@/utils/download-blob"
 import { extractMediaDetailAnalysis } from "@/utils/media-detail-content"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
   Button,
   Modal } from "antd"
@@ -120,7 +121,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     setContentExpandedIds, setAnalysisExpandedIds,
     viewerRef, listParentRef,
     lastClickedRef, pendingRestoreFocusIdRef, ensureDetailRef,
-    cardRefs, prefersReducedMotion,
+    cardRefs,
     setKeywordOptions,
     data,
     pendingInitialMediaId, setPendingInitialMediaId,
@@ -551,7 +552,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
       const anchor = cardRefs.current[String(id)]
       if (anchor) {
         anchor.scrollIntoView({
-          behavior: prefersReducedMotion ? "auto" : "smooth",
+          behavior: smoothScrollBehavior(),
           block: "start"
         })
         return
@@ -561,7 +562,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
         if (idx >= 0) viewerVirtualizer.scrollToIndex(idx, { align: "start" })
       }
     },
-    [captureOperation, viewMode, viewerItems, viewerVirtualizer, prefersReducedMotion, cardRefs]
+    [captureOperation, viewMode, viewerItems, viewerVirtualizer, cardRefs]
   )
 
   const goRelative = React.useCallback((delta: number) => {

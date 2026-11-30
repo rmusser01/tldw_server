@@ -4,9 +4,18 @@ import { describe, expect, it } from "vitest"
 
 // AX-19 (#3124): a behaviour passed from script ("smooth") wins over the CSS
 // reduced-motion block, so scripted scrolls must ask smoothScrollBehavior().
-// Every scanned file is converted; there are no exceptions.
+// That helper is the one place that may name "smooth" for a scroll; every
+// other scanned file is converted, and there are no exceptions. Caught:
+//  - a smooth literal anywhere in a `behavior:` value, conditional or not
+//    (`behavior: reduce ? "auto" : "smooth"`);
+//  - a smooth literal in a ScrollBehavior-typed helper or value, which
+//    re-implements smoothScrollBehavior() instead of asking it.
 
-const LITERAL_SMOOTH = /behavior:\s*["']smooth["']/
+const LITERAL_SMOOTH = [
+  /behavior:[^,}\n]*["']smooth["']/,
+  /:\s*ScrollBehavior\b[^}]*?["']smooth["']/
+]
+const HELPER = "utils/reduced-motion.ts"
 
 const srcRoot = path.resolve(__dirname, "../..")
 // The web app's extension routes (the quick chat popout) use the same shared
@@ -35,8 +44,24 @@ describe("scripted smooth scrolling", () => {
     for (const root of extraRoots) collect(root, files)
     expect(files.some((file) => file.startsWith(extraRoots[0]))).toBe(true)
     const offenders = files
-      .filter((file) => LITERAL_SMOOTH.test(fs.readFileSync(file, "utf8")))
+      .filter((file) => relativeName(file) !== HELPER)
+      .filter((file) => {
+        const source = fs.readFileSync(file, "utf8")
+        return LITERAL_SMOOTH.some((pattern) => pattern.test(source))
+      })
       .map(relativeName)
     expect(offenders).toEqual([])
+  })
+
+  it("catches a conditional literal and a ScrollBehavior helper", () => {
+    const caught = (source: string) =>
+      LITERAL_SMOOTH.some((pattern) => pattern.test(source))
+    expect(caught(`node.scrollIntoView({ behavior: smooth ? "smooth" : "auto" })`)).toBe(true)
+    expect(caught(`el.scrollIntoView({\n  behavior: reduce ? 'auto' : 'smooth',\n})`)).toBe(true)
+    expect(
+      caught(`const pick = (): ScrollBehavior => {\n  if (x) {\n    return 'smooth'\n  }\n  return 'auto'\n}`)
+    ).toBe(true)
+    expect(caught(`node.scrollIntoView({ behavior: smoothScrollBehavior(), block: "start" })`)).toBe(false)
+    expect(caught(`type Options = { behavior: ScrollBehavior }\nconst word = "smooth"`)).toBe(false)
   })
 })
