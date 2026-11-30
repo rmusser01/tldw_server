@@ -25,6 +25,7 @@ A generation inspector link for a missing session currently selects the first se
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Checked receiving dev 99bb66c1ae and 141 open PRs for the workspace, generation route and their tests. No open PR changes these files. The current workspace falls back to the first session in its initial list, and the route currently accepts any finite number. ADR assessment: retain the existing VN session API and Next routing contract. No new durable architecture rule is introduced.
 Eleven route and workspace cases failed on dev before the fix. All 134 WebUI VN Play and VN Scripts cases then passed, along with all 49 FastAPI VN contract cases. The normal Chromium smoke run passed both journeys. The new journey used the shipping Next client and controlled responses for sessions 1 and 2. Session 9999 issued zero history requests, keyboard selection changed the address to session 2, reload retained it, Back returned to 9999, and the directory selected session 1. A malformed link offered a return to the directory without mounting an inspector. Scoped TypeScript and ESLint passed. The backend owner-scoped directory returns all live sessions; the existing API and schema are unchanged. Bandit has no Python implementation to analyze in this frontend-only diff.
+Review and full local route verification are published in https://github.com/rmusser01/tldw_server/pull/3792 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
