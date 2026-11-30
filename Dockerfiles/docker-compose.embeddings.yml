@@ -70,9 +70,14 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - LOG_LEVEL=INFO
-      # The admin provider overrides live in the API's AuthNZ database: give this worker the API's DATABASE_URL,
-      # or it enforces another store's policy. The default is the API's SQLite users.db (the ../Databases mount).
+      # The admin provider overrides live in the API's AuthNZ database: give this worker the API's AUTH_MODE and
+      # DATABASE_URL, or it enforces another store's policy. The default is the API's SQLite users.db (the ../Databases
+      # mount). Reading the store needs the API's SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user):
+      # set it in the shell or .env that starts compose; a bare name passes it only when it is set.
+      - AUTH_MODE=${AUTH_MODE:-single_user}
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
+      - SINGLE_USER_API_KEY
+      - JWT_SECRET_KEY
       - CUDA_VISIBLE_DEVICES=0  # For GPU support
     depends_on:
       redis:
@@ -126,8 +131,11 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
       - LOG_LEVEL=INFO
-      # Same store as the API (see embedding-workers).
+      # Same store and settings as the API (see embedding-workers).
+      - AUTH_MODE=${AUTH_MODE:-single_user}
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
+      - SINGLE_USER_API_KEY
+      - JWT_SECRET_KEY
     depends_on:
       redis:
         condition: service_healthy

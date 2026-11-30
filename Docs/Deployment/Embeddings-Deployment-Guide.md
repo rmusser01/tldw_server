@@ -176,9 +176,11 @@ export REDIS_URL="redis://localhost:6379"
 
 Start the Redis Streams worker (stage workers controlled via env vars). The `embedding`, `content` and `all` stages
 load the admin provider overrides from the AuthNZ database before they take work, and do not start if it cannot be
-read; the `jobs_worker` does the same. Give these workers the API's `DATABASE_URL` (on SQLite, a path to the API's
-`users.db`), or they enforce another store's provider and model denials. The `chunking` and `storage` stages make no
-provider call and need no `DATABASE_URL`.
+read; the `jobs_worker` does the same. Give these workers the API's `AUTH_MODE` and `DATABASE_URL` (on SQLite, a path
+to the API's `users.db`), or they enforce another store's provider and model denials, and the API's real
+`SINGLE_USER_API_KEY` (single-user) or `JWT_SECRET_KEY` (multi-user): AuthNZ settings do not load without it (the
+`change-me` placeholder included), and the worker stops with a message naming these settings. The `chunking` and
+`storage` stages make no provider call and need none of them.
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -215,7 +217,10 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - JOBS_DB_URL=sqlite:///Databases/jobs.db
+      - AUTH_MODE=${AUTH_MODE:-single_user}  # the API's
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}  # the API's AuthNZ database
+      - SINGLE_USER_API_KEY  # the API's real key (single-user); passed only when set
+      - JWT_SECRET_KEY  # the API's (multi-user); passed only when set
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=1
