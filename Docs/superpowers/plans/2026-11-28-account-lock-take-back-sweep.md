@@ -541,6 +541,11 @@ async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkey
   - A workspace share whose `updated_at` cannot be read is revoked, as the rule for unreadable times says.
   - Characters that look like a double quote are replaced inside a name; the notice write has the same 20 seconds as a sweep step; the warning for a take-back that wrote no notice no longer says it did not finish.
   - A test forces a cancel that is refused twice; the fixture also clears `TLDW_CONTENT_DB_BACKEND`.
+- From the review of the whole local range before the push (2026-11-30; no Critical finding, two Important):
+  - Share links to single chat conversations are not revoked by a take-back, and no record said so. They are kept in each conversation's settings and handled by code inside the chat endpoint module, so sweeping them is its own change (`TASK-NEW-1`); the ADR's "Not swept" list and the notice now name them.
+  - The sweep and the notice write catch `Exception`, not a tuple of expected errors: a type outside the tuple would have left the account locked at every retry. The tuple and its imports are gone.
+  - A scheduled task deleted under the sweep no longer stops the rest; the meetings dispatches are failed also when the workflows store raises; an item paused again in a later attempt is listed once; more characters that look like a double quote are replaced; the CHANGELOG has the rollback note.
+  - `test_take_back_pauses_only_that_users_schedules_on_shared_postgres` points the per-user base directory at its temporary directory (it created `user_databases/7/workflows/` under the real one).
 
 ## Known limits after this PR
 
@@ -549,6 +554,8 @@ async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkey
 - Workspace shares to a team or an organisation of a locked or deactivated owner keep serving during the lock: only public share links and prototype collaborator tokens are refused.
 - The take-back notice is an ordinary notification: a credential that survives the take-back can mark it read or dismiss it, a read one is pruned after 30 days, and two take-backs that finish in the same second share one notice key (the second notice is not written).
 - For the kinds that are counted, what a step had removed before it failed is not counted.
+- An account with several thousand rows of one kind may not be swept within that kind's 20 seconds: the rows reached are handled and listed, the rest are left, the notice says the kind could not be checked, and nothing resumes it.
+- Share links to single chat conversations made in the window are not revoked (not swept; `TASK-NEW-1`); the notice tells the owner to check them.
 - On a PostgreSQL content database nothing retries a failed completion webhook: the retry worker cannot read its due rows there (older than this change; `TASK-NEW-2`). The sweep still deletes the account's rows.
 
 - A take-back that gives up after three lost compare-and-sets, fails after its sweep (another account took the address meanwhile, `TakeBackUnavailableError`, or the SSO link deletion raised) or is cancelled leaves the account locked with its automations paused and writes no notice (a warning with the counts is logged). If it had not yet restored the address, a later take-back sweeps again, finds them already paused and its notice does not list them. If it had, no later take-back is possible: the next link is a plain unlock and no notice is ever written (ADR 104, Known limits).
