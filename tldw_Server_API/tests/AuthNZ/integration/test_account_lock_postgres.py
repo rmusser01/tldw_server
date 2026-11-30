@@ -64,6 +64,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_take_back_sweep_sqlite import (  # noqa: F401 - collected here
     test_take_back_pauses_schedules_definitions_and_triggers,
+    test_take_back_revokes_share_links_made_in_its_window,
+    test_take_back_revokes_workspace_shares_made_in_its_window,
 )
 
 pytestmark = pytest.mark.integration

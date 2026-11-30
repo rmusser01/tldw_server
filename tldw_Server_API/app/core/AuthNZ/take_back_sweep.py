@@ -2,8 +2,9 @@
 
 ``sweep_account`` runs inside the take-back, under its fresh security lock and before the address is restored.
 Every enabled or configured automation of the account is paused and every active workflow run cancelled, whatever
-its age; Telegram links made in the take-back's window are removed and the webhook retries the lock held are
-dropped (queued jobs are left alone). Each kind runs on its own: a store that cannot be reached is logged and named in
+its age; Telegram links, share links, workspace shares and prototype collaborators made in the take-back's window
+are removed or revoked, and the webhook retries the lock held are dropped (queued jobs are left alone). Each kind
+runs on its own: a store that cannot be reached is logged and named in
 ``SweepReport.not_checked`` and never fails the take-back. A cancellation is not caught, so the account stays
 locked and the next take-back sweeps again.
 
@@ -25,6 +26,8 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import UserRegistrationException
+from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -34,6 +37,7 @@ from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase,
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError, StoragePathValidationError
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 TAKE_BACK_ACTOR = "account-take-back"
 TAKEN_BACK_ERROR = "account_taken_back"  # the last_error of a meetings dispatch the sweep failed
@@ -251,15 +255,39 @@ def cancel_active_workflow_runs(user_id: int) -> list[PausedItem]:
         _close_workflows_db(db)
 
 
+async def _revoke_in_window(
+    rows: list[dict[str, Any]], since: datetime, revoke: Callable[[Any], Awaitable[Any]]
+) -> int:
+    """Revoke the rows created after ``since`` and return how many were.
+
+    A blank or unparseable ``created_at`` counts as inside the window: the row is revoked, not skipped. The filter is
+    in Python so that both backends run the same code (a PostgreSQL datetime, SQLite ISO text).
+    """
+    count = 0
+    for row in rows:
+        created = parse_iso_utc(row.get("created_at"))
+        if (created is None or created > since) and await revoke(row["id"]):
+            count += 1
+    return count
+
+
+def _table_never_created(exc: BaseException) -> bool:
+    """A store whose table does not exist holds nothing of the account (a PostgreSQL store has no prototype tables)."""
+    return isinstance(exc, asyncpg.UndefinedTableError) or (
+        isinstance(exc, sqlite3.OperationalError) and str(exc).startswith("no such table")
+    )
+
+
 async def _sweep_kind(user_id: int, report: SweepReport, kind: str, work: Callable[[], Awaitable[None]]) -> None:
     """Run one kind; a store error is logged and, unless an earlier attempt completed the kind, reported."""
     try:
         await work()
     except _SWEEP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Take-back sweep of user {}: {} not checked ({})", user_id, kind, type(exc).__name__)
-        if kind not in report.checked:
-            report.not_checked.add(kind)
-        return
+        if not _table_never_created(exc):
+            logger.warning("Take-back sweep of user {}: {} not checked ({})", user_id, kind, type(exc).__name__)
+            if kind not in report.checked:
+                report.not_checked.add(kind)
+            return
     report.not_checked.discard(kind)
     report.checked.add(kind)
 
@@ -273,16 +301,31 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
 
         return work
 
+    def _removed(kind: str, count: int) -> None:
+        if count:
+            report.removed[kind] = report.removed.get(kind, 0) + count
+
     async def telegram() -> None:
         repo = TelegramRuntimeRepo(db_pool=await get_db_pool())
-        count = await repo.delete_actor_links_for_user_since(auth_user_id=user_id, since=since)
-        if count:
-            report.removed["telegram_link"] = report.removed.get("telegram_link", 0) + count
+        _removed("telegram_link", await repo.delete_actor_links_for_user_since(auth_user_id=user_id, since=since))
 
     async def retries() -> None:
-        count = await asyncio.to_thread(drop_webhook_retries, user_id)
-        if count:
-            report.removed["webhook_retry"] = report.removed.get("webhook_retry", 0) + count
+        _removed("webhook_retry", await asyncio.to_thread(drop_webhook_retries, user_id))
+
+    async def share_links() -> None:
+        repo = SharedWorkspaceRepo(db_pool=await get_db_pool())
+        rows = [row for row in await repo.list_tokens_for_user(user_id) if not row.get("revoked_at")]
+        _removed("share_link", await _revoke_in_window(rows, since, repo.revoke_token))
+
+    async def workspace_shares() -> None:
+        repo = SharedWorkspaceRepo(db_pool=await get_db_pool())
+        rows = await repo.list_active_shares_for_owner(user_id)
+        _removed("workspace_share", await _revoke_in_window(rows, since, repo.revoke_share))
+
+    async def shared_actors() -> None:
+        repo = PrototypeWorkspacesRepo(db_pool=await get_db_pool())
+        rows = await repo.list_active_shared_actors_for_owner(owner_user_id=user_id)
+        _removed("shared_actor", await _revoke_in_window(rows, since, repo.revoke_shared_actor))
 
     await _sweep_kind(user_id, report, "workflow_schedule", _paused(pause_workflow_schedules))
     await _sweep_kind(user_id, report, "scheduled_task", _paused(pause_scheduled_tasks))
@@ -290,3 +333,6 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
     await _sweep_kind(user_id, report, "telegram_link", telegram)
     await _sweep_kind(user_id, report, "webhook_retry", retries)
     await _sweep_kind(user_id, report, "workflow_run", _paused(cancel_active_workflow_runs))
+    await _sweep_kind(user_id, report, "share_link", share_links)
+    await _sweep_kind(user_id, report, "workspace_share", workspace_shares)
+    await _sweep_kind(user_id, report, "shared_actor", shared_actors)

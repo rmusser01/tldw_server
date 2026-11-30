@@ -388,6 +388,20 @@ class SharedWorkspaceRepo:
             )
         return [self._normalize_share_row(self._row_to_dict(r)) or {} for r in rows]
 
+    async def list_active_shares_for_owner(self, owner_user_id: int) -> list[dict[str, Any]]:
+        """Every unrevoked share of the user's workspaces, whatever the workspace."""
+        rows = await self.db_pool.fetchall(
+            """
+            SELECT id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
+                   access_level, allow_clone, created_by, created_at, updated_at, revoked_at
+            FROM shared_workspaces
+            WHERE owner_user_id = ? AND revoked_at IS NULL
+            ORDER BY created_at DESC
+            """,
+            (int(owner_user_id),),
+        )
+        return [self._normalize_share_row(self._row_to_dict(r)) or {} for r in rows]
+
     async def list_shares_for_scope(
         self,
         share_scope_type: str,

@@ -11,6 +11,8 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ import blocked_owners, take_back_sweep
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
+from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -23,6 +25,7 @@ from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services.scheduled_task_automation_service import ScheduledTaskAutomationService
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - fixtures
     NEW,
     OLD,
@@ -172,11 +175,11 @@ async def test_an_authnz_database_error_is_reported_and_the_take_back_stands(loc
     async def _no_pool():
         raise AuthnzDatabaseError("pool unavailable")  # core.exceptions.DatabaseError, a UserRegistrationException
 
-    monkeypatch.setattr(take_back_sweep, "get_db_pool", _no_pool)  # the Telegram step's pool
+    monkeypatch.setattr(take_back_sweep, "get_db_pool", _no_pool)  # the pool of the steps that read the AuthNZ store
     report = await _take_back(lock_db)
     user = await _row(lock_db)
     assert user["security_locked_at"] is None and user["email"] == OLD
-    assert report.not_checked == {"telegram_link"}
+    assert report.not_checked == {"telegram_link", "share_link", "workspace_share", "shared_actor"}
     assert {p.kind for p in report.paused} == {"workflow_schedule", "scheduled_task", "agent_trigger"}
 
 
@@ -315,3 +318,93 @@ async def test_take_back_cancels_the_accounts_active_workflow_runs(lock_db, monk
         ("cancelled", "owner_blocked")
     ] * 2
     assert (runs["done"].status, runs["theirs"].status) == ("succeeded", "running")
+
+
+async def _share_token(shares, owner_user_id, tag):
+    token = await shares.create_token(token_hash=f"hash-{tag}", token_prefix=f"p-{tag}", resource_type="workspace",
+                                      resource_id=f"ws-{tag}", owner_user_id=owner_user_id)
+    return token["id"]
+
+
+async def _other_user(lock_db):
+    return await create_authnz_test_user(lock_db.pool, username="other", email="other@example.com")
+
+
+async def test_take_back_revokes_share_links_made_in_its_window(lock_db):  # also on PostgreSQL
+    other = await _other_user(lock_db)
+    shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
+    new_token = await _share_token(shares, lock_db.user_id, "new")
+    old_token = await _share_token(shares, lock_db.user_id, "old")
+    await lock_db.age("share_tokens", "created_at", old_token, timedelta(days=30))
+    their_token = await _share_token(shares, other, "theirs")
+
+    report = await _take_back(lock_db)
+
+    assert report.removed["share_link"] == 1 and report.not_checked == set()
+    revoked = {t: (await shares.get_token(t))["revoked_at"] is not None for t in (new_token, old_token, their_token)}
+    assert revoked == {new_token: True, old_token: False, their_token: False}
+
+
+async def test_take_back_revokes_collaborators_made_in_its_window(lock_db):
+    """SQLite only: the prototype workspace tables exist on no PostgreSQL store."""
+    shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
+    link = await _share_token(shares, lock_db.user_id, "proto")
+    await lock_db.age("share_tokens", "created_at", link, timedelta(days=30))
+    prototypes = PrototypeWorkspacesRepo(db_pool=lock_db.pool)
+    workspace = await prototypes.create_workspace(owner_user_id=lock_db.user_id, title="proto", creation_source="prompt")
+    new_actor, old_actor = [
+        (await prototypes.create_shared_actor(prototype_workspace_id=workspace["id"], share_link_id=link,
+                                              display_name=name, runtime_policy_profile="default"))["id"]
+        for name in ("new", "old")
+    ]
+    await lock_db.age("prototype_shared_actors", "created_at", old_actor, timedelta(days=30))
+
+    report = await _take_back(lock_db)
+
+    assert report.removed == {"shared_actor": 1} and report.not_checked == set()
+    revoked = {a: (await prototypes.get_shared_actor(a))["revoked_at"] is not None for a in (new_actor, old_actor)}
+    assert revoked == {new_actor: True, old_actor: False}
+
+
+async def test_a_store_whose_table_was_never_created_counts_as_checked(lock_db):
+    """A PostgreSQL store has no prototype tables at all; the sweep must not report them as not checked."""
+    with sqlite3.connect(lock_db.pool.db_path) as conn:  # outside the AuthNZ write guard, as lock_db.age does
+        conn.execute("DROP TABLE prototype_shared_actors")
+
+    report = await _take_back(lock_db)
+
+    assert report.not_checked == set() and "shared_actor" in report.checked
+
+
+async def test_take_back_revokes_workspace_shares_made_in_its_window(lock_db):  # also on PostgreSQL
+    other = await _other_user(lock_db)
+    shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
+
+    async def _share(owner, scope_type, scope_id):
+        share = await shares.create_share(workspace_id="ws-1", owner_user_id=owner, share_scope_type=scope_type,
+                                          share_scope_id=scope_id, created_by=owner)
+        return share["id"]
+
+    to_team, to_org = await _share(lock_db.user_id, "team", 1), await _share(lock_db.user_id, "org", 1)
+    aged = await _share(lock_db.user_id, "team", 2)
+    await lock_db.age("shared_workspaces", "created_at", aged, timedelta(days=30))
+    theirs = await _share(other, "team", 1)
+
+    report = await _take_back(lock_db)
+
+    assert report.removed["workspace_share"] == 2 and report.not_checked == set()
+    mine = {s["id"]: s["revoked_at"] is not None
+            for s in await shares.list_shares_for_workspace("ws-1", lock_db.user_id, include_revoked=True)}
+    assert mine == {to_team: True, to_org: True, aged: False}
+    assert [s["id"] for s in await shares.list_shares_for_workspace("ws-1", other)] == [theirs]
+
+
+async def test_a_row_with_an_unparseable_created_at_is_revoked(lock_db):
+    shares = SharedWorkspaceRepo(db_pool=lock_db.pool)
+    token = await _share_token(shares, lock_db.user_id, "blank")
+    await lock_db.pool.execute("UPDATE share_tokens SET created_at = ? WHERE id = ?", "", token)
+
+    report = await _take_back(lock_db)
+
+    assert report.removed["share_link"] == 1 and report.not_checked == set()
+    assert (await shares.get_token(token))["revoked_at"] is not None

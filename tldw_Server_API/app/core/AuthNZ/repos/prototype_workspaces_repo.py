@@ -520,6 +520,19 @@ class PrototypeWorkspacesRepo:
         )
         return await self.get_shared_actor(shared_actor_id)
 
+    async def list_active_shared_actors_for_owner(self, *, owner_user_id: int) -> list[dict[str, Any]]:
+        """The unrevoked shared actors of every prototype workspace the user owns (id, display_name, created_at)."""
+        rows = await self.db_pool.fetchall(
+            """
+            SELECT a.id, a.display_name, a.created_at
+            FROM prototype_shared_actors a
+            JOIN prototype_workspaces w ON w.id = a.prototype_workspace_id
+            WHERE w.owner_user_id = ? AND a.revoked_at IS NULL
+            """,
+            (int(owner_user_id),),
+        )
+        return [self._row_to_dict(row) for row in rows]
+
     async def update_shared_actor_expiry(
         self,
         shared_actor_id: str,
