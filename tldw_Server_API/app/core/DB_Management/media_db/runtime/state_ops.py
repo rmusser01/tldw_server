@@ -7,6 +7,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
@@ -23,18 +24,46 @@ def update_media_reprocess_state(
     *,
     chunking_status: str | None,
     reset_vector_processing: bool,
+    source_revision: tuple[str, int] | None = None,
+    replacement_chunks: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Update media processing state with sync logging and optimistic concurrency."""
+    """Publish normalized chunks and state against the Media UUID/version read before chunking.
+
+    Omitting replacement_chunks preserves existing chunks. An empty list clears them.
+    State-only callers may omit the source revision to update the current version.
+    """
+    if replacement_chunks is not None:
+        if source_revision is None:
+            raise InputError("Chunk replacement requires the source media revision.")  # noqa: TRY003
+        for chunk in replacement_chunks:
+            if (
+                not isinstance(chunk, dict)
+                or not isinstance(chunk.get("chunk_text"), str)
+                or not chunk["chunk_text"].strip()
+                or not isinstance(chunk.get("chunk_index"), int)
+            ):
+                raise InputError("Each replacement chunk requires text and an integer index.")  # noqa: TRY003
+
     try:
         with self.transaction() as conn:
-            row = self._fetchone_with_connection(
-                conn,
+            select_media = (
                 "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
-                "AND is_trash = 0 AND system_operation_id IS NULL",
-                (media_id,),
+                "AND is_trash = 0 AND system_operation_id IS NULL"
             )
+            # SQLite already holds BEGIN IMMEDIATE. PostgreSQL needs the parent row
+            # lock before deleting children so competing publishers check the winner's revision.
+            if source_revision is not None and self.backend_type == BackendType.POSTGRESQL:
+                select_media += " FOR UPDATE"
+            row = self._fetchone_with_connection(conn, select_media, (media_id,))
+            if source_revision is not None and (not row or (row["uuid"], row["version"]) != source_revision):
+                raise ConflictError(entity="Media", identifier=media_id)  # noqa: TRY301
             if not row:
                 raise InputError(f"Media {media_id} not found or inactive.")  # noqa: TRY003, TRY301
+            if replacement_chunks is not None:
+                self.clear_unvectorized_chunks(media_id)
+                if replacement_chunks:
+                    self.process_unvectorized_chunks(media_id, replacement_chunks)
+
             media_uuid = row["uuid"]
             current_version = row["version"]
             next_version = current_version + 1
