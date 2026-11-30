@@ -8629,6 +8629,7 @@ class JobManager:
                             job=ev,
                         )
                     if ok:
+                        mutation.finish()
                         conn.commit()
                         _run_post_commit_side_effects(post_commit_side_effects)
                         post_commit_side_effects.clear()
