@@ -34,6 +34,7 @@ Native authenticated browser on the previous dev backend: the first 20 PDFs offe
 Final affected frontend suites after first-ingest rendering correction: 423/423 WebUI tests across 23 files, 407/407 shared UI tests across 21 files, scoped ESLint and WebUI TypeScript passed. The three directly affected behavior suites passed 27/27. The unrelated metadata JSON test is reproduced on dev; the 298 other backend cases and the separate PostgreSQL 18 test passed.
 A final authenticated Chromium pass confirmed both cached types remained visible during a failed listing and the existing-library result pane omitted the first-ingest tutorial.
 Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced b63d20a955a7 and confirmed the committed path union. The focused checks passed 5 backend cases and 27 mounted UI cases. The backend count includes 1 cases in the PostgreSQL 18 fixture run.
+When selected for the dev merge queue, integrated dev 2d9ee082597f and verified the generated OpenAPI fingerprint 380666e0e991 and its committed path list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
