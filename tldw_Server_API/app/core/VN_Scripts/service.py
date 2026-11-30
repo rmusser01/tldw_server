@@ -496,9 +496,28 @@ class VNScriptService:
         generation_profiles: Mapping[str, ProfileRow] | None = None,
     ) -> dict[str, Any]:
         """Validate a supplied draft or the currently saved draft."""
-        script = self._require_script(script_id)
+        return self.validate_loaded_draft(
+            self._require_script(script_id), draft,
+            audio_refs=audio_refs, policy_profile=policy_profile,
+            generation_profile=generation_profile, generation_profiles=generation_profiles,
+        )
+
+    def validate_loaded_draft(
+        self,
+        script: Mapping[str, Any],
+        draft: Mapping[str, Any] | None = None,
+        *,
+        audio_refs: Mapping[str, Mapping[str, Any]] | None = None,
+        policy_profile: ProfileRow | None = None,
+        generation_profile: ProfileRow | None = None,
+        generation_profiles: Mapping[str, ProfileRow] | None = None,
+    ) -> dict[str, Any]:
+        """Validate against the owned script loaded before resolving its external references."""
+        saved = script["draft"] if draft is None else None
         if draft is None:
-            draft = self.get_draft(script_id)["draft"]
+            if saved is None:
+                raise ValueError("draft_not_found")
+            draft = saved["draft"]
         validation = self.validate_draft_payload(
             script,
             draft,
@@ -507,7 +526,11 @@ class VNScriptService:
             generation_profile=generation_profile,
             generation_profiles=generation_profiles,
         )
-        self.repo.store_diagnostics(script_id, owner_user_id=self.owner_user_id, diagnostics=validation)
+        if saved is not None:
+            self.repo.store_diagnostics(
+                int(script["id"]), owner_user_id=self.owner_user_id, if_revision=int(saved["revision"]),
+                diagnostics=validation,
+            )
         return validation
 
     def validate_draft_payload(
