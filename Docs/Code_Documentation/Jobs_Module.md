@@ -567,6 +567,9 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - `JOBS_WEBHOOKS_SECRET_KEYS=primary,oldkey` (rotating; first key used to sign)
   - `JOBS_WEBHOOKS_INTERVAL_SEC` (default 1.0), `JOBS_WEBHOOKS_TIMEOUT_SEC` (default 5)
   - `JOBS_WEBHOOKS_CURSOR_PATH` (optional): path to persist the last delivered outbox id across restarts
+- Each worker sends events in ID order and atomically writes its cursor after each 2xx response. An interrupted handoff or checkpoint can replay the same event, so receivers should deduplicate by `X-Jobs-Event-Id`.
+- A transport failure, HTTP 408, 425, 429, or a 5xx response gets up to four total attempts. The delay starts at the polling interval (at least 0.01 seconds), doubles on each retry, and caps at 30 seconds. Redirects and other non-2xx responses stop the worker immediately.
+- An exhausted delivery or a cursor write failure stops the worker before the next event. The log identifies the blocked event. Resolve the receiver or cursor storage problem and restart with the same cursor path. A nonzero `JOBS_WEBHOOKS_AFTER_ID` overrides the saved cursor at startup. The JSON body stays the same on replay, and each attempt signs its current UTC timestamp.
 - Headers sent:
   - `X-Jobs-Event`: `job.completed` | `job.failed`
   - `X-Jobs-Event-Id`: outbox id (monotonic cursor)
