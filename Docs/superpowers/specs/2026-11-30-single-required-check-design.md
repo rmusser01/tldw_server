@@ -1,0 +1,293 @@
+# One Required Check for PR CI
+
+**Date:** 2026-11-30
+**Task:** TASK-15788
+**ADR:** [ADR-110](../../ADR/110-single-required-check.md)
+**Builds on:** TASK-15735 (the license wait inside the first job), ADR-063 (merge queue), ADR-106 (dev PRs run sanity checks)
+
+## 1. Why
+
+The account's hosted-runner pool is capped at about 40 concurrent jobs, and it is often throttled. Every job queues for a
+runner, and every serial hop queues again.
+
+A dev PR today runs seven required workflows. Each has its own change detection, its own license wait and its own gate
+job. Measured on three PRs merged into dev on 2026-11-29, before TASK-15735:
+
+| PR | Kind | Jobs started | Runner-minutes |
+|---|---|---|---|
+| #3721 | backend | 14 | 9.1 |
+| #3682 | frontend | 11 | 9.4 |
+| #3720 | docs only | 14 | 5.4 |
+
+The job steps show where the time goes:
+
+- A full-history checkout of a 30,000-file repository takes 22-44 s, and every job does one.
+- `bun install` takes 17 s and the pre-commit hooks 24 s, so installs are not the cost.
+- Bandit takes 154 s on backend PRs.
+
+Four of the seven required workflows (coverage, e2e, container build and E2E Critical) start no runner on dev at all:
+every job is skipped. They only report a skipped required check.
+
+## 2. Shape
+
+One orchestrator workflow, `.github/workflows/required-checks.yml` ("Required Checks"), runs on `pull_request` to dev and
+main (no `paths`), on `push` to dev and main, and on `workflow_dispatch`. Its jobs:
+
+```
+detect ──> backend ────────┐
+       ──> frontend ───────┤
+       ──> security ───────┤
+       ──> coverage ───────┤
+       ──> e2e ────────────┼──> all-required ──> queue-tick (failure only)
+       ──> container ──────┤                ──> legacy contexts (failure only, transition)
+       ──> e2e-critical ───┤
+       ──> pre-commit ─────┘
+```
+
+- **`detect`** is the one change classification.
+  - It checks out the merge commit blobless (`filter: blob:none`, `fetch-depth: 0`), because it only diffs names.
+  - It runs the license wait (`.github/actions/license-first-gate`), the shared classifier
+    (`.github/actions/detect-required-gate-changes`), the backlog task-id check and the dev quickstart dry check.
+  - It then runs `Helper_Scripts/ci/required_checks_plan.py`, which decides the lanes.
+- **Lanes** are the former gate workflows, now `on: workflow_call` children called with `uses:`.
+  - Each runs only when `detect` selected it.
+  - Each exports one `verdict` output: the result of the job or jobs that used to be the required check.
+- **`all-required`** ("All required checks pass (v1)") is the one required check.
+  - Its `if: always()` means it never skips, including on a cancelled run.
+  - It has no checkout and runs one inline script over `toJSON(needs)`.
+- **`queue-tick`** wakes the merge queue when the aggregate fails, exactly as the per-gate ticks did.
+- **Legacy contexts** are seven jobs named after today's required checks. They exist only for the ruleset transition
+  (section 7).
+
+The license audit (`frontend-license-policy/trusted/<base>`, from `pull_request_target`) stays separate and trusted.
+
+### Lanes and when `detect` selects them
+
+| Lane | Child workflow | Verdict | dev PR | main PR | push to dev |
+|---|---|---|---|---|---|
+| backend | backend-required.yml | `backend-required` job | backend changed | backend changed | no |
+| frontend | frontend-required.yml | `frontend-required` job | frontend changed | frontend changed | no |
+| security | security-lane.yml | `security-required` job | security-relevant or dependency manifest changed | same | no |
+| coverage | coverage-required.yml | both coverage jobs | no | coverage required | no |
+| e2e | e2e-required.yml | `e2e-required` job | `run-e2e` label | e2e changed or label | e2e changed |
+| container | container-build-check.yml | the `build` matrix | no | always | no |
+| e2e-critical | frontend-e2e-tiers.yml | `critical` job | `run-e2e` label | backend or e2e changed, or label | backend or e2e changed |
+| pre-commit | pre-commit.yml | `run-pre-commit` job | always | always | always |
+
+On push to main only pre-commit runs. A dispatch selects like a main PR.
+
+The selection matches today's behaviour wherever today's gate would no-op:
+- An unselected backend or frontend lane is one whose gate job would have printed "No-op pass".
+- An unselected security lane is one where bandit would not have run and dependency review would have found no manifest
+  change.
+- The dev columns match ADR-106: no image builds, coverage floors or browser tests on dev PRs.
+
+**Fail open.** `detect` selects every lane eligible for the event, with every change flag set, when any of these holds:
+- a path under `.github/` changed;
+- the diff is empty;
+- the classifier step failed (it runs with `continue-on-error`, so a diff error runs more, not less).
+
+The license wait never fails open.
+
+### Gate semantics of `all-required`
+
+`all-required` fails when:
+
+1. `detect` did not succeed;
+2. on a pull request, the license wait did not report a pass (it says which of the two happened, as TASK-15735's refusal does);
+3. `detect` reported no lane plan, or a plan whose lanes differ from the jobs it needs;
+4. a selected lane's `verdict` is not `success`. This covers failed, cancelled and never-started lanes, and a lane whose
+   called workflow could not start;
+5. an unselected lane did not skip.
+
+It passes only when none of these holds. A lane's advisory jobs do not affect its verdict: frontend's shared-UI coverage
+shards, and E2E's ux-regression job.
+
+**Versioning.** The name carries a version: "All required checks pass (v1)". When the lanes it requires or their
+semantics change, the version is bumped together with a ruleset update. A green from an older definition then stops
+counting on PRs that have not rerun. In practice strict mode already forces a rerun, so this is defence in depth.
+
+### Children
+
+Each child keeps its job ids and step content.
+- Its triggers become `workflow_call`. It takes inputs for every change flag, plus `base_sha` for dispatch diagnostics.
+- These are removed from it: its `changes` job, `admission` and `await_license` jobs, license and change-detection
+  refusal steps, `queue-tick`, and workflow-level `concurrency`.
+- `needs.changes.outputs.<flag>` becomes `inputs.<flag>`.
+- **Pure aggregators are folded away.** `coverage-required` and `container-build-check` become the lane verdict.
+- **Gate jobs that also do work keep their internal checks.** `backend-required` still checks its four main-only test
+  jobs, and `frontend-required` its unit shards. On main PRs that keeps today's extra hop; on dev those jobs are skipped.
+- **Called workflows can't hold write jobs.** A called workflow cannot hold a job asking for more permissions than its
+  caller grants, so no child keeps a write-permission job.
+  - The queue kick therefore stays a dispatch-only job in `security-required.yml`. That file exists on main, and GitHub
+    only dispatches a file that exists on main.
+  - The security lane itself moves to the new `security-lane.yml`.
+- `frontend-e2e-tiers.yml` also keeps `workflow_dispatch` (its `tier` input), for manual tiers and the nightly.
+- `pre-commit.yml` gains the dev-only CI/backlog contract tests. They used to sit in backend-required's `changes` job,
+  where they delayed the backend gate; here every PR runs them without delaying anything.
+  - Its own push trigger moves to the orchestrator.
+
+## 3. E2E
+
+Today no E2E runs on a dev PR: E2E Critical, e2e-required and every browser workflow are skipped or not triggered for a
+dev base. They run only on main PRs and in main-scheduled nightlies.
+
+- **Push to dev.** The orchestrator runs both E2E lanes when backend or E2E paths changed. The push concurrency group
+  cancels superseded runs, so a burst of merges tests only the latest dev head.
+- **Nightly.** `server-regression-nightly.yml` also dispatches `frontend-e2e-tiers.yml` on dev with `tier=all-tiers`.
+  Schedules run from main's copy, so this takes effect after the next release.
+- **Opt-in.** The `run-e2e` label on a dev PR selects both E2E lanes, and they then gate that PR.
+  - The orchestrator does not trigger on `labeled`: a run for an unrelated label would cancel the real run, and any
+    path that skipped the aggregate would read as a pass.
+  - So the label is read on the next push, or on close and reopen.
+- **Main PRs** keep full E2E: critical (when relevant), ux-regression and the in-process suite.
+- No PR smoke is added. The cheap smoke that catches real breakage on dev PRs is already there: the frontend lane's
+  typecheck and lint, and backend's compile and HTTP-guard checks.
+
+## 4. Caches
+
+PR runs restore caches and never save them. Push runs to dev or main save. A PR-saved cache is scoped to that PR's
+merge ref: no other PR can read it, and it evicts useful entries under the repository's 10 GB limit.
+
+| Cache | Change | Why |
+|---|---|---|
+| pip (setup-python-deps) | `actions/cache/restore` always; `actions/cache/save` only on push | setup-python's built-in cache saved from every PR run. Under uv it holds little more than the uv wheel, so this is churn removal, not speed. |
+| pre-commit hook environments | restore on every run, save on push | Every PR builds the ruff, black and pre-commit-hooks environments. The pre-commit lane runs on push to dev, which saves them. |
+| Docker layers (container lane) | `cache-from: type=gha` only, never `cache-to` | `publish-ghcr-main.yml` already saves the app image's layers on push to main. Main PRs restore them at no save cost. |
+| uv package cache | not added | Python dependencies are installed only off the dev hot path (main PRs and post-merge E2E). The `dev` extra is multi-GB, and saving it per key would churn the 10 GB limit. Revisit with a measured install time. |
+| bun install cache | not added | `bun install` measured 17 s. Restoring a multi-hundred-MB cache costs about the same. |
+| Playwright browsers | not added | E2E-only, and `install --with-deps` is dominated by apt packages, which a browser cache does not cover. |
+
+## 5. Merge queue
+
+`Helper_Scripts/ci/merge_queue.py` judges one check context, `All required checks pass (v1)`, from one workflow file,
+`required-checks.yml`, plus the license status (and `Server CI verdict` when the dev ruleset requires it).
+
+- `CONTEXTS` and `GATE_WORKFLOWS` hold one gate. No dict keyed by workflow file then collides.
+- **Held-run approval** after a queue rebase approves one run. `cleanup_approval_runs` deletes every other held run, as
+  today. pre-commit is now part of the approved run, so it runs on rebased heads, which it did not before.
+- **`required_run_stand_ins`.** A live orchestrator run stands in as running. A completed run without the aggregate check
+  stands in as one failure.
+- **The cancelled-run restart** re-runs the whole orchestrator once per head.
+- **A retry** re-runs the run's failed jobs. A failed reusable-workflow job re-runs its whole called workflow, and the
+  aggregate re-runs after it. `detect` is not re-run, so a negative license verdict is still kept, as before.
+- **Two differences** from today's seven gates:
+  - A failure is known only when every lane has finished, because the aggregate needs them all. Today a fast gate could be
+    retried while a slow one was still running.
+  - Failed lanes are retried together, once, and a second failure evicts.
+- **Which aggregate name.** The queue reads the dev ruleset at start-up (as `_configure_server_ci_gate` already does). It
+  uses the `All required checks pass (v…)` name it finds there, or v1 if the ruleset still lists the legacy names.
+  Before the ruleset switch the legacy contexts and the aggregate agree by construction: each legacy context fails
+  exactly when its lane fails the aggregate. So judging the aggregate is the same decision.
+
+## 6. Expected cost
+
+The estimates combine the step timings measured on the three PRs above with the new job graph. A "hop" is one serial
+runner wait.
+
+| PR | Jobs (now → new) | Serial hops (now → new) | Runner-min (now → new) | Wall clock on a free pool (now → new) |
+|---|---|---|---|---|
+| backend (#3721) | 7 → 5 | 2 → 3 | ~7.8 → ~6.5 | ~3.9 → ~3.5 min |
+| frontend (#3682) | 7 → 4 | 2 → 3 | ~10.5 → ~7.8 | ~6.4 → ~6.2 min |
+| docs only (#3720) | 7 → 3 | 2 → 3 | ~4.8 → ~2.6 | ~1.6 → ~2.6 min |
+
+- "Now" is the TASK-15735 shape: the change detection and the gate per workflow, plus pre-commit.
+- Wall clock adds one queue wait per hop.
+- **The new shape has one more hop but up to 4 fewer jobs.** Under a throttled pool, fewer queued jobs matter more than
+  one tiny extra hop. The aggregate needs no checkout and takes seconds.
+- **Docs-only PRs pay for the moved contracts.** The pre-commit lane now carries the CI/backlog contract tests (~40 s)
+  that used to run inside backend's change detection.
+- On green, the legacy jobs are skipped and start no runner.
+
+## 7. Ruleset transition
+
+Today the dev ruleset (`dev-core-required-gates`, ID `21824526`) requires the seven legacy names. The PR that introduces
+the orchestrator has to be mergeable under that ruleset, and dev must never require a context that dev's own code does
+not report.
+
+**Chosen: report both names, then switch the ruleset, then drop the legacy names.**
+
+1. **The orchestrator PR reports both.**
+   - It reports "All required checks pass (v1)" and seven legacy jobs named `backend-required`, `security-required`,
+     `coverage-required`, `frontend-required`, `e2e-required`, `container-build-check` and
+     `E2E Critical (Tier 1 + Journeys)`.
+   - A legacy job is skipped (no runner, and it counts as passing) when its lane passed the aggregate. It runs and fails
+     otherwise.
+   - So the PR satisfies today's ruleset.
+2. **Land it with the queue paused.**
+   - dev's queue code is the old code until this merges. It knows neither the orchestrator's held run (it would delete it
+     after a rebase) nor its contexts.
+   - Steps: set `MERGE_QUEUE=off`, update the branch by hand, wait for the seven legacy checks and the license status,
+     merge, then set `MERGE_QUEUE=on`.
+   - From then on dev's queue judges the aggregate.
+3. **Switch the dev ruleset any time after step 2** (the exact edit is below). Every PR's `pull_request` run uses its
+   merge commit's workflows, so every open PR runs the orchestrator from step 2 on and reports both names. The switch is
+   reversible at any time.
+4. **A follow-up PR removes the legacy jobs** and the doc's legacy list (`Helper_Scripts/release.py` reads it) after the
+   switch.
+
+**Rejected: switch the ruleset first, then merge.**
+- From the switch until the merge, no PR can merge: none reports the new context yet.
+- If the PR fails or must be reverted, dev is blocked until the ruleset is reverted too.
+- The ordering is fragile and buys only the removal of seven skipped jobs.
+
+**Exact ruleset edits (owner, after step 2):**
+
+- **`dev-core-required-gates` (21824526).** In the `required_status_checks` rule:
+  - Remove the seven contexts.
+  - Add `All required checks pass (v1)` with `integration_id` 15368 (GitHub Actions).
+  - Keep `strict_required_status_checks_policy: true`.
+  - Change nothing else.
+- **`frontend-license-gate-dev` (19362594):** unchanged. The license status stays separate.
+- **`main-full-ci` (27745295):** owner decision (section 9). Today it requires only `Main PR release qualification`.
+- **`safee` (5653432):** unchanged.
+
+**Rollback.** Put the seven contexts back in the dev ruleset. The legacy jobs report them until step 4.
+
+## 8. Differences that remain
+
+**What the replay found.** The replay ran the seven gate workflows as they were (4715e407c3) against the
+orchestrator over 168 PR scenarios. These covered seven change kinds (classified by the real path classifier),
+`dev` and `main`, license pass / negative / crash, detection ok or failed, and with or without `run-e2e`. Two kinds
+of difference remain, both intended:
+
+- **A classifier that failed fails open** (28 scenarios). The old gates went red; the plan now runs every eligible
+  lane, and the aggregate passes only if they do.
+- **On a `dev` PR whose license wait did not pass, the four dev-status-only legacy contexts go red.** They used to
+  report skipped. The PR is red either way; only the number of red checks differs.
+
+**What changes in the work that starts.**
+- A security lane is skipped when no security-relevant path and no dependency manifest changed. Its dependency
+  review would have found nothing.
+- E2E runs on push to `dev`.
+- A change under `.github/` runs every lane.
+- A docs-only `main` PR no longer starts the ux-regression job, which would have skipped itself.
+
+**Other differences:**
+
+- pre-commit becomes part of the required check. It was not required before.
+- The per-gate manual dispatch (`base_sha` diagnostics) moves to the orchestrator's dispatch, which works once the file
+  reaches main. Until then there is no per-gate manual dispatch; `security-required.yml` keeps only the queue kick.
+- The check names inside lanes gain a prefix, for example `Backend / backend-required`.
+- **On a negative license verdict, `detect` is green** with the gate's `::error::` and every lane is skipped. The
+  aggregate is red. That matches TASK-15735's `changes` job.
+
+## 9. Owner decisions
+
+1. **main ruleset.**
+   - Recommendation: add `All required checks pass (v1)` next to `Main PR release qualification`. Then main PRs also
+     require the lanes that run there (coverage, container build, E2E).
+   - Today those run on main PRs but nothing requires them.
+2. **Coverage and container build on dev PRs.** Kept off, as ADR-106 decided and as they are today (skipped).
+3. **E2E on push to dev.** It costs about one E2E Critical run per quiet period of merges.
+4. **A labelled dev PR's E2E gates that PR.** The alternative is advisory; that would need a separately named, non-required
+   check.
+
+## 10. Tests
+
+- `tldw_Server_API/tests/CI` pins the orchestrator's jobs, conditions, permissions and lanes.
+- The aggregate script is executed over every lane state: selected and success, failure, cancelled or skipped;
+  unselected and skipped or ran; detect failed; license negative; missing plan.
+- The plan script is executed over events, bases, labels and fail-open cases.
+- The queue tests cover one gate workflow: held-run approval, stand-ins, restart and retry.
+- An old-against-new replay over scenarios compares lane selection and required outcomes with today's seven gates.
