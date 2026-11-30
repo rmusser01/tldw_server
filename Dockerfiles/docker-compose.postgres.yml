@@ -19,7 +19,7 @@ services:
       timeout: 5s
       retries: 5
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     # Optional: configure performance parameters via a custom postgres.conf
     # volumes:
     #   - ./postgresql.conf:/etc/postgresql/postgresql.conf:ro

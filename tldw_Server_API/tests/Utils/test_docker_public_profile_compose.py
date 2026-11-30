@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess  # nosec B404
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -214,6 +214,67 @@ def test_multi_user_compose_mounts_postgres_18_volume_at_parent_dir() -> None:
         "postgres_data:/var/lib/postgresql" in postgres["volumes"],
         "postgres should mount postgres_data at the Postgres 18 parent data directory",
     )
+
+
+@pytest.fixture(scope="module")
+def docker_compose_cli() -> str:
+    docker = shutil.which("docker")
+    if not docker or subprocess.run(  # nosec B603
+        [docker, "compose", "version"], check=False, capture_output=True
+    ).returncode:
+        pytest.skip("docker compose is not available")
+    return docker
+
+
+@pytest.mark.parametrize(
+    ("files", "service_name", "source"),
+    [
+        (["docker-compose.yml"], "postgres", "postgres_data"),
+        (["docker-compose.yml", "docker-compose.override.yml"], "postgres", "postgres_data"),
+        (["docker-compose.host-storage.yml"], "postgres", "docker-data/postgres"),
+        (["docker-compose.postgres.yml"], "postgres", "postgres_data"),
+        (["docker-compose.pg.yml"], "postgres", "pg_data"),
+        (["docker-compose.postgres-ci.yml"], "postgres-ci", "postgres_data_ci"),
+        (["docker-compose.multi-user-postgres.yml"], "postgres", "postgres_data"),
+        (["docker-compose.production.yml"], "postgres", "postgres_data"),
+    ],
+    ids=["base", "base-override", "host", "standalone", "pgvector", "ci", "multi-user", "production"],
+)
+def test_rendered_postgres_storage_uses_the_image_volume(
+    docker_compose_cli: str, tmp_path: Path, files: list[str], service_name: str, source: str
+) -> None:
+    """A child mount leaves the image's version-specific cluster on an anonymous volume."""
+    env_file = tmp_path / "compose.env"
+    env_file.write_text("PGDATA=/var/lib/postgresql/data\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "TLDW_ENV_FILE": str(env_file),
+        "TLDW_BACKUP_DIR": str(tmp_path),
+        "TLDW_PUBLIC_DOMAIN": "test.invalid",
+        "TLDW_ACME_EMAIL": "admin@test.invalid",
+        "TLDW_EDGE_SUBNET": "192.0.2.0/25",
+        "TLDW_BACKEND_SUBNET": "192.0.2.128/25",
+        "TLDW_APP_IMAGE": "test/app:1",
+        "CADDY_IMAGE": "caddy:2",
+        "REDIS_IMAGE": "redis:7",
+        "POSTGRES_IMAGE": "postgres:18-bookworm",
+    }
+    command = [docker_compose_cli, "compose", "-p", "pg-storage-test", "--env-file", str(env_file)]
+    for filename in files:
+        command.extend(["-f", str(Path("Dockerfiles") / filename)])
+    rendered = subprocess.run(  # nosec B603
+        [*command, "config", "--format", "json"], check=True, capture_output=True, text=True, env=env
+    )
+    postgres = json.loads(rendered.stdout)["services"][service_name]
+    (mount,) = postgres["volumes"]
+    _require_equal(mount["target"], "/var/lib/postgresql", "PostgreSQL 18 should mount its data parent")
+    pgdata = postgres["environment"].get("PGDATA", "/var/lib/postgresql/18/docker")
+    _require(PurePosixPath(pgdata).is_relative_to(mount["target"]), "PGDATA must be on the declared storage")
+    if source == "docker-data/postgres":
+        _require_equal(mount["type"], "bind", "host storage should remain a bind mount")
+        _require_equal(Path(mount["source"]), Path(source).resolve(), "host storage source changed")
+    else:
+        _require_equal((mount["type"], mount["source"]), ("volume", source), "named storage source changed")
 
 
 def test_multi_user_compose_exposes_required_auth_env() -> None:
@@ -1011,19 +1072,7 @@ def test_start_docker_multi_uses_raw_service_env_file_not_compose_env_file() -> 
     )
 
 
-def test_multi_user_compose_raw_env_file_preserves_dollar_signs(tmp_path: Path) -> None:
-    docker = shutil.which("docker")
-    if docker is None:
-        pytest.skip("docker is not installed")
-    compose_version = subprocess.run(  # nosec B603
-        [docker, "compose", "version"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if compose_version.returncode != 0:
-        pytest.skip("docker compose is not available")
-
+def test_multi_user_compose_raw_env_file_preserves_dollar_signs(tmp_path: Path, docker_compose_cli: str) -> None:
     env_file = tmp_path / "compose.env"
     postgres_secret = _literal("abc ", "#def", "$ghi")
     admin_secret = _literal("Admin ", "#", "$Dollar", "1!")
@@ -1049,7 +1098,7 @@ def test_multi_user_compose_raw_env_file_preserves_dollar_signs(tmp_path: Path) 
     env = {**os.environ, "TLDW_ENV_FILE": str(env_file)}
 
     result = subprocess.run(  # nosec B603
-        [docker, "compose", "-f", "Dockerfiles/docker-compose.multi-user-postgres.yml", "config"],
+        [docker_compose_cli, "compose", "-f", "Dockerfiles/docker-compose.multi-user-postgres.yml", "config"],
         check=False,
         capture_output=True,
         text=True,
