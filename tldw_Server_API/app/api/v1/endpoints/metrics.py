@@ -84,7 +84,7 @@ async def _refresh_embeddings_stage_flags_inner() -> None:
     _last_stage_flag_refresh = now
 
     try:
-        import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as _emb
+        import tldw_Server_API.app.api.v1.utils.embeddings_requests as _emb
     except _METRICS_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics: embeddings modules not available for import")
         return

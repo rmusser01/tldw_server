@@ -1860,6 +1860,9 @@ TEST_SEAM_GATE_SUITES = (
     "tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py",
     # The chat executor structure pins (TASK-13950.25) guard each chat move PR.
     "tldw_Server_API/tests/lint/test_chat_executor_structure_pins.py",
+    # The embeddings structure pins (TASK-13950.28) guard each embeddings move PR.
+    "tldw_Server_API/tests/lint/test_embeddings_structure_pins.py",
+    "tldw_Server_API/tests/lint/test_live_network_baseline_ratchet.py",
     "tldw_Server_API/tests/DB_Management/test_owner_isolation_skip_fails.py",
     "tldw_Server_API/tests/CI/test_path_classifier.py",
 )

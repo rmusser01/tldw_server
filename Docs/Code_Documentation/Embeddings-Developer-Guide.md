@@ -20,9 +20,11 @@ This guide is for developers working on the tldw_server embeddings system codeba
 
 ```mermaid
 flowchart LR
-    Client[API client] -->|POST /api/v1/embeddings| SyncEndpoint[embeddings_v5_production_enhanced.py]
+    Client[API client] -->|POST /api/v1/embeddings| SyncEndpoint[embeddings_v5_production_enhanced.py routes]
     Client -->|POST /api/v1/media/{id}/embeddings| JobEndpoint[media_embeddings.py]
-    SyncEndpoint --> Pipeline[Embeddings pipeline (chunking + Embeddings_Create + storage)]
+    SyncEndpoint --> Flows[embeddings_requests.py]
+    Flows --> Exec[request_execution.py + provider_runtime.py]
+    Exec --> Pipeline[Embeddings pipeline (chunking + Embeddings_Create + storage)]
     JobEndpoint --> JobsAdapter[EmbeddingsJobsAdapter]
     JobsAdapter --> JobManager[Core Jobs JobManager (root status/billing)]
     JobsAdapter --> RedisStreams[Redis Streams queues]
@@ -37,12 +39,16 @@ flowchart LR
 tldw_Server_API/
 ├── app/
 │   ├── api/v1/endpoints/
-│   │   ├── embeddings_v5_production_enhanced.py  # Synchronous API with circuit breaker
+│   │   ├── embeddings_v5_production_enhanced.py  # Routes (request models: api/v1/schemas/embeddings_models.py)
+│   │   │   (request flows: api/v1/utils/embeddings_requests.py)
 │   │   ├── media_embeddings.py                   # Media chunking + embeddings storage
 │   │   └── vector_stores_openai.py              # Vector store ops that use embeddings
 │   │
 │   └── core/
 │       └── Embeddings/
+│           ├── provider_runtime.py              # Cache, circuit breaker, create_embeddings_batch_async
+│           ├── request_execution.py             # BYOK, adapter calls, OAuth 401 retry
+│           ├── request_policy.py                # Allowlists, tokens, dimensions
 │           ├── jobs_adapter.py                  # Core Jobs adapter for embeddings jobs
 │           ├── services/redis_worker.py         # Redis Streams worker for media + content stages
 │           ├── services/jobs_worker.py          # Legacy Jobs worker (compat only)
@@ -97,8 +103,13 @@ test_settings = {
 
 ### Using the Synchronous API
 
+`create_embeddings_batch_async` is the only function of that name: it adds the cache, circuit breaker,
+vector validation and BYOK isolation, then runs the provider through the adapter registry (ADR-110).
+The engine layers beneath it are `run_embeddings_batch` (`Embeddings_Create`) and `submit_texts`
+(`request_batching`).
+
 ```python
-from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     create_embeddings_batch_async,
     TTLCache,
     ConnectionPoolManager
@@ -190,10 +201,22 @@ See `tldw_Server_API/tests/Embeddings/test_media_embedding_jobs.py` for a comple
 
 ## Adding New Providers
 
+A new provider needs all of these (ADR-110); the steps below show the configuration parts in detail.
+
+1. An adapter in `core/LLM_Calls/providers/` that implements `EmbeddingsProvider.aembed` (an HTTP provider calls `core.http_client.afetch`; an engine provider mixes in `EngineEmbeddingsMixin` and gets a branch in `core/Embeddings/engine_execution.run_engine_embeddings`). It implements `embed` too, or sets `supports_sync_embed = False`.
+2. Its entry in `embeddings_adapter_registry.DEFAULT_ADAPTERS`.
+3. A value in the `EmbeddingProvider` enum (`core/Embeddings/provider_runtime.py`); without it the request is a 400 "Unknown provider".
+4. Its name in `KNOWN_EMBEDDING_PROVIDERS` (`core/Embeddings/embedding_policy.py`) and `IMPLEMENTED_PROVIDERS` (`core/Embeddings/request_policy.py`).
+5. A branch in `build_provider_config` (`core/Embeddings/provider_runtime.py`).
+6. If it takes a key: `EMBEDDINGS_PROVIDERS_REQUIRE_KEY` (`core/Embeddings/request_execution.py`), and `DEFAULT_BYOK_ALLOWED_PROVIDERS` (`core/Provider_Credentials/byok_helpers.py`) if users may bring their own.
+7. Its models in the endpoint's `PROVIDER_MODELS`, for the model listing.
+
+`test_every_known_provider_is_registered_or_refused` fails until step 2 and `KNOWN_EMBEDDING_PROVIDERS` agree.
+
 ### Step 1: Define Provider Configuration
 
 ```python
-# In embeddings_v5_production_enhanced.py
+# In core/Embeddings/provider_runtime.py (EmbeddingProvider) and the endpoint (PROVIDER_MODELS)
 
 class EmbeddingProvider(str, Enum):
     # ... existing providers ...
@@ -208,7 +231,7 @@ PROVIDER_MODELS = {
 }
 ```
 
-### Step 2: Implement Provider Configuration Builder (endpoint)
+### Step 2: Implement Provider Configuration Builder (`provider_runtime.py`)
 
 ```python
 def build_provider_config(

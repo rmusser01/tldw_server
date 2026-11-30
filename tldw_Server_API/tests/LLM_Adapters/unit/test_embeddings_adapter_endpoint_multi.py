@@ -20,9 +20,8 @@ def test_embeddings_endpoint_adapter_multi_with_l2(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced._check_backpressure_and_quotas",
+        "tldw_Server_API.app.api.v1.utils.embeddings_requests._check_backpressure_and_quotas",
         _no_backpressure,
-        raising=False,
     )
 
     # Build a lightweight app to avoid full main.py startup
@@ -71,7 +70,7 @@ def test_embeddings_endpoint_adapter_multi_with_l2(monkeypatch):
             return_value=_StubRegistry(),
         ),
         patch(
-            "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced._resolve_embeddings_byok",
+            "tldw_Server_API.app.core.Embeddings.request_execution._resolve_embeddings_byok",
             side_effect=_resolved_credentials,
         ),
         TestClient(app) as client,
