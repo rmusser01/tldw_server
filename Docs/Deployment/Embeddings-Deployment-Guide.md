@@ -174,7 +174,11 @@ export JOBS_DB_URL="sqlite:///Databases/jobs.db"  # optional; set Postgres URL f
 export REDIS_URL="redis://localhost:6379"
 ```
 
-Start the Redis Streams worker (stage workers controlled via env vars):
+Start the Redis Streams worker (stage workers controlled via env vars). The `embedding`, `content` and `all` stages
+load the admin provider overrides from the AuthNZ database before they take work, and do not start if it cannot be
+read; the `jobs_worker` does the same. Give these workers the API's `DATABASE_URL` (on SQLite, a path to the API's
+`users.db`), or they enforce another store's provider and model denials. The `chunking` and `storage` stages make no
+provider call and need no `DATABASE_URL`.
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -202,7 +206,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://redis:6379
     volumes:
-      - ./Databases/user_databases:/app/Databases/user_databases
+      - ./Databases:/app/Databases  # users.db too: the worker reads the API's provider overrides from it
       - ./models/embedding_models_data:/app/models/embedding_models_data
 
   redis-worker:
@@ -211,6 +215,7 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - JOBS_DB_URL=sqlite:///Databases/jobs.db
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}  # the API's AuthNZ database
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=1
