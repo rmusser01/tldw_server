@@ -1991,6 +1991,18 @@ class FlashcardStore:
         scope_key: str,
     ) -> dict[str, Any]:
         """Return the authoritative active session for a scope or create a new one."""
+        while True:
+            session = self._try_get_or_create_review_session(
+                deck_id=deck_id, review_mode=review_mode, tag_filter=tag_filter, scope_key=scope_key,
+            )
+            if session is not None:
+                return session
+            # Another PostgreSQL transaction published the receipt while this insert
+            # waited. Read it in a new statement and recheck expiry and completion.
+
+    def _try_get_or_create_review_session(
+        self, *, deck_id: int | None, review_mode: str, tag_filter: str | None, scope_key: str,
+    ) -> dict[str, Any] | None:
         normalized_scope_key = str(scope_key or "").strip()
         if not normalized_scope_key:
             raise InputError("scope_key is required")  # noqa: TRY003
@@ -2059,6 +2071,7 @@ class FlashcardStore:
                             correct_count, source_bundle_json, study_pack_id, client_id
                         )
                         VALUES(?, ?, ?, ?, ?, 'active', ?, ?, NULL, 0, 0, NULL, NULL, ?)
+                        ON CONFLICT (client_id, scope_key) WHERE status = 'active' DO NOTHING
                         RETURNING id
                         """,
                         (
@@ -2073,7 +2086,9 @@ class FlashcardStore:
                         ),
                     )
                     row = cursor.fetchone()
-                    session_id = int(row["id"]) if row else None
+                    if row is None:
+                        return None
+                    session_id = int(row["id"])
                 else:
                     cursor = conn.execute(
                         """

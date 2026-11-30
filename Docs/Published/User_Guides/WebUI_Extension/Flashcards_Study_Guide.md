@@ -85,6 +85,12 @@ Retry labels:
 - Text questions use `Retry my message`.
 - Voice transcript fact-checks use `Retry transcript review`.
 
+## Review Session History
+
+Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
+
 ## Quiz Remediation Conversion State
 
 Quiz-results remediation flashcards now use server-backed conversion records instead of browser-only session state.
