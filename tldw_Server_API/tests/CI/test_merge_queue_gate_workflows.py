@@ -333,18 +333,24 @@ def test_the_kick_job_is_the_queue_job_reading_wait_run():
     job.pop("if")
     queue = _wf("merge-queue.yml")["jobs"]["queue"]
     steps = [dict(step) for step in queue["steps"]]
-    steps[1] = dict(steps[1], env={**steps[1]["env"], "WAIT_RUN": "${{ github.event.inputs.wait_run }}"})
-    assert job == {"name": "Merge queue kick", "runs-on": "ubuntu-latest", "timeout-minutes": queue["timeout-minutes"],
-                   "permissions": queue["permissions"], "steps": steps}
-    assert queue["timeout-minutes"] == 15, "a kick may wait 3 minutes and then re-run up to seven gates"
+    # The kick also hands a green batch candidate to queue-land (TASK-15790), through its step output.
+    steps[1] = dict(steps[1], id="advance", env={
+        **steps[1]["env"], "WAIT_RUN": "${{ github.event.inputs.wait_run }}", "MERGE_QUEUE_LANDER": "queue-land",
+    })
+    # A kick may also wait out a batch watch first (TASK-15790), so it has longer than the queue job:
+    # test_merge_queue_batch_workflows.py::test_the_kick_timeout_holds_a_watch_and_one_queue_pass.
+    assert job == {"name": "Merge queue kick", "runs-on": "ubuntu-latest", "timeout-minutes": 25,
+                   "permissions": queue["permissions"], "outputs": {"land": "${{ steps.advance.outputs.land }}"},
+                   "steps": steps}
+    assert queue["timeout-minutes"] == 15, "a queue run reads the line and then re-runs up to seven gates"
 
 
-def test_security_required_holds_only_the_kick():
-    """Spec 4.6: a flagged dispatch on dev runs the kick. The security gate this file used to run is
+def test_security_required_only_dispatches_merge_queue_jobs():
+    """A flagged dispatch on dev runs the kick and can land a green batch. The security gate is
     security-lane.yml; the kick stays here because GitHub dispatches only a workflow file that exists
     on main, and a called workflow could not hold its write permissions (TASK-15788)."""
     wf = _wf("security-required.yml")
-    assert set(wf["jobs"]) == {"queue-kick"}
+    assert set(wf["jobs"]) == {"queue-kick", "queue-land"}
     assert set(_triggers("security-required.yml")) == {"workflow_dispatch"}
     assert set(_triggers("security-required.yml")["workflow_dispatch"]["inputs"]) == {"queue_kick", "wait_run"}
 

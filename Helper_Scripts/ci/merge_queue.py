@@ -1859,6 +1859,7 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
     wait_run: int | None = None,
+    batch_mode: str | None = None,
 ) -> list[tuple[int, Action]]:
     """One queue pass: decide for the front PR and, in `on` mode, act; repeat after evictions.
 
@@ -1870,6 +1871,8 @@ def run(
         log: Receives the run's log lines.
         wait_run: A run to wait for (bounded) before deciding: set by a kick that a failed gate's
             queue-tick sent, so the failed run has completed and can be re-run.
+        batch_mode: The MERGE_QUEUE_BATCH value. Unset or `off` leaves this pass exactly as it was
+            before batching (TASK-15790); `dry` or `on` lets merge_queue_batch.advance go first.
 
     Returns:
         The (PR number, action) decisions taken or, in dry mode, proposed.
@@ -1886,6 +1889,14 @@ def run(
         wait_for_run(gh, wait_run, sleep, log)
     prs = read_prs(gh, sleep)
     comment_unqueued(gh, prs, mode, log)
+    settled: set[int] = set()  # fronts the batch pass already settled (it is empty with batching off)
+    if batch_mode:
+        from Helper_Scripts.ci import merge_queue_batch  # imported here: it imports this module
+
+        batched = merge_queue_batch.advance(gh, prs, mode, batch_mode, now=now, sleep=sleep, log=log,
+                                            settled=settled)
+        if batched is not None:
+            return batched
     decisions: list[tuple[int, Action]] = []
     left: set[int] = set()
     for index, pr in enumerate(line_of(prs)[:MAX_FRONTS_PER_RUN]):
@@ -1894,7 +1905,8 @@ def run(
             if mode == "on":
                 _wake_best_effort(gh, log)
             break
-        pr = settle_unknown(gh, pr, sleep)
+        if pr.number not in settled:
+            pr = settle_unknown(gh, pr, sleep)
         if pr.armed_at is None:
             continue
         pr, action = _decide(gh, pr, mode, now, log)
@@ -1935,17 +1947,24 @@ def run(
 def main() -> int:
     """Run one queue pass with the real gh CLI and append the decisions to the job summary.
 
-    `WAIT_RUN` (a kick's `wait_run` input) is used only when it is all ASCII digits.
+    `WAIT_RUN` (a kick's `wait_run` input) is used only when it is all ASCII digits, or, with
+    MERGE_QUEUE_BATCH set, as a batch watch (`watch-<run id>`, merge_queue_batch.watch_from_env).
 
     Returns:
         The process exit code (0; a failed call raises instead).
     """
     wait = os.environ.get("WAIT_RUN", "").strip()
     mode = os.environ.get("MERGE_QUEUE", "").strip().lower()
+    batch = os.environ.get("MERGE_QUEUE_BATCH", "")
     gh = Gh()
     if mode in ("on", "dry"):
         _configure_server_ci_gate(gh)
-    decisions = run(gh, mode, wait_run=int(wait) if wait.isascii() and wait.isdigit() else None)
+        if batch.strip():
+            from Helper_Scripts.ci import merge_queue_batch  # imported here: it imports this module
+
+            if merge_queue_batch.batch_mode(batch):
+                merge_queue_batch.watch_from_env(gh, wait, time.sleep, print)
+    decisions = run(gh, mode, wait_run=int(wait) if wait.isascii() and wait.isdigit() else None, batch_mode=batch)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
@@ -1956,4 +1975,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # `python -m` runs this file as __main__, a second copy of the module next to the one
+    # merge_queue_batch imports. Run main() in the importable copy, so the contexts
+    # _configure_server_ci_gate reads from dev's rules are the ones the batch code judges too.
+    from Helper_Scripts.ci import merge_queue as _mq
+
+    raise SystemExit(_mq.main())

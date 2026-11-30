@@ -374,7 +374,9 @@ def _assert_exact_queue_kick(name: str, data: dict[str, Any]) -> None:
     assert job == {
         "name": "Merge queue kick",
         "runs-on": "ubuntu-latest",
-        "timeout-minutes": 15,
+        # A batch watch, the line read with its retries, then one pass (TASK-15790; the budget is added
+        # up in test_merge_queue_batch_workflows.py).
+        "timeout-minutes": 25,
         "permissions": {
             "contents": "write",
             "pull-requests": "write",
@@ -382,21 +384,91 @@ def _assert_exact_queue_kick(name: str, data: dict[str, Any]) -> None:
             "checks": "read",
             "statuses": "read",
         },
+        # A green batch candidate for queue-land (TASK-15790), or empty.
+        "outputs": {"land": "${{ steps.advance.outputs.land }}"},
         "steps": [
             {"name": "Checkout dev", "uses": CHECKOUT_ACTION, "with": {"ref": "dev", "persist-credentials": False}},
             {
                 "name": "Advance the queue",
+                "id": "advance",
                 "env": {
                     "GH_TOKEN": "${{ github.token }}",
                     "MERGE_QUEUE": "${{ vars.MERGE_QUEUE }}",
                     "WAIT_RUN": "${{ github.event.inputs.wait_run }}",
+                    "MERGE_QUEUE_BATCH": "${{ vars.MERGE_QUEUE_BATCH }}",
+                    "MERGE_QUEUE_BATCH_MAX": "${{ vars.MERGE_QUEUE_BATCH_MAX }}",
+                    "MERGE_QUEUE_LANDER": "queue-land",
                 },
                 "run": "python3 -m Helper_Scripts.ci.merge_queue",
             },
         ],
     }, name
     for other_name, other in data["jobs"].items():
-        assert "queue-kick" not in _needs(other), (name, other_name)
+        assert "queue-kick" not in _needs(other) or other_name == "queue-land", (name, other_name)
+
+
+QUEUE_LAND_APP_TOKEN_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+
+
+def _assert_exact_queue_land(name: str, data: dict[str, Any]) -> None:
+    """Pin the whole queue-land job (TASK-15790): the one job that holds a secret, the merge queue App's
+    key, valid only in security-required.yml, only after a kick on dev, and only in this shape."""
+    assert name == "security-required.yml", name
+    job = dict(data["jobs"]["queue-land"])
+    assert _normalized(job.pop("if")) == _normalized(
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && "
+        "vars.MERGE_QUEUE == 'on' && vars.MERGE_QUEUE_BATCH == 'on' && needs.queue-kick.outputs.land != ''"
+    ), name
+    assert job == {
+        "name": "Merge queue land",
+        "needs": "queue-kick",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 10,
+        "environment": "merge-queue",
+        "permissions": {
+            "contents": "read",
+            "pull-requests": "read",
+            "actions": "read",
+            "checks": "read",
+            "statuses": "read",
+        },
+        "steps": [
+            {"name": "Checkout dev", "uses": CHECKOUT_ACTION, "with": {"ref": "dev", "persist-credentials": False}},
+            {
+                "name": "Mint the landing token",
+                "id": "app",
+                "uses": QUEUE_LAND_APP_TOKEN_ACTION,
+                "with": {
+                    "client-id": "${{ secrets.MQ_APP_CLIENT_ID }}",
+                    "private-key": "${{ secrets.MQ_APP_PRIVATE_KEY }}",
+                    "permission-contents": "write",
+                },
+            },
+            {
+                "name": "Fast-forward dev to the green candidate",
+                "env": {
+                    "GH_TOKEN": "${{ github.token }}",
+                    "MQ_LAND_TOKEN": "${{ steps.app.outputs.token }}",
+                    "CANDIDATE": "${{ needs.queue-kick.outputs.land }}",
+                    "MERGE_QUEUE": "${{ vars.MERGE_QUEUE }}",
+                    "MERGE_QUEUE_BATCH": "${{ vars.MERGE_QUEUE_BATCH }}",
+                },
+                "run": "python3 -m Helper_Scripts.ci.merge_queue_batch land",
+            },
+        ],
+    }, name
+    for other_name, other in data["jobs"].items():
+        assert "queue-land" not in _needs(other), (name, other_name)
+
+
+def _without_queue_land(name: str, data: dict[str, Any], text: str) -> str:
+    """The workflow's text with the pinned queue-land job's secrets taken out, after checking that the
+    job is exactly the pinned one: its two secrets are then the only ones the workflow may hold."""
+    if name != "security-required.yml":
+        return text
+    _assert_exact_queue_land(name, data)
+    assert text.count("${{ secrets.") == 2, name
+    return text.replace("${{ secrets.MQ_APP_CLIENT_ID }}", "").replace("${{ secrets.MQ_APP_PRIVATE_KEY }}", "")
 
 
 def _assert_fails_when_change_detection_did_not_succeed(name: str, job: dict[str, Any]) -> None:
@@ -1001,6 +1073,9 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
             if job_name == "queue-kick":
                 _assert_exact_queue_kick(name, data)
                 continue
+            if job_name == "queue-land":
+                _assert_exact_queue_land(name, data)
+                continue
 
             root = not original_needs
             directly_guarded = (name, job_name) in DIRECT_ADMISSION_JOBS
@@ -1457,7 +1532,7 @@ def test_actionlint_scans_the_complete_workflow_directory() -> None:
 
 def test_admitted_jobs_have_no_secrets_or_write_scoped_credentials() -> None:
     for name, (data, text) in _load_ordinary_workflows().items():
-        assert "${{ secrets." not in text, name
+        assert "${{ secrets." not in _without_queue_land(name, data, text), name
         assert "secrets: inherit" not in text, name
         assert "write" not in data.get("permissions", {}).values(), name
 
@@ -1468,6 +1543,9 @@ def test_admitted_jobs_have_no_secrets_or_write_scoped_credentials() -> None:
                 continue
             if job_name == "queue-kick":
                 _assert_exact_queue_kick(name, data)
+                continue
+            if job_name == "queue-land":
+                _assert_exact_queue_land(name, data)
                 continue
             permissions = job.get("permissions", {})
             assert "write" not in permissions.values(), (name, job_name, permissions)

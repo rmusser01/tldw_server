@@ -1909,18 +1909,22 @@ def test_a_young_head_is_waited_out_once_then_started():
 def test_main_passes_only_a_numeric_wait_run(monkeypatch):
     seen = {}
 
-    def fake_run(gh, mode, wait_run=None):
+    def fake_run(gh, mode, wait_run=None, batch_mode=None):
         seen["wait"] = wait_run
+        seen["batch"] = batch_mode
         return []
 
     monkeypatch.setattr(mq, "run", fake_run)
     monkeypatch.setattr(mq, "_configure_server_ci_gate", lambda gh: None)
     monkeypatch.setenv("MERGE_QUEUE", "on")
-    for value, expected in (("123", 123), ("", None), ("12; rm -rf /", None), ("\u00b2", None)):
+    monkeypatch.delenv("MERGE_QUEUE_BATCH", raising=False)
+    # `watch-<id>` is a batch watch (TASK-15790), never a plain wait.
+    for value, expected in (("123", 123), ("", None), ("12; rm -rf /", None), ("\u00b2", None), ("watch-5", None)):
         seen.clear()
         monkeypatch.setenv("WAIT_RUN", value)
         mq.main()
         assert seen.get("wait") == expected, value
+        assert seen.get("batch") == "", "batching unset reaches run() as unset"
 
 
 def test_missing_contexts_are_started_without_any_gate_dispatch():
