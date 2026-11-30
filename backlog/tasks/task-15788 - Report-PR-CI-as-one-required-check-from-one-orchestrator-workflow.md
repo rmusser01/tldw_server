@@ -55,6 +55,22 @@ Tests: tests/CI, tests/Infrastructure/test_workflow_concurrency_policy.py, tests
 
 The ruleset switch and the follow-up PR are owner actions; see CI_REQUIRED_GATES.md, Ruleset transition. CLAUDE.md/AGENTS.md still say dev requires seven statuses. Agents may not edit those, so the owner updates that line at the switch.
 Owner decisions, 2026-11-30: (1) main-full-ci (27745295) gets All required checks pass (v1) next to Main PR release qualification, after the dev switch (CI_REQUIRED_GATES.md, Ruleset transition, step 4); (2) coverage and container stay off dev PRs; (3) no E2E on push to dev: removed from the plan, so a push runs pre-commit alone, and dev's E2E is the nightly plus the run-e2e opt-in; (4) a labelled dev PR's E2E blocks it, as built. The push-to-dev E2E cost note is gone; a push now costs about +0.7 runner-min over the old pre-commit-only run (detect and the aggregate).
+Code review of 4715e407c3..13d4ce2d3f ("with fixes"), fixed on 2026-11-30.
+
+- C1: required-checks.yml runs for pull requests only. Its push and dispatch runs reported the aggregate and the seven legacy names (skipped counts as passing) on dev's and main's heads, which are release and back-merge PR heads and what release.py reads.
+  - Push-time work moved to post-merge.yml: pre-commit and its hook-cache save, under prefixed names.
+  - The dispatch-only base_sha plumbing went with the trigger, including in the lanes. This also resolves M5: there is no dispatch base left to validate.
+  - The nightly's direct dispatch of frontend-e2e-tiers.yml names its critical job 'E2E Critical (dispatch)'.
+  - A test evaluates every workflow's job names under every trigger except pull_request against the dev and main required lists plus the aggregate. It catches the old files: 16 offenders.
+- I2: legacy backend-required also reports pre-commit, and any failure no legacy name covers fails all seven. A test checks that the legacy names are red exactly when the aggregate is, over every lane state. The merge_queue comment is corrected.
+- I3: DEPENDENCY_MANIFESTS now covers every ecosystem GitHub's dependency graph reads. A test walks git ls-files against a separately transcribed list. I kept selection rather than always running the lane, so docs and backlog PRs still skip a job.
+- M4: the plan fails open when the planner or path_classifier.py changes. Both new test files are in backend's 'Enforce CI contracts' list and in pre-commit's.
+- M6: once the aggregate has failed twice on a head, the queue reads each failure's job and run attempt. A failure from a cancelled attempt is read as cancelled.
+- M7: the queue judges every listed aggregate version. Stand-ins and starts group contexts by workflow.
+- M8: the pre-commit save is skipped on an exact restore, and setup-bun's cache is off on PRs. The pip-cache doc is corrected: nothing in these workflows saves it now.
+- M9: each lane's verdict is pinned to its gate job.
+- M10: documented that pre-commit no longer runs on PRs into other branches.
+- Landing additions and three fail-closed transition checks are in CI_REQUIRED_GATES.md and design section 7. The checks are: a matrix job's result, the outputs of a failed called workflow, and check-run id = job id.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -10,15 +10,19 @@
 
 PR CI runs as one workflow, `required-checks.yml`.
 
+- **Pull requests only.** The workflow runs for pull requests into dev and main, and on nothing else. A push or
+  dispatch run would publish the required names on a commit that is also a PR head. Push-time work (pre-commit and
+  its cache save) moves to `post-merge.yml`, whose check names no ruleset requires.
 - **One `detect` job** waits for the license audit and classifies the change once. It fails open: a change under
-  `.github/`, an empty diff or a failed classifier runs every eligible lane.
+  `.github/`, to the planner or to the path classifier, an empty diff or a failed classifier runs every eligible
+  lane.
 - **Lanes:** the former gate workflows, now `workflow_call` children, each called only when `detect` selected it.
 - **One aggregate**, `All required checks pass (v1)`, is the only required check besides the trusted license status.
   It never skips. It fails when a selected lane did not succeed, an unselected lane did not skip, detection did not
   finish, or the license wait did not pass. Its name carries a version that changes together with the ruleset when
   its definition changes.
 - **The merge queue** judges that one context from that one workflow.
-- **Caches:** pull requests restore and never save; pushes to `dev` and `main` save.
+- **Caches:** pull requests restore and never save; pushes to `dev` and `main` save (post-merge.yml).
 - **Heavy E2E** leaves required `dev`-PR CI. On `dev` it runs nightly (all browser tiers) and for a PR labelled
   `run-e2e`, which it then gates, never on push. `main` PRs keep full E2E.
 - **Rulesets:** `dev-core-required-gates` requires the aggregate instead of the seven contexts. After that switch,
