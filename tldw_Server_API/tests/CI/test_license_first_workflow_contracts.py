@@ -348,6 +348,77 @@ CHANGE_CLASSIFIER_OUTPUTS = {
     },
 }
 CHANGE_CLASSIFIER_JOBS = {(name, "changes") for name in CHANGE_CLASSIFIER_OUTPUTS}
+# The workflows whose license wait is a step of their first job, named here, instead of an
+# await_license job every other job needs (TASK-15735). Each job a workflow starts after another
+# waits in the shared runner queue again, and the wait job cost a whole queue wait for seconds of
+# work. Their admission jobs went too: those ran only on workflow_run, which none of them
+# triggers on since 6dc0d9d14e.
+IN_JOB_LICENSE_WORKFLOWS = {
+    "backend-required.yml": "changes",
+    "coverage-required.yml": "changes",
+    "e2e-required.yml": "changes",
+    "frontend-required.yml": "changes",
+    "pre-commit.yml": "run-pre-commit",
+    "security-required.yml": "changes",
+}
+LICENSE_GATE_ACTION_PATH = REPO_ROOT / ".github/actions/license-first-gate/action.yml"
+LICENSE_GATE_ENFORCE = "${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' && github.event_name == 'pull_request' }}"
+# A step of the first job, and a job after it, that may run only once the wait has passed.
+LICENSE_PASSED_STEP = "steps.license.outputs.license_passed == 'true'"
+LICENSE_PASSED_JOB = "needs.changes.outputs.license_passed == 'true'"
+IN_JOB_LICENSE_REFUSAL = "github.event_name == 'pull_request' && needs.changes.outputs.license_passed != 'true'"
+_PR_OR_DISPATCH = "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"
+_QUEUE_KICK_GUARD = "github.event.inputs.queue_kick != 'true' || github.ref != 'refs/heads/dev'"
+_GUARDED = f"always() && !cancelled() && {NON_DEV_PR} && {LICENSE_PASSED_JOB}"
+# Every job of those workflows but queue-tick and queue-kick (pinned whole elsewhere). The first
+# job carries only an event filter now. A job after it that does work requires a passed wait
+# itself; a required gate deliberately does not, and refuses a wait that did not pass in its first
+# step instead, since GitHub counts a skipped required job as satisfied (TASK-13502).
+IN_JOB_CONDITIONS: dict[tuple[str, str], str | None] = {
+    ("backend-required.yml", "changes"): _PR_OR_DISPATCH,
+    ("backend-required.yml", "non-utc-tests"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true')"
+    ),
+    ("backend-required.yml", "chacha-owner-isolation"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && "
+        "needs.changes.outputs.chacha_owner_scope_changed == 'true')"
+    ),
+    ("backend-required.yml", "rag-pipeline"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && "
+        "needs.changes.outputs.rag_pipeline_changed == 'true')"
+    ),
+    ("backend-required.yml", "chat-executors"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && "
+        "needs.changes.outputs.chat_executors_changed == 'true')"
+    ),
+    ("backend-required.yml", "backend-required"): f"always() && !cancelled() && ({_PR_OR_DISPATCH})",
+    ("coverage-required.yml", "changes"): NON_DEV_PR,
+    ("coverage-required.yml", "global-coverage"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.coverage_required == 'true')"
+    ),
+    ("coverage-required.yml", "authnz-coverage"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && needs.changes.outputs.coverage_required == 'true')"
+    ),
+    # No !cancelled(): its "Reject cancelled coverage execution" step reports a cancelled run.
+    ("coverage-required.yml", "coverage-required"): f"always() && {NON_DEV_PR}",
+    ("e2e-required.yml", "changes"): NON_DEV_PR,
+    ("e2e-required.yml", "e2e-required"): f"always() && !cancelled() && {NON_DEV_PR}",
+    ("frontend-required.yml", "changes"): None,
+    ("frontend-required.yml", "frontend-unit-tests"): (
+        f"{_GUARDED} && (needs.changes.result == 'success' && "
+        "needs.changes.outputs.tldw_frontend_changed == 'true')"
+    ),
+    ("frontend-required.yml", "shared-ui-coverage"): (
+        f"{_GUARDED} && needs.changes.result == 'success' && needs.changes.outputs.tldw_frontend_changed == 'true'"
+    ),
+    ("frontend-required.yml", "shared-ui-coverage-report"): (
+        f"{_GUARDED} && needs.changes.result == 'success' && needs.shared-ui-coverage.result == 'success'"
+    ),
+    ("frontend-required.yml", "frontend-required"): "always() && !cancelled()",
+    ("pre-commit.yml", "run-pre-commit"): None,
+    ("security-required.yml", "changes"): _QUEUE_KICK_GUARD,
+    ("security-required.yml", "security-required"): f"always() && !cancelled() && ({_QUEUE_KICK_GUARD})",
+}
 
 
 def _load_workflow() -> tuple[dict[str, Any], str]:
@@ -467,7 +538,12 @@ def _assert_exact_queue_kick(name: str, data: dict[str, Any]) -> None:
 
 def _assert_fails_when_change_detection_did_not_succeed(name: str, job: dict[str, Any]) -> None:
     """TASK-13462: a skipped required job counts as satisfied, so these gates run and fail instead."""
-    guards = [step for step in job["steps"][:2] if "CHANGES_RESULT" in step.get("env", {})]
+    # The license refusal also reads CHANGES_RESULT where `changes` runs the wait (TASK-15735), to
+    # say which of the two it is; it is pinned by _assert_in_job_refusal, not counted here.
+    guards = [
+        step for step in job["steps"][:2]
+        if "CHANGES_RESULT" in step.get("env", {}) and step.get("name") != "Require the license audit to have passed"
+    ]
     assert len(guards) == 1, name
     guard = guards[0]
     assert guard["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}, name
@@ -483,6 +559,89 @@ def _assert_fails_when_change_detection_did_not_succeed(name: str, job: dict[str
             or _normalized(condition) == "always()&&needs.changes.result=='success'"
         ), name
         assert "failure()" not in str(step.get("if", "")), name
+
+
+def _top_level_conjuncts(expression: object) -> list[str]:
+    """Split a normalized condition on the `&&` outside parentheses; [] if it has a top-level `||`."""
+    text = _normalized(expression)
+    parts, depth, start, index = [], 0, 0, 0
+    while index < len(text):
+        character = text[index]
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif depth == 0 and text.startswith("||", index):
+            return []
+        elif depth == 0 and text.startswith("&&", index):
+            parts.append(text[start:index])
+            start = index + 2
+            index += 1
+        index += 1
+    return parts + [text[start:]]
+
+
+def _assert_in_job_license_wait(name: str, job: dict[str, Any]) -> None:
+    """The license wait is a step of the workflow's first job, and nothing after it runs unless it passed."""
+    assert not _needs(job), name
+    # What the await_license job held, and nothing more.
+    assert job["permissions"] == {"contents": "read", "statuses": "read"}, name
+    assert "continue-on-error" not in job, name
+    steps = job["steps"]
+    gates = [index for index, step in enumerate(steps) if step.get("id") == "license"]
+    assert len(gates) == 1, name
+    (index,) = gates
+    # pre-commit checks out the pull request head, which may predate the action, so it reads the
+    # action from a checkout of the commit the workflow came from; the others check that commit out.
+    uses = (
+        "./.license-first-gate/.github/actions/license-first-gate"
+        if name == "pre-commit.yml"
+        else "./.github/actions/license-first-gate"
+    )
+    assert steps[index] == {
+        "id": "license",
+        "name": "Wait for the license audit on this PR head",
+        "timeout-minutes": 20,
+        "uses": uses,
+        "with": {"enforce": LICENSE_GATE_ENFORCE},
+    }, name
+    # Only the checkout the action is read from comes first.
+    assert index == 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@"), name
+    for step in steps[index + 1:]:
+        condition = step.get("if", "")
+        assert _normalized(LICENSE_PASSED_STEP) in _top_level_conjuncts(condition), (name, step.get("name"))
+        # A status function could run it after the wait failed, and continue-on-error could hide that.
+        assert not re.search(r"\b(always|failure|cancelled)\(\)", str(condition)), (name, step.get("name"))
+        assert "continue-on-error" not in step, (name, step.get("name"))
+    if name != "pre-commit.yml":
+        assert job["outputs"]["license_passed"] == "${{ steps.license.outputs.license_passed }}", name
+
+
+def _assert_in_job_refusal(name: str, job_name: str, job: dict[str, Any]) -> None:
+    """The required gate's first step refuses a wait that did not pass, and says which way it failed.
+
+    `changes` runs the wait, so a `changes` that ended before the wait reported (a failed checkout,
+    a lost runner, a crashed or timed-out wait) leaves no verdict. That is reported as change
+    detection not finishing, even with LICENSE_FIRST_CI_ENABLED unset; only a `changes` that
+    succeeded with a negative verdict is called a licence failure. Both fail the gate.
+    """
+    refusal = job["steps"][0]
+    assert refusal["name"] == "Require the license audit to have passed", (name, job_name)
+    assert _normalized(refusal["if"]) == _normalized(IN_JOB_LICENSE_REFUSAL), (name, job_name)
+    assert refusal["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}, (name, job_name)
+    assert re.search(r"(?m)^\s*exit 1\s*$", refusal["run"]), (name, job_name)
+    for changes_result in ("success", "failure", "cancelled", "skipped", ""):
+        done = subprocess.run(  # nosec B603 B607 - the workflow's own refusal script
+            ["bash", "-e", "-c", refusal["run"]],
+            env={**os.environ, "CHANGES_RESULT": changes_result},
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        assert done.returncode == 1 and done.stdout.startswith("::error::"), (name, job_name, changes_result)
+        if changes_result == "success":
+            assert "License audit did not pass for this PR head" in done.stdout, (name, job_name)
+        else:
+            assert f"ended as '{changes_result}' before the wait reported a verdict" in done.stdout, (name, job_name)
+            assert "licence policy" not in done.stdout, (name, job_name, changes_result)
 
 
 def _admission_job(data: dict[str, Any]) -> dict[str, Any]:
@@ -658,6 +817,13 @@ def test_all_ordinary_workflows_keep_the_pr_license_wait() -> None:
     for name, (data, _) in _load_ordinary_workflows().items():
         assert "workflow_run" not in _trigger(data), name
 
+        if name in IN_JOB_LICENSE_WORKFLOWS:
+            # The wait is a step of the first job (TASK-15735), and no job of its own remains.
+            assert not {"admission", "await_license"} & set(data["jobs"]), name
+            assert "license-first-a" not in json.dumps(data), name
+            _assert_in_job_license_wait(name, data["jobs"][IN_JOB_LICENSE_WORKFLOWS[name]])
+            continue
+
         wait_condition = "github.event_name == 'pull_request'"
         if name in DEV_STATUS_ONLY:
             wait_condition += f" && {NON_DEV_PR}"
@@ -668,9 +834,6 @@ def test_all_ordinary_workflows_keep_the_pr_license_wait() -> None:
         }
         assert data["jobs"]["await_license"] == expected_await, name
 
-        if name == "backend-required.yml":
-            assert "admission" not in data["jobs"]
-            continue
         admission = data["jobs"]["admission"]
         await_license = data["jobs"]["await_license"]
         assert (admission, await_license) == ({  # nosec B101 - regression assertion
@@ -699,9 +862,8 @@ def test_all_ordinary_workflows_keep_the_pr_license_wait() -> None:
 def test_pr_await_requires_successful_exact_head_and_base_status(
     tmp_path: Path, state: str, context: str, api_failed: bool, expected: str,
 ) -> None:
-    """Execute the await script: missing, wrong-base and API errors cannot admit PR work."""
-    data = yaml.safe_load((REPO_ROOT / ".github/workflows/license-first-await.yml").read_text())
-    step = data["jobs"]["await"]["steps"][0]
+    """Execute the wait script: missing, wrong-base and API errors cannot admit PR work."""
+    step = _license_gate_step()
     assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
     assert step["env"]["CONTEXT"] == "frontend-license-policy/trusted/${{ github.base_ref }}"
     output = tmp_path / "github-output"
@@ -719,7 +881,7 @@ def test_pr_await_requires_successful_exact_head_and_base_status(
             "GITHUB_REPOSITORY": "owner/repo",
             "HEAD_SHA": "exact-pr-head",
             "CONTEXT": "frontend-license-policy/trusted/dev",
-            "ENABLED": "true",
+            "ENFORCE": "true",
             "GITHUB_OUTPUT": str(output),
             "STATUS_PAYLOAD": json.dumps({"statuses": [{"context": context, "state": state}]}),
             "API_FAILED": str(api_failed).lower(),
@@ -727,6 +889,121 @@ def test_pr_await_requires_successful_exact_head_and_base_status(
         capture_output=True, text=True, timeout=10, check=True,
     )
     assert output.read_text().splitlines() == [f"license_passed={expected}"], result.stdout
+
+
+def _license_gate_step() -> dict[str, Any]:
+    action = yaml.safe_load(LICENSE_GATE_ACTION_PATH.read_text(encoding="utf-8"))
+    assert action["runs"]["using"] == "composite"
+    (step,) = action["runs"]["steps"]
+    return step
+
+
+@pytest.mark.parametrize(
+    ("enforce", "expected"),
+    [("false", "true"), ("", "false"), ("True", "false"), ("1", "false")],
+)
+def test_license_gate_passes_at_once_only_when_ordering_does_not_apply(
+    tmp_path: Path, enforce: str, expected: str,
+) -> None:
+    """'false' passes without asking GitHub, as a skipped await_license job did; anything but
+    'true' or 'false' (a caller that forgot the input) fails closed instead of admitting the gates."""
+    step = _license_gate_step()
+    assert step["env"]["ENFORCE"] == "${{ inputs.enforce }}"
+    output = tmp_path / "github-output"
+    subprocess.run(
+        ["bash", "-c", "gh() { echo unexpected gh call >&2; return 2; }\n" + step["run"]],
+        env={**os.environ, "GITHUB_REPOSITORY": "owner/repo", "HEAD_SHA": "exact-pr-head",
+             "CONTEXT": "frontend-license-policy/trusted/dev", "ENFORCE": enforce,
+             "GITHUB_OUTPUT": str(output)},
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    assert output.read_text().splitlines() == [f"license_passed={expected}"]
+
+
+def test_license_gate_action_has_its_exact_interface() -> None:
+    action = yaml.safe_load(LICENSE_GATE_ACTION_PATH.read_text(encoding="utf-8"))
+    assert set(action) == {"name", "description", "inputs", "outputs", "runs"}
+    assert set(action["inputs"]) == {"enforce"} and action["inputs"]["enforce"]["required"] is True
+    assert action["outputs"]["license_passed"]["value"] == "${{ steps.wait.outputs.license_passed }}"
+    step = _license_gate_step()
+    assert (step["id"], step["shell"]) == ("wait", "bash")
+    assert step["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "CONTEXT": "frontend-license-policy/trusted/${{ github.base_ref }}",
+        "ENFORCE": "${{ inputs.enforce }}",
+    }
+    # Every exit is a pass with a verdict; a crash or a timeout fails the step, and with it the job.
+    assert not re.search(r"(?m)^\s*exit [1-9]", step["run"])
+    assert "continue-on-error" not in step
+
+
+def test_license_wait_has_one_implementation() -> None:
+    """The polling script exists once: in the action, which license-first-await.yml runs as a job."""
+    marker = 'commits/${HEAD_SHA}/status'
+    holders = sorted(
+        str(path.relative_to(REPO_ROOT))
+        for path in [*(REPO_ROOT / ".github/workflows").glob("*.yml"), *(REPO_ROOT / ".github/actions").rglob("*.yml")]
+        if marker in path.read_text(encoding="utf-8")
+    )
+    assert holders == [".github/actions/license-first-gate/action.yml"]
+
+    data = yaml.safe_load((REPO_ROOT / ".github/workflows/license-first-await.yml").read_text(encoding="utf-8"))
+    assert _trigger(data) == {"workflow_call": {"outputs": {"license_passed": {
+        "description": "Whether the license audit succeeded for this PR head.",
+        "value": "${{ jobs.await.outputs.license_passed }}",
+    }}}}
+    assert data["permissions"] == {"contents": "read", "statuses": "read"}
+    assert data["jobs"] == {"await": {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 20,
+        "outputs": {"license_passed": "${{ steps.wait.outputs.license_passed }}"},
+        "steps": [
+            {
+                "name": "Checkout the license gate",
+                "uses": CHECKOUT_ACTION,
+                "with": {
+                    "ref": "${{ github.sha }}",
+                    "sparse-checkout": ".github/actions/license-first-gate",
+                    "persist-credentials": False,
+                },
+            },
+            {
+                "id": "wait",
+                "name": "Wait for the license audit on this PR head",
+                "uses": "./.github/actions/license-first-gate",
+                # Its callers run it on the pull_request path only (pinned above).
+                "with": {"enforce": "${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' }}"},
+            },
+        ],
+    }}
+
+
+def test_in_job_license_wait_gates_every_later_job() -> None:
+    """In the workflows that wait inside their first job, every job after it either requires a
+    passed wait itself or is the required gate, which refuses one that did not pass first."""
+    workflows = _load_ordinary_workflows()
+    for name, first in IN_JOB_LICENSE_WORKFLOWS.items():
+        jobs = workflows[name][0]["jobs"]
+        _assert_in_job_license_wait(name, jobs[first])
+        for job_name, job in jobs.items():
+            if job_name in {first, "queue-tick", "queue-kick"}:
+                continue
+            assert first in _needs(job), (name, job_name)
+            if (name, job_name) in LICENSE_RED_GATES:
+                _assert_in_job_refusal(name, job_name, job)
+            else:
+                assert _normalized(LICENSE_PASSED_JOB) in _top_level_conjuncts(job["if"]), (name, job_name)
+
+
+def test_pre_commit_keeps_its_ten_minute_budget_for_the_hooks() -> None:
+    """The job holds the license wait's 20 minutes plus the 10 it had before (TASK-15735); the hooks
+    keep their own 10-minute cap, so a hung hook still stops at 10 rather than at the job's 30."""
+    job = _load_ordinary_workflows()["pre-commit.yml"][0]["jobs"]["run-pre-commit"]
+    assert job["timeout-minutes"] == 30
+    timeouts = {step.get("name") or step.get("uses"): step.get("timeout-minutes") for step in job["steps"]}
+    assert timeouts["Wait for the license audit on this PR head"] == 20
+    assert timeouts["Run pre-commit"] == 10
 
 
 def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> None:
@@ -762,10 +1039,6 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
     classifier_ref = (
         "${{ needs.admission.outputs.head_sha || "
         "github.event.workflow_run.pull_requests[0].head.sha || github.sha }}"
-    )
-    backend_direct_condition = (
-        "always() && !cancelled() && (github.event_name == 'workflow_dispatch' || "
-        "(github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true'))"
     )
     release = "needs.changes.outputs.tier == 'release'"
     backend_changed = (
@@ -808,11 +1081,13 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
     for name, (data, _) in _load_ordinary_workflows().items():
         jobs = data["jobs"]
         backend_direct = name == "backend-required.yml"
+        # The license wait is a step of the first job (TASK-15735): no gate jobs remain.
+        in_job = name in IN_JOB_LICENSE_WORKFLOWS
         additional = {
             "light-backend", "server-ci-verdict", "release-package", "release-qualified",
         } if name == "ci.yml" else set()
         assert set(jobs) == set(ORIGINAL_JOB_NAMES[name]) | additional | (
-            {"await_license"} if backend_direct else {"admission", "await_license"}
+            set() if in_job else {"admission", "await_license"}
         ), name
         for job_name in ORIGINAL_JOB_NAMES[name]:
             job = jobs[job_name]
@@ -823,8 +1098,8 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
             ) == original_needs
             # The two gates travel together: a job that honours admission must also
             # wait for the license verdict, or the pull_request path runs it unordered.
-            if backend_direct:
-                assert "admission" not in needs, (name, job_name)
+            if in_job:
+                assert not {"admission", "await_license"} & set(needs), (name, job_name)
             else:
                 assert ("admission" in needs) == ("await_license" in needs), (name, job_name)
 
@@ -840,13 +1115,27 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
             root = not original_needs
             directly_guarded = (name, job_name) in DIRECT_ADMISSION_JOBS
             non_admitted_root = (name, job_name) in NON_ADMITTED_ROOT_JOBS
-            if root or directly_guarded:
+            if in_job:
+                condition = job.get("if")
+                expected_in_job = IN_JOB_CONDITIONS[(name, job_name)]
+                if expected_in_job is None:
+                    assert condition is None, (name, job_name)
+                else:
+                    assert _normalized(condition) == _normalized(expected_in_job), (name, job_name)
+                if job_name == IN_JOB_LICENSE_WORKFLOWS[name]:
+                    _assert_in_job_license_wait(name, job)
+                elif (name, job_name) in LICENSE_RED_GATES:
+                    _assert_in_job_refusal(name, job_name, job)
+                    _assert_fails_when_change_detection_did_not_succeed(name, job)
+                else:
+                    assert _normalized(LICENSE_PASSED_JOB) in _top_level_conjuncts(condition), (name, job_name)
+            elif root or directly_guarded:
                 if non_admitted_root:
                     assert "admission" not in needs, (name, job_name)
                     assert "await_license" not in needs, (name, job_name)
                     assert job.get("if") is None, (name, job_name)
                     continue
-                assert needs.count("admission") == (0 if backend_direct else 1), (name, job_name)
+                assert needs.count("admission") == 1, (name, job_name)
                 assert needs.count("await_license") == 1, (name, job_name)
                 extra_condition = None
                 if name == "frontend-e2e-tiers.yml":
@@ -894,20 +1183,7 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                 if (name, job_name) in LICENSE_RED_GATES and name != "container-build-check.yml":
                     _assert_fails_when_change_detection_did_not_succeed(name, job)
                 expected_condition = admission_clause
-                if backend_direct:
-                    expected_condition = backend_direct_condition
-                    if job_name == "backend-required":
-                        expected_condition = (
-                            "always() && !cancelled() && (github.event_name == 'pull_request' || "
-                            "github.event_name == 'workflow_dispatch')"
-                        )
-                        refusal = job["steps"][0]
-                        assert _normalized(refusal["if"]) == _normalized(
-                            "github.event_name == 'pull_request' && "
-                            "needs.await_license.outputs.license_passed != 'true'"
-                        )
-                        assert re.search(r"(?m)^\s*exit 1\s*$", refusal["run"])
-                elif (name, job_name) in LICENSE_RED_GATES:
+                if (name, job_name) in LICENSE_RED_GATES:
                     # A required gate must report a license wait that did not pass as failure,
                     # even when the changes job was not admitted (TASK-13502).
                     expected_condition = """
@@ -1009,11 +1285,18 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                 checkout_count += 1
                 checkout_inputs = step.get("with", {})
                 assert checkout_inputs.get("persist-credentials") is False, (name, job_name)
+                # pre-commit's first checkout holds only the license gate action, from the commit
+                # the workflow came from; the pull request head it checks out next may predate it.
+                gate_checkout = (name, job_name) == ("pre-commit.yml", "run-pre-commit") and (
+                    step.get("name") == "Checkout the license gate"
+                )
                 if backend_direct:
                     expected_ref = (
                         "${{ github.sha }}" if job_name == "changes"
                         else "${{ github.event.pull_request.head.sha || github.sha }}"
                     )
+                elif gate_checkout or (in_job and job_name == "changes"):
+                    expected_ref = "${{ github.sha }}"
                 elif (name, job_name) in CHANGE_CLASSIFIER_JOBS:
                     expected_ref = classifier_ref
                 else:
@@ -1043,6 +1326,11 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                 expected_other_inputs = (
                     {"fetch-depth": 0} if (name, job_name) in FETCH_DEPTH_CHECKOUTS else {}
                 )
+                if gate_checkout:
+                    expected_other_inputs = {
+                        "path": ".license-first-gate",
+                        "sparse-checkout": ".github/actions/license-first-gate",
+                    }
                 if name == "ci.yml" and job_name in {
                     "full-suite-linux-312-shards",
                     "full-suite-linux-313-shards",
@@ -1053,7 +1341,7 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                     }
                 assert other_inputs == expected_other_inputs, (name, job_name)
 
-    assert checkout_count == 66  # nosec B101
+    assert checkout_count == 67  # nosec B101
 
 
 def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
@@ -1103,25 +1391,31 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
     combined_text = "\n".join(text for _, text in workflows.values())
     assert combined_text.count("github.event.workflow_run.pull_requests[0].number") == 28  # nosec B101
     assert combined_text.count("github.event.pull_request.number") == 28  # nosec B101
-    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 59  # nosec B101
+    # Four fewer since TASK-15735: four `changes` jobs check out github.sha, as backend-required's did.
+    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 55  # nosec B101
     assert combined_text.count("github.event.pull_request.head.sha") == 62  # nosec B101
     # Both backend lanes give the backlog task ratchet the PR base (TASK-13440).
     assert combined_text.count("github.event.pull_request.base.sha") == 7
-    assert combined_text.count("needs.admission.outputs.base_sha") == 11
+    # Eight fewer since TASK-15735, whose workflows have no admission job left to read.
+    assert combined_text.count("needs.admission.outputs.base_sha") == 3
 
     for name, output_names in CHANGE_CLASSIFIER_OUTPUTS.items():
         changes_job = workflows[name][0]["jobs"]["changes"]
         outputs = dict(changes_job["outputs"])
         if name == "ci.yml":
             assert outputs.pop("tier") == "${{ steps.tier.outputs.tier }}"
+        if name in IN_JOB_LICENSE_WORKFLOWS:
+            assert outputs.pop("license_passed") == "${{ steps.license.outputs.license_passed }}"
         assert set(outputs) == output_names
         direct_step = next(step for step in changes_job["steps"] if step.get("id") == "detect")
         assert direct_step["uses"] == "./.github/actions/detect-required-gate-changes"
-        if name == "backend-required.yml":
-            assert "if" not in direct_step
+        if name in IN_JOB_LICENSE_WORKFLOWS:
+            # Detection runs once the license wait before it has passed (TASK-15735).
+            assert direct_step["if"] == LICENSE_PASSED_STEP
             assert all(step.get("id") != "detect_admitted" for step in changes_job["steps"])
             assert changes_job["outputs"] == {
-                output: f"${{{{ steps.detect.outputs.{output} }}}}" for output in output_names
+                "license_passed": "${{ steps.license.outputs.license_passed }}",
+                **{output: f"${{{{ steps.detect.outputs.{output} }}}}" for output in output_names},
             }
             continue
         for output_name in output_names:
@@ -1186,10 +1480,7 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         if step.get("name") == "Run package-owned frontend unit tests"
     )
     expected_ratchet_base_env = {
-        "RATCHET_BASE_SHA": (
-            "${{ needs.admission.outputs.base_sha || "
-            "github.event.pull_request.base.sha || inputs.base_sha }}"
-        )
+        "RATCHET_BASE_SHA": "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
     }
     assert frontend_unit_step["env"] == expected_ratchet_base_env
     frontend_unit_script = frontend_unit_step["run"]
@@ -1215,20 +1506,14 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         for step in pre_commit["jobs"]["run-pre-commit"]["steps"]
         if step.get("name") == "Run pre-commit"
     )
-    workflow_run_start = pre_commit_script.index(
-        'if [ "${{ github.event_name }}" = "workflow_run" ]; then'
-    )
-    pull_request_start = pre_commit_script.index(
-        'elif [ "${{ github.event_name }}" = "pull_request" ]; then'
-    )
+    # No workflow_run branch: pre-commit has no such trigger, and no admission job (TASK-15735).
+    assert pre_commit_script.startswith('if [ "${{ github.event_name }}" = "pull_request" ]; then')
+    assert "workflow_run" not in pre_commit_script and "needs.admission" not in pre_commit_script
+    pull_request_start = 0
     push_start = pre_commit_script.index(
         'elif [ "${{ github.event_name }}" = "push" ]; then'
     )
-    workflow_run_branch = pre_commit_script[workflow_run_start:pull_request_start]
     pull_request_branch = pre_commit_script[pull_request_start:push_start]
-    assert 'HEAD_SHA="${{ needs.admission.outputs.head_sha }}"' in workflow_run_branch
-    assert 'FROM_REF="${{ needs.admission.outputs.base_sha }}"' in workflow_run_branch
-    assert 'HEAD_SHA}^' not in workflow_run_branch
     assert 'FROM_REF="${{ github.event.pull_request.base.sha }}"' in pull_request_branch
     assert 'HEAD_SHA}^' not in pull_request_branch
 
@@ -1246,14 +1531,8 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         "(github.event_name == 'workflow_dispatch' && inputs.base_sha != '')"
     )
     assert pull_request_only_steps[0]["with"] == {
-        "base-ref": (
-            "${{ inputs.base_sha || needs.admission.outputs.base_sha || "
-            "github.event.pull_request.base.sha }}"
-        ),
-        "head-ref": (
-            "${{ needs.admission.outputs.head_sha || "
-            "github.event.pull_request.head.sha || github.sha }}"
-        ),
+        "base-ref": "${{ inputs.base_sha || github.event.pull_request.base.sha }}",
+        "head-ref": "${{ github.event.pull_request.head.sha || github.sha }}",
         "fail-on-severity": "high",
     }
 
@@ -2147,43 +2426,50 @@ def test_backend_required_runs_the_websocket_auth_guards():
     assert "pytest_timeout" in words  # nosec B101 - regression assertion
 
 
-def _without_await_license(
-    workflows: dict[str, tuple[dict[str, Any], str]], *, drop_job: bool
+def _without_license_wait(
+    workflows: dict[str, tuple[dict[str, Any], str]], *, bypass: str
 ) -> dict[str, tuple[dict[str, Any], str]]:
-    """Deep-copy the workflows and strip await_license from backend-required.yml."""
+    """Deep-copy the workflows and strip one part of backend-required.yml's license wait."""
     import copy
 
     mutated = copy.deepcopy(workflows)
-    data, text = mutated["backend-required.yml"]
-    if drop_job:
-        data["jobs"].pop("await_license")
-    for job in data["jobs"].values():
-        needs = job.get("needs")
-        if isinstance(needs, list) and "await_license" in needs:
-            needs.remove("await_license")
+    jobs = mutated["backend-required.yml"][0]["jobs"]
+    if bypass == "wait-step-removed":
+        jobs["changes"]["steps"] = [step for step in jobs["changes"]["steps"] if step.get("id") != "license"]
+    elif bypass == "step-skips-verdict":
+        detect = next(step for step in jobs["changes"]["steps"] if step.get("id") == "detect")
+        detect.pop("if")
+    elif bypass == "job-skips-verdict":
+        jobs["non-utc-tests"]["if"] = re.sub(
+            r"needs\.changes\.outputs\.license_passed\s*==\s*'true'\s*&&\s*", "", jobs["non-utc-tests"]["if"],
+        )
+    else:
+        raise AssertionError(bypass)
     return mutated
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("drop_job", [False, True], ids=["gate-job-skips-await", "await-job-removed"])
-def test_a_deliberate_license_bypass_fails_the_contract(monkeypatch: pytest.MonkeyPatch, drop_job: bool) -> None:
+@pytest.mark.parametrize("bypass", ["wait-step-removed", "step-skips-verdict", "job-skips-verdict"])
+def test_a_deliberate_license_bypass_fails_the_contract(monkeypatch: pytest.MonkeyPatch, bypass: str) -> None:
     """TASK-13386 AC2: a gate that stops waiting on the license verdict must fail, not pass.
 
     #3013 changed this contract and the tests went stale unnoticed, so the tests
-    themselves are checked here: strip await_license from backend-required.yml and the
-    admission contracts must reject it.
+    themselves are checked here: strip part of backend-required.yml's license wait (a step of
+    its `changes` job since TASK-15735) and the contracts must reject it.
     """
     import sys
 
     module = sys.modules[__name__]
     real = _load_ordinary_workflows()
-    monkeypatch.setattr(module, "_load_ordinary_workflows", lambda: _without_await_license(real, drop_job=drop_job))
+    monkeypatch.setattr(module, "_load_ordinary_workflows", lambda: _without_license_wait(real, bypass=bypass))
 
-    # The dependency-graph contract must catch both shapes of bypass.
+    # The dependency-graph contract must catch every shape of bypass, and so must the in-job one.
     with pytest.raises((AssertionError, KeyError)):
         test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable()
-    # Removing the await job itself must also fail the exact-gate contract.
-    if drop_job:
+    with pytest.raises((AssertionError, KeyError)):
+        test_in_job_license_wait_gates_every_later_job()
+    # Removing the wait itself, or a step's wait for it, must also fail the exact-gate contract.
+    if bypass != "job-skips-verdict":
         with pytest.raises((AssertionError, KeyError)):
             test_all_ordinary_workflows_keep_the_pr_license_wait()
 

@@ -6,6 +6,7 @@ Spec: Docs/superpowers/specs/2026-10-04-merge-queue-design.md. `frontend-require
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -36,6 +37,9 @@ GATES = {
 }
 # The gates with a `changes` job. container-build-check routes by target branch.
 CHANGE_GATED = tuple(name for name in GATES if name != "container-build-check.yml")
+# The gates whose license wait is a step of `changes` rather than an await_license job
+# (TASK-15735). frontend-required.yml does the same; its own test file covers it.
+IN_JOB_LICENSE = ("backend-required.yml", "security-required.yml", "coverage-required.yml", "e2e-required.yml")
 
 LICENSE_STEP = "Require the license audit to have passed"
 CHANGES_STEP = "Require change detection to have succeeded"
@@ -277,13 +281,9 @@ def test_dependency_review_runs_on_a_queue_dispatch():
     ]:
         assert _evaluate(step["if"], {"github.event_name": event, "inputs.base_sha": base}) is runs, (event, base)
     assert step["with"] == {
-        "base-ref": (
-            "${{ inputs.base_sha || needs.admission.outputs.base_sha || github.event.pull_request.base.sha }}"
-        ),
-        # On a dispatch the first two are empty and github.sha is the dispatched branch's head.
-        "head-ref": (
-            "${{ needs.admission.outputs.head_sha || github.event.pull_request.head.sha || github.sha }}"
-        ),
+        "base-ref": "${{ inputs.base_sha || github.event.pull_request.base.sha }}",
+        # On a dispatch the first is empty and github.sha is the dispatched branch's head.
+        "head-ref": "${{ github.event.pull_request.head.sha || github.sha }}",
         "fail-on-severity": "high",
     }
     assert "continue-on-error" not in step
@@ -374,13 +374,38 @@ def _rows(reachable_only: bool = True) -> list[Row]:
     return rows
 
 
+@functools.cache
+def _refusal_reason(script: str, changes_result: str) -> str:
+    """Run a license refusal that judges CHANGES_RESULT: `license` or `changes`, by what it reports.
+
+    Where the wait is a step of `changes` (TASK-15735), a `changes` that ended before the wait
+    reported leaves no verdict, and the refusal says change detection did not finish instead of
+    blaming the licence. Either way it fails the gate.
+    """
+    done = subprocess.run(  # the workflow's own script, in a scratch shell
+        ["bash", "-e", "-c", script],
+        env={**os.environ, "CHANGES_RESULT": changes_result},
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert done.returncode == 1 and done.stdout.startswith("::error::"), done
+    if "License audit did not pass" in done.stdout:
+        assert changes_result == "success", done.stdout
+        return "license"
+    assert f"ended as '{changes_result}' before the wait reported a verdict" in done.stdout, done.stdout
+    assert "licence policy" not in done.stdout, done.stdout
+    return "changes"
+
+
 def _outcome(job: dict, row: Row) -> str:
     """What the gate job does for a row: `skipped`, red by `license`, red by `changes`, or `proceeds`."""
     if not _evaluate(job["if"], row.values, row.cancelled):
         return "skipped"
     for step in job["steps"]:  # a step without a status function runs only while none has failed
         if step.get("name") == LICENSE_STEP and _evaluate(step["if"], row.values):
-            return "license"
+            if "CHANGES_RESULT" not in step.get("env", {}):
+                return "license"
+            assert step["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}
+            return _refusal_reason(step["run"], row.values["needs.changes.result"])
         if step.get("name") == CHANGES_STEP and _evaluate(step["if"], row.values):
             return "changes"
         if step.get("name") == "Reject cancelled coverage execution" and _evaluate(
@@ -391,10 +416,9 @@ def _outcome(job: dict, row: Row) -> str:
 
 
 def _gate_rows(name: str, *, reachable_only: bool = True) -> list[Row]:
-    rows = _rows(reachable_only=reachable_only)
-    if name == "backend-required.yml":
-        return [row for row in rows if row.event in _triggers(name)]
-    return rows
+    """The await_license shape's rows; every gate still in that shape triggers on all three events."""
+    assert name not in IN_JOB_LICENSE, name
+    return _rows(reachable_only=reachable_only)
 
 
 def _expected_outcome(name: str, row: Row) -> str:
@@ -409,6 +433,87 @@ def _expected_outcome(name: str, row: Row) -> str:
     return "proceeds" if row.changes == "success" else "changes"
 
 
+class GateRow(NamedTuple):
+    """What a gate job sees when its workflow waits for the license inside `changes` (TASK-15735).
+
+    There is no await_license job. `changes` runs whenever the gate does, and reports the verdict
+    as its `license_passed` output: 'true' when the audit passed or ordering does not apply (a
+    dispatch, or LICENSE_FIRST_CI_ENABLED off), 'false' when it did not. A `changes` that ended
+    otherwise than in success carries 'true' (the wait passed, then detection failed) or nothing
+    (it ended before the wait reported: a failed checkout, a lost runner, a crashed or timed-out
+    wait). On a pull request the gate's refusal fails it whenever there is no 'true', and says
+    which: a licence failure when `changes` succeeded, change detection not finishing otherwise.
+    """
+
+    event: str
+    changes: str
+    license_passed: str
+    cancelled: bool
+    relevant: bool = True  # what `changes` found, as in Row
+
+    @property
+    def license_negative(self) -> bool:
+        return self.event == "pull_request" and self.license_passed != "true"
+
+    @property
+    def values(self) -> dict[str, str]:
+        return {
+            "github.event_name": self.event,
+            "github.base_ref": "main" if self.event == "pull_request" else "",
+            "needs.changes.result": self.changes,
+            "needs.changes.outputs.license_passed": self.license_passed,
+            "github.event.inputs.queue_kick": "",
+            "github.ref": "refs/pull/1/merge",
+            **_e2e_scope(self.relevant),
+        }
+
+
+def _in_job_rows(reachable_only: bool = True) -> list[GateRow]:
+    """Every (event, changes result, license output, cancelled) combination of the in-job shape.
+
+    A successful `changes` always carries a verdict, 'false' only on a pull_request; one that
+    ended otherwise carries 'true' or nothing. A skipped `changes` cannot be reached, since each
+    gate skips exactly when its `changes` does; `reachable_only=False` adds those rows too.
+    """
+    rows = []
+    for event, changes, passed, cancelled in product(
+        ("pull_request", "workflow_dispatch"), ("success", "failure", "cancelled", "skipped"),
+        ("true", "false", ""), (False, True),
+    ):
+        if changes == "success":
+            reachable = passed == "true" or (event == "pull_request" and passed == "false")
+        else:
+            reachable = changes != "skipped" and passed in ("true", "")
+        if reachable or not reachable_only:
+            rows.append(GateRow(event, changes, passed, cancelled))
+    return rows
+
+
+def _expected_in_job_outcome(name: str, row: GateRow) -> str:
+    """The in-job shape's outcomes: the same as `_expected_outcome` gives on every row both have."""
+    if row.cancelled and name != "coverage-required.yml":
+        return "skipped"  # a cancelled run stays cancelled
+    if row.license_negative:
+        # Red either way (TASK-13502). A negative verdict is a licence failure; no verdict because
+        # `changes` ended first is reported as change detection not finishing.
+        return "license" if row.changes == "success" else "changes"
+    if row.cancelled and row.changes == "success":
+        return "cancelled"
+    return "proceeds" if row.changes == "success" else "changes"
+
+
+def _rows_for(name: str, *, reachable_only: bool = True) -> list:
+    if name in IN_JOB_LICENSE:
+        return _in_job_rows(reachable_only=reachable_only)
+    return _gate_rows(name, reachable_only=reachable_only)
+
+
+def _expected_for(name: str, row) -> str:
+    if isinstance(row, GateRow):
+        return _expected_in_job_outcome(name, row)
+    return _expected_outcome(name, row)
+
+
 @pytest.mark.parametrize("name", CHANGE_GATED)
 def test_gate_is_red_when_change_detection_did_not_succeed(name):
     """A skipped required job counts as satisfied, so the gate must run and fail instead.
@@ -418,8 +523,8 @@ def test_gate_is_red_when_change_detection_did_not_succeed(name):
     """
     gate = _gate(name)
     newly_red = 0
-    for row in _gate_rows(name):
-        assert _outcome(gate, row) == _expected_outcome(name, row), row
+    for row in _rows_for(name):
+        assert _outcome(gate, row) == _expected_for(name, row), row
         newly_red += _outcome(gate, row) == "changes"
     assert newly_red, "no row exercised a failed change detection"
 
@@ -443,11 +548,20 @@ def test_e2e_critical_skips_only_an_irrelevant_change():
 
 @pytest.mark.parametrize("name", CHANGE_GATED)
 def test_gate_that_sees_admission_is_red_if_changes_was_skipped_when_it_should_have_run(name):
-    """Every gate needs admission and await_license itself, so it can tell "skipped by design" from
-    "skipped although admitted" (which the `changes` condition should make impossible)."""
+    """A gate tells "skipped by design" from "skipped although admitted" (which the `changes`
+    condition should make impossible). Where the license wait is in `changes` (TASK-15735) the
+    gate skips exactly when `changes` does, so a skipped `changes` it sees is always red."""
     gate = _gate(name)
+    if name in IN_JOB_LICENSE:
+        assert "changes" in gate["needs"]
+        assert not {"admission", "await_license"} & set(gate["needs"])
+        rows = [r for r in _in_job_rows(reachable_only=False) if r.changes == "skipped" and not r.cancelled]
+        assert rows
+        for row in rows:
+            assert _outcome(gate, row) == "changes", row
+        return
     assert {"changes", "await_license"} <= set(gate["needs"])
-    assert ("admission" in gate["needs"]) == (name != "backend-required.yml")
+    assert "admission" in gate["needs"]
     rows = [r for r in _gate_rows(name, reachable_only=False) if r.admitted and r.changes == "skipped" and not r.cancelled]
     assert rows
     for row in rows:
@@ -493,30 +607,45 @@ def test_change_detection_guard_fails_before_any_other_work(name):
 
 @pytest.mark.parametrize("name", GATES)
 def test_every_gate_turns_a_license_wait_that_did_not_pass_red(name):
-    """Each workflow has its own await_license job. When it is cancelled (a runner never picked it
+    """Each workflow has its own license wait. When it is cancelled (a runner never picked it
     up), fails, or reports a negative verdict, the gate used to be skipped in every workflow but
-    backend-required, and GitHub counts a skipped required job as satisfied (TASK-13502)."""
+    backend-required, and GitHub counts a skipped required job as satisfied (TASK-13502). Where
+    the wait is a step of `changes` (TASK-15735), its job ending without a verdict is the same."""
     gate = _gate(name)
-    assert "await_license" in gate["needs"]
-    assert ("admission" in gate["needs"]) == (name != "backend-required.yml")
     refusal = gate["steps"][0]
     assert refusal["name"] == LICENSE_STEP
-    if name == "backend-required.yml":
-        assert refusal["if"] == (
-            "github.event_name == 'pull_request' && needs.await_license.outputs.license_passed != 'true'"
+    if name in IN_JOB_LICENSE:
+        assert not {"admission", "await_license"} & set(gate["needs"])
+        assert " ".join(refusal["if"].split()) == (
+            "github.event_name == 'pull_request' && needs.changes.outputs.license_passed != 'true'"
         )
-    else:
-        assert refusal["if"] == (
-            "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-            "needs.await_license.outputs.license_passed != 'true'"
-        )
+        assert refusal["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}
+        # A negative verdict is a licence failure; a `changes` that ended before its wait reported
+        # one (a failed checkout, a lost runner, a crashed wait) is change detection not finishing.
+        for changes, passed, reason in [
+            ("success", "false", "license"), ("failure", "", "changes"),
+            ("cancelled", "", "changes"), ("skipped", "", "changes"),
+        ]:
+            row = GateRow("pull_request", changes, passed, False, relevant=False)
+            assert _evaluate(gate["if"], row.values), (changes, passed)
+            assert _evaluate(refusal["if"], row.values), (changes, passed)
+            assert _outcome(gate, row) == reason, (changes, passed)
+        for row in (GateRow("pull_request", "success", "true", False),
+                    GateRow("workflow_dispatch", "success", "true", False),
+                    GateRow("workflow_dispatch", "failure", "", False)):
+            assert not _evaluate(refusal["if"], row.values), row
+        return
     assert refusal["run"] == (
         'echo "::error::License audit did not pass for this PR head, so the gates were not run. '
         'Fix the licence policy failure and re-run."\nexit 1\n'
     )
+    assert "await_license" in gate["needs"]
+    assert "admission" in gate["needs"]
+    assert refusal["if"] == (
+        "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
+        "needs.await_license.outputs.license_passed != 'true'"
+    )
     outcomes = [("cancelled", ""), ("failure", ""), ("success", "false"), ("success", "")]
-    if name == "backend-required.yml":
-        outcomes.append(("skipped", ""))
     for awaited, passed in outcomes:
         values = {
             "github.event_name": "pull_request",
@@ -633,19 +762,18 @@ def test_security_required_kick_skips_every_gate_job_only_on_dev():
     """Spec 4.6: a flagged dispatch on dev runs only the kick; on any other ref, or without the flag,
     the gate jobs run as today."""
     jobs = _wf("security-required.yml")["jobs"]
-    for job_id in ("changes", "security-required"):
-        condition = jobs[job_id]["if"]
-        assert ("always() && !cancelled() && (github.event.inputs.queue_kick != 'true' || "
-                "github.ref != 'refs/heads/dev') &&") in " ".join(condition.split())
+    guard = "github.event.inputs.queue_kick != 'true' || github.ref != 'refs/heads/dev'"
+    # `changes` needs no job, so it needs no always(); the gate keeps it to judge a failed `changes`.
+    assert " ".join(jobs["changes"]["if"].split()) == guard
+    assert " ".join(jobs["security-required"]["if"].split()) == f"always() && !cancelled() && ({guard})"
     kick = {"github.event.inputs.queue_kick": "true", "github.ref": "refs/heads/dev"}
     other_ref = {"github.event.inputs.queue_kick": "true", "github.ref": "refs/heads/feat/x"}
     unflagged = {"github.event.inputs.queue_kick": "", "github.ref": "refs/heads/dev"}
-    base = {"github.event_name": "workflow_dispatch", "needs.await_license.result": "skipped",
-            "needs.await_license.outputs.license_passed": "", "needs.admission.result": "skipped",
-            "needs.admission.outputs.should_run": ""}
-    assert not _evaluate(jobs["changes"]["if"], {**base, **kick})
-    assert _evaluate(jobs["changes"]["if"], {**base, **other_ref})
-    assert _evaluate(jobs["changes"]["if"], {**base, **unflagged})
+    base = {"github.event_name": "workflow_dispatch"}
+    for job_id in ("changes", "security-required"):
+        assert not _evaluate(jobs[job_id]["if"], {**base, **kick})
+        assert _evaluate(jobs[job_id]["if"], {**base, **other_ref})
+        assert _evaluate(jobs[job_id]["if"], {**base, **unflagged})
 
 
 def test_a_kick_never_cancels_a_running_kick():
@@ -735,7 +863,7 @@ def test_timezone_prerequisite_cannot_silently_satisfy_the_required_gate(changed
     """Execute the real gate refusal, including missing and cancelled child results."""
     gate = _gate("backend-required.yml")
     guard = _step(gate, "Require non-UTC timestamp tests to have passed")
-    row = Row("pull_request", "skipped", "", "success", "true", "success", False)
+    row = GateRow("pull_request", "success", "true", False)
     values = {**row.values, "needs.non-utc-tests.result": result}
     assert _evaluate(gate["if"], values), "a negative child result skipped the protected gate"  # nosec B101
     assert guard["if"] == "github.base_ref != 'dev'"  # nosec B101 -- Only the full gate schedules the prerequisite.
@@ -761,10 +889,10 @@ def test_timezone_prerequisite_only_runs_after_admitted_backend_change():
     jobs = _wf("backend-required.yml")["jobs"]
     assert "non-utc-tests" in jobs, "timezone prerequisite is missing"  # nosec B101
     child = jobs["non-utc-tests"]
-    assert set(child["needs"]) == {"changes", "await_license"}  # nosec B101
-    for row, relevant in product(_gate_rows("backend-required.yml", reachable_only=False), (False, True)):
+    assert child["needs"] == ["changes"]  # nosec B101
+    for row, relevant in product(_in_job_rows(reachable_only=False), (False, True)):
         row = row._replace(relevant=relevant)
-        expected = row.admitted and row.changes == "success" and relevant and not row.cancelled
+        expected = row.license_passed == "true" and row.changes == "success" and relevant and not row.cancelled
         assert _evaluate(child["if"], row.values, row.cancelled) is expected, row  # nosec B101
 
 
@@ -868,23 +996,21 @@ def test_coverage_execution_has_an_independent_budget_and_unchanged_workload(
     job = jobs[job_id]
     assert job["timeout-minutes"] == budget_minutes
     assert job["runs-on"] == "ubuntu-latest"
-    assert job["needs"] == ["changes", "admission", "await_license"]
+    assert job["needs"] == ["changes"]
     assert not job.get("continue-on-error", False)
     step = _step(job, step_name)
     assert hashlib.sha256(json.dumps(step, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
     assert not any(s.get("name") == step_name for s in jobs["coverage-required"]["steps"])
-    assert jobs["coverage-required"]["needs"] == [
-        "changes", "admission", "await_license", "global-coverage", "authnz-coverage",
-    ]
+    assert jobs["coverage-required"]["needs"] == ["changes", "global-coverage", "authnz-coverage"]
 
 
 @pytest.mark.parametrize("job_id", ["global-coverage", "authnz-coverage"])
 def test_coverage_children_require_successful_license_and_relevant_change_detection(job_id):
     jobs = _wf("coverage-required.yml")["jobs"]
     assert job_id in jobs
-    for row, relevant in product(_rows(reachable_only=False), (False, True)):
+    for row, relevant in product(_in_job_rows(reachable_only=False), (False, True)):
         values = {**row.values, "needs.changes.outputs.coverage_required": str(relevant).lower()}
-        expected = row.admitted and row.changes == "success" and relevant and not row.cancelled
+        expected = row.license_passed == "true" and row.changes == "success" and relevant and not row.cancelled
         assert _evaluate(jobs[job_id]["if"], values, row.cancelled) is expected, (row, relevant)
 
 
@@ -926,8 +1052,7 @@ def test_coverage_rollup_keeps_the_existing_irrelevant_change_noop():
 @pytest.mark.parametrize("relevant", [False, True])
 def test_coverage_rollup_reports_cancellation_instead_of_skipping(event, relevant):
     gate = _gate("coverage-required.yml")
-    row = Row(event, "skipped", "", "success" if event == "pull_request" else "skipped",
-              "true" if event == "pull_request" else "", "success", True)
+    row = GateRow(event, "success", "true", True)
     values = {**row.values, "needs.changes.outputs.coverage_required": str(relevant).lower()}
     assert _evaluate(gate["if"], values, cancelled=True)
     refusal = _step(gate, "Reject cancelled coverage execution")
