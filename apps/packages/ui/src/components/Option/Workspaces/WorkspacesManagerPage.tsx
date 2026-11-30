@@ -2,8 +2,9 @@ import React from "react"
 import { Plus, RefreshCw, Search } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import { Button } from "@/components/Common/Button"
-import { Alert, Badge } from "@/components/ui/primitives"
+import { Alert } from "@/components/ui/primitives"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
 import type {
   WorkspaceApiResponse,
@@ -14,9 +15,9 @@ import { WorkspaceList } from "./WorkspaceList"
 import { WorkspaceMetadataDialog } from "./WorkspaceMetadataDialog"
 import { WorkspaceProjectRootPanel } from "./WorkspaceProjectRootPanel"
 import { WorkspaceReconciliationPanel } from "./WorkspaceReconciliationPanel"
+import { useWorkspaceDirectoryDetails } from "./useWorkspaceDirectoryDetails"
 import {
   normalizeWorkspaceManagerItem,
-  type WorkspaceManagerAttention,
   type WorkspaceManagerItem
 } from "./workspace-manager-models"
 
@@ -45,46 +46,19 @@ const createWorkspaceId = (): string => {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : "Unknown Workspace error"
 
-const filterMatchesAttention = (
-  attentionState: WorkspaceManagerAttention,
-  filter: AttentionFilter
-): boolean => {
-  if (filter === "all") return true
-  return attentionState === "needs_attention" || attentionState === "blocked"
-}
-
-const mergeWorkspaceItem = (
-  items: WorkspaceManagerItem[],
-  workspace: WorkspaceApiResponse,
-  options: { prependIfMissing?: boolean } = {}
-): WorkspaceManagerItem[] => {
-  const normalized = normalizeWorkspaceManagerItem(workspace)
-  const existingIndex = items.findIndex((item) => item.id === workspace.id)
-  if (existingIndex === -1) {
-    return options.prependIfMissing ? [normalized, ...items] : [...items, normalized]
-  }
-  return items.map((item, index) =>
-    index === existingIndex
-      ? {
-          ...item,
-          name: normalized.name,
-          archived: normalized.archived,
-          profile: normalized.profile,
-          attentionState: normalized.attentionState,
-          updatedAt: normalized.updatedAt,
-          version: normalized.version
-        }
-      : item
-  )
-}
-
 export const WorkspacesManagerPage = () => {
+  const [account, changeAccount] = React.useReducer(current => current + 1, 0)
+  return <WorkspacesDirectory key={account} onAccountChange={changeAccount} />
+}
+
+const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void }) => {
   const api = useTldwApiClient()
   const navigate = useNavigate()
-  const [items, setItems] = React.useState<WorkspaceManagerItem[]>([])
+  const [workspaces, setWorkspaces] = React.useState<WorkspaceApiResponse[]>([])
+  const request = React.useRef<AbortController | null>(null)
+  const [directory, setDirectory] = React.useState<AbortSignal | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [partialError, setPartialError] = React.useState<string | null>(null)
   const [searchQuery, setSearchQuery] = React.useState("")
   const [profileFilter, setProfileFilter] = React.useState<ProfileFilter>("all")
   const [attentionFilter, setAttentionFilter] =
@@ -99,72 +73,88 @@ export const WorkspacesManagerPage = () => {
   const [mutating, setMutating] = React.useState(false)
 
   const loadWorkspaces = React.useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setDirectory(null)
     setLoading(true)
     setError(null)
-    setPartialError(null)
     try {
-      const response = await api.listWorkspaces()
-      const workspaces = Array.isArray(response.items) ? response.items : []
-      const normalizedResults = await Promise.allSettled(
-        workspaces.map(async (workspace) => {
-          const context = await api.getWorkspaceContext(workspace.id)
-          return normalizeWorkspaceManagerItem(workspace, context)
-        })
-      )
-      const normalized = normalizedResults.map((result, index) =>
-        result.status === "fulfilled"
-          ? result.value
-          : normalizeWorkspaceManagerItem(workspaces[index])
-      )
-      if (normalizedResults.some((result) => result.status === "rejected")) {
-        setPartialError("Some Workspace details could not load.")
-      }
-      setItems(normalized)
-      setSelectedItemId((current) =>
-        current && normalized.some((item) => item.id === current)
-          ? current
-          : normalized[0]?.id ?? null
-      )
+      const response = await api.listWorkspaces({ signal: controller.signal })
+      if (controller.signal.aborted) return
+      setWorkspaces(Array.isArray(response.items) ? response.items : [])
+      setDirectory(controller.signal)
     } catch (caught) {
+      if (controller.signal.aborted) return
       setError(errorText(caught))
-      setItems([])
+      setWorkspaces([])
       setSelectedItemId(null)
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
   }, [api])
 
   React.useEffect(() => {
-    void loadWorkspaces()
-  }, [loadWorkspaces])
-
-  const filteredItems = React.useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-    return items.filter((item) => {
-      if (!showArchived && item.archived) return false
-      if (profileFilter !== "all" && item.profile !== profileFilter) return false
-      if (!filterMatchesAttention(item.attentionState, attentionFilter)) {
-        return false
-      }
-      if (!query) return true
-      return (
-        item.name.toLowerCase().includes(query) ||
-        item.id.toLowerCase().includes(query)
-      )
+    const unsubscribe = watchChatAccountChanges(changed => {
+      if (!changed) return
+      request.current?.abort()
+      onAccountChange()
     })
-  }, [attentionFilter, items, profileFilter, searchQuery, showArchived])
+    void loadWorkspaces()
+    return () => {
+      request.current?.abort()
+      unsubscribe()
+    }
+  }, [loadWorkspaces, onAccountChange])
 
-  const selectedItem = React.useMemo(() => {
-    if (filteredItems.length === 0) return null
-    return (
-      filteredItems.find((item) => item.id === selectedItemId) ?? filteredItems[0]
-    )
-  }, [filteredItems, selectedItemId])
+  const candidates = React.useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    return workspaces.filter(workspace => {
+      if (!showArchived && workspace.archived) return false
+      if (profileFilter !== "all" && workspace.workspace_profile !== profileFilter) return false
+      const name = workspace.name || workspace.banner_title || workspace.id
+      return name.toLowerCase().includes(query) || workspace.id.toLowerCase().includes(query)
+    })
+  }, [workspaces, profileFilter, searchQuery, showArchived])
+
+  const wanted = React.useMemo(() => {
+    if (attentionFilter === "needs_attention") return candidates.filter(row => !row.archived)
+    const selected = candidates.find(row => row.id === selectedItemId) ?? candidates[0]
+    return selected ? [selected] : []
+  }, [candidates, selectedItemId, attentionFilter])
+  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory)
+  const detailFor = (row: { id: string; version: number }) => {
+    const entry = details.get(row.id)
+    return entry && entry.directory === directory && entry.version === row.version ? entry : undefined
+  }
+  const items = workspaces.map(workspace => normalizeWorkspaceManagerItem(workspace, detailFor(workspace)?.context))
+  const visibleIds = new Set(candidates.map(row => row.id))
+  const filteredItems = items.filter(row => {
+    if (!visibleIds.has(row.id)) return false
+    if (attentionFilter === "all") return true
+    const state = detailFor(row)?.context?.attention_state
+    return !row.archived && (state === "needs_attention" || state === "blocked")
+  })
+  const checkingAttention = attentionFilter === "needs_attention" && wanted.some(row => !detailFor(row))
+  const failedAttention = attentionFilter === "needs_attention"
+    ? wanted.filter(row => detailFor(row)?.context === null) : []
+
+  const selectedItem = filteredItems.find(item => item.id === selectedItemId) ?? filteredItems[0]
+  const selectedDetail = selectedItem && detailFor(selectedItem)
+
+  const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
+    if (!directory || directory.aborted) return
+    setWorkspaces(current => current.some(row => row.id === workspace.id)
+      ? current.map(row => row.id === workspace.id ? workspace : row)
+      : [workspace, ...current])
+    setSelectedItemId(workspace.id)
+  }
 
   const createWorkspace = async (
     name: string,
     profile: WorkspaceProfile
   ): Promise<void> => {
+    if (!directory || directory.aborted) return
     setMutating(true)
     setMutationError(null)
     try {
@@ -173,10 +163,7 @@ export const WorkspacesManagerPage = () => {
         study_materials_policy: "workspace",
         workspace_profile: profile
       })
-      setItems((current) =>
-        mergeWorkspaceItem(current, workspace, { prependIfMissing: true })
-      )
-      setSelectedItemId(workspace.id)
+      acceptWorkspace(workspace)
       setCreateProfile(null)
     } catch (caught) {
       setMutationError(errorText(caught))
@@ -189,6 +176,7 @@ export const WorkspacesManagerPage = () => {
     item: WorkspaceManagerItem,
     name: string
   ): Promise<void> => {
+    if (!directory || directory.aborted) return
     setMutating(true)
     setMutationError(null)
     try {
@@ -196,8 +184,7 @@ export const WorkspacesManagerPage = () => {
         name,
         version: item.version
       })
-      setItems((current) => mergeWorkspaceItem(current, workspace))
-      setSelectedItemId(workspace.id)
+      acceptWorkspace(workspace)
       setEditingItem(null)
     } catch (caught) {
       setMutationError(errorText(caught))
@@ -210,6 +197,7 @@ export const WorkspacesManagerPage = () => {
     item: WorkspaceManagerItem,
     archived: boolean
   ): Promise<void> => {
+    if (!directory || directory.aborted) return
     setMutating(true)
     setMutationError(null)
     try {
@@ -217,20 +205,12 @@ export const WorkspacesManagerPage = () => {
         archived,
         version: item.version
       })
-      setItems((current) => mergeWorkspaceItem(current, workspace))
-      setSelectedItemId(workspace.id)
+      acceptWorkspace(workspace)
     } catch (caught) {
       setMutationError(errorText(caught))
     } finally {
       setMutating(false)
     }
-  }
-
-  const handleServerWorkspaceCreated = (workspace: WorkspaceApiResponse): void => {
-    setItems((current) =>
-      mergeWorkspaceItem(current, workspace, { prependIfMissing: true })
-    )
-    setSelectedItemId(workspace.id)
   }
 
   return (
@@ -246,6 +226,7 @@ export const WorkspacesManagerPage = () => {
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
+              disabled={!directory || mutating}
               icon={<Plus className="h-4 w-4" />}
               onClick={() => setCreateProfile("research")}
             >
@@ -253,6 +234,7 @@ export const WorkspacesManagerPage = () => {
             </Button>
             <Button
               variant="primary"
+              disabled={!directory || mutating}
               icon={<Plus className="h-4 w-4" />}
               onClick={() => setCreateProfile("project")}
             >
@@ -324,6 +306,7 @@ export const WorkspacesManagerPage = () => {
           <Button
             size="sm"
             variant="ghost"
+            ariaLabel="Refresh Workspace directory"
             icon={<RefreshCw className="h-4 w-4" />}
             onClick={() => void loadWorkspaces()}
             loading={loading}
@@ -350,7 +333,7 @@ export const WorkspacesManagerPage = () => {
           <>
             <WorkspaceReconciliationPanel
               serverWorkspaces={items}
-              onServerWorkspaceCreated={handleServerWorkspaceCreated}
+              onServerWorkspaceCreated={acceptWorkspace}
             />
             <div className="p-6">
               <div className="max-w-xl rounded-lg border border-border bg-surface p-5">
@@ -381,24 +364,25 @@ export const WorkspacesManagerPage = () => {
               <span>
                 Showing {filteredItems.length} of {items.length} Workspaces
               </span>
-              {partialError && (
-                <Badge variant="warning" outline>
-                  {partialError}
-                </Badge>
-              )}
+              {checkingAttention && <span role="status">Checking Workspace attention…</span>}
             </div>
+            {failedAttention.length > 0 && <Alert variant="warning"
+              title={`Could not check attention for ${failedAttention.map(row => row.name || row.id).join(", ")}`}
+              action={{ label: "Retry details", onClick: () => retry(failedAttention.map(row => row.id)) }}
+            />}
             <WorkspaceReconciliationPanel
               serverWorkspaces={items}
-              onServerWorkspaceCreated={handleServerWorkspaceCreated}
+              onServerWorkspaceCreated={acceptWorkspace}
             />
             {filteredItems.length === 0 ? (
               <div className="p-6 text-sm text-text-muted">
-                No Workspaces match the current filters.
+                {!checkingAttention && !failedAttention.length && "No Workspaces match the current filters."}
               </div>
             ) : (
               <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
                 <WorkspaceList
                   items={filteredItems}
+                  hasDetails={item => Boolean(detailFor(item)?.context)}
                   selectedId={selectedItem?.id ?? null}
                   onSelect={(item) => setSelectedItemId(item.id)}
                   onOpen={(item) =>
@@ -412,17 +396,18 @@ export const WorkspacesManagerPage = () => {
                   onArchive={(item) => void updateArchived(item, true)}
                   onUnarchive={(item) => void updateArchived(item, false)}
                 />
-                {selectedItem && (
+                {selectedItem && (selectedDetail?.context ? (
                   <WorkspaceProjectRootPanel
+                    key={selectedItem.id}
                     item={selectedItem}
-                    onWorkspaceUpdated={(workspace) => {
-                      setItems((current) => mergeWorkspaceItem(current, workspace))
-                      setSelectedItemId(workspace.id)
-                    }}
-                    onRootsUpdated={() => void loadWorkspaces()}
-                    onRefreshContext={() => void loadWorkspaces()}
+                    onWorkspaceUpdated={acceptWorkspace}
+                    onRootsUpdated={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
+                    onRefreshContext={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
                   />
-                )}
+                ) : selectedDetail ? (
+                  <Alert variant="warning" title={`Could not load details for ${selectedItem.name}`}
+                    action={{ label: "Retry details", onClick: () => retry([selectedItem.id]) }} />
+                ) : <p role="status" className="p-4 text-sm text-text-muted">Loading Workspace details…</p>)}
               </div>
             )}
           </>
