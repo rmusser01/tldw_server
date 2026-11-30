@@ -78,6 +78,12 @@ curl "http://localhost:8000/api/v1/kanban/boards" \
 - Soft delete: `DELETE /api/v1/kanban/boards/{id}`
 - Restore deleted: `POST /api/v1/kanban/boards/{id}/restore`
 
+#### Export and import a native board snapshot
+
+Use `GET /api/v1/kanban/boards/{id}/export` to download a `tldw_kanban_v1` snapshot of your board. The default includes active lists, cards and comments. An archived board still exports its board details and labels. Add `include_archived=true` to include archived lists and cards. Add `include_deleted=true` to include soft-deleted records and their `deleted` flags. Set both options to include records in either state. The POST export endpoint accepts the same options in its JSON body.
+
+Submit the snapshot as the `data` field to `POST /api/v1/kanban/boards/import` to create a new board in your account. Native import preserves archive state, soft-deletion state and card due completion. Older snapshots that omit these fields import as active and incomplete. All matching comments are exported. Import uses the configured board, list, card and comment limits, including the default of 500 active comments per card (`KANBAN_MAX_COMMENTS_PER_CARD`). Check `import_stats` for the number of records accepted.
+
 ### Lists
 
 Lists represent columns/stages in your workflow (e.g., "To Do", "In Progress", "Done").
