@@ -1555,7 +1555,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         defaultValue: "How well did you remember this card?"
                       })}
                     </Text>
-                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
+                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-busy={reviewRun.isRating} aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
                       {ratingOptions.map((opt) => {
                         const Icon = opt.icon
                         return (
@@ -1564,6 +1564,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                             title={`${opt.description} (${opt.key})`}
                           >
                             <Button
+                              disabled={reviewRun.isRating}
                               onClick={() => onSubmitReview(opt.value)}
                               aria-label={`${opt.label}: ${opt.description} Press ${opt.key}`}
                               className={`${opt.bgClass} ${opt.primary ? "!px-6" : ""} min-h-11 focus:ring-2 focus:ring-offset-2 focus:ring-current focus:outline-none`}
