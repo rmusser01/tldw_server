@@ -6,9 +6,9 @@ from typing import NoReturn
 
 import pytest
 
+from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
-from tldw_Server_API.app.core.config import settings
 
 
 @pytest.fixture()

@@ -250,7 +250,8 @@ def test_stored_explicit_and_historical_links_do_not_move_at_a_page_boundary(sto
         store.backend.execute_many(
             "INSERT INTO user_notifications(user_id, kind, title, message, severity, created_at, dismissed_at) "
             "VALUES (?, 'job_completed', 'Review', 'Today', 'info', ?, ?)",
-            [(store.user_id, WHEN, WHEN)] * 252,
+            # Historical SQLite-style timestamps also coexist with offset-aware task timestamps.
+            [(store.user_id, WHEN, "2026-06-01 09:00:00")] * 252,
             connection=conn,
         )
     rows = sorted(store.list_user_notifications(include_archived=True, limit=300), key=lambda row: row.id)
@@ -285,16 +286,19 @@ def test_stored_explicit_and_historical_links_do_not_move_at_a_page_boundary(sto
 
 
 def test_legacy_link_persisted_before_dismissal_still_reserves_the_task(store, api):
-    partial, legacy = _source(store), _source(store)
+    partial, legacy, duplicate = _source(store), _source(store), _source(store)
     timer = store.create_reminder_task(
         title="Snoozed: Review", body="Today", schedule_kind="one_time", run_at=WHEN, cron=None, timezone="UTC"
     )
     store.set_user_notification_snooze_task(partial.id, timer)
+    store.set_user_notification_snooze_task(duplicate.id, timer)
+    store.dismiss_user_notification(duplicate.id)
     store.dismiss_user_notification(legacy.id)
     app, _ = api
     with TestClient(app) as client:
         assert client.get(ROOT, params={"only_snoozed": True}).json()["total"] == 0
         assert client.delete(f"{ROOT}/{legacy.id}/snooze").json()["deleted_tasks"] == 0
+        assert client.delete(f"{ROOT}/{duplicate.id}/snooze").json()["deleted_tasks"] == 0
         replacement = _snooze(client, partial)
     assert [item.id for item in store.list_reminder_tasks()] == [replacement]
 
