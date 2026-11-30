@@ -299,8 +299,8 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
         message.success(
           t(
             "watchlists:sources.form.testSourceSuccess",
-            "Test succeeded: found {{count}} preview item{{plural}}.",
-            { count: previewCount, plural: previewCount === 1 ? "" : "s" }
+            "Test succeeded: found {{count}} preview items.",
+            { count: previewCount }
           )
         )
       } else {

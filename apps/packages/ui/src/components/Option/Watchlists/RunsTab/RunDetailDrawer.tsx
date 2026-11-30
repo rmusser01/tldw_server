@@ -1400,10 +1400,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 variant="info"
                 title={t(
                   "watchlists:runs.detail.filteredSampleSummary",
-                  "Showing {{count}} recently filtered item{{plural}} for quick diagnosis.",
+                  "Showing {{count}} recently filtered items for quick diagnosis.",
                   {
-                    count: data.filtered_sample.length,
-                    plural: data.filtered_sample.length === 1 ? "" : "s"
+                    count: data.filtered_sample.length
                   }
                 )}
               >

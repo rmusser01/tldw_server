@@ -72,7 +72,7 @@
     "message": "تعذر إنشاء قائمة المراقبة."
   },
   "setupWizard_presets_cti_osint_label": {
-    "message": "CTI / OSINT"
+    "message": "استخبارات التهديدات / OSINT"
   },
   "setupWizard_presets_cti_osint_description": {
     "message": "راقب الثغرات والبرمجيات الضارة والجهات الفاعلة والتنبيهات وتغييرات المصادر."
@@ -2548,5 +2548,5279 @@
   },
   "items_queue_generated_many": {
     "message": "تم إنشاء تقرير من قائمة الانتظار. عدد العناصر: {{count}}."
+  },
+  "title": {
+    "message": "قوائم المراقبة"
+  },
+  "description": {
+    "message": "راقب خلاصات RSS والمواقع والمنتديات. أنشئ مراقبين مجدولين لجلب المحتوى ومعالجته تلقائياً."
+  },
+  "offline": {
+    "message": "الخادم غير متصل. يُرجى الاتصال لاستخدام قوائم المراقبة."
+  },
+  "betaNotice": {
+    "message": "ميزة تجريبية"
+  },
+  "betaDescription": {
+    "message": "قوائم المراقبة حالياً في مرحلة تجريبية. قد تكون بعض الميزات غير مكتملة أو تتغير."
+  },
+  "comingSoon": {
+    "message": "قريباً..."
+  },
+  "terminology_canonical_feed": {
+    "message": "خلاصة"
+  },
+  "terminology_canonical_feeds": {
+    "message": "الخلاصات"
+  },
+  "terminology_canonical_monitor": {
+    "message": "مراقب"
+  },
+  "terminology_canonical_monitors": {
+    "message": "المراقبون"
+  },
+  "terminology_canonical_activity": {
+    "message": "النشاط"
+  },
+  "terminology_canonical_article": {
+    "message": "تحديث"
+  },
+  "terminology_canonical_articles": {
+    "message": "التحديثات"
+  },
+  "terminology_canonical_report": {
+    "message": "تقرير"
+  },
+  "terminology_canonical_reports": {
+    "message": "التقارير"
+  },
+  "terminology_aliases_sources": {
+    "message": "الخلاصات"
+  },
+  "terminology_aliases_jobs": {
+    "message": "المراقبون"
+  },
+  "terminology_aliases_runs": {
+    "message": "النشاط"
+  },
+  "terminology_aliases_items": {
+    "message": "التحديثات"
+  },
+  "terminology_aliases_alerts": {
+    "message": "التنبيهات"
+  },
+  "terminology_aliases_outputs": {
+    "message": "التقارير"
+  },
+  "tabs_overview": {
+    "message": "نظرة عامة"
+  },
+  "tabs_sources": {
+    "message": "الخلاصات"
+  },
+  "tabs_jobs": {
+    "message": "المراقبون"
+  },
+  "tabs_runs": {
+    "message": "النشاط"
+  },
+  "tabs_items": {
+    "message": "التحديثات"
+  },
+  "tabs_alerts": {
+    "message": "التنبيهات"
+  },
+  "tabs_alertsTooltip": {
+    "message": "مطابقات المحتوى من قواعد التنبيه في قائمة المراقبة"
+  },
+  "tabs_outputs": {
+    "message": "التقارير"
+  },
+  "tabs_templates": {
+    "message": "القوالب"
+  },
+  "tabs_settings": {
+    "message": "الإعدادات"
+  },
+  "tabs_moreViews": {
+    "message": "عروض أخرى"
+  },
+  "tabs_attentionBadgeAria": {
+    "message": "عناصر تتطلب الانتباه: {{count}}"
+  },
+  "quickActions_label": {
+    "message": "انتقل إلى"
+  },
+  "quickActions_repeatLabel": {
+    "message": "انتقل إلى"
+  },
+  "quickActions_sources": {
+    "message": "إعداد الخلاصات"
+  },
+  "quickActions_jobs": {
+    "message": "ضبط المراقبين"
+  },
+  "quickActions_runs": {
+    "message": "تفقّد النشاط"
+  },
+  "quickActions_items": {
+    "message": "مراجعة التحديثات"
+  },
+  "quickActions_alerts": {
+    "message": "مراجعة التنبيهات"
+  },
+  "quickActions_outputs": {
+    "message": "عرض التقارير"
+  },
+  "taskViews_label": {
+    "message": "عروض المهام"
+  },
+  "taskViews_collect": {
+    "message": "الجمع"
+  },
+  "taskViews_collectHint": {
+    "message": "الخلاصات والمراقبون"
+  },
+  "taskViews_review": {
+    "message": "المراجعة"
+  },
+  "taskViews_reviewHint": {
+    "message": "التنبيهات والنشاط والتحديثات"
+  },
+  "taskViews_briefings": {
+    "message": "الموجزات"
+  },
+  "taskViews_briefingsHint": {
+    "message": "التقارير والقوالب"
+  },
+  "mobileNav_title": {
+    "message": "إدارة قائمة المراقبة"
+  },
+  "mobileNav_fallbackLabel": {
+    "message": "إدارة قائمة المراقبة"
+  },
+  "mobileNav_navigationLabel": {
+    "message": "وجهات إدارة قائمة المراقبة"
+  },
+  "mobileNav_overviewGroup": {
+    "message": "نظرة عامة"
+  },
+  "mobileNav_collectGroup": {
+    "message": "الجمع"
+  },
+  "mobileNav_reviewGroup": {
+    "message": "المراجعة"
+  },
+  "mobileNav_reportsGroup": {
+    "message": "التقارير"
+  },
+  "mobileNav_settingsGroup": {
+    "message": "الإعدادات"
+  },
+  "mobileNav_overviewDescription": {
+    "message": "الهدف والحالة والإجراءات التالية"
+  },
+  "mobileNav_jobsDescription": {
+    "message": "الجداول والنطاق والمرشحات والتشغيل الفوري"
+  },
+  "mobileNav_alertsDescription": {
+    "message": "مطابقات المحتوى وقواعد التنبيه"
+  },
+  "mobileNav_itemsDescription": {
+    "message": "الفرز والعروض المحفوظة وقائمة انتظار التقارير"
+  },
+  "mobileNav_runsDescription": {
+    "message": "سجل التشغيل والحالة والتفاصيل"
+  },
+  "mobileNav_outputsDescription": {
+    "message": "التقارير المُنشأة والأدلة والتنزيلات"
+  },
+  "mobileNav_templatesDescription": {
+    "message": "تأليف قوالب التقارير ومعاينتها"
+  },
+  "mobileNav_settingsDescription": {
+    "message": "دورة الحياة والإعدادات الافتراضية والاشتراكات"
+  },
+  "orientation_showTabGuidance": {
+    "message": "إظهار إرشادات علامة التبويب"
+  },
+  "orientation_actions_openOverview": {
+    "message": "فتح «نظرة عامة»"
+  },
+  "orientation_actions_openFeeds": {
+    "message": "فتح «الخلاصات»"
+  },
+  "orientation_actions_openMonitors": {
+    "message": "فتح «المراقبون»"
+  },
+  "orientation_actions_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "orientation_actions_openArticles": {
+    "message": "فتح «التحديثات»"
+  },
+  "orientation_actions_openReports": {
+    "message": "فتح «التقارير»"
+  },
+  "orientation_actions_openTemplates": {
+    "message": "فتح «القوالب»"
+  },
+  "orientation_overview_title": {
+    "message": "نظرة عامة: حالة قائمة المراقبة بلمحة"
+  },
+  "orientation_overview_description": {
+    "message": "راجع الحالة الحالية وإشارات الانتباه، ثم ابدأ بإضافة الخلاصات أو تحسينها."
+  },
+  "orientation_sources_title": {
+    "message": "الخلاصات: حدد ما يُجمع"
+  },
+  "orientation_sources_description": {
+    "message": "أضف مدخلات الخلاصات أو نظّفها هنا. بعد ذلك، اضبط المراقبين لجدولة الجمع."
+  },
+  "orientation_jobs_title": {
+    "message": "المراقبون: التحكم في الجدول والمعالجة"
+  },
+  "orientation_jobs_description": {
+    "message": "يشغّل المراقبون مسار خلاصاتك. بعد ذلك، تفقّد «النشاط» للتأكد من سلامة عمليات التشغيل."
+  },
+  "orientation_runs_title": {
+    "message": "النشاط: حالة التشغيل وسجله"
+  },
+  "orientation_runs_description": {
+    "message": "افحص الإخفاقات والسجلات هنا. بعد ذلك، افتح «التقارير» لعرض الموجزات المُنشأة."
+  },
+  "orientation_items_title": {
+    "message": "التحديثات: فرز المحتوى الملتقط"
+  },
+  "orientation_items_description": {
+    "message": "راجع التحديثات الملتقطة ورتّب أولوياتها. بعد ذلك، اضبط نطاق المراقب أو افتح التقارير."
+  },
+  "orientation_alerts_title": {
+    "message": "التنبيهات: مراجعة المحتوى المطابق"
+  },
+  "orientation_alerts_description": {
+    "message": "أنشئ قواعد تنبيه للمحتوى وافرز المطابقات هنا. تبقى إخفاقات التشغيل في «النشاط» كمشكلات حالة."
+  },
+  "orientation_outputs_title": {
+    "message": "التقارير: مخرجات الموجزات المُنشأة"
+  },
+  "orientation_outputs_description": {
+    "message": "نزّل الموجزات أو راجعها أو أعد إنشاءها. بعد ذلك، عدّل القوالب عند الحاجة إلى تغيير التنسيق."
+  },
+  "orientation_templates_title": {
+    "message": "القوالب: تحديد تنسيق الموجز"
+  },
+  "orientation_templates_description": {
+    "message": "تنطبق تغييرات القوالب على المخرجات المستقبلية. بعد ذلك، شغّل المراقبين أو افتح التقارير."
+  },
+  "orientation_settings_title": {
+    "message": "الإعدادات: افتراضيات قوائم المراقبة لمساحة العمل"
+  },
+  "orientation_settings_description": {
+    "message": "اضبط افتراضيات قوائم المراقبة وإعدادات التكامل. عد إلى «نظرة عامة» للتحقق من الحالة."
+  },
+  "overview_description": {
+    "message": "حالة قائمة المراقبة ونشاطها وإشارات الإخفاق بلمحة."
+  },
+  "overview_lastUpdated": {
+    "message": "حُدِّث {{time}}"
+  },
+  "overview_fetchError": {
+    "message": "تعذر تحميل النظرة العامة"
+  },
+  "overview_openSources": {
+    "message": "فتح"
+  },
+  "overview_openJobs": {
+    "message": "فتح"
+  },
+  "overview_openItems": {
+    "message": "فتح"
+  },
+  "overview_openRuns": {
+    "message": "فتح"
+  },
+  "overview_noWatchlist_title": {
+    "message": "أنشئ قائمة مراقبة أولاً"
+  },
+  "overview_health_healthyTitle": {
+    "message": "النظام سليم"
+  },
+  "overview_health_healthyDescription": {
+    "message": "لا توجد عمليات تشغيل فاشلة مؤخراً وحالة المصادر مستقرة."
+  },
+  "overview_health_degradedTitle": {
+    "message": "النظام يتطلب الانتباه"
+  },
+  "overview_health_degradedDescription": {
+    "message": "تُظهر بعض المصادر أو عمليات التشغيل الأخيرة إخفاقات. افتح عمليات التشغيل الفاشلة للتحقيق."
+  },
+  "overview_alertHealth_title": {
+    "message": "التنبيهات والحالة"
+  },
+  "overview_alertHealth_contentTitle": {
+    "message": "تنبيهات المحتوى"
+  },
+  "overview_alertHealth_unreadAlerts": {
+    "message": "تنبيهات محتوى غير مقروءة"
+  },
+  "overview_alertHealth_noUnreadAlerts": {
+    "message": "لا توجد تنبيهات محتوى غير مقروءة"
+  },
+  "overview_alertHealth_contentDescription": {
+    "message": "تحديثات جديدة تطابق قواعد التنبيه في قائمة المراقبة."
+  },
+  "overview_alertHealth_reviewAlerts": {
+    "message": "مراجعة التنبيهات"
+  },
+  "overview_alertHealth_createRule": {
+    "message": "إنشاء قاعدة تنبيه للمحتوى"
+  },
+  "overview_alertHealth_healthTitle": {
+    "message": "مشكلات الحالة"
+  },
+  "overview_alertHealth_healthIssues": {
+    "message": "مشكلات الحالة"
+  },
+  "overview_alertHealth_noHealthIssues": {
+    "message": "لا توجد مشكلات في الحالة"
+  },
+  "overview_alertHealth_healthDescription": {
+    "message": "إخفاقات التشغيل ومشكلات المصادر هي مشكلات حالة، وليست تنبيهات محتوى."
+  },
+  "overview_alertHealth_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "overview_attention_title": {
+    "message": "يلزم الانتباه"
+  },
+  "overview_attention_description": {
+    "message": "افتح الأقسام الأعلى خطورة مباشرة من هنا."
+  },
+  "overview_attention_sources": {
+    "message": "خلاصات تحتاج إلى مراجعة ({{count}})"
+  },
+  "overview_attention_jobs": {
+    "message": "مراقبون يحتاجون إلى إصلاح الجدول ({{count}})"
+  },
+  "overview_onboarding_title": {
+    "message": "إضافة الجمع الأولي"
+  },
+  "overview_onboarding_pipeline": {
+    "message": "أضف خلاصات -> اضبط المراقب -> تفقّد النشاط -> راجع التحديثات -> أنشئ التقارير"
+  },
+  "overview_onboarding_path_label": {
+    "message": "وضع البدء"
+  },
+  "overview_onboarding_path_beginner": {
+    "message": "مبتدئ (موجَّه)"
+  },
+  "overview_onboarding_path_advanced": {
+    "message": "متقدم (نماذج مباشرة)"
+  },
+  "overview_onboarding_path_beginnerHint": {
+    "message": "يُبقي الإعداد الموجَّه للجمع نطاقَ قائمة المراقبة محدداً قبل الجداول والقوالب المتقدمة."
+  },
+  "overview_onboarding_path_advancedHint": {
+    "message": "يفتح الوضع المتقدم نماذج مباشرة للخلاصات والمراقبين في قائمة المراقبة هذه."
+  },
+  "overview_onboarding_steps_addFeed_title": {
+    "message": "أضف خلاصات إلى قائمة المراقبة هذه"
+  },
+  "overview_onboarding_steps_addFeed_description": {
+    "message": "أضف خلاصات RSS أو مواقع داخل قائمة المراقبة المحددة."
+  },
+  "overview_onboarding_steps_createMonitor_title": {
+    "message": "أنشئ مراقباً"
+  },
+  "overview_onboarding_steps_createMonitor_description": {
+    "message": "اختر خلاصات قائمة المراقبة، ثم اضبط جدولاً بالإعدادات المسبقة."
+  },
+  "overview_onboarding_steps_reviewResults_title": {
+    "message": "راجع النتائج"
+  },
+  "overview_onboarding_steps_reviewResults_description": {
+    "message": "افتح «النشاط» لحالة المراقب، و«التحديثات» للمحتوى الملتقط، و«التقارير» للموجزات المُنشأة."
+  },
+  "overview_onboarding_cta_addFeed": {
+    "message": "أضف أول خلاصة"
+  },
+  "overview_onboarding_cta_createMonitor": {
+    "message": "أنشئ أول مراقب"
+  },
+  "overview_onboarding_cta_reviewArticles": {
+    "message": "فتح «التحديثات»"
+  },
+  "overview_onboarding_cta_guidedSetup": {
+    "message": "إضافة الجمع الأولي"
+  },
+  "overview_onboarding_quickSetup_title": {
+    "message": "إضافة الجمع الأولي"
+  },
+  "overview_onboarding_quickSetup_steps_feed": {
+    "message": "الخلاصة"
+  },
+  "overview_onboarding_quickSetup_steps_monitor": {
+    "message": "المراقب"
+  },
+  "overview_onboarding_quickSetup_steps_review": {
+    "message": "المراجعة"
+  },
+  "overview_onboarding_quickSetup_help_feed": {
+    "message": "أضف عنوان URL لخلاصة أو أكثر إلى قائمة المراقبة هذه. يمكنك تعديل إعدادات الخلاصة لاحقاً."
+  },
+  "overview_onboarding_quickSetup_help_monitor": {
+    "message": "اختر طريقة تشغيل مراقب قائمة المراقبة هذه؛ الإعدادات المسبقة تغنيك عن إعداد cron."
+  },
+  "overview_onboarding_quickSetup_help_review": {
+    "message": "راجع الخلاصات المحددة والمراقب قبل إضافتها إلى قائمة المراقبة هذه."
+  },
+  "overview_onboarding_quickSetup_fields_sourceName": {
+    "message": "اسم الخلاصة"
+  },
+  "overview_onboarding_quickSetup_fields_sourceUrl": {
+    "message": "عنوان URL للخلاصة"
+  },
+  "overview_onboarding_quickSetup_fields_sourceType": {
+    "message": "نوع الخلاصة"
+  },
+  "overview_onboarding_quickSetup_fields_monitorName": {
+    "message": "اسم المراقب"
+  },
+  "overview_onboarding_quickSetup_fields_schedule": {
+    "message": "الجدول"
+  },
+  "overview_onboarding_quickSetup_fields_intervalEvery": {
+    "message": "كل"
+  },
+  "overview_onboarding_quickSetup_fields_intervalUnit": {
+    "message": "وحدة الفاصل"
+  },
+  "overview_onboarding_quickSetup_fields_weekday": {
+    "message": "يوم الأسبوع"
+  },
+  "overview_onboarding_quickSetup_fields_time": {
+    "message": "الوقت"
+  },
+  "overview_onboarding_quickSetup_fields_cronExpression": {
+    "message": "تعبير cron"
+  },
+  "overview_onboarding_quickSetup_fields_setupGoal": {
+    "message": "هدف الإعداد"
+  },
+  "overview_onboarding_quickSetup_fields_audioBriefing": {
+    "message": "موجز صوتي"
+  },
+  "overview_onboarding_quickSetup_fields_runNow": {
+    "message": "تشغيل إنشاء تجريبي فوراً"
+  },
+  "overview_onboarding_quickSetup_hints_audioBriefing": {
+    "message": "فعّل موجزات منطوقة إلى جانب التقارير النصية."
+  },
+  "overview_onboarding_quickSetup_hints_runNow": {
+    "message": "يشغّل إنشاءً تجريبياً واحداً بعد الإعداد لتتحقق من النتائج قبل انتظار الموعد التالي."
+  },
+  "overview_onboarding_quickSetup_goal_briefing": {
+    "message": "إنشاء تقارير موجزة"
+  },
+  "overview_onboarding_quickSetup_goal_triage": {
+    "message": "مراجعة الخلاصات فقط"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceName": {
+    "message": "مثال: خلاصة التقنية اليومية"
+  },
+  "overview_onboarding_quickSetup_placeholders_monitorName": {
+    "message": "مثال: موجز الصباح"
+  },
+  "overview_onboarding_quickSetup_placeholders_cronExpression": {
+    "message": "مثال: 0 8 * * MON-FRI"
+  },
+  "overview_onboarding_quickSetup_validation_sourceNameRequired": {
+    "message": "أدخل اسم الخلاصة"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlRequired": {
+    "message": "أدخل عنوان URL للخلاصة"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlInvalid": {
+    "message": "أدخل عنوان URL صالحاً يبدأ بـ http(s)"
+  },
+  "overview_onboarding_quickSetup_validation_sourceTypeRequired": {
+    "message": "اختر نوع الخلاصة"
+  },
+  "overview_onboarding_quickSetup_validation_monitorNameRequired": {
+    "message": "أدخل اسم المراقب"
+  },
+  "overview_onboarding_quickSetup_schedule_none": {
+    "message": "يدوي فقط"
+  },
+  "overview_onboarding_quickSetup_schedule_hourly": {
+    "message": "كل ساعة"
+  },
+  "overview_onboarding_quickSetup_schedule_daily": {
+    "message": "يومياً عند 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdays": {
+    "message": "أيام العمل عند 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_interval": {
+    "message": "كل N ساعة/دقيقة"
+  },
+  "overview_onboarding_quickSetup_schedule_dailySimple": {
+    "message": "يومياً"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysSimple": {
+    "message": "أيام العمل"
+  },
+  "overview_onboarding_quickSetup_schedule_weekly": {
+    "message": "أسبوعياً"
+  },
+  "overview_onboarding_quickSetup_schedule_advanced": {
+    "message": "cron متقدم"
+  },
+  "overview_onboarding_quickSetup_schedule_dailyAt": {
+    "message": "يومياً عند {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysAt": {
+    "message": "أيام العمل عند {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weeklyAt": {
+    "message": "{{weekday}} عند {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_customCron": {
+    "message": "cron مخصص: {{cron}}"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_hours": {
+    "message": "ساعات"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_minutes": {
+    "message": "دقائق"
+  },
+  "overview_onboarding_quickSetup_weekdays_sun": {
+    "message": "الأحد"
+  },
+  "overview_onboarding_quickSetup_weekdays_mon": {
+    "message": "الاثنين"
+  },
+  "overview_onboarding_quickSetup_weekdays_tue": {
+    "message": "الثلاثاء"
+  },
+  "overview_onboarding_quickSetup_weekdays_wed": {
+    "message": "الأربعاء"
+  },
+  "overview_onboarding_quickSetup_weekdays_thu": {
+    "message": "الخميس"
+  },
+  "overview_onboarding_quickSetup_weekdays_fri": {
+    "message": "الجمعة"
+  },
+  "overview_onboarding_quickSetup_weekdays_sat": {
+    "message": "السبت"
+  },
+  "overview_onboarding_quickSetup_review_feed": {
+    "message": "الخلاصة"
+  },
+  "overview_onboarding_quickSetup_review_monitor": {
+    "message": "المراقب"
+  },
+  "overview_onboarding_quickSetup_review_schedule": {
+    "message": "الجدول"
+  },
+  "overview_onboarding_quickSetup_review_goal": {
+    "message": "الهدف"
+  },
+  "overview_onboarding_quickSetup_review_audio": {
+    "message": "الصوت"
+  },
+  "overview_onboarding_quickSetup_review_runNow": {
+    "message": "تشغيل الاختبار الآن"
+  },
+  "overview_onboarding_quickSetup_review_destination": {
+    "message": "بعد الإنشاء"
+  },
+  "overview_onboarding_quickSetup_reviewDescription": {
+    "message": "عاين المرشحين النموذجيين والموجز المتوقع، ثم أضف الخلاصات والمراقب إلى قائمة المراقبة هذه."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_title": {
+    "message": "معاينة عينة الخلاصة"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_loading": {
+    "message": "جارٍ تحميل المرشحين النموذجيين..."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_empty": {
+    "message": "لم يُرجَع أي مرشح نموذجي بعد. لا يزال بإمكانك إضافة الجمع والتحقق منه بتشغيل تجريبي."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_error": {
+    "message": "تعذر تحميل معاينة عينة الخلاصة الآن. لا يزال بإمكانك إضافة الجمع واستخدام تشغيل تجريبي للتحقق من النتائج."
+  },
+  "overview_onboarding_quickSetup_templatePreview_title": {
+    "message": "معاينة الموجز (القالب: {{template}})"
+  },
+  "overview_onboarding_quickSetup_templatePreview_none": {
+    "message": "لن يُنشأ أي موجز لإعداد مراجعة الخلاصات فقط."
+  },
+  "overview_onboarding_quickSetup_outcome_textOnly": {
+    "message": "موجز نصي"
+  },
+  "overview_onboarding_quickSetup_outcome_textAndAudio": {
+    "message": "موجز نصي + صوتي"
+  },
+  "overview_onboarding_quickSetup_outcome_triage": {
+    "message": "فرز التحديثات فقط"
+  },
+  "overview_onboarding_quickSetup_destinationHint_runNow": {
+    "message": "يبدأ تشغيلاً تجريبياً واحداً فوراً ويفتح تفاصيل «النشاط»."
+  },
+  "overview_onboarding_quickSetup_destinationHint_briefing": {
+    "message": "يفتح «التقارير» بعد الإعداد. استخدم «تشغيل الآن» في «المراقبون» إن أردت موجزاً فورياً."
+  },
+  "overview_onboarding_quickSetup_destinationHint_triage": {
+    "message": "يفتح «المراقبون» بعد الإعداد لتشغيل عمليات التحقق متى كنت جاهزاً."
+  },
+  "overview_onboarding_quickSetup_actions_finish": {
+    "message": "إنشاء الجمع"
+  },
+  "overview_onboarding_quickSetup_actions_finishWithTest": {
+    "message": "إنشاء الجمع + تشغيل اختبار"
+  },
+  "overview_onboarding_quickSetup_actions_retryPreview": {
+    "message": "إعادة محاولة المعاينة"
+  },
+  "overview_onboarding_quickSetup_created": {
+    "message": "أُضيف الجمع الأولي. الخلاصات والمراقب جاهزة."
+  },
+  "overview_onboarding_quickSetup_createdBriefing": {
+    "message": "أُضيف الجمع الأولي. الخلاصات والمراقب جاهزة للتقارير الموجزة."
+  },
+  "overview_onboarding_quickSetup_createdAndRunning": {
+    "message": "أُضيف الجمع الأولي. بدأ أول تشغيل."
+  },
+  "overview_onboarding_quickSetup_testRunPending": {
+    "message": "أُضيف الجمع الأولي. بدأ التشغيل التجريبي. افتح «النشاط» لمتابعة التقدم و«التقارير» للموجزات المُنشأة."
+  },
+  "overview_onboarding_quickSetup_error": {
+    "message": "تعذرت إضافة الجمع الأولي."
+  },
+  "overview_setupComplete_title": {
+    "message": "اكتمل الإعداد"
+  },
+  "overview_setupComplete_nextRunDescription": {
+    "message": "التشغيل التالي للمراقب {{time}}. سيظهر المحتوى الجديد في «التحديثات» و«النشاط»."
+  },
+  "overview_setupComplete_runNowDescription": {
+    "message": "شغّل مراقباً من «المراقبون» لإنشاء أول إدخالات في «التحديثات» و«النشاط»."
+  },
+  "overview_setupComplete_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "overview_cards_sources_title": {
+    "message": "الخلاصات"
+  },
+  "overview_cards_sources_total": {
+    "message": "الإجمالي"
+  },
+  "overview_cards_sources_healthy": {
+    "message": "سليمة {{count}}"
+  },
+  "overview_cards_sources_degraded": {
+    "message": "متراجعة {{count}}"
+  },
+  "overview_cards_sources_inactive": {
+    "message": "غير نشطة {{count}}"
+  },
+  "overview_cards_jobs_title": {
+    "message": "المراقبون"
+  },
+  "overview_cards_jobs_active": {
+    "message": "نشط"
+  },
+  "overview_cards_jobs_nextRun": {
+    "message": "التشغيل التالي {{time}}"
+  },
+  "overview_cards_jobs_noNextRun": {
+    "message": "لا توجد جداول قادمة"
+  },
+  "overview_cards_items_title": {
+    "message": "التحديثات"
+  },
+  "overview_cards_items_unread": {
+    "message": "غير مقروء"
+  },
+  "overview_cards_runs_title": {
+    "message": "النشاط"
+  },
+  "overview_cards_runs_running": {
+    "message": "قيد التشغيل"
+  },
+  "overview_cards_runs_pending": {
+    "message": "معلّق {{count}}"
+  },
+  "overview_failedRuns_empty": {
+    "message": "لا توجد إخفاقات حديثة"
+  },
+  "overview_failedRuns_viewRun": {
+    "message": "عرض التشغيل"
+  },
+  "overview_failedRuns_jobFallback": {
+    "message": "المراقب #{{id}}"
+  },
+  "overview_failedRuns_failed": {
+    "message": "فشل"
+  },
+  "overview_failedRuns_noError": {
+    "message": "لا تتوفر تفاصيل عن الخطأ"
+  },
+  "guide_title": {
+    "message": "جولة إرشادية في قوائم المراقبة"
+  },
+  "guide_start": {
+    "message": "بدء الجولة الإرشادية"
+  },
+  "guide_resume": {
+    "message": "استئناف الجولة الإرشادية"
+  },
+  "guide_restart": {
+    "message": "إعادة بدء الجولة الإرشادية"
+  },
+  "guide_skip": {
+    "message": "تخطٍّ"
+  },
+  "guide_finish": {
+    "message": "إنهاء"
+  },
+  "guide_progress": {
+    "message": "الخطوة {{current}} من {{total}}"
+  },
+  "guide_completedTitle": {
+    "message": "اكتملت الجولة الإرشادية"
+  },
+  "guide_completedDescription": {
+    "message": "التالي: تابع «النشاط» لحالة المراقبين، وراجع «التحديثات» للمحتوى الملتقط، وافتح «التقارير» للموجزات المُنشأة."
+  },
+  "guide_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "guide_openArticles": {
+    "message": "فتح «التحديثات»"
+  },
+  "guide_steps_sources_title": {
+    "message": "1. أضف الخلاصات"
+  },
+  "guide_steps_sources_description": {
+    "message": "الخلاصات هي مدخلات المراقبين. أضف خلاصات RSS أو مواقع قبل جدولة عمليات التحقق."
+  },
+  "guide_steps_jobs_title": {
+    "message": "2. أنشئ المراقبين"
+  },
+  "guide_steps_jobs_description": {
+    "message": "يحدد المراقبون الجدول والمرشحات والتقارير المبنية على القوالب، مع صوت اختياري."
+  },
+  "guide_steps_runs_title": {
+    "message": "3. تفقّد النشاط"
+  },
+  "guide_steps_runs_description": {
+    "message": "يعرض «النشاط» حالة المراقبين وسجلاتهم وإخفاقاتهم."
+  },
+  "guide_steps_items_title": {
+    "message": "4. راجع التحديثات"
+  },
+  "guide_steps_items_description": {
+    "message": "التحديثات هي المحتوى الملتقط من عمليات التحقق الناجحة للمراقبين، وهي جاهزة للفرز."
+  },
+  "guide_steps_outputs_title": {
+    "message": "5. سلّم التقارير"
+  },
+  "guide_steps_outputs_description": {
+    "message": "تحتوي التقارير على موجزات مُنشأة من قوالب المراقبين؛ أعد إنشاءها بقالب أو إعدادات صوت مختلفة."
+  },
+  "teachPoints_jobs_title": {
+    "message": "نصيحة لإعداد المراقب"
+  },
+  "teachPoints_jobs_description": {
+    "message": "ابدأ بالجداول المعدّة مسبقاً. استخدم cron والمرشحات المتقدمة فقط بعد أول تحقق ناجح في «النشاط»."
+  },
+  "teachPoints_jobs_action": {
+    "message": "فتح «القوالب»"
+  },
+  "teachPoints_templates_title": {
+    "message": "نصيحة لإعداد القالب"
+  },
+  "teachPoints_templates_description": {
+    "message": "ابدأ من قالب مُعدّ مسبقاً، وعاين التغييرات، ثم أعد إنشاء التقارير لمقارنة النتائج النصية والصوتية."
+  },
+  "teachPoints_templates_action": {
+    "message": "فتح «التقارير»"
+  },
+  "notifications_viewRun": {
+    "message": "عرض التشغيل"
+  },
+  "notifications_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "notifications_runCompletedTitle": {
+    "message": "اكتمل التشغيل"
+  },
+  "notifications_runCompletedDescription": {
+    "message": "اكتمل التشغيل رقم {{id}} بنجاح."
+  },
+  "notifications_runCompletedGroupedTitle": {
+    "message": "اكتملت عمليات التشغيل"
+  },
+  "notifications_runCompletedGroupedDescription": {
+    "message": "عمليات تشغيل اكتملت بنجاح: {{count}}."
+  },
+  "notifications_runFailedTitle": {
+    "message": "فشل التشغيل"
+  },
+  "notifications_runFailedDescription": {
+    "message": "فشل التشغيل رقم {{id}}. {{hint}}"
+  },
+  "notifications_runFailedGroupedTitle": {
+    "message": "فشلت عدة عمليات تشغيل"
+  },
+  "notifications_runFailedGroupedDescription": {
+    "message": "عمليات تشغيل فاشلة: {{count}}. {{hint}}"
+  },
+  "notifications_retryTriggered": {
+    "message": "بدأت إعادة المحاولة"
+  },
+  "notifications_retryFailed": {
+    "message": "تعذرت إعادة محاولة التشغيل"
+  },
+  "notifications_runStalledTitle": {
+    "message": "يبدو أن التشغيل متوقف"
+  },
+  "notifications_runStalledDescription": {
+    "message": "عمليات تشغيل يبدو أنها متوقفة: {{count}}. {{hint}}"
+  },
+  "notifications_failureHints_tls": {
+    "message": "فشل التحقق من TLS/SSL. تحقق من سلسلة الشهادات أو عنوان URL لنقطة النهاية."
+  },
+  "notifications_failureHints_stalled": {
+    "message": "يبدو أن التشغيل متوقف منذ {{minutes}} دقيقة. افتح «النشاط» لفحص السجلات، ثم ألغِه أو أعد محاولته."
+  },
+  "notifications_failureHints_unknownEmpty": {
+    "message": "افتح تفاصيل التشغيل لفحص السجلات وإعادة المحاولة."
+  },
+  "errors_retry": {
+    "message": "إعادة المحاولة"
+  },
+  "errors_operation_load": {
+    "message": "تحميل"
+  },
+  "errors_operation_save": {
+    "message": "حفظ"
+  },
+  "errors_operation_test": {
+    "message": "اختبار"
+  },
+  "errors_operation_retry": {
+    "message": "إعادة محاولة"
+  },
+  "errors_operation_delete": {
+    "message": "حذف"
+  },
+  "errors_operation_cancel": {
+    "message": "إلغاء"
+  },
+  "errors_operation_update": {
+    "message": "تحديث"
+  },
+  "errors_title": {
+    "message": "تعذر {{operation}} {{context}}."
+  },
+  "errors_details": {
+    "message": "التفاصيل: {{message}}"
+  },
+  "errors_next_auth": {
+    "message": "تحقق من صلاحيات تسجيل الدخول أو مفتاح API لـ {{context}}، ثم أعد المحاولة."
+  },
+  "errors_next_rateLimit": {
+    "message": "قلّل تكرار المراقب أو انتظر قليلاً قبل إعادة المحاولة."
+  },
+  "errors_next_timeout": {
+    "message": "أعد المحاولة الآن. إن استمر ذلك، قلّص النطاق أو كثافة الجدول."
+  },
+  "errors_next_validation": {
+    "message": "راجع القيم المميزة لـ {{context}}، ثم أعد المحاولة."
+  },
+  "errors_next_tls": {
+    "message": "تحقق من إعدادات شهادة TLS لنقطة النهاية وأعد المحاولة."
+  },
+  "errors_next_network": {
+    "message": "تحقق من الاتصال بالخادم وحاول مجدداً."
+  },
+  "errors_next_server": {
+    "message": "أعد المحاولة بعد لحظة. إن استمر الفشل، راجع سجلات الخادم."
+  },
+  "errors_next_notFound": {
+    "message": "حدّث القائمة وتأكد من أن السجلات المطلوبة لا تزال موجودة."
+  },
+  "errors_next_generic": {
+    "message": "أعد إرسال الطلب. إن استمرت المشكلة، راجع تشخيصات الخادم."
+  },
+  "commandPalette_open": {
+    "message": "لوحة الأوامر"
+  },
+  "commandPalette_placeholder": {
+    "message": "اكتب أمراً أو ابحث..."
+  },
+  "commandPalette_noResults": {
+    "message": "لا توجد أوامر مطابقة"
+  },
+  "commandPalette_commands_openFeeds": {
+    "message": "فتح «الخلاصات»"
+  },
+  "commandPalette_commands_openArticles": {
+    "message": "فتح «التحديثات»"
+  },
+  "commandPalette_commands_openReports": {
+    "message": "فتح «التقارير»"
+  },
+  "commandPalette_commands_openMonitors": {
+    "message": "فتح «المراقبون»"
+  },
+  "commandPalette_commands_openActivity": {
+    "message": "فتح «النشاط»"
+  },
+  "commandPalette_commands_openTemplates": {
+    "message": "فتح «القوالب»"
+  },
+  "commandPalette_commands_refresh": {
+    "message": "تحديث العرض الحالي"
+  },
+  "commandPalette_commands_openSettings": {
+    "message": "فتح الإعدادات"
+  },
+  "commandPalette_commands_startTour": {
+    "message": "بدء الجولة الإرشادية"
+  },
+  "keyboardShortcuts_title": {
+    "message": "اختصارات لوحة المفاتيح"
+  },
+  "keyboardShortcuts_commandPalette": {
+    "message": "لوحة الأوامر"
+  },
+  "keyboardShortcuts_refresh": {
+    "message": "تحديث"
+  },
+  "keyboardShortcuts_focusSearch": {
+    "message": "التركيز على البحث"
+  },
+  "keyboardShortcuts_showHelp": {
+    "message": "إظهار الاختصارات"
+  },
+  "emptyState_feeds_description": {
+    "message": "الخلاصات هي المصادر التي يتحقق منها المراقبون بحثاً عن محتوى جديد."
+  },
+  "emptyState_feeds_primaryCta": {
+    "message": "أضف أول خلاصة"
+  },
+  "emptyState_feeds_secondaryCta": {
+    "message": "استيراد من OPML"
+  },
+  "emptyState_monitors_description": {
+    "message": "يعمل المراقبون وفق جدول لجلب المحتوى من خلاصاتك ومعالجته."
+  },
+  "emptyState_monitors_primaryCta": {
+    "message": "أنشئ أول مراقب"
+  },
+  "emptyState_activity_description": {
+    "message": "يعرض «النشاط» سجل عمليات تشغيل المراقبين. أعدّ مراقباً لتبدأ رؤية النشاط هنا."
+  },
+  "emptyState_activity_primaryCta": {
+    "message": "إعداد مراقب"
+  },
+  "emptyState_articles_title": {
+    "message": "لا توجد تحديثات بعد"
+  },
+  "emptyState_articles_description": {
+    "message": "التحديثات هي المحتوى الملتقط من عمليات التشغيل الناجحة للمراقبين، وهي جاهزة للمراجعة."
+  },
+  "emptyState_articles_primaryCta": {
+    "message": "أعدّ مراقباً لبدء التقاط التحديثات"
+  },
+  "emptyState_reports_description": {
+    "message": "التقارير موجزات مُنشأة من عمليات تشغيل المراقبين باستخدام قوالبك."
+  },
+  "emptyState_reports_primaryCta": {
+    "message": "شغّل مراقباً لإنشاء أول تقرير"
+  },
+  "emptyState_templates_description": {
+    "message": "تحدد القوالب تنسيق تقاريرك المُنشأة وبنيتها."
+  },
+  "emptyState_templates_primaryCta": {
+    "message": "إنشاء قالب"
+  },
+  "alerts_rulesTitle": {
+    "message": "قواعد تنبيه المحتوى"
+  },
+  "alerts_inboxTitle": {
+    "message": "صندوق التنبيهات"
+  },
+  "alerts_inboxDescription": {
+    "message": "راجع سبب مطابقة العنصر الجديد، ثم علّمه كمقروء أو تجاهله من قائمة الانتظار النشطة."
+  },
+  "alerts_createRule": {
+    "message": "إنشاء قاعدة"
+  },
+  "alerts_saveRule": {
+    "message": "حفظ القاعدة"
+  },
+  "alerts_emptyRules": {
+    "message": "لا توجد قواعد تنبيه للمحتوى بعد."
+  },
+  "alerts_emptyInbox": {
+    "message": "لا توجد تنبيهات محتوى تطابق هذه المرشحات."
+  },
+  "alerts_disabled": {
+    "message": "معطّلة"
+  },
+  "alerts_enabledTooltip": {
+    "message": "تفعيل قاعدة تنبيه المحتوى هذه أو إيقافها مؤقتاً"
+  },
+  "alerts_sourceLink": {
+    "message": "المصدر"
+  },
+  "alerts_itemLink": {
+    "message": "العنصر"
+  },
+  "alerts_untitled": {
+    "message": "تنبيه بلا عنوان"
+  },
+  "alerts_noWatchlist": {
+    "message": "اختر قائمة مراقبة لإدارة قواعد تنبيه المحتوى ومراجعة العناصر المطابقة."
+  },
+  "alerts_loadRulesError": {
+    "message": "تعذر تحميل قواعد تنبيه المحتوى"
+  },
+  "alerts_loadAlertsError": {
+    "message": "تعذر تحميل تنبيهات المحتوى"
+  },
+  "alerts_updateRuleSuccess": {
+    "message": "حُدِّثت قاعدة تنبيه المحتوى."
+  },
+  "alerts_updateRuleError": {
+    "message": "تعذر تحديث قاعدة تنبيه المحتوى."
+  },
+  "alerts_deleteConfirmTitle": {
+    "message": "حذف قاعدة تنبيه المحتوى؟"
+  },
+  "alerts_deleteConfirmContent": {
+    "message": "يزيل هذا القاعدة ويحتفظ بسجل التنبيهات الحالي."
+  },
+  "alerts_deleteSuccess": {
+    "message": "حُذفت قاعدة تنبيه المحتوى."
+  },
+  "alerts_deleteError": {
+    "message": "تعذر حذف قاعدة تنبيه المحتوى."
+  },
+  "alerts_updateAlertSuccess": {
+    "message": "حُدِّث التنبيه."
+  },
+  "alerts_updateAlertError": {
+    "message": "تعذر تحديث التنبيه."
+  },
+  "alerts_totalItems": {
+    "message": "التنبيهات: {{total}}"
+  },
+  "alerts_validation_required": {
+    "message": "الاسم والنمط مطلوبان"
+  },
+  "alerts_validation_saveFailed": {
+    "message": "تعذر حفظ قاعدة تنبيه المحتوى"
+  },
+  "alerts_form_name": {
+    "message": "اسم القاعدة"
+  },
+  "alerts_form_kind": {
+    "message": "نوع القاعدة"
+  },
+  "alerts_form_matchMode": {
+    "message": "وضع المطابقة"
+  },
+  "alerts_form_severity": {
+    "message": "الخطورة"
+  },
+  "alerts_form_pattern": {
+    "message": "النمط"
+  },
+  "alerts_form_sourceTagsPlaceholder": {
+    "message": "مثال: advisory, cti"
+  },
+  "alerts_filters_status": {
+    "message": "حالة التنبيه"
+  },
+  "alerts_filters_severity": {
+    "message": "الخطورة"
+  },
+  "alerts_filters_rule": {
+    "message": "القاعدة"
+  },
+  "alerts_filters_search": {
+    "message": "البحث في التنبيهات"
+  },
+  "alerts_filters_allRules": {
+    "message": "كل القواعد"
+  },
+  "alerts_filters_allSeverity": {
+    "message": "كل مستويات الخطورة"
+  },
+  "alerts_actions_markRead": {
+    "message": "تعليم كمقروء"
+  },
+  "alerts_actions_markUnread": {
+    "message": "تعليم كغير مقروء"
+  },
+  "alerts_actions_dismiss": {
+    "message": "تجاهل"
+  },
+  "alerts_ids_item": {
+    "message": "العنصر #{{id}}"
+  },
+  "alerts_ids_run": {
+    "message": "التشغيل #{{id}}"
+  },
+  "alerts_ids_job": {
+    "message": "المراقب #{{id}}"
+  },
+  "healthBar_toggleLabel": {
+    "message": "تبديل شريط الحالة"
+  },
+  "healthBar_refresh": {
+    "message": "تحديث"
+  },
+  "healthBar_noData": {
+    "message": "لا توجد بيانات لقوائم المراقبة بعد"
+  },
+  "healthBar_feedsSummary": {
+    "message": "الخلاصات: {{count}}"
+  },
+  "healthBar_monitorsActive": {
+    "message": "المراقبون النشطون: {{count}}"
+  },
+  "healthBar_lastRun": {
+    "message": "آخر تشغيل {{time}}"
+  },
+  "healthBar_nextRun": {
+    "message": "التشغيل التالي {{time}}"
+  },
+  "healthBar_lastChecked": {
+    "message": "تم التحقق {{time}}"
+  },
+  "healthBar_runningNow": {
+    "message": "قيد التشغيل الآن"
+  },
+  "healthBar_articlesPending": {
+    "message": "تحديثات معلقة: {{count}}"
+  },
+  "healthBar_attentionTooltip": {
+    "message": "عناصر تتطلب الانتباه: {{count}}"
+  },
+  "healthBar_feedsDegraded": {
+    "message": "تحتاج إلى مراجعة: {{count}}"
+  },
+  "healthBar_monitorsAttention": {
+    "message": "تحتاج إلى إصلاح: {{count}}"
+  },
+  "healthBar_runsRunning": {
+    "message": "قيد التشغيل: {{count}}"
+  },
+  "healthBar_runsFailed": {
+    "message": "فاشلة: {{count}}"
+  },
+  "healthBar_runsOk": {
+    "message": "سليم"
+  },
+  "healthBar_runsFailedDetail": {
+    "message": "إخفاقات حديثة: {{count}}"
+  },
+  "healthBar_openActivityFailures": {
+    "message": "فتح «النشاط» (فاشلة: {{count}})"
+  },
+  "healthBar_articlesUnread": {
+    "message": "غير مقروء"
+  },
+  "healthBar_showAllViews": {
+    "message": "إظهار كل العروض"
+  },
+  "help_docs": {
+    "message": "وثائق قوائم المراقبة"
+  },
+  "help_learnMore": {
+    "message": "اعرف المزيد"
+  },
+  "help_learnMoreTab": {
+    "message": "اعرف المزيد: {{tab}}"
+  },
+  "help_reportIssue": {
+    "message": "الإبلاغ عن مشكلة"
+  },
+  "help_openTopic": {
+    "message": "فتح المساعدة حول {{topic}}"
+  },
+  "help_tabs_overview": {
+    "message": "إرشادات النظرة العامة"
+  },
+  "help_tabs_sources": {
+    "message": "إعداد الخلاصات"
+  },
+  "help_tabs_jobs": {
+    "message": "جدولة المراقبين"
+  },
+  "help_tabs_runs": {
+    "message": "إرشادات النشاط"
+  },
+  "help_tabs_items": {
+    "message": "مراجعة التحديثات"
+  },
+  "help_tabs_alerts": {
+    "message": "إرشادات التنبيهات"
+  },
+  "help_tabs_outputs": {
+    "message": "إرشادات التقارير"
+  },
+  "help_tabs_templates": {
+    "message": "تأليف القوالب"
+  },
+  "help_tabs_settings": {
+    "message": "إعدادات مساحة العمل"
+  },
+  "help_topics_opml_label": {
+    "message": "استيراد الخلاصات من OPML"
+  },
+  "help_topics_opml_title": {
+    "message": "استورد خلاصات كثيرة بسرعة"
+  },
+  "help_topics_opml_description": {
+    "message": "استخدم OPML عند نقل قوائم الخلاصات من قارئ آخر ليستغرق الإعداد دقائق بدلاً من الإدخال اليدوي."
+  },
+  "help_topics_cron_label": {
+    "message": "الجدولة بـ cron"
+  },
+  "help_topics_cron_title": {
+    "message": "اضبط جدولاً موثوقاً للمراقب"
+  },
+  "help_topics_cron_description": {
+    "message": "ابدأ بالإعدادات المسبقة للتشغيل اليومي أو في أيام العمل. استخدم cron فقط عند حاجتك إلى توقيت مخصص دقيق."
+  },
+  "help_topics_ttl_label": {
+    "message": "فترة الاحتفاظ"
+  },
+  "help_topics_ttl_title": {
+    "message": "تحكم في مدة إتاحة المخرجات"
+  },
+  "help_topics_ttl_description": {
+    "message": "اضبط الاحتفاظ لإبقاء الموجزات فقط طوال المدة التي يحتاجها سير مراجعتك قبل التنظيف التلقائي."
+  },
+  "help_topics_jinja2_label": {
+    "message": "قوالب Jinja2"
+  },
+  "help_topics_jinja2_title": {
+    "message": "خصّص تنسيق الموجز"
+  },
+  "help_topics_jinja2_description": {
+    "message": "ابدأ من قالب تقرير مُعدّ مسبقاً، ثم عدّل الأقسام لتشكيل نبرة الموجز وبنيته ونص السيناريو الصوتي."
+  },
+  "help_topics_claimClusters_label": {
+    "message": "تتبع الادعاءات"
+  },
+  "help_topics_claimClusters_title": {
+    "message": "تتبّع الادعاءات المتكررة عبر المصادر"
+  },
+  "help_topics_claimClusters_description": {
+    "message": "اشترك في مجموعات الادعاءات لمتابعة تطور الادعاء نفسه عبر الخلاصات دون وسم يدوي."
+  },
+  "sources_title": {
+    "message": "الخلاصات"
+  },
+  "sources_addSource": {
+    "message": "إضافة خلاصة"
+  },
+  "sources_editSource": {
+    "message": "تعديل الخلاصة"
+  },
+  "sources_searchPlaceholder": {
+    "message": "ابحث في الخلاصات..."
+  },
+  "sources_filterByTag": {
+    "message": "التصفية حسب الوسم"
+  },
+  "sources_filterByType": {
+    "message": "التصفية حسب النوع"
+  },
+  "sources_totalItems": {
+    "message": "الخلاصات: {{total}}"
+  },
+  "sources_fetchError": {
+    "message": "تعذر تحميل الخلاصات"
+  },
+  "sources_saveError": {
+    "message": "تعذر حفظ الخلاصة"
+  },
+  "sources_deleteError": {
+    "message": "تعذر حذف الخلاصة"
+  },
+  "sources_toggleError": {
+    "message": "تعذر تحديث الخلاصة"
+  },
+  "sources_created": {
+    "message": "أُنشئت الخلاصة"
+  },
+  "sources_updated": {
+    "message": "حُدِّثت الخلاصة"
+  },
+  "sources_deleted": {
+    "message": "حُذفت الخلاصة"
+  },
+  "sources_undoDeleteTitle": {
+    "message": "حُذفت الخلاصة"
+  },
+  "sources_undoDeleteDescription": {
+    "message": "يستعيد التراجع وسوم هذه الخلاصة ومجموعاتها وحالتها النشطة لمدة {{seconds}} ثانية."
+  },
+  "sources_undoBulkDeleteTitle": {
+    "message": "الخلاصات المحذوفة: {{count}}"
+  },
+  "sources_undoBulkDeleteDescription": {
+    "message": "يستعيد التراجع الخلاصات المحذوفة ووسومها ومجموعاتها وحالاتها النشطة لمدة {{seconds}} ثانية."
+  },
+  "sources_undoBulkDeleteVariableWindowHint": {
+    "message": "تنتهي مهلة بعض الخلاصات أسرع؛ استخدم «تراجع» قبل انتهاء هذا المؤقت."
+  },
+  "sources_undoBulkRestorePartialError": {
+    "message": "استُعيد {{restored}} وتعذرت استعادة {{failed}}. حدّث «الخلاصات» وأعد المحاولة ما دام مؤقت التراجع نشطاً."
+  },
+  "sources_undoRestoreError": {
+    "message": "تعذرت استعادة هذه الخلاصة. حدّث «الخلاصات» وأعد المحاولة ما دام مؤقت التراجع نشطاً."
+  },
+  "sources_enabled": {
+    "message": "فُعّلت الخلاصة"
+  },
+  "sources_disabled": {
+    "message": "عُطّلت الخلاصة"
+  },
+  "sources_toggleActiveAria": {
+    "message": "تبديل الحالة النشطة لـ {{name}}"
+  },
+  "sources_selectSourceAria": {
+    "message": "تحديد {{name}}"
+  },
+  "sources_deleteConfirm": {
+    "message": "حذف هذه الخلاصة؟"
+  },
+  "sources_deleteConfirmDescription": {
+    "message": "يمكنك التراجع عن هذا الحذف لمدة {{seconds}} ثانية."
+  },
+  "sources_deleteConfirmForce": {
+    "message": "الحذف على أي حال"
+  },
+  "sources_deleteConfirmInUseTitle": {
+    "message": "الخلاصة مستخدمة من مراقبين نشطين"
+  },
+  "sources_deleteUsageLookupError": {
+    "message": "تعذر التحقق من استخدام المراقبين النشطين قبل الحذف."
+  },
+  "sources_never": {
+    "message": "أبداً"
+  },
+  "sources_groupFilterError": {
+    "message": "تعذر تحميل مرشح المجموعات"
+  },
+  "sources_export": {
+    "message": "تصدير OPML"
+  },
+  "sources_exported": {
+    "message": "صُدِّر OPML"
+  },
+  "sources_exportError": {
+    "message": "تعذر تصدير OPML"
+  },
+  "sources_import": {
+    "message": "استيراد OPML"
+  },
+  "sources_importTitle": {
+    "message": "استيراد OPML"
+  },
+  "sources_importDrop": {
+    "message": "أفلت ملف OPML هنا أو انقر للرفع"
+  },
+  "sources_importHint": {
+    "message": "يدعم ملفات OPML القياسية المصدّرة"
+  },
+  "sources_imported": {
+    "message": "استُورد OPML"
+  },
+  "sources_importError": {
+    "message": "تعذر استيراد OPML"
+  },
+  "sources_importGroup": {
+    "message": "تعيين مجموعة"
+  },
+  "sources_importGroupPlaceholder": {
+    "message": "بلا"
+  },
+  "sources_importTags": {
+    "message": "تطبيق الوسوم"
+  },
+  "sources_importTagsPlaceholder": {
+    "message": "اختر الوسوم"
+  },
+  "sources_importActive": {
+    "message": "تعيين كنشطة"
+  },
+  "sources_importSelectedFile": {
+    "message": "المحدد: {{file}}"
+  },
+  "sources_importPreviewError": {
+    "message": "تعذرت معاينة ملف OPML"
+  },
+  "sources_importPreviewLookupError": {
+    "message": "تعذر تحميل الخلاصات الموجودة للتحقق من التكرار."
+  },
+  "sources_importPreviewLoadingExisting": {
+    "message": "جارٍ تحميل الخلاصات الموجودة للتحقق من التكرار..."
+  },
+  "sources_importPreviewSummaryTitle": {
+    "message": "ملخص الفحص المسبق"
+  },
+  "sources_importPreviewSummary": {
+    "message": "جاهزة: {{ready}}، مكررة مع الموجود: {{duplicateExisting}}، مكررة في الملف: {{duplicateFile}}، عناوين URL غير صالحة: {{invalidUrl}}، عناوين URL مفقودة: {{missingUrl}}."
+  },
+  "sources_importPreviewParseError": {
+    "message": "تعذر تحليل ملف OPML هذا. تأكد من احتوائه على عُقد outline بسمات xmlUrl."
+  },
+  "sources_importPreviewNothingToImport": {
+    "message": "لا توجد إدخالات خلاصات صالحة للاستيراد."
+  },
+  "sources_importPreviewStatusTitle": {
+    "message": "حالة الفحص المسبق"
+  },
+  "sources_importPreviewStatus_ready": {
+    "message": "جاهزة"
+  },
+  "sources_importPreviewStatus_duplicate_existing": {
+    "message": "مكررة (موجودة)"
+  },
+  "sources_importPreviewStatus_duplicate_file": {
+    "message": "مكررة (في الملف)"
+  },
+  "sources_importPreviewStatus_missing_url": {
+    "message": "عنوان URL مفقود"
+  },
+  "sources_importPreviewStatus_invalid_url": {
+    "message": "عنوان URL غير صالح"
+  },
+  "sources_importSummary": {
+    "message": "ملخص الاستيراد"
+  },
+  "sources_importSummaryDesc": {
+    "message": "أُنشئ: {{created}}، تُخطّي: {{skipped}}، أخطاء: {{errors}}"
+  },
+  "sources_importRetryFailed": {
+    "message": "إعادة محاولة الفاشلة فقط"
+  },
+  "sources_importRetryFailedNone": {
+    "message": "لا توجد خلاصات فاشلة قابلة لإعادة المحاولة."
+  },
+  "sources_importRetryFailedError": {
+    "message": "تعذرت إعادة محاولة الخلاصات الفاشلة."
+  },
+  "sources_importExportFailedCsv": {
+    "message": "تصدير الفاشلة بصيغة CSV"
+  },
+  "sources_importExportFailedJson": {
+    "message": "تصدير الفاشلة بصيغة JSON"
+  },
+  "sources_importReasonCode": {
+    "message": "رمز السبب"
+  },
+  "sources_selectedCount": {
+    "message": "المحدد: {{count}}"
+  },
+  "sources_bulkEnable": {
+    "message": "تفعيل"
+  },
+  "sources_bulkEnableConfirmTitle": {
+    "message": "تفعيل الخلاصات المحددة؟"
+  },
+  "sources_bulkDisable": {
+    "message": "تعطيل"
+  },
+  "sources_bulkDisableConfirmTitle": {
+    "message": "تعطيل الخلاصات المحددة؟"
+  },
+  "sources_bulkToggleConfirmDescription": {
+    "message": "المحدد: {{total}} (نشطة: {{active}}، غير نشطة: {{inactive}}). ستتغير حالة {{impacted}}."
+  },
+  "sources_moveSelectGroup": {
+    "message": "نقل إلى مجموعة"
+  },
+  "sources_moveTargetNone": {
+    "message": "بلا مجموعة"
+  },
+  "sources_moveUnknownGroup": {
+    "message": "المجموعة المحددة"
+  },
+  "sources_bulkMove": {
+    "message": "نقل"
+  },
+  "sources_bulkMoveConfirmTitle": {
+    "message": "نقل الخلاصات المحددة ({{count}})؟"
+  },
+  "sources_bulkMoveConfirmDescription": {
+    "message": "ستُعيَّن الخلاصات إلى {{group}}."
+  },
+  "sources_bulkMoveError": {
+    "message": "فشل النقل الجماعي"
+  },
+  "sources_bulkMovePartial": {
+    "message": "نُقلت: {{success}}، فشلت: {{failed}}"
+  },
+  "sources_undoBulkMoveTitle": {
+    "message": "الخلاصات المنقولة: {{count}}"
+  },
+  "sources_undoBulkMoveDescription": {
+    "message": "يستعيد التراجع تعيينات المجموعات السابقة لمدة {{seconds}} ثانية."
+  },
+  "sources_undoBulkMovePartialError": {
+    "message": "استُعيد {{restored}} وتعذرت استعادة {{failed}}"
+  },
+  "sources_bulkDelete": {
+    "message": "حذف"
+  },
+  "sources_bulkDeleteConfirmTitle": {
+    "message": "حذف الخلاصات المحددة ({{count}})؟"
+  },
+  "sources_bulkDeleteConfirmDescription": {
+    "message": "سيحذف هذا {{count}} من الخلاصات (نشطة: {{active}}، غير نشطة: {{inactive}}). يتاح التراجع لمدة {{seconds}} ثانية."
+  },
+  "sources_bulkUpdatePartial": {
+    "message": "حُدِّثت: {{success}}، فشلت: {{failed}}"
+  },
+  "sources_bulkDeletePartial": {
+    "message": "حُذفت: {{success}}، فشلت: {{failed}}"
+  },
+  "sources_bulkDeleteError": {
+    "message": "فشل الحذف الجماعي"
+  },
+  "sources_bulkError": {
+    "message": "فشل التحديث الجماعي"
+  },
+  "sources_undoBulkToggleTitle": {
+    "message": "الخلاصات المحدّثة: {{count}}"
+  },
+  "sources_undoBulkToggleDescription": {
+    "message": "يستعيد التراجع حالات الخلاصات السابقة لمدة {{seconds}} ثانية."
+  },
+  "sources_undoBulkTogglePartialError": {
+    "message": "استُعيد {{restored}} وتعذرت استعادة {{failed}}"
+  },
+  "sources_checkNowForSourceAria": {
+    "message": "التحقق الآن من {{name}}"
+  },
+  "sources_editSourceAria": {
+    "message": "تعديل {{name}}"
+  },
+  "sources_deleteSourceAria": {
+    "message": "حذف {{name}}"
+  },
+  "sources_columns_name": {
+    "message": "الاسم"
+  },
+  "sources_columns_type": {
+    "message": "النوع"
+  },
+  "sources_columns_tags": {
+    "message": "الوسوم"
+  },
+  "sources_columns_active": {
+    "message": "نشطة"
+  },
+  "sources_columns_status": {
+    "message": "الحالة"
+  },
+  "sources_columns_error": {
+    "message": "الخطأ"
+  },
+  "sources_columns_actions": {
+    "message": "الإجراءات"
+  },
+  "sources_types_rss": {
+    "message": "خلاصة RSS"
+  },
+  "sources_types_site": {
+    "message": "موقع ويب"
+  },
+  "sources_types_forum": {
+    "message": "منتدى"
+  },
+  "sources_types_forumComingSoon": {
+    "message": "منتدى (قريباً)"
+  },
+  "sources_form_name": {
+    "message": "الاسم"
+  },
+  "sources_form_nameRequired": {
+    "message": "يُرجى إدخال اسم"
+  },
+  "sources_form_nameTooLong": {
+    "message": "يجب أن يقل الاسم عن 200 حرف"
+  },
+  "sources_form_namePlaceholder": {
+    "message": "مثال: أخبار التقنية اليومية"
+  },
+  "sources_form_urlRequired": {
+    "message": "يُرجى إدخال عنوان URL"
+  },
+  "sources_form_urlInvalid": {
+    "message": "يُرجى إدخال عنوان URL صالح"
+  },
+  "sources_form_urlPlaceholder": {
+    "message": "مثال: https://example.com/feed.xml"
+  },
+  "sources_form_testSource": {
+    "message": "اختبار الخلاصة"
+  },
+  "sources_form_testSourceHint": {
+    "message": "يجري معاينة جلب سريعة لهذه الخلاصة. تُختبر تعديلات URL والنوع غير المحفوظة."
+  },
+  "sources_form_testSourceDraftHint": {
+    "message": "شغّل «اختبار الخلاصة» للتحقق من الاتصال بعنوان URL والنوع قبل الحفظ."
+  },
+  "sources_form_testSourceRequiresSave": {
+    "message": "أنشئ هذه الخلاصة أولاً، ثم شغّل «اختبار الخلاصة» للتحقق من إمكانية الوصول."
+  },
+  "sources_form_testSourceNoItems": {
+    "message": "اكتمل الاختبار، لكن لم تُرجَع أي عناصر معاينة."
+  },
+  "sources_form_testSourceErrorHintForumDisabled": {
+    "message": "خلاصات المنتديات غير مفعّلة بعد. غيّر النوع إلى خلاصة RSS أو موقع ويب."
+  },
+  "sources_form_testSourceErrorHintYoutube": {
+    "message": "استخدم عنوان URL قياسياً لخلاصة YouTube (channel_id أو playlist_id) وأعد المحاولة."
+  },
+  "sources_form_testSourceErrorHintNotFound": {
+    "message": "لم تعد هذه الخلاصة المحفوظة موجودة. حدّث الخلاصات وافتحها مجدداً."
+  },
+  "sources_form_testSourceErrorHintNetwork": {
+    "message": "تحقق من الاتصال بالخادم، ثم شغّل «اختبار الخلاصة» مجدداً."
+  },
+  "sources_form_testSourceErrorHintGeneric": {
+    "message": "راجع عنوان URL ونوع الخلاصة، ثم أعد المحاولة. إن استمر ذلك، راجع سجلات الخادم."
+  },
+  "sources_form_testSourceSummary": {
+    "message": "ملخص الاختبار"
+  },
+  "sources_form_type": {
+    "message": "النوع"
+  },
+  "sources_form_typeRequired": {
+    "message": "يُرجى اختيار نوع"
+  },
+  "sources_form_forumDisabledHelp": {
+    "message": "مراقبة المنتديات قادمة قريباً. استخدم خلاصة RSS أو موقع ويب حالياً."
+  },
+  "sources_form_tags": {
+    "message": "الوسوم"
+  },
+  "sources_form_tagsPlaceholder": {
+    "message": "أضف وسوماً أو اخترها"
+  },
+  "groups_title": {
+    "message": "المجموعات"
+  },
+  "groups_create": {
+    "message": "إنشاء مجموعة"
+  },
+  "groups_edit": {
+    "message": "تعديل المجموعة"
+  },
+  "groups_created": {
+    "message": "أُنشئت المجموعة"
+  },
+  "groups_updated": {
+    "message": "حُدِّثت المجموعة"
+  },
+  "groups_createError": {
+    "message": "تعذر إنشاء المجموعة"
+  },
+  "groups_updateError": {
+    "message": "تعذر تحديث المجموعة"
+  },
+  "groups_deleteConfirm": {
+    "message": "حذف هذه المجموعة؟"
+  },
+  "groups_deleted": {
+    "message": "حُذفت المجموعة"
+  },
+  "groups_deleteError": {
+    "message": "تعذر حذف المجموعة"
+  },
+  "groups_parentCycleError": {
+    "message": "لا يمكن نقل مجموعة إلى نفسها أو إلى إحدى المجموعات المتفرعة منها."
+  },
+  "groups_nameRequired": {
+    "message": "يُرجى إدخال اسم"
+  },
+  "groups_descriptionPlaceholder": {
+    "message": "وصف اختياري"
+  },
+  "groups_none": {
+    "message": "بلا"
+  },
+  "groups_fields_name": {
+    "message": "الاسم"
+  },
+  "groups_fields_description": {
+    "message": "الوصف"
+  },
+  "groups_fields_parent": {
+    "message": "المجموعة الأم"
+  },
+  "jobs_title": {
+    "message": "المراقبون"
+  },
+  "jobs_description": {
+    "message": "أنشئ مراقبين يجلبون التحديثات من خلاصاتك ويعالجونها تلقائياً."
+  },
+  "jobs_addJob": {
+    "message": "إضافة مراقب"
+  },
+  "jobs_editJob": {
+    "message": "تعديل المراقب"
+  },
+  "jobs_totalItems": {
+    "message": "المراقبون: {{total}}"
+  },
+  "jobs_fetchError": {
+    "message": "تعذر تحميل المراقبين"
+  },
+  "jobs_saveError": {
+    "message": "تعذر حفظ المراقب"
+  },
+  "jobs_deleteError": {
+    "message": "تعذر حذف المراقب"
+  },
+  "jobs_toggleError": {
+    "message": "تعذر تحديث المراقب"
+  },
+  "jobs_runError": {
+    "message": "تعذر بدء التشغيل"
+  },
+  "jobs_created": {
+    "message": "أُنشئ المراقب"
+  },
+  "jobs_updated": {
+    "message": "حُدِّث المراقب"
+  },
+  "jobs_deleted": {
+    "message": "حُذف المراقب"
+  },
+  "jobs_undoDeleteTitle": {
+    "message": "حُذف المراقب"
+  },
+  "jobs_undoDeleteDescription": {
+    "message": "يستعيد التراجع جدول هذا المراقب ونطاق خلاصاته وإعدادات التسليم لمدة {{seconds}} ثانية."
+  },
+  "jobs_undoRestoreError": {
+    "message": "تعذرت استعادة هذا المراقب. حدّث «المراقبون» وأعد المحاولة ما دام مؤقت التراجع نشطاً."
+  },
+  "jobs_enabled": {
+    "message": "فُعّل المراقب"
+  },
+  "jobs_disabled": {
+    "message": "عُطّل المراقب"
+  },
+  "jobs_toggleActiveAria": {
+    "message": "تبديل الحالة النشطة لـ {{name}}"
+  },
+  "jobs_runTriggered": {
+    "message": "بدأ التشغيل"
+  },
+  "jobs_deleteConfirm": {
+    "message": "حذف هذا المراقب؟"
+  },
+  "jobs_deleteConfirmDescription": {
+    "message": "يمكنك التراجع عن هذا الحذف لمدة {{seconds}} ثانية."
+  },
+  "jobs_deleteConfirmDeliveryWarning": {
+    "message": "لدى هذا المراقب إعدادات تسليم مضبوطة (البريد الإلكتروني، Chatbook). يؤدي حذفه إلى إزالة عمليات التسليم المجدولة."
+  },
+  "jobs_runNow": {
+    "message": "تشغيل الآن"
+  },
+  "jobs_runNowDisabledHint": {
+    "message": "فعّل هذا المراقب لتشغيله يدوياً"
+  },
+  "jobs_compactSummary": {
+    "message": "{{scope}} • المرشحات: {{filters}}"
+  },
+  "jobs_audioEnabledChip": {
+    "message": "الصوت مفعّل"
+  },
+  "jobs_previewForMonitorAria": {
+    "message": "معاينة {{name}}"
+  },
+  "jobs_editMonitorAria": {
+    "message": "تعديل {{name}}"
+  },
+  "jobs_deleteMonitorAria": {
+    "message": "حذف {{name}}"
+  },
+  "jobs_noFilters": {
+    "message": "بلا مرشحات"
+  },
+  "jobs_never": {
+    "message": "أبداً"
+  },
+  "jobs_pending": {
+    "message": "معلّق"
+  },
+  "jobs_notScheduled": {
+    "message": "غير مجدول"
+  },
+  "jobs_columns_name": {
+    "message": "الاسم"
+  },
+  "jobs_columns_schedule": {
+    "message": "الجدول"
+  },
+  "jobs_columns_scope": {
+    "message": "الخلاصات"
+  },
+  "jobs_columns_filters": {
+    "message": "المرشحات"
+  },
+  "jobs_columns_lastRun": {
+    "message": "آخر تشغيل"
+  },
+  "jobs_columns_nextRun": {
+    "message": "التشغيل التالي"
+  },
+  "jobs_columns_active": {
+    "message": "نشط"
+  },
+  "jobs_columns_actions": {
+    "message": "الإجراءات"
+  },
+  "jobs_form_name": {
+    "message": "الاسم"
+  },
+  "jobs_form_nameRequired": {
+    "message": "يُرجى إدخال اسم"
+  },
+  "jobs_form_nameTooLong": {
+    "message": "يجب أن يقل الاسم عن 200 حرف"
+  },
+  "jobs_form_namePlaceholder": {
+    "message": "مثال: أخبار التقنية اليومية"
+  },
+  "jobs_form_description": {
+    "message": "الوصف"
+  },
+  "jobs_form_descriptionPlaceholder": {
+    "message": "وصف اختياري لما يفعله هذا المراقب"
+  },
+  "jobs_form_active": {
+    "message": "نشط"
+  },
+  "jobs_form_scope": {
+    "message": "الخلاصات المضمّنة"
+  },
+  "jobs_form_scopeRequired": {
+    "message": "يُرجى اختيار خلاصة أو مجموعة أو وسم واحد على الأقل"
+  },
+  "jobs_form_scopeRemediation": {
+    "message": "اختر خلاصة أو مجموعة أو وسماً واحداً على الأقل قبل الحفظ."
+  },
+  "jobs_form_modeLabel": {
+    "message": "وضع الإعداد"
+  },
+  "jobs_form_modeBasic": {
+    "message": "أساسي"
+  },
+  "jobs_form_modeAdvanced": {
+    "message": "متقدم"
+  },
+  "jobs_form_modeHelpBasic": {
+    "message": "يُخفي الوضع الأساسي المرشحات الاختيارية والضبط الدقيق للتسليم لتُعدّ المراقب أسرع."
+  },
+  "jobs_form_modeHelpAdvanced": {
+    "message": "يُظهر الوضع المتقدم كل عناصر التحكم في الجدولة والتصفية والاحتفاظ والتسليم."
+  },
+  "jobs_form_modeHiddenSettingsNotice": {
+    "message": "تُحفظ الإعدادات المتقدمة وتظل مطبّقة، لكنها مخفية في الوضع الأساسي."
+  },
+  "jobs_form_scheduleTooFrequent": {
+    "message": "الجدول متكرر جداً. أدنى فاصل هو كل {{minutes}} دقيقة."
+  },
+  "jobs_form_scheduleRequiredForBasic": {
+    "message": "اضبط جدولاً قبل المتابعة إلى المراجعة."
+  },
+  "jobs_form_schedule": {
+    "message": "الجدول"
+  },
+  "jobs_form_emailRecipientsInvalidInline": {
+    "message": "عناوين غير صالحة: {{emails}}"
+  },
+  "jobs_form_emailRecipientsInvalidSubmit": {
+    "message": "صحّح مستلمي البريد غير الصالحين قبل الحفظ."
+  },
+  "jobs_form_emailRecipientsRemediation": {
+    "message": "أزل عناوين المستلمين غير الصالحة أو صحّحها."
+  },
+  "jobs_form_audioBriefing": {
+    "message": "موجز صوتي"
+  },
+  "jobs_form_audioVoice": {
+    "message": "الصوت"
+  },
+  "jobs_form_audioSpeed": {
+    "message": "السرعة"
+  },
+  "jobs_form_audioTargetMinutes": {
+    "message": "المدة المستهدفة (بالدقائق)"
+  },
+  "jobs_form_audioHint": {
+    "message": "فعّل الموجزات المنطوقة إلى جانب المخرجات النصية. أبقِ الافتراضيات لأسرع إعداد."
+  },
+  "jobs_form_audioPracticalHint": {
+    "message": "افتراضي عملي: صوت Alloy بسرعة 1.0 ومدة مستهدفة 8 دقائق، ثم اضبطه بعد أول تشغيل."
+  },
+  "jobs_form_audioItemCapHint": {
+    "message": "تتضمن الموجزات الصوتية حالياً حتى 100 عنصر لكل تشغيل. شدّد المرشحات لسرد أكثر تركيزاً."
+  },
+  "jobs_form_showAudioAdvanced": {
+    "message": "إظهار خيارات الصوت المتقدمة"
+  },
+  "jobs_form_hideAudioAdvanced": {
+    "message": "إخفاء خيارات الصوت المتقدمة"
+  },
+  "jobs_form_audioBackgroundTrack": {
+    "message": "URI للمقطع الخلفي"
+  },
+  "jobs_form_audioBackgroundTrackInvalid": {
+    "message": "يجب أن يبدأ المقطع الخلفي بـ https:// أو http:// أو file://."
+  },
+  "jobs_form_audioVoiceMap": {
+    "message": "خريطة الأصوات (JSON)"
+  },
+  "jobs_form_audioVoiceMapPlaceholder": {
+    "message": "مثال: { \"HOST\": \"af_heart\", \"REPORTER\": \"am_adam\" }"
+  },
+  "jobs_form_audioVoiceMapInvalid": {
+    "message": "يجب أن تكون خريطة الأصوات JSON صالحاً بأزواج نصية من العلامة إلى الصوت."
+  },
+  "jobs_form_audioAdvancedHint": {
+    "message": "استخدم الخيارات المتقدمة فقط إن احتجت إلى مزج مقطع صوتي أو تعيينات مخصصة للأصوات حسب المتحدث."
+  },
+  "jobs_form_audioTestButton": {
+    "message": "اختبار إعدادات الصوت"
+  },
+  "jobs_form_audioTestHint": {
+    "message": "أنشئ عينة قصيرة لتتأكد من الصوت والسرعة قبل الحفظ."
+  },
+  "jobs_form_audioTestLoading": {
+    "message": "جارٍ إنشاء عينة صوتية..."
+  },
+  "jobs_form_audioTestReady": {
+    "message": "العينة جاهزة. استمع إليها قبل الحفظ."
+  },
+  "jobs_form_audioTestError": {
+    "message": "تعذر إنشاء عينة صوتية. تحقق من إعدادات الصوت والسرعة وحاول مجدداً."
+  },
+  "jobs_form_audioTestSampleText": {
+    "message": "عينة من موجز أهم الأخبار. هذا فحص صوتي سريع قبل حفظ المراقب."
+  },
+  "jobs_form_audioTestContext": {
+    "message": "عينة صوتية"
+  },
+  "jobs_form_filters": {
+    "message": "المرشحات"
+  },
+  "jobs_form_presetMeceMd": {
+    "message": "مراجعة منظّمة (Markdown)"
+  },
+  "jobs_form_retentionDefault": {
+    "message": "الاحتفاظ الافتراضي"
+  },
+  "jobs_form_retentionTemporary": {
+    "message": "الاحتفاظ المؤقت"
+  },
+  "jobs_form_retentionDefaultPlaceholder": {
+    "message": "افتراضي الخادم"
+  },
+  "jobs_form_retentionTemporaryPlaceholder": {
+    "message": "الافتراضي المؤقت للخادم"
+  },
+  "jobs_form_retentionDefaultPreview": {
+    "message": "يُحفظ داخلياً بقيمة {{seconds}} ثانية"
+  },
+  "jobs_form_retentionTemporaryPreview": {
+    "message": "يُحفظ داخلياً بقيمة {{seconds}} ثانية"
+  },
+  "jobs_form_retentionUnit_seconds": {
+    "message": "ثوانٍ"
+  },
+  "jobs_form_retentionUnit_minutes": {
+    "message": "دقائق"
+  },
+  "jobs_form_retentionUnit_hours": {
+    "message": "ساعات"
+  },
+  "jobs_form_retentionUnit_days": {
+    "message": "أيام"
+  },
+  "jobs_form_retentionUnit_weeks": {
+    "message": "أسابيع"
+  },
+  "jobs_form_presetHint": {
+    "message": "تملأ الإعدادات المسبقة القالب وافتراضيات التسليم. تجمع المراجعة المنظّمة المحتوى في أقسام غير متداخلة لتسهيل التصفح."
+  },
+  "jobs_form_previewLoadError": {
+    "message": "تعذر تحميل المرشحين النموذجيين لهذا المراقب."
+  },
+  "jobs_form_previewCreateHint": {
+    "message": "احفظ هذا المراقب مرة واحدة لتحميل المرشحين النموذجيين للمعاينة الحية للمرشحات."
+  },
+  "jobs_form_liveSummaryTitle": {
+    "message": "ملخص الإعداد المباشر"
+  },
+  "jobs_form_liveSummary_name": {
+    "message": "المراقب"
+  },
+  "jobs_form_liveSummary_unnamed": {
+    "message": "مراقب بلا عنوان"
+  },
+  "jobs_form_liveSummary_scope": {
+    "message": "النطاق"
+  },
+  "jobs_form_liveSummary_schedule": {
+    "message": "الجدول"
+  },
+  "jobs_form_liveSummary_filters": {
+    "message": "المرشحات"
+  },
+  "jobs_form_liveSummary_notScheduled": {
+    "message": "غير مجدول"
+  },
+  "jobs_form_liveSummary_filtersConfigured": {
+    "message": "المرشحات المضبوطة: {{count}}"
+  },
+  "jobs_form_liveSummary_noFilters": {
+    "message": "لا توجد مرشحات مضبوطة"
+  },
+  "jobs_form_steps_scope": {
+    "message": "النطاق"
+  },
+  "jobs_form_steps_schedule": {
+    "message": "الجدول"
+  },
+  "jobs_form_steps_output": {
+    "message": "المخرجات"
+  },
+  "jobs_form_steps_review": {
+    "message": "المراجعة"
+  },
+  "jobs_form_steps_back": {
+    "message": "رجوع"
+  },
+  "jobs_form_steps_next": {
+    "message": "التالي"
+  },
+  "jobs_form_steps_reviewTitle": {
+    "message": "مراجعة إعداد المراقب"
+  },
+  "jobs_form_steps_reviewScope": {
+    "message": "النطاق"
+  },
+  "jobs_form_steps_reviewSchedule": {
+    "message": "الجدول"
+  },
+  "jobs_form_steps_reviewOutput": {
+    "message": "قالب المخرجات"
+  },
+  "jobs_form_steps_reviewAudio": {
+    "message": "موجز صوتي"
+  },
+  "jobs_form_steps_reviewHint": {
+    "message": "استخدم «إنشاء» أو «حفظ» لإتمام هذا المراقب."
+  },
+  "jobs_noFeeds": {
+    "message": "لم تُحدَّد أي خلاصات"
+  },
+  "jobs_scope_sources": {
+    "message": "الخلاصات"
+  },
+  "jobs_scope_groups": {
+    "message": "المجموعات"
+  },
+  "jobs_scope_tags": {
+    "message": "الوسوم"
+  },
+  "jobs_scope_selectSources": {
+    "message": "اختر الخلاصات المراد تضمينها"
+  },
+  "jobs_scope_selectGroups": {
+    "message": "اختر المجموعات المراد تضمينها"
+  },
+  "jobs_scope_selectTags": {
+    "message": "اختر الوسوم المراد تضمينها"
+  },
+  "jobs_scope_sourcesHelp": {
+    "message": "سيجلب المراقب مباشرة من الخلاصات المحددة"
+  },
+  "jobs_scope_groupsHelp": {
+    "message": "سيجلب المراقب من كل الخلاصات في المجموعات المحددة"
+  },
+  "jobs_scope_tagsHelp": {
+    "message": "سيجلب المراقب من كل الخلاصات ذات الوسوم المحددة"
+  },
+  "jobs_preview_button": {
+    "message": "معاينة"
+  },
+  "jobs_preview_title": {
+    "message": "معاينة المراقب"
+  },
+  "jobs_preview_empty": {
+    "message": "لا تتوفر بيانات للمعاينة"
+  },
+  "jobs_preview_columns_title": {
+    "message": "العنوان"
+  },
+  "jobs_preview_columns_decision": {
+    "message": "القرار"
+  },
+  "jobs_preview_columns_action": {
+    "message": "الإجراء"
+  },
+  "jobs_preview_columns_source": {
+    "message": "المصدر"
+  },
+  "filters_noFilters": {
+    "message": "لا توجد مرشحات مضبوطة. ستُضمَّن كل العناصر."
+  },
+  "filters_addFilter": {
+    "message": "إضافة مرشح"
+  },
+  "filters_previewImpact": {
+    "message": "معاينة التأثير"
+  },
+  "filters_keywordsPlaceholder": {
+    "message": "أدخل الكلمات المفتاحية"
+  },
+  "filters_authorsPlaceholder": {
+    "message": "أدخل أسماء المؤلفين"
+  },
+  "filters_regexPlaceholder": {
+    "message": "نمط تعبير نمطي"
+  },
+  "filters_regexFlags": {
+    "message": "العلامات"
+  },
+  "filters_regexExamples": {
+    "message": "أمثلة: sponsored|promo، (?i)breaking، \\bAI\\b"
+  },
+  "filters_regexInvalid": {
+    "message": "نمط التعبير النمطي غير صالح: {{error}}"
+  },
+  "filters_matchAny": {
+    "message": "مطابقة أيٍّ منها"
+  },
+  "filters_matchAll": {
+    "message": "مطابقة الكل"
+  },
+  "filters_fieldTitle": {
+    "message": "العنوان"
+  },
+  "filters_fieldSummary": {
+    "message": "الملخص"
+  },
+  "filters_fieldContent": {
+    "message": "المحتوى"
+  },
+  "filters_fieldAuthor": {
+    "message": "المؤلف"
+  },
+  "filters_startDate": {
+    "message": "تاريخ البدء"
+  },
+  "filters_endDate": {
+    "message": "تاريخ الانتهاء"
+  },
+  "filters_preview_title": {
+    "message": "معاينة المرشح على عينة"
+  },
+  "filters_preview_loading": {
+    "message": "جارٍ تحميل المرشحين النموذجيين..."
+  },
+  "filters_preview_empty": {
+    "message": "لا يتوفر مرشحون نموذجيون."
+  },
+  "filters_preview_unavailable": {
+    "message": "معاينة العينة غير متاحة."
+  },
+  "filters_summary_matchAny": {
+    "message": "أي مصطلح"
+  },
+  "filters_summary_matchAll": {
+    "message": "كل المصطلحات"
+  },
+  "filters_summary_keyword": {
+    "message": "{{action}} العناصر التي تحتوي على {{keywords}} ({{matchLabel}})."
+  },
+  "filters_summary_keywordEmpty": {
+    "message": "{{action}} العناصر، دون كلمات مفتاحية بعد."
+  },
+  "filters_summary_author": {
+    "message": "{{action}} العناصر من تأليف {{authors}}."
+  },
+  "filters_summary_authorEmpty": {
+    "message": "{{action}} العناصر، دون قائمة مؤلفين بعد."
+  },
+  "filters_summary_regex": {
+    "message": "{{action}} عندما يطابق {{field}} النمط {{pattern}}."
+  },
+  "filters_summary_regexMissingPattern": {
+    "message": "(النمط مفقود)"
+  },
+  "filters_summary_dateRange": {
+    "message": "{{action}} العناصر المنشورة من {{since}} إلى {{until}}."
+  },
+  "filters_summary_anyDate": {
+    "message": "أي تاريخ"
+  },
+  "filters_summary_fallback": {
+    "message": "{{action}} باستخدام مرشح {{type}}."
+  },
+  "filters_help": {
+    "message": "تحدد المرشحات العناصر التي تُضمَّن أو تُستبعد أو تُعلَّم خلال عمليات تشغيل المراقبين. تتطلب مرشحات التضمين مطابقة واحدة على الأقل."
+  },
+  "schedule_presets": {
+    "message": "جداول معدّة مسبقاً"
+  },
+  "schedule_custom": {
+    "message": "جدول مخصص"
+  },
+  "schedule_cronPlaceholder": {
+    "message": "تعبير cron (متقدم)، مثل: 0 9 * * MON"
+  },
+  "schedule_apply": {
+    "message": "تطبيق"
+  },
+  "schedule_clear": {
+    "message": "مسح"
+  },
+  "schedule_preview": {
+    "message": "معاينة"
+  },
+  "schedule_timezone": {
+    "message": "المنطقة الزمنية"
+  },
+  "schedule_hour": {
+    "message": "الساعة"
+  },
+  "schedule_minute": {
+    "message": "الدقيقة"
+  },
+  "schedule_weekday": {
+    "message": "يوم الأسبوع"
+  },
+  "schedule_weekdayOption_MON": {
+    "message": "الاثنين"
+  },
+  "schedule_weekdayOption_TUE": {
+    "message": "الثلاثاء"
+  },
+  "schedule_weekdayOption_WED": {
+    "message": "الأربعاء"
+  },
+  "schedule_weekdayOption_THU": {
+    "message": "الخميس"
+  },
+  "schedule_weekdayOption_FRI": {
+    "message": "الجمعة"
+  },
+  "schedule_weekdayOption_SAT": {
+    "message": "السبت"
+  },
+  "schedule_weekdayOption_SUN": {
+    "message": "الأحد"
+  },
+  "schedule_preset_hourly_label": {
+    "message": "كل ساعة"
+  },
+  "schedule_preset_hourly_description": {
+    "message": "يعمل مرة كل ساعة عند الدقيقة المحددة."
+  },
+  "schedule_preset_every6hours_label": {
+    "message": "كل 6 ساعات"
+  },
+  "schedule_preset_every6hours_description": {
+    "message": "يعمل أربع مرات يومياً عند الدقيقة المحددة."
+  },
+  "schedule_preset_daily_label": {
+    "message": "يومياً"
+  },
+  "schedule_preset_daily_description": {
+    "message": "يعمل كل يوم في الوقت المحدد."
+  },
+  "schedule_preset_weekly_label": {
+    "message": "أسبوعياً"
+  },
+  "schedule_preset_weekly_description": {
+    "message": "يعمل مرة أسبوعياً في يوم الأسبوع والوقت المحددين."
+  },
+  "schedule_beginnerHint": {
+    "message": "يكفي معظم المستخدمين استخدام الإعدادات المسبقة. فعّل cron فقط للتوقيتات غير المعتادة."
+  },
+  "schedule_advancedLabel": {
+    "message": "استخدام cron مخصص (متقدم)"
+  },
+  "schedule_advancedOptionalHint": {
+    "message": "يكفي معظم المستخدمين استخدام الإعدادات المسبقة. فعّل cron فقط للتوقيتات غير المعتادة."
+  },
+  "schedule_cronFieldOrderHint": {
+    "message": "ترتيب الحقول: الدقيقة، الساعة، يوم الشهر، الشهر، يوم الأسبوع."
+  },
+  "schedule_cronBeginnerHint": {
+    "message": "إن كان cron جديداً عليك، فابدأ بمثال سريع أدناه وعدّل حقلاً واحداً في كل مرة."
+  },
+  "schedule_cronFieldCountError": {
+    "message": "استخدم 5 حقول cron بالضبط: الدقيقة، الساعة، يوم الشهر، الشهر، يوم الأسبوع."
+  },
+  "schedule_cronInvalidTokenError": {
+    "message": "لا يمكن أن تحتوي رموز cron إلا على أحرف وأرقام و* و/ و- و? والفاصلة."
+  },
+  "schedule_examplesTitle": {
+    "message": "أمثلة سريعة"
+  },
+  "schedule_examplesHint": {
+    "message": "اختر واحداً، ثم عدّل القيم إن احتجت إلى دورية مختلفة."
+  },
+  "schedule_examples_daily0900": {
+    "message": "يومياً 09:00"
+  },
+  "schedule_examples_weekdays0800": {
+    "message": "أيام العمل 08:00"
+  },
+  "schedule_examples_every6hours": {
+    "message": "كل 6 ساعات"
+  },
+  "schedule_tooFrequent": {
+    "message": "الجدول متكرر جداً. أدنى فاصل هو كل {{minutes}} دقيقة."
+  },
+  "schedule_tooFrequentRemediation": {
+    "message": "زِد فاصل الجدول لتحقيق الحد الأدنى من الدورية."
+  },
+  "schedule_helpSimple": {
+    "message": "استخدم إعداداً مسبقاً أعلاه لمعظم الجداول. فعّل cron المتقدم فقط إن احتجت إلى أنماط توقيت غير معتادة."
+  },
+  "schedule_helpAdvanced": {
+    "message": "صيغة cron: الدقيقة الساعة يوم-الشهر الشهر يوم-الأسبوع. مثال: 0 9 * * MON يعمل كل اثنين عند 09:00."
+  },
+  "runs_title": {
+    "message": "النشاط"
+  },
+  "runs_description": {
+    "message": "اعرض سجل التنفيذ والسجلات لمراقبي قوائم المراقبة."
+  },
+  "runs_totalItems": {
+    "message": "عمليات التشغيل: {{total}}"
+  },
+  "runs_fetchError": {
+    "message": "تعذر تحميل عمليات التشغيل"
+  },
+  "runs_triggerError": {
+    "message": "تعذر بدء التشغيل"
+  },
+  "runs_runTriggered": {
+    "message": "بدأ التشغيل بنجاح"
+  },
+  "runs_viewDetails": {
+    "message": "عرض التفاصيل"
+  },
+  "runs_openReports": {
+    "message": "فتح «التقارير»"
+  },
+  "runs_includedInBriefing": {
+    "message": "مضمّن في الموجز"
+  },
+  "runs_cancelRun": {
+    "message": "إلغاء التشغيل"
+  },
+  "runs_cancelling": {
+    "message": "جارٍ الإلغاء..."
+  },
+  "runs_cancelFailedRetry": {
+    "message": "فشل الإلغاء. أعد المحاولة."
+  },
+  "runs_cancelRunSuccess": {
+    "message": "أُلغي التشغيل"
+  },
+  "runs_cancelRunError": {
+    "message": "تعذر إلغاء التشغيل"
+  },
+  "runs_openRunOutputs": {
+    "message": "عرض تقارير هذا التشغيل"
+  },
+  "runs_openOutputsShort": {
+    "message": "التقارير"
+  },
+  "runs_filterByJob": {
+    "message": "التصفية حسب المراقب"
+  },
+  "runs_filterByStatus": {
+    "message": "التصفية حسب الحالة"
+  },
+  "runs_activeFilters": {
+    "message": "المرشحات النشطة"
+  },
+  "runs_activeFiltersJob": {
+    "message": "المراقب: {{name}}"
+  },
+  "runs_activeFiltersStatus": {
+    "message": "الحالة: {{status}}"
+  },
+  "runs_attention_viewFailedRun": {
+    "message": "عرض أحدث تشغيل فاشل"
+  },
+  "runs_attention_filterFailed": {
+    "message": "إظهار عمليات التشغيل الفاشلة"
+  },
+  "runs_autoRefreshing": {
+    "message": "تحديث تلقائي"
+  },
+  "runs_lastRefreshed": {
+    "message": "آخر تحديث {{time}}"
+  },
+  "runs_tableAria": {
+    "message": "جدول عمليات التشغيل في النشاط"
+  },
+  "runs_statusLabels_pending": {
+    "message": "معلّق"
+  },
+  "runs_statusLabels_running": {
+    "message": "قيد التشغيل"
+  },
+  "runs_statusLabels_completed": {
+    "message": "مكتمل"
+  },
+  "runs_statusLabels_succeeded": {
+    "message": "مكتمل"
+  },
+  "runs_statusLabels_failed": {
+    "message": "فشل"
+  },
+  "runs_statusLabels_cancelled": {
+    "message": "ملغى"
+  },
+  "runs_statusLabels_unknown": {
+    "message": "غير معروف"
+  },
+  "runs_statusAria": {
+    "message": "حالة التشغيل: {{status}}"
+  },
+  "runs_live_loadError": {
+    "message": "فشل تحديث النشاط."
+  },
+  "runs_live_statusChangedSingle": {
+    "message": "تغيّرت حالة التشغيل رقم {{id}} إلى {{status}}."
+  },
+  "runs_live_statusChangedMultiple": {
+    "message": "عمليات تشغيل تغيّرت حالتها: {{count}}."
+  },
+  "runs_live_cancelRunSuccess": {
+    "message": "أُلغي التشغيل رقم {{id}}."
+  },
+  "runs_live_cancelRunError": {
+    "message": "تعذر إلغاء التشغيل رقم {{id}}."
+  },
+  "runs_exportOptions": {
+    "message": "خيارات التصدير"
+  },
+  "runs_columns_job": {
+    "message": "المراقب"
+  },
+  "runs_columns_status": {
+    "message": "الحالة"
+  },
+  "runs_columns_started": {
+    "message": "البدء"
+  },
+  "runs_columns_duration": {
+    "message": "المدة"
+  },
+  "runs_columns_itemsFound": {
+    "message": "المعثور عليه"
+  },
+  "runs_columns_itemsProcessed": {
+    "message": "المُعالَج"
+  },
+  "runs_columns_itemsFiltered": {
+    "message": "المُصفّى"
+  },
+  "runs_columns_itemsErrored": {
+    "message": "الأخطاء"
+  },
+  "runs_columns_actions": {
+    "message": "الإجراءات"
+  },
+  "runs_detail_title": {
+    "message": "تفاصيل التشغيل"
+  },
+  "runs_detail_loadError": {
+    "message": "تعذر تحميل التفاصيل"
+  },
+  "runs_detail_openMonitor": {
+    "message": "فتح إعدادات المراقب"
+  },
+  "runs_detail_openRunOutputs": {
+    "message": "فتح تقارير هذا التشغيل"
+  },
+  "runs_detail_stats": {
+    "message": "الإحصاءات"
+  },
+  "runs_detail_statsLabels_status": {
+    "message": "الحالة"
+  },
+  "runs_detail_statsLabels_duration": {
+    "message": "المدة"
+  },
+  "runs_detail_statsLabels_started": {
+    "message": "البدء"
+  },
+  "runs_detail_statsLabels_finished": {
+    "message": "الانتهاء"
+  },
+  "runs_detail_statsLabels_itemsFound": {
+    "message": "العناصر المعثور عليها"
+  },
+  "runs_detail_statsLabels_itemsFiltered": {
+    "message": "العناصر المُصفّاة"
+  },
+  "runs_detail_statsLabels_monitor": {
+    "message": "المراقب"
+  },
+  "runs_detail_statsLabels_outputs": {
+    "message": "التقارير"
+  },
+  "runs_detail_logs": {
+    "message": "السجلات"
+  },
+  "runs_detail_items": {
+    "message": "العناصر المجلوبة"
+  },
+  "runs_detail_itemsTableAria": {
+    "message": "جدول عناصر التشغيل"
+  },
+  "runs_detail_itemsTotal": {
+    "message": "العناصر: {{total}}"
+  },
+  "runs_detail_noLogs": {
+    "message": "لا تتوفر سجلات"
+  },
+  "runs_detail_noItems": {
+    "message": "لم يُعثر على عناصر"
+  },
+  "runs_detail_itemsError": {
+    "message": "تعذر تحميل العناصر"
+  },
+  "runs_detail_itemsUpdateError": {
+    "message": "تعذر تحديث العنصر"
+  },
+  "runs_detail_openSource": {
+    "message": "فتح المصدر"
+  },
+  "runs_detail_retryTriggered": {
+    "message": "بدأت إعادة المحاولة كتشغيل رقم {{id}}."
+  },
+  "runs_detail_retryError": {
+    "message": "تعذرت إعادة محاولة التشغيل"
+  },
+  "runs_detail_remediationTitle": {
+    "message": "خطوات الاسترداد المقترحة"
+  },
+  "runs_detail_retryRun": {
+    "message": "إعادة محاولة التشغيل"
+  },
+  "runs_detail_editMonitor": {
+    "message": "تعديل جدول المراقب"
+  },
+  "runs_detail_openOutputs": {
+    "message": "فتح تقارير هذا التشغيل"
+  },
+  "runs_detail_commonCausesTitle": {
+    "message": "أسباب شائعة"
+  },
+  "runs_detail_commonCauses_auth2": {
+    "message": "انتهت صلاحية بيانات الاعتماد أو تغيّرت الأذونات"
+  },
+  "runs_detail_commonCauses_timeout2": {
+    "message": "طلبات متزامنة كثيرة جداً — قلّل التزامن"
+  },
+  "runs_detail_commonCauses_network2": {
+    "message": "مشكلة في إعداد الشبكة المحلية أو DNS"
+  },
+  "runs_detail_commonCauses_tls1": {
+    "message": "شهادة SSL منتهية الصلاحية أو موقّعة ذاتياً"
+  },
+  "runs_detail_commonCauses_tls2": {
+    "message": "سلسلة الشهادات غير مكتملة"
+  },
+  "runs_detail_itemsUntitled": {
+    "message": "بلا عنوان"
+  },
+  "runs_detail_errorMessage": {
+    "message": "رسالة الخطأ"
+  },
+  "runs_detail_filteredSampleTitle": {
+    "message": "عينة من العناصر المُصفّاة"
+  },
+  "runs_detail_filteredSampleHelp": {
+    "message": "استخدم هذه العينة مع أعداد المرشحات أدناه لضبط قواعد التضمين والاستبعاد."
+  },
+  "runs_detail_filteredSampleStatus": {
+    "message": "الحالة: {{status}}"
+  },
+  "runs_detail_filterMatches": {
+    "message": "مطابقات المرشحات"
+  },
+  "runs_detail_logsTruncated": {
+    "message": "السجلات مقتطعة"
+  },
+  "runs_detail_logsTruncatedDesc": {
+    "message": "يُعرض أحدث مخرجات السجل."
+  },
+  "runs_detail_logsPath": {
+    "message": "السجلات مخزنة في {{path}}"
+  },
+  "runs_detail_audioStatusTitle": {
+    "message": "موجز صوتي"
+  },
+  "runs_detail_audioStatusLoading": {
+    "message": "جارٍ التحميل..."
+  },
+  "runs_detail_audioStatusUnavailable": {
+    "message": "غير معروف"
+  },
+  "runs_detail_audioTask": {
+    "message": "المهمة {{taskId}}"
+  },
+  "runs_detail_audioNoTask": {
+    "message": "لم تُنشأ مهمة صوتية"
+  },
+  "runs_detail_audioArtifactsLabel": {
+    "message": "المخرجات الصوتية"
+  },
+  "runs_detail_audioStale": {
+    "message": "قديم"
+  },
+  "runs_detail_audioSupersededBy": {
+    "message": "استُبدل بـ {{requestId}}"
+  },
+  "runs_detail_audioFallback": {
+    "message": "البديل: {{reason}}"
+  },
+  "runs_detail_audioReason": {
+    "message": "السبب: {{reason}}"
+  },
+  "runs_detail_audioFinalAvailable": {
+    "message": "الصوت النهائي متاح"
+  },
+  "runs_detail_audioDownloadFinal": {
+    "message": "تنزيل الصوت النهائي"
+  },
+  "runs_detail_openAudioArtifact": {
+    "message": "فتح"
+  },
+  "runs_detail_openAudioArtifactAria": {
+    "message": "فتح {{label}}"
+  },
+  "runs_detail_retryAudio": {
+    "message": "إعادة محاولة الصوت"
+  },
+  "runs_detail_duration_lessThanSecond": {
+    "message": "أقل من ثانية"
+  },
+  "runs_detail_duration_seconds": {
+    "message": "{{count}} ث"
+  },
+  "runs_detail_duration_minutes": {
+    "message": "{{count}} د"
+  },
+  "runs_detail_duration_hours": {
+    "message": "{{count}} س"
+  },
+  "runs_detail_stream": {
+    "message": "البث المباشر"
+  },
+  "runs_detail_lastStreamEvent": {
+    "message": "آخر حدث {{time}}"
+  },
+  "runs_detail_liveOn": {
+    "message": "مباشر"
+  },
+  "runs_detail_liveOff": {
+    "message": "متوقف"
+  },
+  "runs_detail_streamError": {
+    "message": "خطأ في البث المباشر"
+  },
+  "runs_detail_streamErrorTitle": {
+    "message": "خطأ في البث"
+  },
+  "runs_detail_streamSetupError": {
+    "message": "تعذر الاتصال بالبث المباشر"
+  },
+  "runs_detail_streamState_connecting": {
+    "message": "جارٍ الاتصال"
+  },
+  "runs_detail_streamState_connected": {
+    "message": "متصل"
+  },
+  "runs_detail_streamState_reconnecting": {
+    "message": "جارٍ إعادة الاتصال"
+  },
+  "runs_detail_streamState_disconnected": {
+    "message": "غير متصل"
+  },
+  "runs_detail_streamState_error": {
+    "message": "خطأ"
+  },
+  "runs_detail_itemsColumns_title": {
+    "message": "العنوان"
+  },
+  "runs_detail_itemsColumns_status": {
+    "message": "الحالة"
+  },
+  "runs_detail_itemsColumns_source": {
+    "message": "المصدر"
+  },
+  "runs_detail_itemsColumns_published": {
+    "message": "تاريخ النشر"
+  },
+  "items_description": {
+    "message": "راجع التحديثات المجمّعة ومطابقات التنبيهات ومرشحي الموجز عبر قوائم المراقبة."
+  },
+  "items_fetchError": {
+    "message": "تعذر تحميل التحديثات"
+  },
+  "items_smartFeeds": {
+    "message": "خلاصات ذكية"
+  },
+  "items_feeds": {
+    "message": "الخلاصات"
+  },
+  "items_unread": {
+    "message": "كل غير المقروء"
+  },
+  "items_alertMatches": {
+    "message": "مطابقات التنبيهات"
+  },
+  "items_unreadCount": {
+    "message": "غير مقروء: {{count}}"
+  },
+  "items_sourceSearchPlaceholder": {
+    "message": "ابحث في الخلاصات..."
+  },
+  "items_sourceWindowHint": {
+    "message": "عرض {{visible}} من {{total}} خلاصة. مرّر لتحميل المزيد."
+  },
+  "items_allFeeds": {
+    "message": "كل الخلاصات"
+  },
+  "items_noFeeds": {
+    "message": "لم يُعثر على خلاصات"
+  },
+  "items_searchPlaceholder": {
+    "message": "ابحث في التحديثات..."
+  },
+  "items_filters_all": {
+    "message": "الكل"
+  },
+  "items_sort_label": {
+    "message": "الترتيب"
+  },
+  "items_sort_newest": {
+    "message": "الأحدث أولاً"
+  },
+  "items_sort_oldest": {
+    "message": "الأقدم أولاً"
+  },
+  "items_sort_unreadFirst": {
+    "message": "غير المقروء أولاً"
+  },
+  "items_empty": {
+    "message": "لم يُعثر على تحديثات"
+  },
+  "items_untitled": {
+    "message": "عنصر بلا عنوان"
+  },
+  "items_noSummary": {
+    "message": "لا يتوفر ملخص"
+  },
+  "items_totalItems": {
+    "message": "العناصر: {{total}}"
+  },
+  "items_selectPrompt": {
+    "message": "اختر عنصراً لعرض محتواه"
+  },
+  "items_rowStatusUnread": {
+    "message": "غير مقروء"
+  },
+  "items_rowAriaLabel": {
+    "message": "{{title}}. {{state}}. المصدر: {{source}}."
+  },
+  "items_published": {
+    "message": "النشر: {{date}}"
+  },
+  "items_unknownDate": {
+    "message": "غير معروف"
+  },
+  "items_openOriginal": {
+    "message": "فتح الأصل"
+  },
+  "items_openMonitor": {
+    "message": "فتح المراقب"
+  },
+  "items_openRunActivity": {
+    "message": "فتح التشغيل"
+  },
+  "items_openRunOutputs": {
+    "message": "عرض التقارير"
+  },
+  "items_updateError": {
+    "message": "تعذر تحديث العنصر"
+  },
+  "items_noUrlHint": {
+    "message": "لا يتضمن هذا العنصر عنوان URL أصلياً."
+  },
+  "items_pageSizeLabel": {
+    "message": "العناصر في كل صفحة"
+  },
+  "items_batch_selectPage": {
+    "message": "تحديد الصفحة"
+  },
+  "items_batch_selectedCount": {
+    "message": "المحدد: {{count}}"
+  },
+  "items_batch_scopeSummary": {
+    "message": "المحدد: {{selected}} غير مقروء • هذه الصفحة: {{page}} غير مقروء • كل المُصفّى: {{allFiltered}} غير مقروء."
+  },
+  "items_batch_collectingAllFiltered": {
+    "message": "جارٍ تجهيز التحديثات غير المقروءة المطابقة للمرشحات الحالية..."
+  },
+  "items_batch_progressRunning": {
+    "message": "جارٍ معالجة {{processed}} من {{total}} عنصر (نجح: {{succeeded}}، فشل: {{failed}})."
+  },
+  "items_batch_retryFailed": {
+    "message": "إعادة محاولة الفاشلة ({{count}})"
+  },
+  "items_batch_dismissProgress": {
+    "message": "إخفاء"
+  },
+  "items_batch_progress_label": {
+    "message": "تقدم الدفعة"
+  },
+  "items_batch_progress_count": {
+    "message": "{{processed}} من {{total}}"
+  },
+  "items_batch_progress_running": {
+    "message": "جارٍ تشغيل {{scope}}..."
+  },
+  "items_batch_progress_completed": {
+    "message": "اكتمل {{success}} من {{total}}. فشل: {{failed}}."
+  },
+  "items_batch_progress_retryFailed": {
+    "message": "إعادة محاولة الفاشلة"
+  },
+  "items_savedViews_label": {
+    "message": "العروض المحفوظة"
+  },
+  "items_savedViews_placeholder": {
+    "message": "اختر عرضاً محفوظاً"
+  },
+  "items_savedViews_defaultsHint": {
+    "message": "عروض الفرز الافتراضية مثبّتة. احفظ التغييرات كعرض مخصص."
+  },
+  "items_savedViews_save": {
+    "message": "حفظ العرض"
+  },
+  "items_savedViews_update": {
+    "message": "تحديث العرض"
+  },
+  "items_savedViews_delete": {
+    "message": "حذف العرض"
+  },
+  "items_savedViews_saveTitle": {
+    "message": "حفظ العرض الحالي"
+  },
+  "items_savedViews_namePlaceholder": {
+    "message": "الفرز اليومي"
+  },
+  "items_savedViews_defaultName": {
+    "message": "عرضي"
+  },
+  "items_savedViews_nameRequired": {
+    "message": "اسم العرض المحفوظ مطلوب."
+  },
+  "items_savedViews_created": {
+    "message": "أُنشئ العرض المحفوظ."
+  },
+  "items_savedViews_updated": {
+    "message": "حُدِّث العرض المحفوظ."
+  },
+  "items_savedViews_deleted": {
+    "message": "حُذف العرض المحفوظ."
+  },
+  "items_savedViews_loadError": {
+    "message": "تعذر تحميل العروض المحفوظة."
+  },
+  "items_savedViews_createError": {
+    "message": "تعذر إنشاء العرض المحفوظ."
+  },
+  "items_savedViews_updateError": {
+    "message": "تعذر تحديث العرض المحفوظ."
+  },
+  "items_savedViews_importLocal": {
+    "message": "استيراد العروض المحلية"
+  },
+  "items_savedViews_importError": {
+    "message": "تعذر استيراد العروض المحفوظة."
+  },
+  "items_savedViews_deleteTitle": {
+    "message": "حذف العرض المحفوظ؟"
+  },
+  "items_savedViews_deleteDescription": {
+    "message": "حذف العرض المحفوظ «{{name}}»؟"
+  },
+  "items_savedViews_defaults_unreadToday": {
+    "message": "غير المقروء اليوم"
+  },
+  "items_savedViews_defaults_highPriority": {
+    "message": "أولوية عالية"
+  },
+  "items_shortcuts_button": {
+    "message": "الاختصارات"
+  },
+  "items_shortcuts_title": {
+    "message": "اختصارات لوحة المفاتيح"
+  },
+  "items_shortcuts_helpHint": {
+    "message": "اختصارات لوحة المفاتيح (?)"
+  },
+  "items_shortcuts_openPanel": {
+    "message": "عرض الكل"
+  },
+  "items_shortcuts_dismissHint": {
+    "message": "إخفاء"
+  },
+  "items_shortcuts_restoreHint": {
+    "message": "إظهار تلميحات الاختصارات"
+  },
+  "items_shortcuts_nextPrevious": {
+    "message": "الانتقال إلى التحديث التالي أو السابق في القائمة."
+  },
+  "items_shortcuts_openOriginal": {
+    "message": "فتح التحديث المحدد في علامة تبويب جديدة."
+  },
+  "items_shortcuts_refresh": {
+    "message": "تحديث الخلاصات والتحديثات والأعداد الذكية."
+  },
+  "items_shortcuts_help": {
+    "message": "فتح لوحة مساعدة الاختصارات هذه."
+  },
+  "items_live_selectionChanged": {
+    "message": "حُدِّد {{title}} من {{source}} ({{state}})."
+  },
+  "items_live_selectionCleared": {
+    "message": "لم يُحدَّد أي تحديث."
+  },
+  "items_alertSummary_openAlerts": {
+    "message": "فتح «التنبيهات»"
+  },
+  "reports_builder_title": {
+    "message": "إنشاء تقرير"
+  },
+  "reports_builder_createReport": {
+    "message": "إنشاء تقرير"
+  },
+  "reports_builder_preset": {
+    "message": "إعداد التقرير المسبق"
+  },
+  "reports_builder_run": {
+    "message": "التشغيل"
+  },
+  "reports_builder_runRequired": {
+    "message": "اختر تشغيلاً لإنشاء تقرير."
+  },
+  "reports_builder_reportTitle": {
+    "message": "عنوان التقرير"
+  },
+  "reports_builder_titlePlaceholder": {
+    "message": "عنوان اختياري"
+  },
+  "reports_builder_format": {
+    "message": "التنسيق"
+  },
+  "reports_builder_template": {
+    "message": "القالب"
+  },
+  "reports_builder_includeEvidence": {
+    "message": "تضمين جدول الأدلة"
+  },
+  "reports_builder_includedUpdates": {
+    "message": "التحديثات المضمّنة"
+  },
+  "reports_builder_readiness": {
+    "message": "جاهزية التقرير"
+  },
+  "reports_builder_proceedWithWarnings": {
+    "message": "المتابعة رغم التحذيرات"
+  },
+  "reports_builder_createError": {
+    "message": "تعذر إنشاء التقرير."
+  },
+  "reports_builder_loadingQueue": {
+    "message": "جارٍ تحميل التحديثات في قائمة الانتظار"
+  },
+  "reports_builder_emptyQueue": {
+    "message": "لم يُعثر على تحديثات في قائمة الانتظار لهذا التشغيل."
+  },
+  "reports_builder_ready": {
+    "message": "جاهز"
+  },
+  "reports_presets_cti": {
+    "message": "استخبارات التهديدات / OSINT"
+  },
+  "reports_presets_news": {
+    "message": "موجز إخباري"
+  },
+  "reports_presets_general": {
+    "message": "بحث عام"
+  },
+  "reports_readiness_ready": {
+    "message": "جاهز"
+  },
+  "reports_readiness_needsReview": {
+    "message": "يحتاج إلى مراجعة"
+  },
+  "reports_readiness_blocked": {
+    "message": "محظور"
+  },
+  "reports_table_sourceCount": {
+    "message": "المصادر: {{count}}"
+  },
+  "reports_table_alertCount": {
+    "message": "التنبيهات: {{count}}"
+  },
+  "reports_table_weakWarningCount": {
+    "message": "تحذيرات الأدلة الضعيفة: {{count}}"
+  },
+  "reports_evidence_title": {
+    "message": "لقطة الأدلة"
+  },
+  "reports_evidence_tableAria": {
+    "message": "جدول الأدلة"
+  },
+  "reports_evidence_snapshotAvailable": {
+    "message": "تتوفر لقطة أدلة غير قابلة للتعديل"
+  },
+  "reports_evidence_snapshotShort": {
+    "message": "الأدلة"
+  },
+  "reports_evidence_capturedAt": {
+    "message": "التُقطت لقطة غير قابلة للتعديل في {{time}}"
+  },
+  "reports_evidence_uniqueSources": {
+    "message": "المصادر الفريدة: {{count}}"
+  },
+  "reports_evidence_alertCount": {
+    "message": "التنبيهات: {{count}}"
+  },
+  "reports_evidence_missingSources": {
+    "message": "مصدر غير موثّق: {{count}}"
+  },
+  "reports_evidence_legacyDescription": {
+    "message": "أُنشئ هذا التقرير القديم قبل توفر لقطات الأدلة."
+  },
+  "reports_evidence_errorTitle": {
+    "message": "لقطة الأدلة غير متاحة"
+  },
+  "reports_evidence_empty": {
+    "message": "لا تتوفر أدلة للتقرير"
+  },
+  "reports_evidence_queued": {
+    "message": "في قائمة الانتظار"
+  },
+  "reports_evidence_excludedTrail": {
+    "message": "سجل المستبعَد"
+  },
+  "reports_evidence_noExcluded": {
+    "message": "لم تُلتقط أي تحديثات مستبعدة."
+  },
+  "reports_evidence_openSource": {
+    "message": "فتح المصدر"
+  },
+  "reports_evidence_columns_update": {
+    "message": "التحديث"
+  },
+  "reports_evidence_columns_source": {
+    "message": "المصدر"
+  },
+  "reports_evidence_columns_published": {
+    "message": "تاريخ النشر"
+  },
+  "reports_evidence_columns_alerts": {
+    "message": "أدلة التنبيه"
+  },
+  "reports_evidence_columns_link": {
+    "message": "الرابط"
+  },
+  "outputs_title": {
+    "message": "التقارير"
+  },
+  "outputs_description": {
+    "message": "الموجزات والتقارير المُنشأة من مراقبي قوائم المراقبة."
+  },
+  "outputs_fetchError": {
+    "message": "تعذر تحميل المخرجات"
+  },
+  "outputs_downloadError": {
+    "message": "تعذر تنزيل المخرجات"
+  },
+  "outputs_downloaded": {
+    "message": "نُزّلت المخرجات"
+  },
+  "outputs_preview": {
+    "message": "معاينة"
+  },
+  "outputs_download": {
+    "message": "تنزيل"
+  },
+  "outputs_filterByJob": {
+    "message": "التصفية حسب المراقب"
+  },
+  "outputs_filterByRun": {
+    "message": "التصفية حسب معرّف التشغيل"
+  },
+  "outputs_filterByDelivery": {
+    "message": "التصفية حسب حالة التسليم"
+  },
+  "outputs_activeFilters": {
+    "message": "المرشحات النشطة"
+  },
+  "outputs_activeFiltersJob": {
+    "message": "المراقب: {{name}}"
+  },
+  "outputs_activeFiltersRun": {
+    "message": "التشغيل: #{{id}}"
+  },
+  "outputs_activeFiltersDelivery": {
+    "message": "التسليم: {{status}}"
+  },
+  "outputs_deliveryIssuesBannerDescription": {
+    "message": "راجع عمليات التسليم الفاشلة أو الجزئية وافتح «النشاط» للتحقيق في إخفاقات المراقبين أو عمليات التشغيل."
+  },
+  "outputs_deliveryIssuesShowFailed": {
+    "message": "إظهار الفاشلة فقط"
+  },
+  "outputs_deliveryIssuesOpenRuns": {
+    "message": "فتح عمليات التشغيل الفاشلة"
+  },
+  "outputs_tableAria": {
+    "message": "جدول التقارير"
+  },
+  "outputs_expired": {
+    "message": "منتهي الصلاحية"
+  },
+  "outputs_never": {
+    "message": "أبداً"
+  },
+  "outputs_live_loadError": {
+    "message": "فشل تحديث التقارير."
+  },
+  "outputs_live_downloaded": {
+    "message": "نُزّل {{title}}."
+  },
+  "outputs_live_downloadError": {
+    "message": "تعذر تنزيل {{title}}."
+  },
+  "outputs_live_regenerated": {
+    "message": "أُعيد إنشاء {{title}}."
+  },
+  "outputs_live_regenerateError": {
+    "message": "تعذرت إعادة إنشاء {{title}}."
+  },
+  "outputs_live_deliveryChangedSingle": {
+    "message": "حُدِّثت حالة التسليم لـ {{title}}."
+  },
+  "outputs_live_deliveryChangedMultiple": {
+    "message": "حُدِّثت حالة التسليم للتقارير: {{count}}."
+  },
+  "outputs_deliveryOverflowTitle": {
+    "message": "حالات تسليم إضافية"
+  },
+  "outputs_deliveryOverflowAria": {
+    "message": "إظهار حالات التسليم الإضافية"
+  },
+  "outputs_deliveryOverflowCount": {
+    "message": "+{{count}} أخرى"
+  },
+  "outputs_deliveryStatus_failed": {
+    "message": "فشل"
+  },
+  "outputs_deliveryStatus_partial": {
+    "message": "جزئي"
+  },
+  "outputs_deliveryStatus_pending": {
+    "message": "معلّق"
+  },
+  "outputs_deliveryStatus_sent": {
+    "message": "أُرسل"
+  },
+  "outputs_deliveryStatus_stored": {
+    "message": "مخزّن"
+  },
+  "outputs_audioStatus_completed": {
+    "message": "مكتمل"
+  },
+  "outputs_audioStatus_ready": {
+    "message": "جاهز"
+  },
+  "outputs_audioStatus_fallback": {
+    "message": "بديل"
+  },
+  "outputs_audioStatus_partial": {
+    "message": "جزئي"
+  },
+  "outputs_audioStatus_queued": {
+    "message": "في قائمة الانتظار"
+  },
+  "outputs_audioStatus_pending": {
+    "message": "معلّق"
+  },
+  "outputs_audioStatus_running": {
+    "message": "قيد التشغيل"
+  },
+  "outputs_audioStatus_inProgress": {
+    "message": "قيد التنفيذ"
+  },
+  "outputs_audioStatus_failed": {
+    "message": "فشل"
+  },
+  "outputs_audioStatus_skipped": {
+    "message": "تم التخطي"
+  },
+  "outputs_audioStatus_disabled": {
+    "message": "معطّل"
+  },
+  "outputs_audioStatus_skippedNoItems": {
+    "message": "تم التخطي: لا توجد عناصر"
+  },
+  "outputs_audioStatus_configurationRequired": {
+    "message": "يلزم الإعداد"
+  },
+  "outputs_audioStatus_queueUnavailable": {
+    "message": "قائمة الانتظار غير متاحة"
+  },
+  "outputs_audioStatus_dead": {
+    "message": "متوقف نهائياً"
+  },
+  "outputs_audioStatus_cancelled": {
+    "message": "ملغى"
+  },
+  "outputs_audioStatus_enqueueFailed": {
+    "message": "فشلت الإضافة إلى قائمة الانتظار"
+  },
+  "outputs_audioStatus_error": {
+    "message": "خطأ"
+  },
+  "outputs_audioStatus_unknown": {
+    "message": "غير معروف"
+  },
+  "outputs_audioArtifactsLabel": {
+    "message": "المخرجات الصوتية"
+  },
+  "outputs_audioStale": {
+    "message": "قديم"
+  },
+  "outputs_audioSupersededBy": {
+    "message": "استُبدل بـ {{requestId}}"
+  },
+  "outputs_audioFallback": {
+    "message": "البديل: {{reason}}"
+  },
+  "outputs_audioError": {
+    "message": "الخطأ: {{error}}"
+  },
+  "outputs_audioTaskId": {
+    "message": "المهمة: {{taskId}}"
+  },
+  "outputs_audioQueueName": {
+    "message": "قائمة الانتظار: {{queue}}"
+  },
+  "outputs_openAudioArtifact": {
+    "message": "فتح"
+  },
+  "outputs_openAudioArtifactAria": {
+    "message": "فتح {{label}}"
+  },
+  "outputs_noContent": {
+    "message": "لا يتوفر محتوى"
+  },
+  "outputs_openInNewTab": {
+    "message": "فتح في علامة تبويب جديدة"
+  },
+  "outputs_storagePath": {
+    "message": "الملف المخزّن"
+  },
+  "outputs_audioPlayerLabel": {
+    "message": "تشغيل الصوت"
+  },
+  "outputs_audioPlayerUnsupported": {
+    "message": "لا يدعم متصفحك تشغيل الصوت."
+  },
+  "outputs_rendered": {
+    "message": "المعروض"
+  },
+  "outputs_source": {
+    "message": "المصدر"
+  },
+  "outputs_regenerate": {
+    "message": "إعادة الإنشاء"
+  },
+  "outputs_regenerated": {
+    "message": "أُعيد إنشاء المخرجات"
+  },
+  "outputs_regenerateError": {
+    "message": "تعذرت إعادة إنشاء المخرجات"
+  },
+  "outputs_regenerateTitle": {
+    "message": "إعادة إنشاء المخرجات"
+  },
+  "outputs_templateLabel": {
+    "message": "القالب"
+  },
+  "outputs_templateVersionLabel": {
+    "message": "إصدار القالب"
+  },
+  "outputs_templateVersionPlaceholder": {
+    "message": "الأحدث/الافتراضي"
+  },
+  "outputs_templateUnknown": {
+    "message": "غير معروف"
+  },
+  "outputs_deliveryStatusLabel": {
+    "message": "حالة التسليم"
+  },
+  "outputs_provenanceLabel": {
+    "message": "المصدر الأصلي"
+  },
+  "outputs_provenanceDescription": {
+    "message": "المراقب #{{job}} • التشغيل #{{run}} • المُخرَج: {{artifact}}"
+  },
+  "outputs_regenerateAudioTemplateHint": {
+    "message": "تُعاد إنشاء المخرجات الصوتية بإعدادات الصوت الخاصة بالتشغيل. تجاوزات القالب غير متاحة."
+  },
+  "outputs_templatePlaceholder": {
+    "message": "اختر قالباً"
+  },
+  "outputs_titleLabel": {
+    "message": "العنوان"
+  },
+  "outputs_titlePlaceholder": {
+    "message": "عنوان بديل اختياري"
+  },
+  "outputs_columns_title": {
+    "message": "العنوان"
+  },
+  "outputs_columns_job": {
+    "message": "المراقب"
+  },
+  "outputs_columns_run": {
+    "message": "التشغيل"
+  },
+  "outputs_columns_format": {
+    "message": "التنسيق"
+  },
+  "outputs_columns_created": {
+    "message": "تاريخ الإنشاء"
+  },
+  "outputs_columns_delivery": {
+    "message": "التسليم"
+  },
+  "outputs_columns_readiness": {
+    "message": "الجاهزية"
+  },
+  "outputs_columns_expires": {
+    "message": "تاريخ الانتهاء"
+  },
+  "outputs_columns_actions": {
+    "message": "الإجراءات"
+  },
+  "templates_title": {
+    "message": "القوالب"
+  },
+  "templates_fetchError": {
+    "message": "تعذر تحميل القوالب"
+  },
+  "templates_loadError": {
+    "message": "تعذر تحميل القالب"
+  },
+  "templates_saveError": {
+    "message": "تعذر حفظ القالب"
+  },
+  "templates_deleteError": {
+    "message": "تعذر حذف القالب"
+  },
+  "templates_deleteUsageLookupError": {
+    "message": "تعذر التحقق من استخدام المراقبين النشطين قبل الحذف."
+  },
+  "templates_created": {
+    "message": "أُنشئ القالب"
+  },
+  "templates_updated": {
+    "message": "حُدِّث القالب"
+  },
+  "templates_deleted": {
+    "message": "حُذف القالب"
+  },
+  "templates_create": {
+    "message": "إنشاء قالب"
+  },
+  "templates_createFirst": {
+    "message": "أنشئ أول قالب"
+  },
+  "templates_edit": {
+    "message": "تعديل"
+  },
+  "templates_delete": {
+    "message": "حذف"
+  },
+  "templates_deleteConfirm": {
+    "message": "حذف هذا القالب؟"
+  },
+  "templates_deleteConfirmDescription": {
+    "message": "لا يمكن التراجع عن هذا الإجراء."
+  },
+  "templates_deleteConfirmForce": {
+    "message": "الحذف على أي حال"
+  },
+  "templates_deleteConfirmInUseTitle": {
+    "message": "القالب مستخدم من مراقبين نشطين"
+  },
+  "templates_empty": {
+    "message": "لا توجد قوالب بعد"
+  },
+  "templates_tableAria": {
+    "message": "جدول القوالب"
+  },
+  "templates_noDescription": {
+    "message": "بلا وصف"
+  },
+  "templates_versionLabel": {
+    "message": "الإصدار"
+  },
+  "templates_latestVersion": {
+    "message": "الأحدث"
+  },
+  "templates_historyLabel": {
+    "message": "السجل"
+  },
+  "templates_createTitle": {
+    "message": "إنشاء قالب"
+  },
+  "templates_editTitle": {
+    "message": "تعديل القالب"
+  },
+  "templates_nameRequired": {
+    "message": "الاسم مطلوب"
+  },
+  "templates_contentRequired": {
+    "message": "محتوى القالب مطلوب"
+  },
+  "templates_contentPlaceholder": {
+    "message": "ابدأ بنص عادي أو Markdown. يمكن للمستخدمين المتقدمين إضافة وسوم Jinja2 لاحقاً."
+  },
+  "templates_descriptionPlaceholder": {
+    "message": "وصف اختياري..."
+  },
+  "templates_modeLabel": {
+    "message": "وضع التحرير"
+  },
+  "templates_modeBasic": {
+    "message": "أساسي"
+  },
+  "templates_modeAdvanced": {
+    "message": "متقدم"
+  },
+  "templates_modeHelpBasic": {
+    "message": "الوضع الأساسي بلا برمجة: اختر وصفة، وعدّل النص، وعاين المخرجات."
+  },
+  "templates_modeHelpAdvanced": {
+    "message": "يضيف الوضع المتقدم مقتطفات Jinja2 ووثائق المتغيرات وأدوات الإصدارات."
+  },
+  "templates_modeHiddenToolsNotice": {
+    "message": "أدوات القوالب المتقدمة مخفية في الوضع الأساسي. يُحتفظ بالمحتوى وسياق الإصدار."
+  },
+  "templates_modeVersionToolsHidden": {
+    "message": "أدوات الإصدارات متاحة في الوضع المتقدم."
+  },
+  "templates_visualOutOfSyncTitle": {
+    "message": "قد لا يكون التخطيط المرئي متزامناً"
+  },
+  "templates_visualOutOfSyncDescription": {
+    "message": "عُدِّل القالب في وضع الشيفرة وقد يحتاج تخطيط الكتل المرئي إلى إصلاح."
+  },
+  "templates_repairVisualLayout": {
+    "message": "إصلاح التخطيط"
+  },
+  "templates_repairVisualLayoutSuccess": {
+    "message": "أُعيدت مزامنة التخطيط المرئي من شيفرة القالب الحالية."
+  },
+  "templates_modeBasicEditorHint": {
+    "message": "ابدأ في الوضع الأساسي بنص عادي أو Markdown. انتقل إلى الوضع المتقدم فقط إن احتجت إلى متغيرات أو حلقات أو أدوات الإصدارات."
+  },
+  "templates_syntaxErrorBeforeSave": {
+    "message": "تعذر حفظ القالب. صحّح أخطاء الصياغة، ثم حاول مجدداً."
+  },
+  "templates_recipe_title": {
+    "message": "منشئ الوصفات"
+  },
+  "templates_recipe_recipeType": {
+    "message": "وصفة القالب"
+  },
+  "templates_recipe_apply": {
+    "message": "تطبيق الوصفة"
+  },
+  "templates_recipe_applied": {
+    "message": "طُبّقت وصفة القالب."
+  },
+  "templates_recipe_briefingMd": {
+    "message": "موجز (Markdown)"
+  },
+  "templates_recipe_briefingMdDescription": {
+    "message": "تخطيط ملخص يومي مع ملخص وإدخالات لكل عنصر."
+  },
+  "templates_recipe_newsletterHtml": {
+    "message": "نشرة إخبارية (HTML)"
+  },
+  "templates_recipe_newsletterHtmlDescription": {
+    "message": "موجز HTML مناسب للبريد الإلكتروني مع أقسام أخبار مرتبطة."
+  },
+  "templates_recipe_meceMd": {
+    "message": "تحليل MECE (Markdown)"
+  },
+  "templates_recipe_meceMdDescription": {
+    "message": "يجمع المستجدات في فئات متمايزة لتحليلها."
+  },
+  "templates_recipe_options_includeExecutiveSummary": {
+    "message": "تضمين قسم الملخص التنفيذي"
+  },
+  "templates_recipe_options_includeLinks": {
+    "message": "تضمين روابط المصادر"
+  },
+  "templates_recipe_options_includePublishedAt": {
+    "message": "تضمين طابع وقت النشر"
+  },
+  "templates_recipe_options_includeTags": {
+    "message": "تضمين وسوم العناصر"
+  },
+  "templates_columns_name": {
+    "message": "الاسم"
+  },
+  "templates_columns_description": {
+    "message": "الوصف"
+  },
+  "templates_columns_format": {
+    "message": "التنسيق"
+  },
+  "templates_columns_updated": {
+    "message": "آخر تحديث"
+  },
+  "templates_columns_actions": {
+    "message": "الإجراءات"
+  },
+  "templates_fields_name": {
+    "message": "اسم القالب"
+  },
+  "templates_fields_description": {
+    "message": "الوصف"
+  },
+  "templates_fields_format": {
+    "message": "تنسيق المخرجات"
+  },
+  "templates_quickInsert": {
+    "message": "مقتطفات للإدراج السريع"
+  },
+  "templates_openDocs": {
+    "message": "فتح المتغيرات وسياق العينة"
+  },
+  "templates_snippetLoop": {
+    "message": "حلقة العناصر"
+  },
+  "templates_snippetTallies": {
+    "message": "أعداد المرشحات"
+  },
+  "templates_snippetSummary": {
+    "message": "كتلة الملخص"
+  },
+  "templates_snippetGeneratedAt": {
+    "message": "طابع وقت الإنشاء"
+  },
+  "templates_editor_tab": {
+    "message": "المحرر"
+  },
+  "templates_preview_tab": {
+    "message": "المعاينة"
+  },
+  "templates_preview_note": {
+    "message": "تعرض المعاينة الترميز المُصيَّر فقط؛ لا يُقيَّم منطق Jinja2."
+  },
+  "templates_preview_empty": {
+    "message": "لا شيء للمعاينة بعد."
+  },
+  "templates_preview_mode_static": {
+    "message": "ترميز ثابت"
+  },
+  "templates_preview_mode_live": {
+    "message": "مباشر (تصيير ببيانات التشغيل)"
+  },
+  "templates_preview_runPlaceholder": {
+    "message": "اختر تشغيلاً…"
+  },
+  "templates_preview_staticNote": {
+    "message": "تُصيّر المعاينة الثابتة Markdown/HTML محلياً ولا تُقيّم بنى التحكم في Jinja2."
+  },
+  "templates_preview_liveNote": {
+    "message": "تُصيّر المعاينة المباشرة ببيانات من تشغيل مكتمل للتحقق من الحلقات والمتغيرات والشروط."
+  },
+  "templates_preview_noRunsTitle": {
+    "message": "لا توجد عمليات تشغيل مكتملة للمعاينة المباشرة."
+  },
+  "templates_preview_noRunsDescription": {
+    "message": "شغّل مراقباً مرة واحدة من «النشاط»، ثم عد إلى هنا لمعاينة القوالب ببيانات حقيقية."
+  },
+  "templates_preview_selectRunTitle": {
+    "message": "اختر تشغيلاً لمعاينة القالب ببيانات حقيقية."
+  },
+  "templates_preview_renderWarningsTitle": {
+    "message": "تحذيرات التصيير"
+  },
+  "templates_preview_renderErrorTitle": {
+    "message": "فشلت المعاينة المباشرة"
+  },
+  "templates_preview_renderErrorHint": {
+    "message": "تحقق من صياغة القالب أو اختر تشغيلاً آخر، ثم جرّب المعاينة المباشرة مجدداً."
+  },
+  "templates_preview_liveEmpty": {
+    "message": "لا يوجد محتوى للمعاينة بعد. سيُصيَّر القالب بعد مهلة قصيرة."
+  },
+  "templates_docs_tab": {
+    "message": "المتغيرات"
+  },
+  "templates_docs_title": {
+    "message": "المتغيرات المتاحة"
+  },
+  "templates_docs_description": {
+    "message": "هذه المتغيرات متاحة في قالب Jinja2."
+  },
+  "templates_docs_sampleContextTitle": {
+    "message": "حمولة سياق العينة"
+  },
+  "templates_docs_hint": {
+    "message": "استخدم صياغة Jinja2: {% for item in items %}، {{ item.title }}، {% if condition %}، إلخ."
+  },
+  "settings_title": {
+    "message": "الإعدادات"
+  },
+  "settings_fetchError": {
+    "message": "تعذر تحميل الإعدادات"
+  },
+  "settings_unavailable": {
+    "message": "الإعدادات غير متاحة"
+  },
+  "settings_unavailableDesc": {
+    "message": "تعذر تحميل إعدادات الخادم. تأكد من أن الخادم يعمل."
+  },
+  "settings_diagnostics_title": {
+    "message": "التشخيصات الداخلية"
+  },
+  "settings_diagnostics_forumsEnabled": {
+    "message": "المنتديات مفعّلة"
+  },
+  "settings_diagnostics_forumsDefaultTopN": {
+    "message": "أعلى N الافتراضي للمنتديات"
+  },
+  "settings_diagnostics_sharingMode": {
+    "message": "وضع المشاركة"
+  },
+  "settings_diagnostics_backend": {
+    "message": "الواجهة الخلفية لقوائم المراقبة"
+  },
+  "settings_diagnostics_note": {
+    "message": "التشخيصات الداخلية مفعّلة في هذه البيئة."
+  },
+  "settings_clusters_jobPlaceholder": {
+    "message": "اختر مراقباً"
+  },
+  "settings_clusters_toggleAria": {
+    "message": "تبديل الاشتراك في {{cluster}}"
+  },
+  "settings_clusters_idLabel": {
+    "message": "المعرّف {{id}}"
+  },
+  "settings_clusters_columns_updated": {
+    "message": "آخر تحديث"
+  },
+  "items_savedViews_imported_zero": {
+    "message": "لم يُستورد أي عرض محفوظ."
+  },
+  "items_savedViews_imported_one": {
+    "message": "استُورد عرض محفوظ واحد."
+  },
+  "items_savedViews_imported_two": {
+    "message": "استُورد عرضان محفوظان."
+  },
+  "items_savedViews_imported_few": {
+    "message": "استُوردت {{count}} عروض محفوظة."
+  },
+  "items_savedViews_imported_many": {
+    "message": "استُورد {{count}} عرضاً محفوظاً."
+  },
+  "items_savedViews_imported_other": {
+    "message": "استُورد {{count}} عرض محفوظ."
+  },
+  "items_savedViews_importPartialError_zero": {
+    "message": "لا توجد عروض محفوظة تعذر استيرادها."
+  },
+  "items_savedViews_importPartialError_one": {
+    "message": "تعذر استيراد عرض محفوظ واحد، ويمكن إعادة المحاولة."
+  },
+  "items_savedViews_importPartialError_two": {
+    "message": "تعذر استيراد عرضين محفوظين، ويمكن إعادة المحاولة."
+  },
+  "items_savedViews_importPartialError_few": {
+    "message": "تعذر استيراد {{count}} عروض محفوظة، ويمكن إعادة المحاولة."
+  },
+  "items_savedViews_importPartialError_many": {
+    "message": "تعذر استيراد {{count}} عرضاً محفوظاً، ويمكن إعادة المحاولة."
+  },
+  "items_savedViews_importPartialError_other": {
+    "message": "تعذر استيراد {{count}} عرض محفوظ، ويمكن إعادة المحاولة."
+  },
+  "items_alertSummary_total_zero": {
+    "message": "لا مطابقات"
+  },
+  "items_alertSummary_total_one": {
+    "message": "مطابقة واحدة"
+  },
+  "items_alertSummary_total_two": {
+    "message": "مطابقتان"
+  },
+  "items_alertSummary_total_few": {
+    "message": "{{count}} مطابقات"
+  },
+  "items_alertSummary_total_many": {
+    "message": "{{count}} مطابقة"
+  },
+  "items_alertSummary_total_other": {
+    "message": "{{count}} مطابقة"
+  },
+  "jobs_form_confirmationEmail_zero": {
+    "message": "لن يرسل التسليم بالبريد الإلكتروني أي عملية تشغيل لعدم وجود مستلمين."
+  },
+  "jobs_form_confirmationEmail_one": {
+    "message": "سيرسل التسليم بالبريد الإلكتروني كل عملية تشغيل إلى مستلم واحد."
+  },
+  "jobs_form_confirmationEmail_two": {
+    "message": "سيرسل التسليم بالبريد الإلكتروني كل عملية تشغيل إلى مستلمَين اثنين."
+  },
+  "jobs_form_confirmationEmail_few": {
+    "message": "سيرسل التسليم بالبريد الإلكتروني كل عملية تشغيل إلى {{count}} مستلمين."
+  },
+  "jobs_form_confirmationEmail_many": {
+    "message": "سيرسل التسليم بالبريد الإلكتروني كل عملية تشغيل إلى {{count}} مستلماً."
+  },
+  "jobs_form_confirmationEmail_other": {
+    "message": "سيرسل التسليم بالبريد الإلكتروني كل عملية تشغيل إلى {{count}} مستلم."
+  },
+  "jobs_form_liveSummary_deliveryEmail_zero": {
+    "message": "التسليم بالبريد الإلكتروني (لا مستلمين)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_one": {
+    "message": "التسليم بالبريد الإلكتروني (مستلم واحد)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_two": {
+    "message": "التسليم بالبريد الإلكتروني (مستلمان)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_few": {
+    "message": "التسليم بالبريد الإلكتروني ({{count}} مستلمين)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_many": {
+    "message": "التسليم بالبريد الإلكتروني ({{count}} مستلماً)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_other": {
+    "message": "التسليم بالبريد الإلكتروني ({{count}} مستلم)"
+  },
+  "jobs_deleteConfirmActiveRunsWarning_zero": {
+    "message": "ليس لدى هذا المراقب عمليات تشغيل نشطة أو معلقة. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_one": {
+    "message": "لدى هذا المراقب عملية تشغيل واحدة نشطة أو معلقة. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_two": {
+    "message": "لدى هذا المراقب عمليتا تشغيل نشطتان أو معلقتان. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_few": {
+    "message": "لدى هذا المراقب {{count}} عمليات تشغيل نشطة أو معلقة. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_many": {
+    "message": "لدى هذا المراقب {{count}} عملية تشغيل نشطة أو معلقة. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_other": {
+    "message": "لدى هذا المراقب {{count}} عملية تشغيل نشطة أو معلقة. لن يؤدي حذفه إلى إلغاء عمليات التشغيل الجارية."
+  },
+  "outputs_deliveryIssuesBannerTitle_zero": {
+    "message": "لم تُكتشف مشكلات تسليم في أي تقرير."
+  },
+  "outputs_deliveryIssuesBannerTitle_one": {
+    "message": "اكتُشفت مشكلات تسليم في تقرير واحد."
+  },
+  "outputs_deliveryIssuesBannerTitle_two": {
+    "message": "اكتُشفت مشكلات تسليم في تقريرين."
+  },
+  "outputs_deliveryIssuesBannerTitle_few": {
+    "message": "اكتُشفت مشكلات تسليم في {{count}} تقارير."
+  },
+  "outputs_deliveryIssuesBannerTitle_many": {
+    "message": "اكتُشفت مشكلات تسليم في {{count}} تقريراً."
+  },
+  "outputs_deliveryIssuesBannerTitle_other": {
+    "message": "اكتُشفت مشكلات تسليم في {{count}} تقرير."
+  },
+  "runs_detail_filteredSampleSummary_zero": {
+    "message": "لا توجد عناصر مُصفّاة مؤخراً لعرضها للتشخيص السريع."
+  },
+  "runs_detail_filteredSampleSummary_one": {
+    "message": "عرض عنصر واحد مُصفّى مؤخراً للتشخيص السريع."
+  },
+  "runs_detail_filteredSampleSummary_two": {
+    "message": "عرض عنصرين مُصفّيين مؤخراً للتشخيص السريع."
+  },
+  "runs_detail_filteredSampleSummary_few": {
+    "message": "عرض {{count}} عناصر مُصفّاة مؤخراً للتشخيص السريع."
+  },
+  "runs_detail_filteredSampleSummary_many": {
+    "message": "عرض {{count}} عنصراً مُصفّى مؤخراً للتشخيص السريع."
+  },
+  "runs_detail_filteredSampleSummary_other": {
+    "message": "عرض {{count}} عنصر مُصفّى مؤخراً للتشخيص السريع."
+  },
+  "sources_form_testSourceSuccess_zero": {
+    "message": "نجح الاختبار: لم يُعثر على أي عنصر معاينة."
+  },
+  "sources_form_testSourceSuccess_one": {
+    "message": "نجح الاختبار: عُثر على عنصر معاينة واحد."
+  },
+  "sources_form_testSourceSuccess_two": {
+    "message": "نجح الاختبار: عُثر على عنصرَي معاينة."
+  },
+  "sources_form_testSourceSuccess_few": {
+    "message": "نجح الاختبار: عُثر على {{count}} عناصر معاينة."
+  },
+  "sources_form_testSourceSuccess_many": {
+    "message": "نجح الاختبار: عُثر على {{count}} عنصر معاينة."
+  },
+  "sources_form_testSourceSuccess_other": {
+    "message": "نجح الاختبار: عُثر على {{count}} عنصر معاينة."
+  },
+  "sources_importRetryFailedSuccess_zero": {
+    "message": "لم تُعَد محاولة أي خلاصة فاشلة."
+  },
+  "sources_importRetryFailedSuccess_one": {
+    "message": "أُعيدت محاولة خلاصة فاشلة واحدة."
+  },
+  "sources_importRetryFailedSuccess_two": {
+    "message": "أُعيدت محاولة خلاصتين فاشلتين."
+  },
+  "sources_importRetryFailedSuccess_few": {
+    "message": "أُعيدت محاولة {{count}} خلاصات فاشلة."
+  },
+  "sources_importRetryFailedSuccess_many": {
+    "message": "أُعيدت محاولة {{count}} خلاصة فاشلة."
+  },
+  "sources_importRetryFailedSuccess_other": {
+    "message": "أُعيدت محاولة {{count}} خلاصة فاشلة."
+  },
+  "sources_importFailedCount_zero": {
+    "message": "لا توجد خلاصات فاشلة جاهزة لإجراءات الاسترداد."
+  },
+  "sources_importFailedCount_one": {
+    "message": "توجد خلاصة فاشلة واحدة جاهزة لإجراءات الاسترداد."
+  },
+  "sources_importFailedCount_two": {
+    "message": "توجد خلاصتان فاشلتان جاهزتان لإجراءات الاسترداد."
+  },
+  "sources_importFailedCount_few": {
+    "message": "توجد {{count}} خلاصات فاشلة جاهزة لإجراءات الاسترداد."
+  },
+  "sources_importFailedCount_many": {
+    "message": "توجد {{count}} خلاصة فاشلة جاهزة لإجراءات الاسترداد."
+  },
+  "sources_importFailedCount_other": {
+    "message": "توجد {{count}} خلاصة فاشلة جاهزة لإجراءات الاسترداد."
+  },
+  "sources_importConfirm_zero": {
+    "message": "استيراد {{count}} خلاصة"
+  },
+  "sources_importConfirm_one": {
+    "message": "استيراد خلاصة واحدة"
+  },
+  "sources_importConfirm_two": {
+    "message": "استيراد خلاصتين"
+  },
+  "sources_importConfirm_few": {
+    "message": "استيراد {{count}} خلاصات"
+  },
+  "sources_importConfirm_many": {
+    "message": "استيراد {{count}} خلاصة"
+  },
+  "sources_importConfirm_other": {
+    "message": "استيراد {{count}} خلاصة"
+  },
+  "sources_deleteConfirmInUseDescription_zero": {
+    "message": "لا يستخدم هذه الخلاصةَ أي مراقب نشط. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseDescription_one": {
+    "message": "يستخدم هذه الخلاصةَ مراقب نشط واحد. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseDescription_two": {
+    "message": "يستخدم هذه الخلاصةَ مراقبان نشطان. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseDescription_few": {
+    "message": "يستخدم هذه الخلاصةَ {{count}} مراقبين نشطين. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseDescription_many": {
+    "message": "يستخدم هذه الخلاصةَ {{count}} مراقباً نشطاً. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseDescription_other": {
+    "message": "يستخدم هذه الخلاصةَ {{count}} مراقب نشط. قد يؤدي حذفها إلى تعطيل عمليات التشغيل المجدولة."
+  },
+  "sources_deleteConfirmInUseMore_zero": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_deleteConfirmInUseMore_two": {
+    "message": "+{{count}} مراقبان نشطان آخران"
+  },
+  "sources_deleteConfirmInUseMore_few": {
+    "message": "+{{count}} مراقبين نشطين آخرين"
+  },
+  "sources_deleteConfirmInUseMore_many": {
+    "message": "+{{count}} مراقباً نشطاً آخر"
+  },
+  "sources_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_bulkDeleteConfirmInUseSummary_zero": {
+    "message": "{{count}} من الخلاصات المحددة يستخدمها {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_one": {
+    "message": "خلاصة محددة واحدة يستخدمها {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_two": {
+    "message": "خلاصتان محددتان يستخدمهما {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_few": {
+    "message": "{{count}} خلاصات محددة يستخدمها {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_many": {
+    "message": "{{count}} خلاصة محددة يستخدمها {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_other": {
+    "message": "{{count}} خلاصة محددة يستخدمها {{monitors}}."
+  },
+  "sources_activeMonitorCount_zero": {
+    "message": "{{count}} مراقب نشط"
+  },
+  "sources_activeMonitorCount_one": {
+    "message": "مراقب نشط واحد"
+  },
+  "sources_activeMonitorCount_two": {
+    "message": "مراقبان نشطان"
+  },
+  "sources_activeMonitorCount_few": {
+    "message": "{{count}} مراقبين نشطين"
+  },
+  "sources_activeMonitorCount_many": {
+    "message": "{{count}} مراقباً نشطاً"
+  },
+  "sources_activeMonitorCount_other": {
+    "message": "{{count}} مراقب نشط"
+  },
+  "sources_bulkDeleteConfirmInUseMore_zero": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_bulkDeleteConfirmInUseMore_one": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_bulkDeleteConfirmInUseMore_two": {
+    "message": "+{{count}} مراقبان نشطان آخران"
+  },
+  "sources_bulkDeleteConfirmInUseMore_few": {
+    "message": "+{{count}} مراقبين نشطين آخرين"
+  },
+  "sources_bulkDeleteConfirmInUseMore_many": {
+    "message": "+{{count}} مراقباً نشطاً آخر"
+  },
+  "sources_bulkDeleteConfirmInUseMore_other": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "sources_checkNowSuccess_zero": {
+    "message": "لم يُتحقق من أي خلاصة"
+  },
+  "sources_checkNowSuccess_one": {
+    "message": "تم التحقق من خلاصة واحدة"
+  },
+  "sources_checkNowSuccess_two": {
+    "message": "تم التحقق من خلاصتين"
+  },
+  "sources_checkNowSuccess_few": {
+    "message": "تم التحقق من {{count}} خلاصات"
+  },
+  "sources_checkNowSuccess_many": {
+    "message": "تم التحقق من {{count}} خلاصة"
+  },
+  "sources_checkNowSuccess_other": {
+    "message": "تم التحقق من {{count}} خلاصة"
+  },
+  "sources_checkNowPartial_zero": {
+    "message": "تم التحقق من {{count}} خلاصة، فشل منها {{failed}}"
+  },
+  "sources_checkNowPartial_one": {
+    "message": "تم التحقق من خلاصة واحدة، فشل منها {{failed}}"
+  },
+  "sources_checkNowPartial_two": {
+    "message": "تم التحقق من خلاصتين، فشل منها {{failed}}"
+  },
+  "sources_checkNowPartial_few": {
+    "message": "تم التحقق من {{count}} خلاصات، فشل منها {{failed}}"
+  },
+  "sources_checkNowPartial_many": {
+    "message": "تم التحقق من {{count}} خلاصة، فشل منها {{failed}}"
+  },
+  "sources_checkNowPartial_other": {
+    "message": "تم التحقق من {{count}} خلاصة، فشل منها {{failed}}"
+  },
+  "sources_groupCount_zero": {
+    "message": "لا مجموعات"
+  },
+  "sources_groupCount_one": {
+    "message": "مجموعة واحدة"
+  },
+  "sources_groupCount_two": {
+    "message": "مجموعتان"
+  },
+  "sources_groupCount_few": {
+    "message": "{{count}} مجموعات"
+  },
+  "sources_groupCount_many": {
+    "message": "{{count}} مجموعة"
+  },
+  "sources_groupCount_other": {
+    "message": "{{count}} مجموعة"
+  },
+  "sources_tagCount_zero": {
+    "message": "لا وسوم"
+  },
+  "sources_tagCount_one": {
+    "message": "وسم واحد"
+  },
+  "sources_tagCount_two": {
+    "message": "وسمان"
+  },
+  "sources_tagCount_few": {
+    "message": "{{count}} وسوم"
+  },
+  "sources_tagCount_many": {
+    "message": "{{count}} وسماً"
+  },
+  "sources_tagCount_other": {
+    "message": "{{count}} وسم"
+  },
+  "templates_deleteConfirmInUseDescription_zero": {
+    "message": "لا يستخدم هذا القالبَ أي مراقب نشط. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseDescription_one": {
+    "message": "يستخدم هذا القالبَ مراقب نشط واحد. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseDescription_two": {
+    "message": "يستخدم هذا القالبَ مراقبان نشطان. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseDescription_few": {
+    "message": "يستخدم هذا القالبَ {{count}} مراقبين نشطين. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseDescription_many": {
+    "message": "يستخدم هذا القالبَ {{count}} مراقباً نشطاً. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseDescription_other": {
+    "message": "يستخدم هذا القالبَ {{count}} مراقب نشط. قد يؤثر حذفه في التقارير المجدولة."
+  },
+  "templates_deleteConfirmInUseMore_zero": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "templates_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "templates_deleteConfirmInUseMore_two": {
+    "message": "+{{count}} مراقبان نشطان آخران"
+  },
+  "templates_deleteConfirmInUseMore_few": {
+    "message": "+{{count}} مراقبين نشطين آخرين"
+  },
+  "templates_deleteConfirmInUseMore_many": {
+    "message": "+{{count}} مراقباً نشطاً آخر"
+  },
+  "templates_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} مراقب نشط آخر"
+  },
+  "templates_versionCount_zero": {
+    "message": "لا إصدارات"
+  },
+  "templates_versionCount_one": {
+    "message": "إصدار واحد"
+  },
+  "templates_versionCount_two": {
+    "message": "إصداران"
+  },
+  "templates_versionCount_few": {
+    "message": "{{count}} إصدارات"
+  },
+  "templates_versionCount_many": {
+    "message": "{{count}} إصداراً"
+  },
+  "templates_versionCount_other": {
+    "message": "{{count}} إصدار"
+  },
+  "reports_builder_queuedCount_zero": {
+    "message": "لا تحديثات في قائمة الانتظار"
+  },
+  "reports_builder_queuedCount_one": {
+    "message": "تحديث واحد في قائمة الانتظار"
+  },
+  "reports_builder_queuedCount_two": {
+    "message": "تحديثان في قائمة الانتظار"
+  },
+  "reports_builder_queuedCount_few": {
+    "message": "{{count}} تحديثات في قائمة الانتظار"
+  },
+  "reports_builder_queuedCount_many": {
+    "message": "{{count}} تحديثاً في قائمة الانتظار"
+  },
+  "reports_builder_queuedCount_other": {
+    "message": "{{count}} تحديث في قائمة الانتظار"
+  },
+  "reports_builder_sourceCount_zero": {
+    "message": "لا مصادر"
+  },
+  "reports_builder_sourceCount_one": {
+    "message": "مصدر واحد"
+  },
+  "reports_builder_sourceCount_two": {
+    "message": "مصدران"
+  },
+  "reports_builder_sourceCount_few": {
+    "message": "{{count}} مصادر"
+  },
+  "reports_builder_sourceCount_many": {
+    "message": "{{count}} مصدراً"
+  },
+  "reports_builder_sourceCount_other": {
+    "message": "{{count}} مصدر"
+  },
+  "reports_builder_excludedCount_zero": {
+    "message": "لا تحديثات خارج قائمة الانتظار"
+  },
+  "reports_builder_excludedCount_one": {
+    "message": "تحديث واحد خارج قائمة الانتظار"
+  },
+  "reports_builder_excludedCount_two": {
+    "message": "تحديثان خارج قائمة الانتظار"
+  },
+  "reports_builder_excludedCount_few": {
+    "message": "{{count}} تحديثات خارج قائمة الانتظار"
+  },
+  "reports_builder_excludedCount_many": {
+    "message": "{{count}} تحديثاً خارج قائمة الانتظار"
+  },
+  "reports_builder_excludedCount_other": {
+    "message": "{{count}} تحديث خارج قائمة الانتظار"
+  },
+  "jobs_scope_summary_feedCount_zero": {
+    "message": "لا خلاصات"
+  },
+  "jobs_scope_summary_feedCount_one": {
+    "message": "خلاصة واحدة"
+  },
+  "jobs_scope_summary_feedCount_two": {
+    "message": "خلاصتان"
+  },
+  "jobs_scope_summary_feedCount_few": {
+    "message": "{{count}} خلاصات"
+  },
+  "jobs_scope_summary_feedCount_many": {
+    "message": "{{count}} خلاصة"
+  },
+  "jobs_scope_summary_feedCount_other": {
+    "message": "{{count}} خلاصة"
+  },
+  "jobs_scope_summary_groupCount_zero": {
+    "message": "لا مجموعات"
+  },
+  "jobs_scope_summary_groupCount_one": {
+    "message": "مجموعة واحدة"
+  },
+  "jobs_scope_summary_groupCount_two": {
+    "message": "مجموعتان"
+  },
+  "jobs_scope_summary_groupCount_few": {
+    "message": "{{count}} مجموعات"
+  },
+  "jobs_scope_summary_groupCount_many": {
+    "message": "{{count}} مجموعة"
+  },
+  "jobs_scope_summary_groupCount_other": {
+    "message": "{{count}} مجموعة"
+  },
+  "jobs_scope_summary_tagCount_zero": {
+    "message": "لا وسوم"
+  },
+  "jobs_scope_summary_tagCount_one": {
+    "message": "وسم واحد"
+  },
+  "jobs_scope_summary_tagCount_two": {
+    "message": "وسمان"
+  },
+  "jobs_scope_summary_tagCount_few": {
+    "message": "{{count}} وسوم"
+  },
+  "jobs_scope_summary_tagCount_many": {
+    "message": "{{count}} وسماً"
+  },
+  "jobs_scope_summary_tagCount_other": {
+    "message": "{{count}} وسم"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceUrl": {
+    "message": "https://example.com/feed.xml"
+  },
+  "sources_columns_url": {
+    "message": "URL"
+  },
+  "sources_form_url": {
+    "message": "URL"
+  },
+  "jobs_form_audioBackgroundTrackPlaceholder": {
+    "message": "file:///path/to/bed.mp3"
+  },
+  "runs_detail_itemsSourceReference": {
+    "message": "#{{id}}"
+  },
+  "templates_namePlaceholder": {
+    "message": "my-briefing-template"
+  },
+  "settings_diagnostics_adminCrossUser": {
+    "message": "admin_cross_user"
+  },
+  "sources_compactSummary": {
+    "message": "{{groups}} • {{tags}}"
+  },
+  "commandPalette_commands_exportRuns": {
+    "message": "تصدير النشاط بصيغة CSV"
+  },
+  "commandPalette_commands_exportSources": {
+    "message": "تصدير الخلاصات بصيغة OPML"
+  },
+  "containers_create": {
+    "message": "إنشاء قائمة مراقبة"
+  },
+  "containers_createTitle": {
+    "message": "إنشاء قائمة مراقبة"
+  },
+  "containers_created": {
+    "message": "أُنشئت قائمة المراقبة"
+  },
+  "containers_descriptionLabel": {
+    "message": "الوصف"
+  },
+  "containers_domainLabel": {
+    "message": "المجال"
+  },
+  "containers_editTitle": {
+    "message": "تعديل قائمة المراقبة"
+  },
+  "containers_emptyDescription": {
+    "message": "استخدم قائمة المراقبة مساحة عمل للخلاصات والمراقبين والنشاط والتحديثات والتقارير."
+  },
+  "containers_emptyTitle": {
+    "message": "أنشئ قائمة مراقبة"
+  },
+  "containers_errorTitle": {
+    "message": "قوائم المراقبة غير متاحة"
+  },
+  "containers_fetchError": {
+    "message": "تعذر تحميل قوائم المراقبة"
+  },
+  "containers_loading": {
+    "message": "جارٍ تحميل قوائم المراقبة"
+  },
+  "containers_loadingDescription": {
+    "message": "جارٍ تجهيز مساحات عمل المراقبة الخاصة بك."
+  },
+  "containers_nameLabel": {
+    "message": "الاسم"
+  },
+  "containers_namePlaceholder": {
+    "message": "برامج الفدية في القطاع الصحي"
+  },
+  "containers_nameRequired": {
+    "message": "أدخل اسم قائمة المراقبة"
+  },
+  "containers_objectiveLabel": {
+    "message": "الهدف"
+  },
+  "containers_objectivePlaceholder": {
+    "message": "تتبّع التحديثات الجديدة والتغييرات التي تستدعي التنبيه في هذا التحقيق."
+  },
+  "containers_priorityLabel": {
+    "message": "الأولوية"
+  },
+  "containers_saveError": {
+    "message": "تعذر حفظ قائمة المراقبة"
+  },
+  "containers_selectorLabel": {
+    "message": "قائمة المراقبة"
+  },
+  "containers_shellAria": {
+    "message": "قائمة المراقبة المحددة"
+  },
+  "containers_statusLabel": {
+    "message": "الحالة"
+  },
+  "containers_tagsLabel": {
+    "message": "الوسوم"
+  },
+  "containers_tagsPlaceholder": {
+    "message": "برامج الفدية، المستشفيات"
+  },
+  "containers_updated": {
+    "message": "حُدِّثت قائمة المراقبة"
+  },
+  "emptyState_activity_title": {
+    "message": "لا يوجد نشاط بعد"
+  },
+  "emptyState_feeds_title": {
+    "message": "لا توجد خلاصات بعد"
+  },
+  "emptyState_monitors_title": {
+    "message": "لا يوجد مراقبون بعد"
+  },
+  "emptyState_reports_title": {
+    "message": "لا توجد تقارير بعد"
+  },
+  "emptyState_templates_title": {
+    "message": "لا توجد قوالب بعد"
+  },
+  "errors_operation_apply": {
+    "message": "تطبيق"
+  },
+  "filters_addPreset": {
+    "message": "إضافة إعداد مسبق"
+  },
+  "filters_advancedApplied": {
+    "message": "طُبِّق JSON المتقدم"
+  },
+  "filters_advancedHelp": {
+    "message": "عدّل المرشحات بصيغة JSON خام"
+  },
+  "filters_advancedMode": {
+    "message": "JSON متقدم"
+  },
+  "filters_applyJson": {
+    "message": "تطبيق JSON"
+  },
+  "filters_arrayRequired": {
+    "message": "يجب أن يكون JSON المرشحات مصفوفة"
+  },
+  "filters_formatJson": {
+    "message": "تنسيق JSON"
+  },
+  "filters_invalidAction": {
+    "message": "إجراء المرشح غير صالح عند الفهرس {{index}}"
+  },
+  "filters_invalidEntry": {
+    "message": "يجب أن يكون المرشح عند الفهرس {{index}} كائناً"
+  },
+  "filters_invalidJson": {
+    "message": "JSON غير صالح"
+  },
+  "filters_invalidPriority": {
+    "message": "يجب أن تكون أولوية المرشح رقماً غير سالب"
+  },
+  "filters_invalidType": {
+    "message": "نوع المرشح غير صالح عند الفهرس {{index}}"
+  },
+  "filters_invalidValue": {
+    "message": "يجب أن تكون قيمة المرشح كائناً عند الفهرس {{index}}"
+  },
+  "filters_moveDown": {
+    "message": "نقل لأسفل"
+  },
+  "filters_moveUp": {
+    "message": "نقل لأعلى"
+  },
+  "filters_presets": {
+    "message": "الإعدادات المسبقة"
+  },
+  "filters_priority": {
+    "message": "الأولوية"
+  },
+  "filters_selectPreset": {
+    "message": "اختر إعداداً مسبقاً"
+  },
+  "items_articleListAria": {
+    "message": "قائمة التحديثات"
+  },
+  "items_articleListRegionAria": {
+    "message": "قائمة التحديثات وأدوات الفرز"
+  },
+  "items_batch_chatSelected": {
+    "message": "الدردشة حول المحدد ({{count}})"
+  },
+  "items_batch_watchlistRequired": {
+    "message": "اختر قائمة مراقبة أولاً."
+  },
+  "items_chatAbout": {
+    "message": "الدردشة حول هذا التحديث"
+  },
+  "items_chatAboutButton": {
+    "message": "دردشة"
+  },
+  "items_chatSizeWarningCancel": {
+    "message": "إلغاء"
+  },
+  "items_chatSizeWarningContent": {
+    "message": "عدد أحرف المحتوى في التحديثات المحددة: {{chars}}. قد يستهلك ذلك عدداً كبيراً من الرموز. هل تريد المتابعة بالمحتوى الكامل؟"
+  },
+  "items_chatSizeWarningOk": {
+    "message": "استخدام المحتوى الكامل"
+  },
+  "items_chatSizeWarningTitle": {
+    "message": "تحذير: محتوى كبير"
+  },
+  "items_createWatchlist": {
+    "message": "إنشاء قائمة مراقبة"
+  },
+  "items_emptyNoWatchlists": {
+    "message": "لا توجد خلاصات في قوائم المراقبة بعد. أنشئ قائمة مراقبة لبدء جمع التحديثات."
+  },
+  "items_feedFiltersRegionAria": {
+    "message": "مرشحات الخلاصات"
+  },
+  "items_feedListAria": {
+    "message": "قائمة الخلاصات"
+  },
+  "items_readerRegionAria": {
+    "message": "قارئ التحديثات"
+  },
+  "items_sourceCapHint": {
+    "message": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة."
+  },
+  "jobs_clone": {
+    "message": "استنساخ"
+  },
+  "jobs_cloneError": {
+    "message": "تعذر استنساخ المراقب"
+  },
+  "jobs_cloneMonitorAria": {
+    "message": "استنساخ {{name}}"
+  },
+  "jobs_cloneSuccess": {
+    "message": "استُنسخ المراقب كنسخة متوقفة مؤقتاً. راجعها وفعّلها عندما تكون جاهزاً."
+  },
+  "jobs_filters_action_exclude": {
+    "message": "استبعاد"
+  },
+  "jobs_filters_action_flag": {
+    "message": "تعليم"
+  },
+  "jobs_filters_action_include": {
+    "message": "تضمين"
+  },
+  "jobs_filters_type_all": {
+    "message": "الكل"
+  },
+  "jobs_filters_type_author": {
+    "message": "المؤلف"
+  },
+  "jobs_filters_type_dateRange": {
+    "message": "نطاق التاريخ"
+  },
+  "jobs_filters_type_keyword": {
+    "message": "كلمة مفتاحية"
+  },
+  "jobs_filters_type_regex": {
+    "message": "تعبير نمطي"
+  },
+  "jobs_form_applyPreset": {
+    "message": "تطبيق الإعداد المسبق"
+  },
+  "jobs_form_applySavedOutputPreset": {
+    "message": "تطبيق المحفوظ"
+  },
+  "jobs_form_chatbookConversationId": {
+    "message": "معرّف المحادثة (اختياري)"
+  },
+  "jobs_form_chatbookDelivery": {
+    "message": "التسليم إلى Chatbook"
+  },
+  "jobs_form_chatbookDescription": {
+    "message": "الوصف (اختياري)"
+  },
+  "jobs_form_chatbookTitle": {
+    "message": "عنوان المستند (اختياري)"
+  },
+  "jobs_form_confidenceChecks": {
+    "message": "عمليات التحقق المكتملة: {{complete}}/{{total}}"
+  },
+  "jobs_form_confidenceNeedsAttention": {
+    "message": "يحتاج إلى انتباه"
+  },
+  "jobs_form_confidenceNoRisks": {
+    "message": "لا توجد مخاطر غير محلولة."
+  },
+  "jobs_form_confidenceReady": {
+    "message": "جاهز للحفظ"
+  },
+  "jobs_form_confidenceRiskEmail": {
+    "message": "صحّح مستلمي البريد غير الصالحين قبل الحفظ."
+  },
+  "jobs_form_confidenceRiskHiddenAdvanced": {
+    "message": "الإعدادات المتقدمة محفوظة ومخفية في الوضع الأساسي."
+  },
+  "jobs_form_confidenceRiskName": {
+    "message": "أضف اسماً للمراقب."
+  },
+  "jobs_form_confidenceRiskSchedule": {
+    "message": "لم يُضبط جدول؛ لن يعمل هذا المراقب إلا يدوياً."
+  },
+  "jobs_form_confidenceRiskScope": {
+    "message": "اختر خلاصة أو مجموعة أو وسماً واحداً على الأقل."
+  },
+  "jobs_form_confidenceTitle": {
+    "message": "جاهزية الإعداد"
+  },
+  "jobs_form_confirmationAudio": {
+    "message": "سيُنشأ موجز صوتي في كل تشغيل ({{voice}}، المدة المستهدفة {{minutes}} دقيقة)."
+  },
+  "jobs_form_confirmationChatbook": {
+    "message": "سينشر التسليم إلى Chatbook ملفات المخرجات في كل تشغيل."
+  },
+  "jobs_form_confirmationDescription": {
+    "message": "راجع هذه الإجراءات المتكررة قبل حفظ هذا المراقب."
+  },
+  "jobs_form_confirmationTitle": {
+    "message": "تأكيد إعدادات التسليم المتكرر"
+  },
+  "jobs_form_createScheduledOutput": {
+    "message": "تخزين التقارير"
+  },
+  "jobs_form_createScheduledOutputHint": {
+    "message": "يتضمن كل موجز تقريراً نصياً إلزامياً يُحفظ في «التقارير»."
+  },
+  "jobs_form_defaultTemplate": {
+    "message": "القالب الافتراضي"
+  },
+  "jobs_form_defaultTemplateFormat": {
+    "message": "تنسيق المخرجات الافتراضي"
+  },
+  "jobs_form_defaultTemplateFormatAuto": {
+    "message": "القالب/الافتراضي"
+  },
+  "jobs_form_defaultTemplateName": {
+    "message": "اسم القالب"
+  },
+  "jobs_form_defaultTemplatePlaceholder": {
+    "message": "اختر قالباً"
+  },
+  "jobs_form_defaultTemplateVersion": {
+    "message": "إصدار القالب"
+  },
+  "jobs_form_defaultTemplateVersionAuto": {
+    "message": "الأحدث"
+  },
+  "jobs_form_deleteOutputPreset": {
+    "message": "حذف المحدد"
+  },
+  "jobs_form_deleteOutputPresetDescription": {
+    "message": "سيُزال {{name}} ولن يتوفر للمراقبين الجدد. لن تتغير إعدادات المراقبين الحاليين."
+  },
+  "jobs_form_deleteOutputPresetTitle": {
+    "message": "حذف الإعداد المسبق للمخرجات؟"
+  },
+  "jobs_form_emailAttachFile": {
+    "message": "إرفاق ملف المخرجات"
+  },
+  "jobs_form_emailBodyAuto": {
+    "message": "تلقائي"
+  },
+  "jobs_form_emailBodyFormat": {
+    "message": "تنسيق نص الرسالة"
+  },
+  "jobs_form_emailBodyHtml": {
+    "message": "HTML"
+  },
+  "jobs_form_emailBodyText": {
+    "message": "نص"
+  },
+  "jobs_form_emailDelivery": {
+    "message": "التسليم بالبريد الإلكتروني"
+  },
+  "jobs_form_emailRecipients": {
+    "message": "المستلمون"
+  },
+  "jobs_form_emailRecipientsPlaceholder": {
+    "message": "أدخل عناوين البريد الإلكتروني"
+  },
+  "jobs_form_emailSubject": {
+    "message": "الموضوع الافتراضي"
+  },
+  "jobs_form_emailSubjectPlaceholder": {
+    "message": "يُستخدم عنوان المخرجات افتراضياً"
+  },
+  "jobs_form_guidedPresets": {
+    "message": "إعدادات مسبقة موجّهة"
+  },
+  "jobs_form_liveSummary_audio": {
+    "message": "موجز صوتي"
+  },
+  "jobs_form_liveSummary_audioDisabled": {
+    "message": "تقرير نصي فقط"
+  },
+  "jobs_form_liveSummary_audioEnabled": {
+    "message": "موجز صوتي بمدة مستهدفة {{minutes}} دقيقة ({{voice}})"
+  },
+  "jobs_form_liveSummary_delivery": {
+    "message": "التسليم"
+  },
+  "jobs_form_liveSummary_deliveryChatbook": {
+    "message": "الحفظ في Chatbook"
+  },
+  "jobs_form_liveSummary_deliveryReportsOnly": {
+    "message": "التقارير (إلزامي)"
+  },
+  "jobs_form_liveSummary_hiddenAdvanced": {
+    "message": "الإعدادات المتقدمة مفعّلة ومخفية في الوضع الأساسي."
+  },
+  "jobs_form_liveSummary_manualOutput": {
+    "message": "حفظ تقرير نصي بعد كل تشغيل يدوي أو تجريبي"
+  },
+  "jobs_form_liveSummary_output": {
+    "message": "المخرجات"
+  },
+  "jobs_form_liveSummary_outputTemplate": {
+    "message": "القالب"
+  },
+  "jobs_form_liveSummary_scheduledOutput": {
+    "message": "حفظ تقرير نصي بعد كل تشغيل مجدول"
+  },
+  "jobs_form_outputPrefs": {
+    "message": "المخرجات والتسليم"
+  },
+  "jobs_form_outputPresetApplied": {
+    "message": "طُبِّق الإعداد المسبق المحفوظ"
+  },
+  "jobs_form_outputPresetApplyError": {
+    "message": "تعذر تطبيق الإعداد المسبق للمخرجات."
+  },
+  "jobs_form_outputPresetDeleteError": {
+    "message": "تعذر حذف الإعداد المسبق للمخرجات."
+  },
+  "jobs_form_outputPresetDeleted": {
+    "message": "حُذف الإعداد المسبق للمخرجات"
+  },
+  "jobs_form_outputPresetName": {
+    "message": "اسم الإعداد المسبق"
+  },
+  "jobs_form_outputPresetNameRequired": {
+    "message": "أدخل اسماً للإعداد المسبق قبل الحفظ."
+  },
+  "jobs_form_outputPresetSaveError": {
+    "message": "تعذر حفظ الإعداد المسبق للمخرجات."
+  },
+  "jobs_form_outputPresetSaved": {
+    "message": "حُفظ الإعداد المسبق للمخرجات"
+  },
+  "jobs_form_outputPresetUpdateError": {
+    "message": "تعذر تحديث الإعداد المسبق للمخرجات."
+  },
+  "jobs_form_outputPresetUpdated": {
+    "message": "حُدِّث الإعداد المسبق للمخرجات"
+  },
+  "jobs_form_outputPresetsContext": {
+    "message": "الإعدادات المسبقة للمخرجات"
+  },
+  "jobs_form_outputPresetsLoadError": {
+    "message": "تعذر تحميل الإعدادات المسبقة المحفوظة للمخرجات."
+  },
+  "jobs_form_presetApplied": {
+    "message": "طُبِّق الإعداد المسبق"
+  },
+  "jobs_form_presetBriefingMd": {
+    "message": "موجز يومي (Markdown)"
+  },
+  "jobs_form_presetNewsletterHtml": {
+    "message": "نشرة إخبارية (HTML + بريد إلكتروني)"
+  },
+  "jobs_form_presetPlaceholder": {
+    "message": "اختر إعداداً مسبقاً"
+  },
+  "jobs_form_previewContext": {
+    "message": "معاينة المراقب"
+  },
+  "jobs_form_retentionDefaults": {
+    "message": "إعدادات الاحتفاظ الافتراضية"
+  },
+  "jobs_form_retentionHint": {
+    "message": "اضبط القيمة على 0 لعدم انتهاء الصلاحية. اتركها فارغة لاستخدام افتراضيات الخادم. تُحوَّل القيم بأمان إلى ثوانٍ عند الحفظ."
+  },
+  "jobs_form_saveContext": {
+    "message": "المراقب"
+  },
+  "jobs_form_saveOutputPreset": {
+    "message": "حفظ الإعداد الحالي"
+  },
+  "jobs_form_savedOutputPresetHint": {
+    "message": "تعيد الإعدادات المسبقة استخدام إعدادات المخرجات والتسليم والصوت فقط. يبقى النطاق والمرشحات وقواعد الخلاصات وإزالة التكرار والدورية دون تغيير."
+  },
+  "jobs_form_savedOutputPresetPlaceholder": {
+    "message": "اختر إعداداً مسبقاً محفوظاً"
+  },
+  "jobs_form_savedOutputPresets": {
+    "message": "الإعدادات المسبقة المحفوظة للمخرجات"
+  },
+  "jobs_form_steps_reviewDelivery": {
+    "message": "التسليم"
+  },
+  "jobs_form_templateSource_current": {
+    "message": "الاختيار الحالي"
+  },
+  "jobs_form_templateSource_legacy": {
+    "message": "قالب قوائم المراقبة القديم"
+  },
+  "jobs_form_templateSource_outputs": {
+    "message": "قالب التقارير"
+  },
+  "jobs_form_updateOutputPreset": {
+    "message": "تحديث المحدد"
+  },
+  "jobs_outputLinkage_audioTextOnly": {
+    "message": "تقرير نصي فقط"
+  },
+  "jobs_outputLinkage_chatbook": {
+    "message": "الحفظ في Chatbook"
+  },
+  "jobs_outputLinkage_email": {
+    "message": "التسليم بالبريد الإلكتروني"
+  },
+  "jobs_outputLinkage_manualReports": {
+    "message": "تقارير يدوية/تجريبية فقط"
+  },
+  "jobs_preview_columns_reason": {
+    "message": "السبب"
+  },
+  "jobs_tableAria": {
+    "message": "جدول المراقبين"
+  },
+  "outputs_chatAbout": {
+    "message": "الدردشة حول هذا"
+  },
+  "runs_detail_audioRetryError": {
+    "message": "تعذرت إعادة محاولة الصوت"
+  },
+  "runs_detail_audioRetrySkipped": {
+    "message": "لم تبدأ إعادة محاولة الصوت."
+  },
+  "runs_detail_audioRetrySuccess": {
+    "message": "أُضيفت إعادة محاولة الصوت إلى قائمة الانتظار."
+  },
+  "runs_detail_audioStatusError": {
+    "message": "تعذر تحميل حالة الصوت"
+  },
+  "runs_detail_context": {
+    "message": "تفاصيل التشغيل"
+  },
+  "runs_detail_deliveryRetryError": {
+    "message": "تعذرت إعادة محاولة التسليم"
+  },
+  "runs_detail_deliveryRetrySkipped": {
+    "message": "لم تبدأ إعادة محاولة التسليم."
+  },
+  "runs_detail_deliveryRetrySuccess": {
+    "message": "اكتملت إعادة محاولة التسليم للتقرير رقم {{id}}."
+  },
+  "runs_detail_diagnosticsExportError": {
+    "message": "تعذر تنزيل التشخيصات"
+  },
+  "runs_detail_diagnosticsExported": {
+    "message": "نُزِّلت التشخيصات"
+  },
+  "runs_detail_downloadDiagnostics": {
+    "message": "تنزيل التشخيصات"
+  },
+  "runs_detail_downloadTalliesCsv": {
+    "message": "تنزيل الأعداد بصيغة CSV"
+  },
+  "runs_detail_retryDelivery": {
+    "message": "إعادة محاولة التسليم"
+  },
+  "runs_detail_talliesEmpty": {
+    "message": "لا توجد أعداد متاحة للتصدير"
+  },
+  "runs_detail_talliesExportError": {
+    "message": "تعذر تصدير الأعداد بصيغة CSV"
+  },
+  "runs_detail_talliesExported": {
+    "message": "صُدِّرت الأعداد بصيغة CSV"
+  },
+  "runs_exportCsv": {
+    "message": "تصدير CSV"
+  },
+  "runs_exportCsvWithMode": {
+    "message": "{{label}} ({{mode}})"
+  },
+  "runs_exportEmpty": {
+    "message": "لا توجد عمليات تشغيل متاحة للتصدير"
+  },
+  "runs_exportMode_aggregate": {
+    "message": "ملخص الأعداد الإجمالي"
+  },
+  "runs_exportMode_perRun": {
+    "message": "الأعداد لكل تشغيل"
+  },
+  "runs_exportMode_standard": {
+    "message": "CSV قياسي"
+  },
+  "runs_statusLabels_queued": {
+    "message": "في قائمة الانتظار"
+  },
+  "schedule_cronInvalidValueError": {
+    "message": "قيم حقول cron خارج النطاقات المدعومة."
+  },
+  "schedule_hourA11y": {
+    "message": "الساعة"
+  },
+  "schedule_intervalUnit": {
+    "message": "الوحدة"
+  },
+  "schedule_intervalUnitA11y": {
+    "message": "وحدة الفاصل"
+  },
+  "schedule_intervalValue": {
+    "message": "كل"
+  },
+  "schedule_intervalValueA11y": {
+    "message": "قيمة الفاصل"
+  },
+  "schedule_minuteA11y": {
+    "message": "الدقيقة"
+  },
+  "schedule_preset_interval_description": {
+    "message": "يعمل بشكل متكرر وفق الفاصل الذي تختاره."
+  },
+  "schedule_preset_interval_label": {
+    "message": "كل N ساعة/دقيقة"
+  },
+  "schedule_preset_weekdays_description": {
+    "message": "يعمل من الاثنين إلى الجمعة في الوقت المحدد."
+  },
+  "schedule_preset_weekdays_label": {
+    "message": "أيام العمل"
+  },
+  "schedule_weekdayA11y": {
+    "message": "يوم الأسبوع"
+  },
+  "setupRequired": {
+    "message": "تعتمد قوائم المراقبة على خادم tldw المتصل لمراقبة الخلاصات وتشغيل المهام المجدولة وحفظ المخرجات."
+  },
+  "setupWizard_errors_sources": {
+    "message": "تعذر إنشاء كل خلاصات قائمة المراقبة"
+  },
+  "sources_checkNow": {
+    "message": "التحقق الآن"
+  },
+  "sources_checkNowError": {
+    "message": "تعذر التحقق من الخلاصات المحددة"
+  },
+  "sources_checkNowMultiConfirmDescription": {
+    "message": "سيؤدي هذا إلى فرض تحديث يدوي لكل الخلاصات المحددة."
+  },
+  "sources_clone": {
+    "message": "استنساخ"
+  },
+  "sources_cloneFeedAria": {
+    "message": "استنساخ {{name}}"
+  },
+  "sources_cloneSuccess": {
+    "message": "استُنسخت الخلاصة كنسخة غير نشطة. راجعها وفعّلها عندما تكون جاهزاً."
+  },
+  "sources_delete": {
+    "message": "حذف"
+  },
+  "sources_emptyInitialDescription": {
+    "message": "أضف خلاصة، أو استورد الخلاصات التي تتابعها بالفعل."
+  },
+  "sources_emptyInitialTitle": {
+    "message": "لا توجد خلاصات بعد"
+  },
+  "sources_form_advancedRules": {
+    "message": "قواعد متقدمة للجلب والاستخراج"
+  },
+  "sources_form_contentSelector": {
+    "message": "محدد المحتوى"
+  },
+  "sources_form_contentSelectorPlaceholder": {
+    "message": "css:.article-body"
+  },
+  "sources_form_dateSelector": {
+    "message": "محدد تاريخ النشر"
+  },
+  "sources_form_dateSelectorPlaceholder": {
+    "message": "css:time"
+  },
+  "sources_form_dedupePreviewKeyLine": {
+    "message": "معاينة مفتاح إزالة التكرار: {{value}}"
+  },
+  "sources_form_discoverAuto": {
+    "message": "تلقائي"
+  },
+  "sources_form_discoverFrontpage": {
+    "message": "روابط الصفحة الرئيسية"
+  },
+  "sources_form_discoverMethod": {
+    "message": "طريقة الاكتشاف"
+  },
+  "sources_form_discoverSearch": {
+    "message": "مزوّد البحث"
+  },
+  "sources_form_fetchErrorLine": {
+    "message": "مشكلة الجلب: {{value}}"
+  },
+  "sources_form_fetchModeLine": {
+    "message": "وضع الجلب: {{value}}"
+  },
+  "sources_form_fetchStatusLine": {
+    "message": "حالة الجلب: HTTP {{value}}"
+  },
+  "sources_form_guidSelector": {
+    "message": "XPath لهوية إزالة التكرار"
+  },
+  "sources_form_guidSelectorHelp": {
+    "message": "هوية ثابتة اختيارية لكل عنصر عندما لا تكون عناوين URL وحدها موثوقة."
+  },
+  "sources_form_guidSelectorPlaceholder": {
+    "message": ".//@data-id"
+  },
+  "sources_form_itemSelector": {
+    "message": "محدد العنصر"
+  },
+  "sources_form_itemSelectorPlaceholder": {
+    "message": "css:article"
+  },
+  "sources_form_linkSelector": {
+    "message": "XPath للرابط"
+  },
+  "sources_form_linkSelectorPlaceholder": {
+    "message": ".//a/@href"
+  },
+  "sources_form_scrapeLimit": {
+    "message": "حد العناصر المجلوبة"
+  },
+  "sources_form_scrapeLimitPlaceholder": {
+    "message": "مثال: 20"
+  },
+  "sources_form_scrapeListUrl": {
+    "message": "عنوان URL لصفحة القائمة"
+  },
+  "sources_form_scrapeListUrlPlaceholder": {
+    "message": "يُستخدم عنوان URL للخلاصة افتراضياً"
+  },
+  "sources_form_summarySelector": {
+    "message": "محدد الملخص"
+  },
+  "sources_form_summarySelectorPlaceholder": {
+    "message": "css:.summary"
+  },
+  "sources_form_testSourceContext": {
+    "message": "الفحص المسبق للخلاصة"
+  },
+  "sources_form_titleSelector": {
+    "message": "محدد العنوان"
+  },
+  "sources_form_titleSelectorPlaceholder": {
+    "message": "css:h2"
+  },
+  "sources_form_topN": {
+    "message": "حد أهم الروابط"
+  },
+  "sources_form_topNHelp": {
+    "message": "للمواقع التي لا تملك قواعد جلب، اختر عدد الروابط المكتشفة التي يجب فحصها."
+  },
+  "sources_form_topNPlaceholder": {
+    "message": "مثال: 10"
+  },
+  "sources_form_validationDiagnostics": {
+    "message": "تشخيصات التحقق"
+  },
+  "sources_importTooltip": {
+    "message": "استيراد الخلاصات من ملف OPML (صيغة التصدير القياسية لقارئات RSS)"
+  },
+  "sources_seen_activeBackoff": {
+    "message": "نشطة ({{n}})"
+  },
+  "sources_seen_adminSection": {
+    "message": "المسؤول: فحص مستخدم آخر"
+  },
+  "sources_seen_backoffDetails": {
+    "message": "تفاصيل مهلة إعادة المحاولة"
+  },
+  "sources_seen_backoffStatus": {
+    "message": "حالة مهلة إعادة المحاولة"
+  },
+  "sources_seen_clearAll": {
+    "message": "مسح الكل + إعادة ضبط المهلة"
+  },
+  "sources_seen_clearAllConfirm": {
+    "message": "مسح العناصر المرصودة مع إعادة ضبط حالة مهلة إعادة المحاولة؟"
+  },
+  "sources_seen_clearConfirm": {
+    "message": "مسح كل العناصر المرصودة لهذه الخلاصة؟"
+  },
+  "sources_seen_clearSeen": {
+    "message": "مسح العناصر المرصودة"
+  },
+  "sources_seen_consecNotModified": {
+    "message": "مرات «لم يتغير» المتتالية"
+  },
+  "sources_seen_deferUntil": {
+    "message": "مؤجل حتى"
+  },
+  "sources_seen_highBackoff": {
+    "message": "مرتفعة ({{n}})"
+  },
+  "sources_seen_latestSeen": {
+    "message": "آخر رصد"
+  },
+  "sources_seen_loadUser": {
+    "message": "تحميل"
+  },
+  "sources_seen_never": {
+    "message": "أبداً"
+  },
+  "sources_seen_noBackoff": {
+    "message": "لا شيء"
+  },
+  "sources_seen_recentKeys": {
+    "message": "المفاتيح الأخيرة ({{count}})"
+  },
+  "sources_seen_resetControls": {
+    "message": "عناصر إعادة الضبط"
+  },
+  "sources_seen_resetError": {
+    "message": "تعذرت إعادة ضبط بيانات العناصر المرصودة"
+  },
+  "sources_seen_seenCount": {
+    "message": "عدد العناصر المرصودة"
+  },
+  "sources_seen_targetUserId": {
+    "message": "معرّف المستخدم"
+  },
+  "sources_tableAria": {
+    "message": "جدول الخلاصات"
+  },
+  "sources_viewRuns": {
+    "message": "عرض عمليات التشغيل"
+  },
+  "tabs_jobsTooltip": {
+    "message": "مهام مجدولة تتحقق من خلاصاتك بحثاً عن محتوى جديد"
+  },
+  "tabs_outputsTooltip": {
+    "message": "التقارير والملخصات المُنشأة من خلاصاتك"
+  },
+  "tabs_runsTooltip": {
+    "message": "سجلات التنفيذ الفردية لمراقبيك"
+  },
+  "tabs_sourcesTooltip": {
+    "message": "خلاصات RSS أو مواقع الويب أو المنتديات التي تريد مراقبتها"
+  },
+  "templates_docs_snippets": {
+    "message": "المقتطفات"
+  },
+  "templates_docs_variables": {
+    "message": "المتغيرات"
+  },
+  "templates_latestLoadError": {
+    "message": "تعذر تحميل أحدث قالب"
+  },
+  "templates_latestLoaded": {
+    "message": "حُمِّل أحدث إصدار من القالب"
+  },
+  "templates_loadLatest": {
+    "message": "تحميل الأحدث"
+  },
+  "templates_loadVersion": {
+    "message": "تحميل الإصدار"
+  },
+  "templates_loadedVersionHint": {
+    "message": "المحمَّل حالياً: v{{version}}. يؤدي الحفظ إلى استعادة هذا المحتوى كأحدث إصدار جديد."
+  },
+  "templates_selectVersion": {
+    "message": "اختر إصداراً سابقاً"
+  },
+  "templates_snippetBriefingSummary": {
+    "message": "ملخص الموجز"
+  },
+  "templates_snippetGroupsLoop": {
+    "message": "حلقة المجموعات"
+  },
+  "templates_unsavedDrift": {
+    "message": "يختلف محتوى المحرر الحالي عن الإصدار المحمَّل."
+  },
+  "templates_versionCurrent": {
+    "message": "v{{version}} (الحالي)"
+  },
+  "templates_versionLoadError": {
+    "message": "تعذر تحميل إصدار القالب"
+  },
+  "templates_versionLoaded": {
+    "message": "حُمِّل إصدار القالب {{version}}"
+  },
+  "templates_versionTools": {
+    "message": "أدوات الإصدارات"
+  },
+  "templates_visual_tab": {
+    "message": "مرئي"
+  },
+  "jobs_outputLinkage_audioRequested": {
+    "message": "صوت {{format}} بمدة مستهدفة {{minutes}} دقيقة"
+  },
+  "jobs_outputLinkage_scheduledReport": {
+    "message": "حفظ {{outcome}} في «التقارير» بعد كل تشغيل"
+  },
+  "runs_exportError": {
+    "message": "تعذر تصدير النشاط بصيغة CSV"
+  },
+  "runs_exported": {
+    "message": "صُدِّر النشاط بصيغة CSV"
+  },
+  "sources_emptyTableDescription": {
+    "message": "لا توجد خلاصات بعد. أضف خلاصة أو استورد OPML للبدء"
+  },
+  "sources_emptyTableFiltered": {
+    "message": "لا توجد خلاصات تطابق المرشحات الحالية"
+  },
+  "healthBar_runsSourceErrors_zero": {
+    "message": "لا أخطاء في الخلاصات"
+  },
+  "healthBar_runsSourceErrors_one": {
+    "message": "خطأ واحد في خلاصة"
+  },
+  "healthBar_runsSourceErrors_two": {
+    "message": "خطآن في الخلاصات"
+  },
+  "healthBar_runsSourceErrors_few": {
+    "message": "{{count}} أخطاء في الخلاصات"
+  },
+  "healthBar_runsSourceErrors_many": {
+    "message": "{{count}} خطأً في الخلاصات"
+  },
+  "healthBar_runsSourceErrors_other": {
+    "message": "{{count}} خطأ في الخلاصات"
+  },
+  "healthBar_runsZeroItemSourceErrors_zero": {
+    "message": "لا توجد عمليات تشغيل بلا عناصر بسبب أخطاء الخلاصات"
+  },
+  "healthBar_runsZeroItemSourceErrors_one": {
+    "message": "تشغيل واحد بلا عناصر بسبب خطأ في الخلاصة"
+  },
+  "healthBar_runsZeroItemSourceErrors_two": {
+    "message": "تشغيلان بلا عناصر بسبب أخطاء في الخلاصات"
+  },
+  "healthBar_runsZeroItemSourceErrors_few": {
+    "message": "{{count}} عمليات تشغيل بلا عناصر بسبب أخطاء في الخلاصات"
+  },
+  "healthBar_runsZeroItemSourceErrors_many": {
+    "message": "{{count}} عملية تشغيل بلا عناصر بسبب أخطاء في الخلاصات"
+  },
+  "healthBar_runsZeroItemSourceErrors_other": {
+    "message": "{{count}} عملية تشغيل بلا عناصر بسبب أخطاء في الخلاصات"
+  },
+  "sources_checkNowMultiConfirmTitle_zero": {
+    "message": "التحقق من {{count}} خلاصة الآن؟"
+  },
+  "sources_checkNowMultiConfirmTitle_one": {
+    "message": "التحقق من خلاصة واحدة الآن؟"
+  },
+  "sources_checkNowMultiConfirmTitle_two": {
+    "message": "التحقق من خلاصتين الآن؟"
+  },
+  "sources_checkNowMultiConfirmTitle_few": {
+    "message": "التحقق من {{count}} خلاصات الآن؟"
+  },
+  "sources_checkNowMultiConfirmTitle_many": {
+    "message": "التحقق من {{count}} خلاصة الآن؟"
+  },
+  "sources_checkNowMultiConfirmTitle_other": {
+    "message": "التحقق من {{count}} خلاصة الآن؟"
+  },
+  "sources_checkNowSelectedTooltip_zero": {
+    "message": "التحقق الآن من {{count}} خلاصة محددة"
+  },
+  "sources_checkNowSelectedTooltip_one": {
+    "message": "التحقق الآن من خلاصة واحدة محددة"
+  },
+  "sources_checkNowSelectedTooltip_two": {
+    "message": "التحقق الآن من خلاصتين محددتين"
+  },
+  "sources_checkNowSelectedTooltip_few": {
+    "message": "التحقق الآن من {{count}} خلاصات محددة"
+  },
+  "sources_checkNowSelectedTooltip_many": {
+    "message": "التحقق الآن من {{count}} خلاصة محددة"
+  },
+  "sources_checkNowSelectedTooltip_other": {
+    "message": "التحقق الآن من {{count}} خلاصة محددة"
+  },
+  "sources_seen_resetSuccess_zero": {
+    "message": "لم يُمسح أي عنصر مرصود"
+  },
+  "sources_seen_resetSuccess_one": {
+    "message": "مُسح عنصر مرصود واحد"
+  },
+  "sources_seen_resetSuccess_two": {
+    "message": "مُسح عنصران مرصودان"
+  },
+  "sources_seen_resetSuccess_few": {
+    "message": "مُسحت {{count}} عناصر مرصودة"
+  },
+  "sources_seen_resetSuccess_many": {
+    "message": "مُسح {{count}} عنصراً مرصوداً"
+  },
+  "sources_seen_resetSuccess_other": {
+    "message": "مُسح {{count}} عنصر مرصود"
   }
 }

@@ -1,0 +1,50 @@
+---
+id: TASK-15888
+title: Translate the whole Watchlists page into every shipped language
+status: Done
+labels:
+- i18n
+- watchlists
+- webui
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+About 1,600 Watchlists strings existed only in English: keys never translated, keys used in code but missing from the English locale, and counts built by appending an English 's'. Translate the page completely into the 17 shipped languages and make counts use real plural forms.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Every English Watchlists key has a translation in all 17 languages, in the web locale and the extension mirror
+- [ ] #2 Counts use i18next plural forms instead of a {{plural}} suffix or English singular/plural words
+- [ ] #3 Every literal watchlists: key the page uses exists in the English locale
+- [ ] #4 A contract test enforces all three
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR check: no new ADR; copy and i18n wiring only.
+- Translated 1,273 untranslated keys, then 308 keys that were used in code but missing from English (taken from the inline defaults), into ar, da, de, es, fa, fr, it, ja-JP, ko, ml, no, pt-BR, ru, sv, uk, zh, zh-TW. Each batch was validated for placeholders, plural forms per CLDR (ar zero-many, ru/uk few/many), script, and stray braces.
+- Replaced about 25 '{{plural}}' / singular-plural label sites with count plurals (_one/_other), including the bulk-delete summary (nested counted monitors phrase), group and tag counts, the report builder counts (which were hard-coded English) and the monitor scope summary. Removed two unused onboarding keys.
+- Split sources.emptyTableDescription into filtered and unfiltered keys, because one key served two default strings.
+- The runtime ICU wrapper (i18n/icu-format.ts) resolves _one/_other through Intl.PluralRules. No translated string has an apostrophe directly before a brace, which ICU would treat as a quote.
+- Tests: shared watchlistsT helper renders English plural forms from the locale in component tests. The translation contract now requires every English key in every language and English copy for every literal key in the Watchlists code.
+- Known: tsc reports three type errors in Watchlists tests this change does not touch (WatchlistsPlaygroundPage.first-class, pipeline-wizard-sources, run-notifications), already present on dev.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

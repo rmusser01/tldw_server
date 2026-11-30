@@ -1,6 +1,7 @@
 import React from "react"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { render } from "../../shared/__tests__/render-with-watchlists-query"
+import { watchlistsT } from "../../shared/__tests__/watchlists-test-t"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SourcesBulkImport } from "../SourcesBulkImport"
 
@@ -12,12 +13,6 @@ const mocks = vi.hoisted(() => ({
   messageWarningMock: vi.fn(),
   tMock: vi.fn()
 }))
-
-const interpolate = (template: string, vars: Record<string, unknown>) =>
-  template.replace(/\{\{\s*([^}]+)\s*\}\}/g, (_match, key) => {
-    const value = vars[key.trim()]
-    return value == null ? "" : String(value)
-  })
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -178,20 +173,7 @@ describe("SourcesBulkImport preflight and commit", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setViewport(1024)
-    mocks.tMock.mockImplementation(
-      (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-        if (typeof defaultValue === "string") {
-          return options ? interpolate(defaultValue, options) : defaultValue
-        }
-        if (defaultValue && typeof defaultValue === "object") {
-          const maybeDefault = (defaultValue as { defaultValue?: unknown }).defaultValue
-          if (typeof maybeDefault === "string") {
-            return interpolate(maybeDefault, (defaultValue as Record<string, unknown>) || {})
-          }
-        }
-        return _key
-      }
-    )
+    mocks.tMock.mockImplementation(watchlistsT)
     mocks.fetchWatchlistSourcesMock.mockResolvedValue({
       items: [
         {

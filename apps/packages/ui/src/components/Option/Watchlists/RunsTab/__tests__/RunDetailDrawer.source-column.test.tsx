@@ -5,6 +5,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RunDetailDrawer } from "../RunDetailDrawer"
+import { watchlistsT } from "../../shared/__tests__/watchlists-test-t"
 
 const mocks = vi.hoisted(() => ({
   getRunDetailsMock: vi.fn(),
@@ -208,16 +209,7 @@ const baseItemsResponse = {
 describe("RunDetailDrawer source column", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.translateMock.mockImplementation(
-      (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-        const template =
-          typeof defaultValue === "string" ? defaultValue : key
-        return template.replace(/\{\{\s*([.\w-]+)\s*\}\}/g, (_match, token) => {
-          const value = options?.[token]
-          return value == null ? "" : String(value)
-        })
-      }
-    )
+    mocks.translateMock.mockImplementation(watchlistsT)
     mocks.getRunDetailsMock.mockResolvedValue(baseRunDetails)
     mocks.fetchScrapedItemsMock.mockResolvedValue(baseItemsResponse)
     mocks.fetchWatchlistOutputsMock.mockResolvedValue({

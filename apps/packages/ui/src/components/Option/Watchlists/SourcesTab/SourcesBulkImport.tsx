@@ -341,10 +341,9 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
       message.success(
         t(
           "watchlists:sources.importRetryFailedSuccess",
-          "Retried {{count}} failed feed{{plural}}.",
+          "Retried {{count}} failed feeds.",
           {
-            count: retryableFailedItems.length,
-            plural: retryableFailedItems.length === 1 ? "" : "s"
+            count: retryableFailedItems.length
           }
         )
       )
@@ -474,10 +473,9 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
           <div className="text-sm text-text-muted">
             {t(
               "watchlists:sources.importFailedCount",
-              "{{count}} failed feed{{plural}} ready for recovery actions.",
+              "{{count}} failed feeds ready for recovery actions.",
               {
-                count: failedItems.length,
-                plural: failedItems.length === 1 ? "" : "s"
+                count: failedItems.length
               }
             )}
           </div>
@@ -597,10 +595,9 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
           >
             {t(
               "watchlists:sources.importConfirm",
-              "Import {{count}} feed{{plural}}",
+              "Import {{count}} feeds",
               {
-                count: preflight?.ready ?? 0,
-                plural: (preflight?.ready ?? 0) === 1 ? "" : "s"
+                count: preflight?.ready ?? 0
               }
             )}
           </Button>

@@ -17,26 +17,31 @@ const read = (language: string): Map<string, string> =>
 const english = read("en")
 const languages = readdirSync(root).filter((language) => language !== "en")
 
-/** Parts of the page translated in every language. New copy elsewhere may be English only. */
-const TRANSLATED = [
-  "accessibilityHardening", "audioProvider", "commandPalette.categories", "containers", "items.batch.scope",
-  "items.queue", "items.stories", "items.summaryOnly", "jobs.outputLinkage", "overview.allClear",
-  "overview.firstBriefing", "overview.firstRun", "overview.latest", "overview.pipelineSetup", "overview.runNow",
-  "overview.stats", "runs.sources", "settings.ttl", "setupWizard", "sources.health", "sources.statusLabels",
-  "subViews", "templates.builtIn"
-]
+const sourceFiles = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) return entry.name === "__tests__" ? [] : sourceFiles(full)
+    return /\.tsx?$/.test(entry.name) ? [full] : []
+  })
 
 const withoutPlural = (key: string): string => key.replace(/_(zero|one|two|few|many|other)$/, "")
+
+it("has English copy for every Watchlists key the page uses", () => {
+  const families = new Set([...english.keys()].map(withoutPlural))
+  const used = sourceFiles(path.join(process.cwd(), "src/components/Option/Watchlists")).flatMap((file) =>
+    [...readFileSync(file, "utf8").matchAll(/"watchlists:([\w.-]+[\w-])"/g)].map((match) => match[1])
+  )
+  expect(used.length).toBeGreaterThan(1000)
+  expect([...new Set(used)].filter((key) => !english.has(key) && !families.has(key))).toEqual([])
+})
 const placeholders = (text: string): string[] =>
   [...new Set([...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((match) => match[1]))].sort()
 
 describe.each(languages)("Watchlists copy in %s", (language) => {
   const copy = read(language)
 
-  it("is complete where the page is translated", () => {
-    const expected = [...english.keys()].filter((key) => TRANSLATED.some((part) => key.startsWith(`${part}.`)))
-    expect(expected.length).toBeGreaterThan(400)
-    expect(expected.filter((key) => !copy.has(key))).toEqual([])
+  it("has every English string", () => {
+    expect([...english.keys()].filter((key) => !copy.has(key))).toEqual([])
   })
 
   it("uses the placeholders English uses", () => {

@@ -134,10 +134,9 @@ export const TemplatesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:templates.deleteConfirmInUseDescription",
-              "This template is referenced by {{count}} active monitor{{plural}}. Deleting it may affect scheduled reports.",
+              "This template is referenced by {{count}} active monitors. Deleting it may affect scheduled reports.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -150,10 +149,9 @@ export const TemplatesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:templates.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -302,9 +300,8 @@ export const TemplatesTab: React.FC = () => {
                   {t("watchlists:templates.historyLabel", "History")}
                 </div>
                 <span className="text-text-muted">
-                  {t("watchlists:templates.versionCount", "{{count}} version{{plural}}", {
-                    count: versionCount,
-                    plural: versionCount === 1 ? "" : "s"
+                  {t("watchlists:templates.versionCount", "{{count}} versions", {
+                    count: versionCount
                   })}
                 </span>
               </div>
