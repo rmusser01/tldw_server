@@ -277,9 +277,26 @@ tldw-evals analyze results.json --format detailed
 # Compare multiple runs
 tldw-evals compare run1.json run2.json run3.json
 
-# Export to CSV
-tldw-evals export results.json --format csv --output results.csv
+# Export the last week of saved evaluation history to CSV
+tldw-evals --db-path Databases/evaluations.db export evaluations results.csv --format csv --days 7
 ```
+
+For a portable history backup, use the default JSON format. Supply the source
+and destination SQLite paths explicitly or set `database.path` in the CLI
+configuration. An export without `--limit` includes every matching evaluation.
+`--days` uses an inclusive UTC time window and the newest records appear first.
+
+```bash
+tldw-evals --db-path Databases/source.db export evaluations history.json
+tldw-evals --db-path Databases/restored.db export import history.json --type evaluations --dry-run
+tldw-evals --db-path Databases/restored.db export import history.json --type evaluations
+```
+
+JSON imports accept an exported array or one evaluation object. They preserve
+evaluation IDs, timestamps, data and metadata, and restore metric scores.
+Identical IDs with matching records are counted as already present. A malformed
+record or a conflicting ID fails the whole batch. Dry runs check the same
+database constraints using a private temporary copy of the selected database.
 
 ## CLI Reference
 
