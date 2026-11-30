@@ -127,3 +127,15 @@ def test_summarization_recipe_single_candidate_has_zero_winner_margin() -> None:
     )
 
     assert report["confidence_inputs"]["winner_margin"] == 0.0
+
+def test_labeled_historical_summary_without_a_reference_judgment_is_excluded():
+    metrics = {"coherence": 4, "consistency": 5, "relevance": 5, "fluency": 3}
+    sample = {"sample_id": "ferry", "metrics": metrics, "reference_summary": "The ferry leaves at noon."}
+    historical = {"candidate_id": "old", "candidate_run_id": "old", "sample_results": [sample]}
+    current = {"candidate_id": "new", "candidate_run_id": "new",
+               "sample_results": [{**sample, "judgment_status": "completed"}]}
+    report = SummarizationQualityRecipe().build_report(
+        dataset_mode="labeled", review_sample={}, candidate_results=[historical, current],
+    )
+    assert report["unavailable_judgments"] == {"old": ["ferry"]}
+    assert report["recommendation_slots"]["best_overall"]["candidate_run_id"] == "new"

@@ -8,6 +8,30 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality import (
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution
 
 
+@pytest.mark.parametrize("mode", ["reference_answer", "mixed"])
+def test_report_excludes_an_unavailable_reference_even_when_its_rubric_wins(mode):
+    def candidate(name, score, reference):
+        return {
+            "candidate_id": name, "candidate_run_id": name, "is_local": True, "cost_usd": 0,
+            "sample_results": [{
+                "sample_id": "ferry",
+                "metrics": dict.fromkeys(("grounding", "answer_relevance", "format_style", "abstention_behavior"), score),
+                "reference_comparison": reference,
+            }],
+        }
+
+    # The error representation also occurs in historical persisted candidate results.
+    unavailable = candidate("missing", 1.0, {"status": "error", "error": "Comparison unavailable"})
+    judged = candidate("judged", 0.8, {"metrics": {"consistency": 3, "relevance": 3, "coherence": 3, "fluency": 2}})
+    report = RAGAnswerQualityRecipe().build_report(
+        dataset_mode="labeled", supervision_mode=mode, review_sample={},
+        candidate_results=[unavailable, judged],
+    )
+    assert report["best_overall"]["candidate_id"] == "judged"
+    assert all(slot["candidate_run_id"] == "judged" for slot in report["recommendation_slots"].values())
+    assert report["unavailable_judgments"] == {"missing": ["ferry"]}
+
+
 def test_rag_answer_quality_validates_fixed_context_dataset_with_inline_contexts() -> None:
     recipe = RAGAnswerQualityRecipe()
 
