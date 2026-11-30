@@ -2309,7 +2309,10 @@ END;
         client_id: str,
         description: str | None = None,
         activity_retention_days: int | None = None,
-        metadata: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None,
+        *,
+        archived: bool = False,
+        deleted: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new board.
@@ -2320,6 +2323,8 @@ END;
             description: Optional board description.
             activity_retention_days: Optional override for activity retention.
             metadata: Optional JSON metadata.
+            archived: Initial archive state for native imports.
+            deleted: Initial soft-deletion state for native imports.
 
         Returns:
             The created board as a dictionary.
@@ -2351,7 +2356,7 @@ END;
                     (self.user_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_BOARDS_PER_USER:
+                if not deleted and count >= self.MAX_BOARDS_PER_USER:
                     raise InputError(f"Maximum boards ({self.MAX_BOARDS_PER_USER}) reached")  # noqa: TRY003
 
                 # Insert board
@@ -2359,11 +2364,12 @@ END;
                     """
                     INSERT INTO kanban_boards
                     (uuid, user_id, client_id, name, description, activity_retention_days,
-                     metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     metadata, created_at, updated_at, archived, archived_at, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (board_uuid, self.user_id, client_id, name, description,
-                     activity_retention_days, metadata_json, now, now)
+                     activity_retention_days, metadata_json, now, now, archived, now if archived else None,
+                     deleted, now if deleted else None)
                 )
                 board_id = cur.lastrowid
 
@@ -2376,7 +2382,7 @@ END;
                 conn.commit()
 
                 # Fetch and return the created board
-                return self._get_board_by_id(conn, board_id)
+                return self._get_board_by_id(conn, board_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -2974,7 +2980,11 @@ END;
         board_id: int,
         name: str,
         client_id: str,
-        position: int | None = None
+        position: int | None = None,
+        *,
+        archived: bool = False,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new list in a board.
@@ -2984,6 +2994,9 @@ END;
             name: List name.
             client_id: Client-generated unique ID.
             position: Optional position (defaults to end).
+            archived: Initial archive state for native imports.
+            deleted: Initial soft-deletion state for native imports.
+            _include_deleted_parent: Permit an owned tombstoned board during native import.
 
         Returns:
             The created list.
@@ -3004,7 +3017,7 @@ END;
             conn = self._connect()
             try:
                 # Verify board exists and belongs to user
-                board = self._get_board_by_id(conn, board_id)
+                board = self._get_board_by_id(conn, board_id, include_deleted=_include_deleted_parent)
                 if not board:
                     raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
 
@@ -3014,7 +3027,7 @@ END;
                     (board_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_LISTS_PER_BOARD:
+                if not deleted and count >= self.MAX_LISTS_PER_BOARD:
                     raise InputError(f"Maximum lists ({self.MAX_LISTS_PER_BOARD}) per board reached")  # noqa: TRY003
 
                 # Get next position if not provided
@@ -3029,10 +3042,11 @@ END;
                 cur = conn.execute(
                     """
                     INSERT INTO kanban_lists
-                    (uuid, board_id, client_id, name, position, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (uuid, board_id, client_id, name, position, created_at, updated_at, archived, archived_at, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (list_uuid, board_id, client_id, name, position, now, now)
+                    (list_uuid, board_id, client_id, name, position, now, now, archived,
+                     now if archived else None, deleted, now if deleted else None)
                 )
                 list_id = cur.lastrowid
 
@@ -3044,7 +3058,7 @@ END;
 
                 conn.commit()
 
-                return self._get_list_by_id(conn, list_id)
+                return self._get_list_by_id(conn, list_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -3542,7 +3556,12 @@ END;
         due_date: str | None = None,
         start_date: str | None = None,
         priority: str | None = None,
-        metadata: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None,
+        *,
+        archived: bool = False,
+        due_complete: bool = False,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new card in a list.
@@ -3557,6 +3576,10 @@ END;
             start_date: Optional start date (ISO format).
             priority: Optional priority ('low', 'medium', 'high', 'urgent').
             metadata: Optional JSON metadata.
+            archived: Initial archive state for native imports.
+            due_complete: Whether the due date has been marked complete.
+            deleted: Initial soft-deletion state for native imports.
+            _include_deleted_parent: Permit an owned tombstoned list during native import.
 
         Returns:
             The created card.
@@ -3582,7 +3605,7 @@ END;
             conn = self._connect()
             try:
                 # Get list and board_id
-                lst = self._get_list_by_id(conn, list_id)
+                lst = self._get_list_by_id(conn, list_id, include_deleted=_include_deleted_parent)
                 if not lst:
                     raise NotFoundError("List not found", entity="list", entity_id=list_id)  # noqa: TRY003
 
@@ -3594,7 +3617,7 @@ END;
                     (board_id,)
                 )
                 board_count = cur.fetchone()["cnt"]
-                if board_count >= self.MAX_CARDS_PER_BOARD:
+                if not deleted and board_count >= self.MAX_CARDS_PER_BOARD:
                     raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")  # noqa: TRY003
 
                 # Check list limit
@@ -3603,7 +3626,7 @@ END;
                     (list_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_CARDS_PER_LIST:
+                if not deleted and count >= self.MAX_CARDS_PER_LIST:
                     raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")  # noqa: TRY003
 
                 # Get next position if not provided
@@ -3619,11 +3642,13 @@ END;
                     """
                     INSERT INTO kanban_cards
                     (uuid, board_id, list_id, client_id, title, description, position,
-                     due_date, start_date, priority, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     due_date, start_date, priority, metadata, created_at, updated_at,
+                     archived, archived_at, due_complete, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (card_uuid, board_id, list_id, client_id, title, description, position,
-                     due_date, start_date, priority, metadata_json, now, now)
+                     due_date, start_date, priority, metadata_json, now, now, archived,
+                     now if archived else None, due_complete, deleted, now if deleted else None)
                 )
                 card_id = cur.lastrowid
 
@@ -3635,7 +3660,7 @@ END;
 
                 conn.commit()
 
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -3793,7 +3818,9 @@ END;
         self,
         conn: sqlite3.Connection,
         card_id: int,
-        include_deleted: bool = False
+        include_deleted: bool = False,
+        *,
+        active_parents_only: bool = False,
     ) -> dict[str, Any] | None:
         """Internal method to get a card by ID."""
         sql = """
@@ -3807,6 +3834,13 @@ END;
         """
         params: list[Any] = [card_id, self.user_id]
 
+        if active_parents_only:
+            sql += """
+                AND b.deleted=0 AND b.archived=0 AND EXISTS (
+                    SELECT 1 FROM kanban_lists l WHERE l.id=c.list_id AND l.board_id=c.board_id
+                    AND l.deleted=0 AND l.archived=0
+                )
+            """
         if not include_deleted:
             sql += " AND c.deleted = 0"
 
@@ -3908,7 +3942,7 @@ END;
         card_id: int,
     ) -> dict[str, Any] | None:
         """Fetch a card with labels and checklist items for vector indexing."""
-        card = self._get_card_by_id(conn, card_id, include_deleted=True)
+        card = self._get_card_by_id(conn, card_id, include_deleted=True, active_parents_only=True)
         if not card:
             return None
         card["labels"] = self._get_card_labels_for_index(conn, card_id)
@@ -4740,7 +4774,7 @@ END;
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
                             JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                            WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                             {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND kanban_cards_fts MATCH ?
                             UNION
@@ -4749,7 +4783,7 @@ END;
                             FROM kanban_cards c
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
-                            WHERE b.user_id = ? AND c.deleted = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
@@ -4788,7 +4822,7 @@ END;
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
                             JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                            WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                             {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND kanban_cards_fts MATCH ?
                             UNION
@@ -4802,7 +4836,7 @@ END;
                             FROM kanban_cards c
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
-                            WHERE b.user_id = ? AND c.deleted = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
@@ -4835,7 +4869,7 @@ END;
                         JOIN kanban_boards b ON c.board_id = b.id
                         JOIN kanban_lists l ON c.list_id = l.id
                         JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                        WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                        WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
                     """.format_map(locals())  # nosec B608
@@ -4860,7 +4894,7 @@ END;
                         JOIN kanban_boards b ON c.board_id = b.id
                         JOIN kanban_lists l ON c.list_id = l.id
                         JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                        WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                        WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
                         ORDER BY rank
@@ -5416,7 +5450,9 @@ END;
         self,
         board_id: int,
         name: str,
-        color: str
+        color: str,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new label for a board.
@@ -5451,7 +5487,7 @@ END;
             conn = self._connect()
             try:
                 # Verify board exists and belongs to user
-                board = self._get_board_by_id(conn, board_id)
+                board = self._get_board_by_id(conn, board_id, include_deleted=_include_deleted_parent)
                 if not board:
                     raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
 
@@ -5679,7 +5715,7 @@ END;
             self._sync_vector_index_for_card_ids(affected_card_ids)
         return deleted
 
-    def assign_label_to_card(self, card_id: int, label_id: int) -> bool:
+    def assign_label_to_card(self, card_id: int, label_id: int, *, _include_deleted_parent: bool = False) -> bool:
         """
         Assign a label to a card.
 
@@ -5699,7 +5735,7 @@ END;
             conn = self._connect()
             try:
                 # Get card
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
@@ -5818,7 +5854,9 @@ END;
         self,
         card_id: int,
         name: str,
-        position: int | None = None
+        position: int | None = None,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new checklist for a card.
@@ -5846,7 +5884,7 @@ END;
             conn = self._connect()
             try:
                 # Verify card exists and belongs to user
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
@@ -6128,7 +6166,9 @@ END;
         checklist_id: int,
         name: str,
         position: int | None = None,
-        checked: bool = False
+        checked: bool = False,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new checklist item.
@@ -6182,7 +6222,7 @@ END;
                 checked_at = now if checked else None
 
                 # Get the card for activity logging
-                card = self._get_card_by_id(conn, checklist["card_id"])
+                card = self._get_card_by_id(conn, checklist["card_id"], include_deleted=_include_deleted_parent)
                 card_id = checklist["card_id"]
 
                 # Insert item
@@ -6473,7 +6513,10 @@ END;
     def create_comment(
         self,
         card_id: int,
-        content: str
+        content: str,
+        *,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new comment on a card.
@@ -6499,7 +6542,7 @@ END;
             conn = self._connect()
             try:
                 # Verify card exists and belongs to user
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
@@ -6509,16 +6552,16 @@ END;
                     (card_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_COMMENTS_PER_CARD:
+                if not deleted and count >= self.MAX_COMMENTS_PER_CARD:
                     raise InputError(f"Maximum comments ({self.MAX_COMMENTS_PER_CARD}) per card reached")  # noqa: TRY003
 
                 # Insert comment
                 cur = conn.execute(
                     """
-                    INSERT INTO kanban_comments (uuid, card_id, user_id, content, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO kanban_comments (uuid, card_id, user_id, content, created_at, updated_at, deleted)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (comment_uuid, card_id, self.user_id, content, now, now)
+                    (comment_uuid, card_id, self.user_id, content, now, now, deleted)
                 )
                 comment_id = cur.lastrowid
 
@@ -6531,7 +6574,7 @@ END;
 
                 conn.commit()
 
-                return self._get_comment_by_id(conn, comment_id)
+                return self._get_comment_by_id(conn, comment_id, include_deleted=deleted)
 
             finally:
                 conn.close()
@@ -6751,127 +6794,107 @@ END;
         Raises:
             NotFoundError: If board not found.
         """
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get the board
-                board = self._get_board_by_id(conn, board_id, include_deleted=include_deleted)
-                if not board:
-                    raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
+            # In autocommit mode SELECT alone does not pin a snapshot across queries.
+            conn.execute("BEGIN")
+            board = self._get_board_by_id(conn, board_id, include_deleted=include_deleted)
+            if board is None:
+                raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
 
-                # Build export structure
-                export_data = {
-                    "format": "tldw_kanban_v1",
-                    "exported_at": _utcnow_iso(),
-                    "board": {
-                        "uuid": board["uuid"],
-                        "name": board["name"],
-                        "description": board["description"],
-                        "metadata": board["metadata"],
-                        "archived": board["archived"],
-                        "created_at": board["created_at"],
-                    },
-                    "labels": [],
-                    "lists": [],
-                }
+            def export_fields(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+                fields = dict(row)
+                for key in ("archived", "due_complete", "checked"):
+                    if key in fields:
+                        fields[key] = bool(fields[key])
+                if "deleted" in fields:
+                    if include_deleted:
+                        fields["deleted"] = bool(fields["deleted"])
+                    else:
+                        del fields["deleted"]
+                return fields
 
-                # Export labels
-                labels = self.list_labels(board_id)
-                for label in labels:
-                    export_data["labels"].append({
-                        "uuid": label["uuid"],
-                        "name": label["name"],
-                        "color": label["color"],
-                        "created_at": label["created_at"],
-                    })
+            board_fields = ("uuid", "name", "description", "metadata", "archived", "created_at", "deleted")
+            labels = conn.execute(
+                "SELECT uuid, name, color, created_at FROM kanban_labels WHERE board_id=? ORDER BY name, id",
+                (board_id,),
+            )
+            result = {
+                "format": "tldw_kanban_v1", "exported_at": _utcnow_iso(),
+                "board": export_fields({key: board[key] for key in board_fields}),
+                "labels": [dict(row) for row in labels], "lists": [],
+            }
+            if board["archived"] and not include_archived:
+                return result
 
-                # Build label ID -> UUID mapping for cards
-                label_id_to_uuid = {label["id"]: label["uuid"] for label in labels}
+            params = {"board": board_id, "archived": include_archived, "deleted": include_deleted}
+            lists = {}
+            for row in conn.execute(
+                """SELECT id, uuid, client_id, name, position, archived, deleted, created_at
+                   FROM kanban_lists WHERE board_id=:board AND (:archived OR archived=0) AND (:deleted OR deleted=0)
+                   ORDER BY position, id""", params,
+            ):
+                item = export_fields(row)
+                lists[item.pop("id")] = item
+                item["cards"] = []
+                result["lists"].append(item)
 
-                # Export lists
-                lists = self.list_lists(board_id, include_archived=include_archived, include_deleted=include_deleted)
-                for lst in lists:
-                    list_export = {
-                        "uuid": lst["uuid"],
-                        "client_id": lst["client_id"],
-                        "name": lst["name"],
-                        "position": lst["position"],
-                        "archived": lst["archived"],
-                        "created_at": lst["created_at"],
-                        "cards": [],
-                    }
+            # Every child collection uses the same visible-card scope, including its parent list.
+            visible_cards = """
+                WITH visible_cards AS (
+                    SELECT c.* FROM kanban_cards c JOIN kanban_lists l ON l.id=c.list_id
+                    WHERE c.board_id=:board AND l.board_id=:board
+                      AND (:archived OR (c.archived=0 AND l.archived=0))
+                      AND (:deleted OR (c.deleted=0 AND l.deleted=0))
+                )
+            """
+            def visible_rows(projection: str) -> sqlite3.Cursor:
+                # Only static projections below supply SQL. All filters use named bindings.
+                return conn.execute(visible_cards + projection, params)
 
-                    # Export cards in this list
-                    cards = self.list_cards(lst["id"], include_archived=include_archived, include_deleted=include_deleted)
-                    for card in cards:
-                        card_export = {
-                            "uuid": card["uuid"],
-                            "client_id": card["client_id"],
-                            "title": card["title"],
-                            "description": card["description"],
-                            "position": card["position"],
-                            "due_date": card["due_date"],
-                            "due_complete": card["due_complete"],
-                            "start_date": card["start_date"],
-                            "priority": card["priority"],
-                            "archived": card["archived"],
-                            "metadata": card["metadata"],
-                            "created_at": card["created_at"],
-                            "label_uuids": [],
-                            "checklists": [],
-                            "comments": [],
-                        }
+            cards = {}
+            for row in visible_rows("""
+                SELECT id, list_id, uuid, client_id, title, description, position, due_date, due_complete,
+                       start_date, priority, archived, deleted, metadata, created_at
+                FROM visible_cards ORDER BY list_id, position, id
+            """):
+                card = export_fields(row)
+                cards[card.pop("id")] = card
+                lists[card.pop("list_id")]["cards"].append(card)
+                card["metadata"] = json.loads(card["metadata"]) if card["metadata"] else None
+                card.update(label_uuids=[], checklists=[], comments=[])
 
-                        # Get card labels
-                        card_labels = self.get_card_labels(card["id"])
-                        card_export["label_uuids"] = [
-                            label_id_to_uuid.get(lbl["id"], lbl["uuid"])
-                            for lbl in card_labels
-                        ]
+            for row in visible_rows("""
+                SELECT c.id, l.uuid FROM visible_cards c JOIN kanban_card_labels cl ON cl.card_id=c.id
+                JOIN kanban_labels l ON l.id=cl.label_id AND l.board_id=:board ORDER BY c.id, l.name, l.id
+            """):
+                cards[row["id"]]["label_uuids"].append(row["uuid"])
 
-                        # Get checklists with items
-                        checklists = self.list_checklists(card["id"])
-                        for checklist in checklists:
-                            checklist_export = {
-                                "uuid": checklist["uuid"],
-                                "name": checklist["name"],
-                                "position": checklist["position"],
-                                "created_at": checklist["created_at"],
-                                "items": [],
-                            }
+            checklists = {}
+            for row in visible_rows("""
+                SELECT k.card_id, k.id, k.uuid, k.name, k.position, k.created_at FROM visible_cards c
+                JOIN kanban_checklists k ON k.card_id=c.id ORDER BY k.card_id, k.position, k.id
+            """):
+                checklist = dict(row)
+                checklists[checklist.pop("id")] = checklist
+                cards[checklist.pop("card_id")]["checklists"].append(checklist)
+                checklist["items"] = []
 
-                            # Get checklist items
-                            items = self.list_checklist_items(checklist["id"])
-                            for item in items:
-                                checklist_export["items"].append({
-                                    "uuid": item["uuid"],
-                                    "name": item["name"],
-                                    "position": item["position"],
-                                    "checked": item["checked"],
-                                    "checked_at": item["checked_at"],
-                                    "created_at": item["created_at"],
-                                })
+            for row in visible_rows("""
+                SELECT i.checklist_id, i.uuid, i.name, i.position, i.checked, i.checked_at, i.created_at
+                FROM visible_cards c JOIN kanban_checklists k ON k.card_id=c.id
+                JOIN kanban_checklist_items i ON i.checklist_id=k.id ORDER BY i.checklist_id, i.position, i.id
+            """):
+                item = export_fields(row)
+                checklists[item.pop("checklist_id")]["items"].append(item)
 
-                            card_export["checklists"].append(checklist_export)
-
-                        # Get comments (exclude deleted by default)
-                        comments, _ = self.list_comments(card["id"], include_deleted=include_deleted)
-                        for comment in comments:
-                            card_export["comments"].append({
-                                "uuid": comment["uuid"],
-                                "content": comment["content"],
-                                "created_at": comment["created_at"],
-                                "updated_at": comment["updated_at"],
-                            })
-
-                        list_export["cards"].append(card_export)
-
-                    export_data["lists"].append(list_export)
-
-                return export_data
-
-            finally:
-                conn.close()
+            for row in visible_rows("""
+                SELECT m.card_id, m.uuid, m.content, m.created_at, m.updated_at, m.deleted FROM visible_cards c
+                JOIN kanban_comments m ON m.card_id=c.id WHERE :deleted OR m.deleted=0
+                ORDER BY m.card_id, m.created_at DESC, m.id
+            """):
+                comment = export_fields(row)
+                cards[comment.pop("card_id")]["comments"].append(comment)
+            return result
 
     def import_board(
         self,
@@ -7147,7 +7170,9 @@ END;
             name=board_name or board_data.get("name", "Imported Board"),
             client_id=board_client_id or _generate_uuid(),
             description=board_data.get("description"),
-            metadata=board_data.get("metadata")
+            metadata=board_data.get("metadata"),
+            archived=bool(self._coerce_bool_int(board_data.get("archived"))),
+            deleted=bool(self._coerce_bool_int(board_data.get("deleted"))),
         )
         board_id = new_board["id"]
 
@@ -7169,7 +7194,8 @@ END;
                 label = self.create_label(
                     board_id=board_id,
                     name=label_data.get("name", "Unnamed Label"),
-                    color=label_data.get("color", "gray")
+                    color=label_data.get("color", "gray"),
+                    _include_deleted_parent=new_board["deleted"],
                 )
                 label_uuid_to_id[label_data.get("uuid", "")] = label["id"]
                 import_stats["labels_imported"] += 1
@@ -7183,7 +7209,10 @@ END;
                     board_id=board_id,
                     name=list_data.get("name", "Unnamed List"),
                     client_id=list_data.get("client_id") or _generate_uuid(),
-                    position=list_data.get("position")
+                    position=list_data.get("position"),
+                    archived=bool(self._coerce_bool_int(list_data.get("archived"))),
+                    deleted=bool(self._coerce_bool_int(list_data.get("deleted"))),
+                    _include_deleted_parent=new_board["deleted"],
                 )
                 import_stats["lists_imported"] += 1
 
@@ -7199,7 +7228,11 @@ END;
                             due_date=card_data.get("due_date"),
                             start_date=card_data.get("start_date"),
                             priority=card_data.get("priority"),
-                            metadata=card_data.get("metadata")
+                            metadata=card_data.get("metadata"),
+                            archived=bool(self._coerce_bool_int(card_data.get("archived"))),
+                            deleted=bool(self._coerce_bool_int(card_data.get("deleted"))),
+                            due_complete=bool(self._coerce_bool_int(card_data.get("due_complete"))),
+                            _include_deleted_parent=new_list["deleted"],
                         )
                         import_stats["cards_imported"] += 1
 
@@ -7207,7 +7240,9 @@ END;
                         for label_uuid in card_data.get("label_uuids", []):
                             if label_uuid in label_uuid_to_id:
                                 with contextlib.suppress(_KANBAN_NONCRITICAL_EXCEPTIONS):
-                                    self.assign_label_to_card(new_card["id"], label_uuid_to_id[label_uuid])
+                                    self.assign_label_to_card(
+                                        new_card["id"], label_uuid_to_id[label_uuid], _include_deleted_parent=new_card["deleted"],
+                                    )
 
                         # Import checklists
                         for checklist_data in card_data.get("checklists", []):
@@ -7215,7 +7250,8 @@ END;
                                 new_checklist = self.create_checklist(
                                     card_id=new_card["id"],
                                     name=checklist_data.get("name", "Checklist"),
-                                    position=checklist_data.get("position")
+                                    position=checklist_data.get("position"),
+                                    _include_deleted_parent=new_card["deleted"],
                                 )
                                 import_stats["checklists_imported"] += 1
 
@@ -7226,7 +7262,8 @@ END;
                                             checklist_id=new_checklist["id"],
                                             name=item_data.get("name", "Item"),
                                             position=item_data.get("position"),
-                                            checked=item_data.get("checked", False)
+                                            checked=item_data.get("checked", False),
+                                            _include_deleted_parent=new_card["deleted"],
                                         )
                                         import_stats["checklist_items_imported"] += 1
                                     except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
@@ -7239,7 +7276,9 @@ END;
                             try:
                                 self.create_comment(
                                     card_id=new_card["id"],
-                                    content=comment_data.get("content", "")
+                                    content=comment_data.get("content", ""),
+                                    deleted=bool(self._coerce_bool_int(comment_data.get("deleted"))),
+                                    _include_deleted_parent=new_card["deleted"],
                                 )
                                 import_stats["comments_imported"] += 1
                             except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
@@ -7261,7 +7300,7 @@ END;
         )
 
         return {
-            "board": self.get_board(board_id),
+            "board": self.get_board(board_id, include_deleted=new_board["deleted"]),
             "import_stats": import_stats
         }
 
