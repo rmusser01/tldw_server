@@ -31,6 +31,7 @@ Execute the approved staged live WebSearch provider and workflow split. Preserve
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no new ADR. Implement the approved refactor architecture; ADR-090 and ADR-105 are unchanged. Immutable execution dev baseline: 37c94bba522a6a2c0833bdb0c3671abf2fc4dd74. Plan: Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md.
 Stage 1: pinned dev already had a correct import inventory. Added and independently reviewed offline raw/aggregate route, analyzer handoff, snippet fallback, parser and cancellation fixtures in 3ed8558d18. 30 compatibility/budget, 2 route, 23 other offline (11 existing manual skips), and 1 exact inventory check passed. No application edits.
+Stage 2: Kagi and the one lazy shared config/policy owner moved in 4d9947a678; exact public signature annotations restored and covered in 9a46775289. 164 offline/static checks plus 10 covering follow-up tests, exact inventory, cold imports, staged hooks, and matched Bandit baseline. Independent review passed after the signature correction.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

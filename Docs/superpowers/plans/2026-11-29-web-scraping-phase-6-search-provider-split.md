@@ -89,7 +89,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Establish one no-back-edge extraction before repeating it.
 - **Success Criteria:** Kagi still uses the same config snapshot, checked transport, and parser; the facade still exports the same callables.
 - **Tests:** Kagi request/parser, shared cache identity, denied transport, and Stage 1 tests.
-- **Status:** In Progress
+- **Status:** Complete
 
 ### Task 3: Move Kagi and its shared dependencies
 
@@ -109,7 +109,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Move the remaining live provider pairs, leaving dispatch and workflow in the facade until parity holds.
 - **Success Criteria:** Every batch passes offline tests and the same-scope, same-budget CI checks before the next move.
 - **Tests:** Relevant request/parser/egress tests from each task plus Stage 1 cases.
-- **Status:** Not Started
+- **Status:** In Progress
 
 ### Task 4: Move Tavily, Exa and Firecrawl
 
