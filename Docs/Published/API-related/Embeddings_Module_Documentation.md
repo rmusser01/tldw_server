@@ -371,7 +371,7 @@ To add a new provider end-to-end:
 
 1. Extend the model config types in `Embeddings_Create.py` (add a new `BaseModelCfg` subclass if needed).
 2. Add a provider branch in `create_embeddings_batch(...)` to call the new backend and return `List[List[float]]`.
-3. Update `build_provider_config(...)` in `embeddings_v5_production_enhanced.py` to construct the provider-specific config.
+3. Update `build_provider_config(...)` in `core/Embeddings/provider_runtime.py` to construct the provider-specific config.
 4. Optionally update provider detection in `guess_provider_for_model(...)` and model mapping in `map_model_for_provider(...)`.
 5. Wire any keys via `Config_Files/config.txt` (merged under `EMBEDDING_CONFIG`).
 
