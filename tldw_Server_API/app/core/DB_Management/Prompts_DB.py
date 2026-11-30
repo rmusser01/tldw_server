@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
+    execute_sqlite_schema_statements,
 )
 from tldw_Server_API.app.core.exceptions import PromptsConflictError as ConflictError
 from tldw_Server_API.app.core.exceptions import PromptsDatabaseError as DatabaseError
@@ -123,7 +124,7 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # --- Database Class ---
 class PromptsDatabase:
-    _CURRENT_SCHEMA_VERSION = 6
+    _CURRENT_SCHEMA_VERSION = 7
 
     _TABLES_SQL_V1 = """
     PRAGMA foreign_keys = ON;
@@ -780,11 +781,12 @@ class PromptsDatabase:
                 {self._TABLES_SQL_V1}
                 {self._INDICES_SQL_V1}
                 {self._TRIGGERS_SQL_V1}
+                {self._FTS_TABLES_SQL}
                 {self._SCHEMA_UPDATE_VERSION_SQL_V1}
             """
             with self.transaction():
                 logging.debug("[Schema V1] Applying Core Schema + Version Update...")
-                conn.executescript(core_schema_script_with_version_update)
+                execute_sqlite_schema_statements(conn, core_schema_script_with_version_update)
                 logging.debug("[Schema V1] Core Schema script (incl. version update) executed.")
                 # Validation
                 cursor = conn.execute("PRAGMA table_info(Prompts)")
@@ -812,15 +814,7 @@ class PromptsDatabase:
                 version_in_tx = cursor_check.fetchone()
                 if not version_in_tx or version_in_tx['version'] != 1:
                     raise SchemaError("Schema version update did not take effect within transaction.")  # noqa: TRY003
-            logging.info(f"[Schema V1] Core Schema V1 applied and committed for DB: {self.db_path_str}.")
-            try:
-                logging.debug("[Schema V1] Applying FTS Tables...")
-                conn.executescript(self._FTS_TABLES_SQL)
-                conn.commit()  # Commit FTS creation separately
-                logging.info("[Schema V1] FTS Tables created successfully.")
-            except sqlite3.Error as fts_err:
-                logging.error(f"[Schema V1] Failed to create FTS tables: {fts_err}", exc_info=True)
-                # This might not be fatal if FTS is optional or can be rebuilt.
+            logging.info(f"[Schema V1] Core schema V1 applied for DB: {self.db_path_str}.")
         except sqlite3.Error as e:
             logging.error(f"[Schema V1] Application failed: {e}", exc_info=True)
             raise DatabaseError(f"DB schema V1 setup failed: {e}") from e  # noqa: TRY003
@@ -833,7 +827,7 @@ class PromptsDatabase:
                 {self._SCHEMA_UPDATE_VERSION_SQL_V2}
             """
             with self.transaction():
-                conn.executescript(migration_script)
+                execute_sqlite_schema_statements(conn, migration_script)
                 cursor_check = conn.execute("SELECT version FROM schema_version LIMIT 1")
                 version_in_tx = cursor_check.fetchone()
                 if not version_in_tx or version_in_tx["version"] != 2:
@@ -842,7 +836,7 @@ class PromptsDatabase:
                 item_table = conn.execute("PRAGMA table_info(PromptCollectionItems)").fetchall()
                 if not collection_table or not item_table:
                     raise SchemaError("Schema V2 validation failed: collection tables missing.")  # noqa: TRY003
-            logging.info(f"[Schema V2] Collection tables applied and committed for DB: {self.db_path_str}.")
+            logging.info(f"[Schema V2] Collection tables applied for DB: {self.db_path_str}.")
         except sqlite3.Error as e:
             logging.error(f"[Schema V2] Application failed: {e}", exc_info=True)
             raise DatabaseError(f"DB schema V2 setup failed: {e}") from e  # noqa: TRY003
@@ -923,12 +917,12 @@ class PromptsDatabase:
         logging.info(f"Applying schema migration (Version 5) to DB: {self.db_path_str}...")
         try:
             with self.transaction():
+                self._rebuild_prompts_fts(conn)
                 conn.execute(self._SCHEMA_UPDATE_VERSION_SQL_V5)
                 cursor_check = conn.execute("SELECT version FROM schema_version LIMIT 1")
                 version_in_tx = cursor_check.fetchone()
                 if not version_in_tx or version_in_tx["version"] != 5:
                     raise SchemaError("Schema V5 version update did not take effect within transaction.")  # noqa: TRY003
-                self._rebuild_prompts_fts(conn)
             logging.info(f"[Schema V5] Prompt FTS index rebuilt for DB: {self.db_path_str}.")
         except sqlite3.Error as e:
             logging.error(f"[Schema V5] Application failed: {e}", exc_info=True)
@@ -961,47 +955,32 @@ class PromptsDatabase:
                 raise SchemaError(  # noqa: TRY003, TRY301
                     f"DB schema version ({current_db_version}) is newer than supported ({target_version}).")
 
-            while current_db_version < target_version:
-                if current_db_version == 0:
-                    self._apply_schema_v1(conn)
+            if current_db_version < target_version:
+                # Re-read after acquiring the writer lock: another opener may have finished the migration.
+                with self.transaction():
+                    initial_version = self._get_db_version(conn)
+                    migrations = (self._apply_schema_v1, self._apply_schema_v2, self._apply_schema_v3,
+                                  self._apply_schema_v4, self._apply_schema_v5, self._apply_schema_v6)
+                    for version in range(initial_version + 1, target_version + 1):
+                        if version <= len(migrations):
+                            migrations[version - 1](conn)
+                        elif version == 7:
+                            # V5 in this transaction already rebuilt both indexes with the corrected projection.
+                            if initial_version >= 5:
+                                self._rebuild_prompts_fts(conn)
+                            conn.execute("UPDATE schema_version SET version = 7 WHERE version = 6")
+                        else:
+                            raise SchemaError(f"No migration defined for schema version {version}.")
                     current_db_version = self._get_db_version(conn)
-                    continue
-                if current_db_version == 1:
-                    self._apply_schema_v2(conn)
-                    current_db_version = self._get_db_version(conn)
-                    continue
-                if current_db_version == 2:
-                    self._apply_schema_v3(conn)
-                    current_db_version = self._get_db_version(conn)
-                    continue
-                if current_db_version == 3:
-                    self._apply_schema_v4(conn)
-                    current_db_version = self._get_db_version(conn)
-                    continue
-                if current_db_version == 4:
-                    self._apply_schema_v5(conn)
-                    current_db_version = self._get_db_version(conn)
-                    continue
-                if current_db_version == 5:
-                    self._apply_schema_v6(conn)
-                    current_db_version = self._get_db_version(conn)
-                    continue
-                raise SchemaError(  # noqa: TRY003
-                    f"Migration needed from {current_db_version} to {target_version}, but no path defined."
-                )
-
-            if current_db_version != target_version:
-                raise SchemaError(  # noqa: TRY003
-                    f"Schema migration applied, but final DB version is {current_db_version}, expected {target_version}."
-                )
+                    if current_db_version != target_version:
+                        raise SchemaError(f"Expected schema version {target_version}, found {current_db_version}.")
+            elif target_version >= 7 and conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('prompts_fts', 'prompt_keywords_fts')"
+            ).fetchone()[0] != 2:
+                with self.transaction():
+                    self._rebuild_prompts_fts(conn)
 
             logging.info(f"Database schema initialized/migrated to version {target_version}.")
-            try:
-                conn.executescript(self._FTS_TABLES_SQL)
-                conn.commit()
-                logging.debug("Verified FTS tables exist.")
-            except sqlite3.Error as fts_err:
-                logging.warning(f"Could not verify/create FTS tables on correct schema: {fts_err}")
         except (DatabaseError, SchemaError, sqlite3.Error) as e:
             logging.error(f"Schema initialization/migration failed: {e}", exc_info=True)
             raise DatabaseError(f"Schema initialization failed: {e}") from e  # noqa: TRY003
@@ -1071,14 +1050,22 @@ class PromptsDatabase:
             raise DatabaseError(f"Failed to log sync event: {e}") from e  # noqa: TRY003
 
     # --- FTS Helper Methods ---
+    def _fts_prompt_values(
+        self, prompt_id: int, name: str, author: Optional[str], details: Optional[str],
+        system_prompt: Optional[str], user_prompt: Optional[str], prompt_definition: Any,
+    ) -> tuple[int, str, str, str, str, str]:
+        """Project the source document identically for FTS5 insert and delete commands."""
+        return (prompt_id, name, author or "", self._build_fts_details_text(details, prompt_definition),
+                system_prompt or "", user_prompt or "")
+
     def _update_fts_prompt(self, conn: sqlite3.Connection, prompt_id: int, name: str, author: Optional[str],
                            details: Optional[str], system_prompt: Optional[str], user_prompt: Optional[str],
                            prompt_definition: Any = None):
         try:
-            fts_details = self._build_fts_details_text(details, prompt_definition)
             conn.execute(
-                "INSERT OR REPLACE INTO prompts_fts (rowid, name, author, details, system_prompt, user_prompt) VALUES (?, ?, ?, ?, ?, ?)",
-                (prompt_id, name, author or "", fts_details, system_prompt or "", user_prompt or ""))
+                "INSERT INTO prompts_fts (rowid, name, author, details, system_prompt, user_prompt) VALUES (?, ?, ?, ?, ?, ?)",
+                self._fts_prompt_values(prompt_id, name, author, details, system_prompt, user_prompt, prompt_definition),
+            )
             logging.debug(f"Updated FTS for Prompt ID {prompt_id}")
         except sqlite3.Error as e:
             logging.error(f"Failed FTS update Prompt ID {prompt_id}: {e}", exc_info=True)
@@ -1086,8 +1073,12 @@ class PromptsDatabase:
 
     def _rebuild_prompts_fts(self, conn: sqlite3.Connection) -> None:
         try:
-            conn.executescript(self._FTS_TABLES_SQL)
-            conn.execute("DELETE FROM prompts_fts")
+            conn.execute("DROP TABLE IF EXISTS prompts_fts")
+            conn.execute("DROP TABLE IF EXISTS prompt_keywords_fts")
+            execute_sqlite_schema_statements(conn, self._FTS_TABLES_SQL)
+            conn.execute(
+                "INSERT INTO prompt_keywords_fts(rowid, keyword) SELECT id, keyword FROM PromptKeywordsTable WHERE deleted = 0"
+            )
             cursor = conn.execute(
                 """
                 SELECT id, name, author, details, system_prompt, user_prompt, prompt_definition_json
@@ -1095,7 +1086,7 @@ class PromptsDatabase:
                 WHERE deleted = 0
                 """
             )
-            for row in cursor.fetchall():
+            for row in cursor:
                 self._update_fts_prompt(
                     conn,
                     row["id"],
@@ -1110,9 +1101,18 @@ class PromptsDatabase:
             logging.error(f"Failed to rebuild prompt FTS index: {e}", exc_info=True)
             raise DatabaseError(f"Failed to rebuild prompt FTS index: {e}") from e  # noqa: TRY003
 
-    def _delete_fts_prompt(self, conn: sqlite3.Connection, prompt_id: int):
+    def _delete_fts_prompt(self, conn: sqlite3.Connection, previous: sqlite3.Row) -> None:
+        """Remove the exact previously indexed projection, including structured text absent from details."""
+        prompt_id = previous["id"]
         try:
-            conn.execute("DELETE FROM prompts_fts WHERE rowid = ?", (prompt_id,))
+            conn.execute(
+                "INSERT INTO prompts_fts(prompts_fts, rowid, name, author, details, system_prompt, user_prompt) "
+                "VALUES ('delete', ?, ?, ?, ?, ?, ?)",
+                self._fts_prompt_values(
+                    prompt_id, previous["name"], previous["author"], previous["details"],
+                    previous["system_prompt"], previous["user_prompt"], previous["prompt_definition_json"],
+                ),
+            )
             logging.debug(f"Deleted FTS for Prompt ID {prompt_id}")
         except sqlite3.Error as e:
             logging.error(f"Failed FTS delete Prompt ID {prompt_id}: {e}", exc_info=True)
@@ -1419,7 +1419,7 @@ class PromptsDatabase:
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT id, uuid, version, deleted FROM Prompts WHERE name = ?", (name,))
+                cursor.execute("SELECT * FROM Prompts WHERE name = ?", (name,))
                 existing = cursor.fetchone()
 
                 prompt_id: Optional[int] = None
@@ -1434,6 +1434,9 @@ class PromptsDatabase:
                     if not overwrite and not is_deleted:
                         raise ConflictError(f"Prompt '{name}' already exists.")  # RAISE ERROR  # noqa: TRY003, TRY301
                         #return prompt_id, prompt_uuid, f"Prompt '{name}' already exists. Skipped."
+
+                    if not is_deleted:
+                        self._delete_fts_prompt(conn, existing)
 
                     # Overwrite or undelete-and-update
                     action_taken = "updated"
@@ -1699,11 +1702,6 @@ class PromptsDatabase:
                 current_version = existing_prompt_state['version']
                 is_deleted = existing_prompt_state['deleted']
 
-                if is_deleted:  # Optional: decide if updating a soft-deleted prompt should undelete it.
-                    # For now, let's assume we are updating an active prompt or an explicitly fetched soft-deleted one.
-                    # If this method should also undelete, set 'deleted = 0' in the update.
-                    pass
-
                 new_name = update_data.get('name', original_name).strip()
 
                 # If name is changing, check for conflict with *other* prompts
@@ -1790,6 +1788,8 @@ class PromptsDatabase:
                 self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version, updated_payload)
 
                 # Update FTS
+                if not is_deleted:
+                    self._delete_fts_prompt(conn, existing_prompt_state)
                 self._update_fts_prompt(conn, prompt_id,
                                         updated_payload['name'], updated_payload.get('author'),
                                         updated_payload.get('details'), updated_payload.get('system_prompt'),
@@ -1924,7 +1924,7 @@ class PromptsDatabase:
                 cursor = conn.cursor()
                 # Fetch prompt to get its ID (if name/uuid provided), current version, and uuid
                 # Also ensures it's not already deleted
-                cursor.execute(f"SELECT id, uuid, version FROM Prompts WHERE {col_name} = ? AND deleted = 0", (identifier_value,))  # nosec B608
+                cursor.execute(f"SELECT * FROM Prompts WHERE {col_name} = ? AND deleted = 0", (identifier_value,))  # nosec B608
                 prompt_info = cursor.fetchone()
                 if not prompt_info:
                     logger.warning(f"Prompt '{prompt_id_or_name_or_uuid}' not found or already deleted.")
@@ -1941,7 +1941,7 @@ class PromptsDatabase:
 
                 delete_payload = {'uuid': prompt_uuid, 'last_modified': current_time, 'version': new_version, 'client_id': client_id, 'deleted': 1}
                 self._log_sync_event(conn, 'Prompts', prompt_uuid, 'delete', new_version, delete_payload)
-                self._delete_fts_prompt(conn, prompt_id)
+                self._delete_fts_prompt(conn, prompt_info)
 
                 # Rename the deleted prompt to free the original name for future creates
                 # Strategy: prepend 'Deleted-' to the original name. If that collides, append an incrementing

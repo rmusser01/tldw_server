@@ -10,6 +10,17 @@ from typing import Any
 from urllib.parse import quote
 
 
+def execute_sqlite_schema_statements(conn: sqlite3.Connection, schema: str) -> None:
+    """Execute SQLite DDL, including trigger bodies, without committing the caller's transaction."""
+    start = 0
+    for end, character in enumerate(schema, 1):
+        if character == ";" and sqlite3.complete_statement(schema[start:end]):
+            conn.execute(schema[start:end])
+            start = end
+    if schema[start:].strip():
+        conn.execute(schema[start:])
+
+
 def _iter_database_list_rows(conn: Any) -> Iterable[Any]:
     rows = conn.execute("PRAGMA database_list")
     if rows is None:

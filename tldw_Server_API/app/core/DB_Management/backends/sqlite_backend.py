@@ -23,7 +23,7 @@ from loguru import logger as _loguru_logger
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
 
-from ..sqlite_policy import configure_sqlite_connection
+from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema_statements
 from .base import (
     BackendFeatures,
     BackendType,
@@ -550,14 +550,7 @@ class SQLiteBackend(DatabaseBackend):
 
         try:
             if conn.in_transaction:
-                # executescript commits an existing transaction before running DDL.
-                start = 0
-                for end, character in enumerate(schema, 1):
-                    if character == ";" and sqlite3.complete_statement(schema[start:end]):
-                        conn.execute(schema[start:end])
-                        start = end
-                if schema[start:].strip():
-                    conn.execute(schema[start:])
+                execute_sqlite_schema_statements(conn, schema)
             else:
                 conn.executescript(schema)
         except sqlite3.Error as e:
