@@ -78,8 +78,9 @@ class ACPAuditDB:
         self._db_path = os.path.abspath(db_path)
         self._retention_days = _normalize_retention_days(retention_days)
         self._hot_cache: deque[dict[str, Any]] = deque(maxlen=hot_cache_size)
-        self._write_buffer: list[dict[str, Any]] = []
+        self._write_buffer: list[tuple[str, str, str, int, str]] = []
         self._buffer_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._conn_local = threading.local()
         self._initialized = False
         self._init_lock = threading.Lock()
@@ -122,9 +123,13 @@ class ACPAuditDB:
             "session_id": str(session_id),
             "metadata": dict(metadata or {}),
         }
-        self._hot_cache.append(event)
+        row = (
+            event["timestamp"], event["action"], event["session_id"], event["user_id"],
+            json.dumps(event["metadata"]),
+        )
         with self._buffer_lock:
-            self._write_buffer.append(event)
+            self._hot_cache.append(event)
+            self._write_buffer.append(row)
         return event
 
     def flush_if_needed(self, threshold: int = 10) -> int:
@@ -136,37 +141,29 @@ class ACPAuditDB:
 
     def flush(self) -> int:
         """Flush buffered events to SQLite. Returns count written."""
-        with self._buffer_lock:
-            if not self._write_buffer:
-                return 0
-            batch = list(self._write_buffer)
-            self._write_buffer.clear()
-
-        self._ensure_schema()
-        conn = self._get_conn()
         try:
-            conn.executemany(
-                "INSERT INTO acp_audit_events (timestamp, event_type, session_id, user_id, payload_json) "
-                "VALUES (?, ?, ?, ?, ?)",
-                [
-                    (
-                        e["timestamp"],
-                        e["action"],
-                        e["session_id"],
-                        e["user_id"],
-                        json.dumps(e.get("metadata", {})),
-                    )
-                    for e in batch
-                ],
-            )
-            conn.commit()
-            return len(batch)
-        except sqlite3.Error as exc:
-            logger.error("ACP audit flush failed: {}", exc)
-            # Re-buffer failed events
-            with self._buffer_lock:
-                self._write_buffer = batch + self._write_buffer
+            return self._flush_pending()
+        except (OSError, sqlite3.Error) as exc:
+            logger.error("ACP audit flush failed ({}), pending events retained", type(exc).__name__)
             return 0
+
+    def _flush_pending(self) -> int:
+        """Commit one ordered prefix while producers can continue accepting events."""
+        with self._flush_lock:
+            with self._buffer_lock:
+                if not self._write_buffer:
+                    return 0
+                batch = self._write_buffer.copy()
+            self._ensure_schema()
+            with self._get_conn() as conn:
+                conn.executemany(
+                    "INSERT INTO acp_audit_events (timestamp, event_type, session_id, user_id, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    batch,
+                )
+            with self._buffer_lock:
+                del self._write_buffer[:len(batch)]
+            return len(batch)
 
     def query_events(
         self,
@@ -245,14 +242,20 @@ class ACPAuditDB:
         return deleted
 
     def close(self) -> None:
-        """Close the thread-local connection."""
-        conn = getattr(self._conn_local, "conn", None)
-        if conn:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
-            self._conn_local.conn = None
+        """Drain pending events, then close the thread-local connection."""
+        try:
+            while self._flush_pending():
+                # An event may have arrived while the previous batch was committing.
+                continue
+        finally:
+            conn = getattr(self._conn_local, "conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error as exc:
+                    logger.warning("Could not close ACP audit connection ({})", type(exc).__name__)
+                finally:
+                    self._conn_local.conn = None
 
 
 # ---------------------------------------------------------------------------
@@ -301,3 +304,12 @@ def get_acp_audit_db(
         elif retention_days is not None:
             _audit_db._retention_days = _normalize_retention_days(retention_days)
     return _audit_db
+
+
+def shutdown_acp_audit_db() -> None:
+    """Close the active audit store, retaining it for retry if the drain fails."""
+    global _audit_db
+    with _audit_db_lock:
+        if _audit_db is not None:
+            _audit_db.close()
+            _audit_db = None
