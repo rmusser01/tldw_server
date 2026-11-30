@@ -199,6 +199,8 @@ Snippet endpoints delegate manifest, policy, generation-profile, and draft valid
 
 ### Authoring Error Responses
 
+Posting an editor buffer in the `draft` field to `/api/v1/vn/vn-scripts/scripts/{script_id}/draft/validate` returns diagnostics for that buffer. Posting `{}` validates the saved draft and refreshes its stored diagnostics. If a save or a change to the script’s validation settings races that refresh, fetch the current script and validate again.
+
 | HTTP | `detail.details.reason` | Meaning |
 | --- | --- | --- |
 | 400 | `snippet_parameter_invalid` | Snippet parameters are malformed, unsupported, too deep, too large, or contain raw generation routing keys. Includes `field_path`. |
@@ -206,7 +208,8 @@ Snippet endpoints delegate manifest, policy, generation-profile, and draft valid
 | 400 | `snippet_anchor_not_found` | The target label or operation was not found. Includes `anchor`. |
 | 400 | `draft_revision_required` | A supplied draft preview omitted `draft_revision`. |
 | 404 | `snippet_not_found` | The snippet ID is not in the backend catalog. Includes `snippet_id`. |
-| 409 | `draft_revision_conflict` | The supplied `draft_revision` or `if_revision` is stale. Includes `current_revision` when the current draft is readable. |
+| 409 | `draft_revision_conflict` | The supplied revision is stale, or a save advanced the draft during validation. Includes `current_revision` when the current draft is readable. |
+| 409 | `draft_validation_context_changed` | The asset pack, policy, generation profile selections or content rating changed during saved validation. The draft revision can be the same. |
 
 Custom frontend flow:
 
