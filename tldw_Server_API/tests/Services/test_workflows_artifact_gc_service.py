@@ -6,7 +6,6 @@ import pytest
 
 from tldw_Server_API.app.services import workflows_artifact_gc_service as service
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -57,8 +56,10 @@ async def test_file_delete_failure_log_is_sanitized(monkeypatch, tmp_path):
         def list_artifacts_older_than(self, _cutoff_iso: str) -> list[dict[str, str]]:
             return [{"artifact_id": "artifact-file-id", "uri": f"file://{artifact_path}"}]
 
-        def delete_artifact(self, artifact_id: str) -> None:
+        def clean_expired_artifact(self, artifact_id, cutoff, uri, unlink):
+            unlink()
             self.deleted.append(artifact_id)
+            return True, True
 
     def _fail_unlink(self: Path) -> None:
         raise OSError(f"cannot unlink {artifact_path} with sk-live-artifact-token")
@@ -69,11 +70,11 @@ async def test_file_delete_failure_log_is_sanitized(monkeypatch, tmp_path):
 
     await _run_one_gc_iteration(monkeypatch, db, logger)
 
-    assert db.deleted == ["artifact-file-id"]
+    assert db.deleted == []
     assert "Artifact GC: failed to delete artifact file" in logger.warnings
-    assert "Artifact GC: failed to append workflow evidence" in logger.warnings
+    assert "Artifact GC: failed to append workflow evidence" not in logger.warnings
     assert {"error_type": "OSError"} in logger.binds
-    assert {"error_type": "AttributeError"} in logger.binds
+    assert logger.binds == [{"error_type": "OSError"}]
     rendered = "\n".join(logger.infos + logger.warnings)
     assert str(artifact_path) not in rendered
     assert "sk-live-artifact-token" not in rendered
@@ -86,7 +87,7 @@ async def test_per_artifact_failure_log_is_sanitized(monkeypatch):
         def list_artifacts_older_than(self, _cutoff_iso: str) -> list[dict[str, str]]:
             return [{"artifact_id": "artifact-secret-id", "uri": ""}]
 
-        def delete_artifact(self, artifact_id: str) -> None:
+        def clean_expired_artifact(self, artifact_id, cutoff, uri, unlink):
             raise RuntimeError(f"delete failed for {artifact_id} at /tmp/workflows-artifact-secret")
 
     logger = _LoggerStub()
@@ -116,3 +117,76 @@ async def test_outer_loop_failure_log_is_sanitized(monkeypatch):
     rendered = "\n".join(logger.infos + logger.warnings)
     assert "/tmp/workflows-gc-loop-secret" not in rendered
     assert "artifact list failed" not in rendered
+
+
+@pytest.mark.parametrize("storage", ["sqlite", "postgres"])
+@pytest.mark.parametrize("absent_on_retry", [False, True])
+@pytest.mark.asyncio
+async def test_expired_workflow_file_is_hidden_and_retried_after_unlink_failure(
+    storage,
+    absent_on_retry,
+    request,
+    monkeypatch,
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import workflows
+    from tldw_Server_API.app.core.DB_Management import Workflows_DB
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if storage == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = Workflows_DB.WorkflowsDatabase(db_path=str(tmp_path / "workflows.db"), backend=backend)
+    try:
+        monkeypatch.setenv("WORKFLOWS_ARTIFACT_GC_ENABLED", "true")
+        monkeypatch.setattr(Workflows_DB, "_utcnow_iso", lambda: "2000-01-01T00:00:00+00:00")
+        db.create_run(run_id="run", tenant_id="default", user_id="1", inputs={}, definition_snapshot={})
+        path = tmp_path / "report.txt"
+        path.write_bytes(b"report")
+        db.add_artifact(
+            artifact_id="report",
+            tenant_id="default",
+            run_id="run",
+            step_run_id=None,
+            type="text",
+            uri=path.as_uri(),
+            mime_type="text/plain",
+            metadata={"workdir": str(tmp_path)},
+        )
+        logger = _LoggerStub()
+        unlink = Path.unlink
+
+        def deny(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("private path")
+            return unlink(self, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", deny)
+            await _run_one_gc_iteration(patch, db, logger)
+            assert path.exists()
+            assert [row["artifact_id"] for row in db.list_artifacts_older_than("2020-01-01")] == ["report"]
+            assert db.get_artifact("report") is None
+            assert db.list_artifacts_for_run("run") == []
+            with pytest.raises(HTTPException) as single:
+                await workflows.download_artifact("report", current_user=SimpleNamespace(id="1"), db=db, request=None)
+            assert single.value.status_code == 404
+            with pytest.raises(HTTPException) as denied:
+                await workflows.download_run_artifacts_zip("run", current_user=SimpleNamespace(id="1"), db=db)
+            assert denied.value.status_code == 404
+            assert not db.get_events("run", types=["artifact_gc"])
+        if absent_on_retry:
+            path.unlink()
+        await _run_one_gc_iteration(monkeypatch, db, logger)
+        await _run_one_gc_iteration(monkeypatch, db, logger)
+        assert not path.exists()
+        assert db.list_artifacts_older_than("2020-01-01") == []
+        events = db.get_events("run", types=["artifact_gc"])
+        assert len(events) == 1
+        assert events[0]["payload_json"]["file_deleted"] is (not absent_on_retry)
+    finally:
+        db.close()

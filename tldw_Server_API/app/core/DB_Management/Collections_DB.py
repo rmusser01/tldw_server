@@ -19,7 +19,7 @@ import json
 import os
 import re
 import threading
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
 )
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
+    StoragePathValidationError,
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.testing import is_truthy
@@ -70,6 +71,25 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+
+
+class FileExportChanged(DatabaseError):
+    """Another publication already replaced the export a caller observed."""
+
+
+@dataclass(frozen=True)
+class FileExportRef:
+    """Identity of one observed physical export, including pre-generation rows."""
+
+    file_id: int
+    storage_path: str | None
+    generation: str
+    expires_at: str | None = None
+
+    @classmethod
+    def from_record(cls, row: dict[str, Any]) -> FileExportRef:
+        return cls(row["id"], row["export_storage_path"], row["export_generation"], row["export_expires_at"])
+
 
 _COLLECTIONS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -663,6 +683,7 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "outputs",
     "reminder_tasks",
     "file_artifacts",
+    "file_artifact_export_cleanup",
     "audio_studio_idempotency_keys",
     "quick_ingest_plans",
     "quick_ingest_plan_sources",
@@ -717,10 +738,14 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "consumer_name last_event_id lease_owner_id lease_expires_at updated_at",
         "consumer_name",
     ),
+    "file_artifact_export_cleanup": (
+        "user_id storage_path file_id generation expected_expires_at due_at",
+        "user_id storage_path",
+    ),
     "file_artifacts": (
         "id user_id file_type title structured_json validation_json export_status export_format "
         "export_storage_path export_bytes export_content_type export_job_id export_expires_at "
-        "export_consumed_at metadata_json created_at updated_at deleted deleted_at retention_until",
+        "export_consumed_at export_generation metadata_json created_at updated_at deleted deleted_at retention_until",
         "id",
     ),
     "audiobook_projects": ("id user_id project_id title source_ref status settings_json created_at updated_at", "id"),
@@ -785,7 +810,10 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     ),
     "quick_ingest_plan_attempts": ("user_id attempt_key item_id retry_count", "user_id attempt_key"),
     "quick_ingest_plans": ("user_id plan_key collection_id", "user_id plan_key"),
-    "quick_ingest_plan_sources": ("user_id plan_key source_key item_id claimed_attempt attempt_key dispatch_state", "user_id plan_key source_key"),
+    "quick_ingest_plan_sources": (
+        "user_id plan_key source_key item_id claimed_attempt attempt_key dispatch_state",
+        "user_id plan_key source_key",
+    ),
     "media_collections": (
         "id user_id name kind description source_url metadata_json default_tags_json deleted created_at updated_at",
         "id",
@@ -1425,8 +1453,7 @@ class CollectionsDatabase:
         logs them and rebuilds.
         """
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             _COLLECTIONS_REQUIRED_TABLES,
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1982,6 +2009,7 @@ class CollectionsDatabase:
                 export_job_id TEXT,
                 export_expires_at TEXT,
                 export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
                 metadata_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -1996,6 +2024,16 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id BIGSERIAL PRIMARY KEY,
@@ -2391,6 +2429,7 @@ class CollectionsDatabase:
                 export_job_id TEXT,
                 export_expires_at TEXT,
                 export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
                 metadata_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -2405,6 +2444,16 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id INTEGER PRIMARY KEY,
@@ -2828,6 +2877,12 @@ class CollectionsDatabase:
                 if _is_backfill_noop_error(exc):
                     logger.debug("collections backfill: file_artifacts.export_status already exists or skipped")
                 else:
+                    raise
+        if "export_generation" not in file_artifact_columns:
+            try:
+                self.backend.execute("ALTER TABLE file_artifacts ADD COLUMN export_generation TEXT NOT NULL DEFAULT ''")
+            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                if not _is_backfill_noop_error(exc):
                     raise
         if "export_format" not in file_artifact_columns:
             try:
@@ -5615,13 +5670,13 @@ class CollectionsDatabase:
         try:
             user_id = int(self.user_id)
         except (TypeError, ValueError) as exc:
-            logger.error(f"temp outputs: invalid user id for storage path resolution: {self.user_id}")
+            logger.error("temp outputs: invalid storage owner")
             raise InvalidStorageUserIdError("invalid_user_id") from exc
         base_dir = DatabasePaths.get_user_temp_outputs_dir(user_id)
         try:
             base_resolved = base_dir.resolve(strict=False)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"temp outputs: failed to resolve outputs base dir for user {self.user_id}: {exc}")
+            logger.bind(error_type=type(exc).__name__).error("temp outputs: failed to resolve outputs base dir")
             raise StorageUnavailableError("storage_unavailable") from exc
         return normalize_output_storage_filename(
             storage_path=path_value,
@@ -5629,7 +5684,7 @@ class CollectionsDatabase:
             reject_relative_with_separators=True,
             base_resolved=base_resolved,
             check_relative_containment=True,
-            log_message=logger.warning,
+            log_message=None,
             log_prefix="temp outputs",
         )
 
@@ -8721,6 +8776,11 @@ class CollectionsDatabase:
         created_at: str
         updated_at: str
         retention_until: str | None = None
+        export_generation: str = ""
+
+        @property
+        def export_ref(self) -> FileExportRef:
+            return FileExportRef(self.id, self.export_storage_path, self.export_generation, self.export_expires_at)
 
     def create_file_artifact(
         self,
@@ -8747,9 +8807,9 @@ class CollectionsDatabase:
             resolved_storage_path = self.resolve_temp_output_storage_path(export_storage_path)
         q = (
             "INSERT INTO file_artifacts (user_id, file_type, title, structured_json, validation_json, export_status, export_format, "
-            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, metadata_json, created_at, updated_at, "
+            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, export_generation, metadata_json, created_at, updated_at, "
             "deleted, deleted_at, retention_until) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)"
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)"
         )
         params = (
             self.user_id,
@@ -8765,12 +8825,20 @@ class CollectionsDatabase:
             export_job_id,
             export_expires_at,
             export_consumed_at,
+            uuid4().hex,
             metadata_json,
             now,
             now,
             retention_until,
         )
-        res = self._execute_insert(q, params)
+        with self.transaction() as conn:
+            if resolved_storage_path:
+                self.backend.execute(
+                    "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                    (self.user_id, resolved_storage_path),
+                    connection=conn,
+                )
+            res = self._execute_insert(q, params, connection=conn)
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise DatabaseError("Failed to create file artifact")
@@ -8781,7 +8849,7 @@ class CollectionsDatabase:
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
             "SELECT id, user_id, file_type, title, structured_json, validation_json, export_status, export_format, "  # nosec B608
-            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, metadata_json, created_at, updated_at, retention_until "
+            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, export_generation, metadata_json, created_at, updated_at, retention_until "
             f"FROM file_artifacts WHERE {cond}"
         )
         row = self.backend.execute(q, (file_id, self.user_id)).first
@@ -8789,11 +8857,21 @@ class CollectionsDatabase:
             raise KeyError("file_artifact_not_found")
         return CollectionsDatabase.FileArtifactRow(**row)
 
+    def mark_file_export_queued(self, ref: FileExportRef, export_format: str, job_id: str) -> bool:
+        """Attach the job without replacing an export that the worker already published."""
+        result = self.backend.execute(
+            "UPDATE file_artifacts SET export_status = 'pending', export_format = ?, export_job_id = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND deleted = 0 AND export_generation = ? AND export_status = 'none'",
+            (export_format, job_id, _utcnow_iso(), ref.file_id, self.user_id, ref.generation),
+        )
+        return result.rowcount > 0
+
     def update_file_artifact_export(
         self,
         file_id: int,
         *,
         export_status: str,
+        expected_generation: str | None = None,
         export_format: str | None = None,
         export_storage_path: str | None = None,
         export_bytes: int | None = None,
@@ -8809,7 +8887,7 @@ class CollectionsDatabase:
             resolved_storage_path = self.resolve_temp_output_storage_path(export_storage_path)
         q = (
             "UPDATE file_artifacts SET export_status = ?, export_format = ?, export_storage_path = ?, export_bytes = ?, "
-            "export_content_type = ?, export_job_id = ?, export_expires_at = ?, export_consumed_at = ?, updated_at = ? "
+            "export_content_type = ?, export_job_id = ?, export_expires_at = ?, export_consumed_at = ?, export_generation = ?, updated_at = ? "
             "WHERE id = ? AND user_id = ? AND deleted = 0"
         )
         params = (
@@ -8821,32 +8899,179 @@ class CollectionsDatabase:
             export_job_id,
             export_expires_at,
             export_consumed_at,
+            uuid4().hex,
             updated_at,
             file_id,
             self.user_id,
         )
-        res = self.backend.execute(q, params)
-        if res.rowcount <= 0:
-            raise KeyError("file_artifact_not_found")
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, file_id)
+            if current is None:
+                raise KeyError("file_artifact_not_found")
+            if expected_generation is not None and current["export_generation"] != expected_generation:
+                raise FileExportChanged("file_export_changed")
+            old = FileExportRef.from_record(current)
+            if old.storage_path and old.storage_path != resolved_storage_path:
+                # An already-claimed download can still be sending the retired bytes.
+                due_at = current["export_expires_at"] if current["export_consumed_at"] else None
+                self._queue_export_file(conn, old, due_at or updated_at)
+            if resolved_storage_path:
+                self.backend.execute(
+                    "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                    (self.user_id, resolved_storage_path),
+                    connection=conn,
+                )
+            if self.backend.execute(q, params, connection=conn).rowcount <= 0:
+                raise KeyError("file_artifact_not_found")
+        if old.storage_path and old.storage_path != resolved_storage_path and not current["export_consumed_at"]:
+            try:
+                self.clean_export_file(old)
+            except (*_COLLECTIONS_NONCRITICAL_EXCEPTIONS, StoragePathValidationError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("files.export: retired file cleanup pending")
         return self.get_file_artifact(file_id)
 
-    def consume_file_artifact_export(self, file_id: int, *, consumed_at: str) -> bool:
-        """Mark a ready export as consumed (one-time download guard)."""
-        updated_at = _utcnow_iso()
-        q = (
-            "UPDATE file_artifacts SET export_consumed_at = ?, updated_at = ? "
-            "WHERE id = ? AND user_id = ? AND deleted = 0 "
-            "AND export_status = 'ready' AND export_storage_path IS NOT NULL "
-            "AND export_consumed_at IS NULL"
+    def _locked_file_export(self, conn: Any, file_id: int) -> dict[str, Any] | None:
+        # SQLite transactions already hold a write reservation. PostgreSQL needs a row lock.
+        query = (
+            "SELECT id, export_storage_path, export_generation, export_expires_at, export_consumed_at "
+            "FROM file_artifacts WHERE user_id = ? AND id = ?"
         )
-        params = (
-            consumed_at,
-            updated_at,
-            file_id,
-            self.user_id,
+        if self.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return self.backend.execute(query, (self.user_id, file_id), connection=conn).first
+
+    def _unlink_export_file(self, storage_path: str) -> None:
+        name = self.resolve_temp_output_storage_path(storage_path)
+        (DatabasePaths.get_user_temp_outputs_dir(int(self.user_id)) / name).unlink()
+
+    def track_detached_export(self, file_id: int, storage_path: str, *, due_at: str) -> FileExportRef:
+        """Retain ownership of a private temporary file through interrupted cleanup."""
+        ref = FileExportRef(file_id, self.resolve_temp_output_storage_path(storage_path), uuid4().hex)
+        with self.transaction() as conn:
+            self._queue_export_file(conn, ref, due_at)
+        return ref
+
+    def _queue_export_file(self, conn: Any, ref: FileExportRef, due_at: str) -> None:
+        self.backend.execute(
+            "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
+            "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
+            "due_at = CASE WHEN file_artifact_export_cleanup.generation = excluded.generation "
+            "AND file_artifact_export_cleanup.due_at < excluded.due_at THEN file_artifact_export_cleanup.due_at "
+            "ELSE excluded.due_at END",
+            (self.user_id, ref.storage_path, ref.file_id, ref.generation, ref.expires_at, due_at),
+            connection=conn,
         )
-        res = self.backend.execute(q, params)
-        return res.rowcount > 0
+
+    def request_export_cleanup(self, ref: FileExportRef) -> None:
+        """Keep this cleanup retryable even if the filesystem operation fails after a download."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            if current and FileExportRef.from_record(current) == ref and ref.storage_path:
+                self._queue_export_file(conn, ref, _utcnow_iso())
+
+    def list_pending_export_cleanup(self, now_iso: str) -> list[FileExportRef]:
+        rows = self.backend.execute(
+            "SELECT file_id AS id, storage_path AS export_storage_path, generation AS export_generation, "
+            "expected_expires_at AS export_expires_at FROM file_artifact_export_cleanup WHERE user_id = ? AND due_at <= ?",
+            (self.user_id, now_iso),
+        ).rows
+        return [FileExportRef.from_record(row) for row in rows]
+
+    def clean_export_file(self, ref: FileExportRef, unlink: Callable[[str], None] | None = None) -> tuple[int, int]:
+        """Unlink only the claimed generation. An error rolls back its cleanup record."""
+        if not ref.storage_path:
+            return 0, 0
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            claimed = self.backend.execute(
+                "DELETE FROM file_artifact_export_cleanup "
+                "WHERE user_id = ? AND storage_path = ? AND file_id = ? AND generation = ? "
+                "AND COALESCE(expected_expires_at, '') = COALESCE(?, '')",
+                (self.user_id, ref.storage_path, ref.file_id, ref.generation, ref.expires_at),
+                connection=conn,
+            )
+            if not claimed.rowcount:
+                return 0, 0
+            same = current is not None and FileExportRef.from_record(current) == ref
+            # A reused historical name can also belong to a different artifact in this owner's store.
+            other = self.backend.execute(
+                "SELECT id FROM file_artifacts WHERE user_id = ? AND export_storage_path = ? AND id <> ? LIMIT 1",
+                (self.user_id, ref.storage_path, ref.file_id),
+                connection=conn,
+            ).first
+            deleted = 0
+            if not other and (same or current is None or current["export_storage_path"] != ref.storage_path):
+                try:
+                    (unlink or self._unlink_export_file)(ref.storage_path)
+                    deleted = 1
+                except FileNotFoundError:
+                    pass
+            elif not same:
+                return 0, 0
+            if same:
+                self.backend.execute(
+                    "UPDATE file_artifacts SET export_status = 'none', export_storage_path = NULL, "
+                    "export_expires_at = NULL, updated_at = ? WHERE user_id = ? AND id = ?",
+                    (_utcnow_iso(), self.user_id, ref.file_id),
+                    connection=conn,
+                )
+            return 1, deleted
+
+    def consume_file_artifact_export(
+        self,
+        file_id: int,
+        *,
+        consumed_at: str,
+        expected: FileExportRef | None = None,
+        cleanup_due_at: str | None = None,
+    ) -> bool:
+        """Claim the exact ready, unexpired export that the response will serve."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, file_id)
+            if not current or (expected is not None and FileExportRef.from_record(current) != expected):
+                return False
+            if self._export_has_expired(current["export_expires_at"], datetime.now(timezone.utc)):
+                return False
+            result = self.backend.execute(
+                "UPDATE file_artifacts SET export_consumed_at = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND deleted = 0 AND export_status = 'ready' "
+                "AND export_storage_path IS NOT NULL AND export_consumed_at IS NULL",
+                (consumed_at, _utcnow_iso(), file_id, self.user_id),
+                connection=conn,
+            )
+            if result.rowcount and cleanup_due_at:
+                self._queue_export_file(conn, FileExportRef.from_record(current), cleanup_due_at)
+            return result.rowcount > 0
+
+    @staticmethod
+    def _export_has_expired(value: str | None, now: datetime) -> bool:
+        if not value:
+            return False
+        try:
+            expires = datetime.fromisoformat(value)
+        except ValueError:
+            return False
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        return expires <= now
+
+    def retire_file_artifact(self, ref: FileExportRef) -> bool:
+        """Remove the observed artifact, retaining its requested disk cleanup after hard deletion."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            if current is None or FileExportRef.from_record(current) != ref:
+                return False
+            if ref.storage_path:
+                self._queue_export_file(conn, ref, _utcnow_iso())
+            return (
+                self.backend.execute(
+                    "DELETE FROM file_artifacts WHERE id = ? AND user_id = ?",
+                    (ref.file_id, self.user_id),
+                    connection=conn,
+                ).rowcount
+                > 0
+            )
 
     def delete_file_artifact(self, file_id: int, *, hard: bool = False) -> bool:
         """Delete a file artifact (soft delete by default)."""
@@ -8866,17 +9091,31 @@ class CollectionsDatabase:
         include_retention: bool,
     ) -> dict[int, str | None]:
         """List artifact ids and paths eligible for retention or soft-delete purges."""
-        paths: dict[int, str | None] = {}
+        refs = self.list_file_artifact_purge_refs(
+            now_iso=now_iso,
+            soft_deleted_grace_days=soft_deleted_grace_days,
+            include_retention=include_retention,
+        )
+        return {ref.file_id: ref.storage_path for ref in refs}
+
+    def list_file_artifact_purge_refs(
+        self,
+        *,
+        now_iso: str,
+        soft_deleted_grace_days: int,
+        include_retention: bool,
+    ) -> list[FileExportRef]:
+        """List artifact ids and paths eligible for retention or soft-delete purges."""
+        refs: dict[int, FileExportRef] = {}
         if include_retention:
             q = (
-                "SELECT id, export_storage_path FROM file_artifacts "
+                "SELECT id, export_storage_path, export_generation, export_expires_at FROM file_artifacts "
                 "WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?"
             )
             try:
                 cur = self.backend.execute(q, (self.user_id, now_iso))
                 for row in cur.rows:
-                    rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                    paths[rid] = row["export_storage_path"] if isinstance(row, dict) else row[1]
+                    refs[row["id"]] = FileExportRef.from_record(row)
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"file_artifacts.purge: retention scan failed: {exc}")
         try:
@@ -8888,47 +9127,31 @@ class CollectionsDatabase:
             now_dt = now_dt.replace(tzinfo=timezone.utc)
         cutoff = (now_dt - timedelta(days=soft_deleted_grace_days)).isoformat()
         q2 = (
-            "SELECT id, export_storage_path FROM file_artifacts "
+            "SELECT id, export_storage_path, export_generation, export_expires_at FROM file_artifacts "
             "WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND deleted_at <= ?"
         )
         try:
             cur2 = self.backend.execute(q2, (self.user_id, cutoff))
             for row in cur2.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["export_storage_path"] if isinstance(row, dict) else row[1]
+                refs[row["id"]] = FileExportRef.from_record(row)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"file_artifacts.purge: soft-deleted scan failed: {exc}")
-        return paths
+        return list(refs.values())
 
     def list_file_artifacts_expired_exports(self, *, now_iso: str) -> list[dict[str, Any]]:
-        """List ready exports that have expired for cleanup."""
-        rows: list[dict[str, Any]] = []
-        q = (
-            "SELECT id, export_storage_path, export_format, export_bytes, export_content_type, export_job_id, export_expires_at "
-            "FROM file_artifacts WHERE user_id = ? AND export_status = 'ready' AND export_storage_path IS NOT NULL "
-            "AND export_expires_at IS NOT NULL AND export_expires_at <= ?"
-        )
-        try:
-            cur = self.backend.execute(q, (self.user_id, now_iso))
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"file_artifacts.export_gc: expired export scan failed: {exc}")
-            return rows
-        for row in cur.rows:
-            if isinstance(row, dict):
-                rows.append(row)
-                continue
-            rows.append(
-                {
-                    "id": row[0],
-                    "export_storage_path": row[1],
-                    "export_format": row[2],
-                    "export_bytes": row[3],
-                    "export_content_type": row[4],
-                    "export_job_id": row[5],
-                    "export_expires_at": row[6],
-                }
-            )
-        return rows
+        """List ready exports expired at this instant, including historical UTC offsets."""
+        now = datetime.fromisoformat(now_iso)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        # Allow the full ISO offset range in the index scan, then compare precise instants.
+        upper = (now.astimezone(timezone.utc) + timedelta(days=2)).date().isoformat()
+        rows = self.backend.execute(
+            "SELECT id, export_storage_path, export_format, export_bytes, export_content_type, export_job_id, "
+            "export_expires_at, export_generation FROM file_artifacts WHERE user_id = ? AND export_status = 'ready' "
+            "AND export_storage_path IS NOT NULL AND export_expires_at IS NOT NULL AND export_expires_at < ?",
+            (self.user_id, upper),
+        ).rows
+        return [row for row in rows if self._export_has_expired(row["export_expires_at"], now)]
 
     def delete_file_artifacts_by_ids(self, ids: list[int]) -> int:
         """Delete file artifacts by id list for the current user."""
