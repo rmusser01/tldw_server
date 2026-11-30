@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any
 
+import numpy as np
 import redis.asyncio as aioredis
 from fastapi import BackgroundTasks, Body, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -29,6 +30,8 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     CreateEmbeddingRequest,
     CreateEmbeddingResponse,
     EmbeddingData,
+    EmbeddingsBatchRequest,
+    EmbeddingsBatchResponse,
     EmbeddingUsage,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal, is_single_user_principal
@@ -1537,3 +1540,168 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
             pass
 
     return {"queues": depths, "dlq": dlq_depths, "ages": ages, "stages": stages, "flags": flags, "priority": priority_depths if priority_enabled else {}, "ts": now_ts}
+
+
+async def _create_embeddings_batch(
+    payload: EmbeddingsBatchRequest,
+    request: Request,
+    current_user: User,
+    response: Response | None,
+) -> EmbeddingsBatchResponse | JSONResponse:
+    """Run ``POST /embeddings/batch``."""
+    texts = payload.texts or []
+    if not texts:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="texts must not be empty")
+
+    for text in texts:
+        if not isinstance(text, str):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="All texts must be strings")
+        if not text.strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="texts cannot contain empty strings")
+
+    model, provider = _policy._resolve_model_and_provider(payload.model, payload.provider)
+
+    enforce_policy = _policy._should_enforce_policy_for_request(request, current_user)
+    allowed_providers = _policy._get_allowed_providers()
+    allowed_models = _policy._get_allowed_models()
+    _policy._enforce_embedding_policy_decision(
+        provider=provider,
+        model=model,
+        provider_header=payload.provider,
+        dimensions=payload.dimensions,
+        encoding_format=None,
+        enforce_policy=enforce_policy,
+        allowed_providers=allowed_providers,
+        allowed_models=allowed_models,
+    )
+
+    max_tokens = _policy._get_model_max_tokens(provider, model)
+    too_long = []
+    for idx, text in enumerate(texts):
+        tok = _policy.count_tokens(text, model)
+        if tok > max_tokens:
+            too_long.append({"index": idx, "tokens": tok})
+
+    if too_long:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "input_too_long",
+                "message": f"One or more inputs exceed max tokens {max_tokens} for model {model}",
+                "details": too_long
+            }
+        )
+
+    # Backpressure and tenant quotas (best-effort; request may be None in some test paths)
+    try:
+        if request is not None:
+            exc = await _check_backpressure_and_quotas(request, current_user)
+            if exc is not None:
+                raise exc
+    except HTTPException:
+        raise
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        pass
+
+    user_metadata = _build_user_metadata(current_user)
+
+    credentials = await _execution._resolve_embeddings_byok(
+        provider,
+        current_user,
+        request,
+        model=model,
+    )
+    if provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
+        if not _execution._should_skip_missing_key(provider, credentials):
+            _execution._raise_missing_embeddings_key(provider)
+    embeddings = await _execution._create_owned_batches_with_oauth_retry(
+        texts,
+        provider=provider,
+        model=model,
+        dimensions=payload.dimensions,
+        credentials=credentials,
+        metadata=user_metadata,
+        current_user=current_user,
+        request=request,
+    )
+
+    if payload.dimensions is not None:
+        embeddings = _policy.adjust_dimensions(embeddings, payload.dimensions, provider, model)
+
+    # Attach quota headers if present (parity with single-item endpoint)
+    try:
+        if hasattr(request, 'state') and response is not None:
+            if getattr(request.state, 'rate_limit_limit', None) is not None:
+                response.headers["X-RateLimit-Limit"] = str(request.state.rate_limit_limit)
+                response.headers["X-RateLimit-Remaining"] = str(request.state.rate_limit_remaining)
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        pass
+
+    return EmbeddingsBatchResponse(
+        embeddings=embeddings,
+        model=model,
+        provider=provider,
+        count=len(embeddings)
+    )
+
+
+async def _embedding_model_info(
+    model_id: str,
+    request: Request,
+    provider: str | None,
+    current_user: User,
+) -> dict[str, Any]:
+    """Run ``GET /embeddings/models/{model_id}``: probe the model and report its dimension."""
+    model = model_id
+    resolved_provider = _policy.guess_provider_for_model(model, provider)
+
+    if not _policy.is_model_allowed(resolved_provider, model):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not available")
+    _runtime._refuse_unimplemented_provider(resolved_provider)
+
+    user_metadata = _build_user_metadata(current_user)
+
+    try:
+        credentials = await _execution._resolve_embeddings_byok(
+            resolved_provider,
+            current_user,
+            request,
+            model=model,
+        )
+        if resolved_provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
+            _execution._raise_missing_embeddings_key(resolved_provider)
+        vectors = await _execution._create_owned_batches_with_oauth_retry(
+            ["model probe"],
+            provider=resolved_provider,
+            model=model,
+            dimensions=None,
+            credentials=credentials,
+            metadata=user_metadata,
+            current_user=current_user,
+            request=request,
+        )
+    except HTTPException:
+        raise
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error(
+            "Embedding model info probe failed provider={} error_type={}",
+            resolved_provider,
+            type(exc).__name__,
+        )
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Embedding service unavailable") from exc
+
+    dimension = None
+    if vectors and vectors[0]:
+        first = vectors[0]
+        if isinstance(first, (list, tuple, np.ndarray)):
+            dimension = len(first)
+
+    max_tokens = _policy._get_model_max_tokens(resolved_provider, model)
+
+    return {
+        "model": model,
+        "provider": resolved_provider,
+        "dimension": dimension,
+        "max_tokens": max_tokens,
+        "allowed": True
+    }

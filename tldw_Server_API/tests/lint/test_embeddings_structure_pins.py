@@ -3,7 +3,9 @@
 * One ``create_embeddings_batch_async`` in the app, in ``core/Embeddings/provider_runtime.py`` (AC4).
 * Only the router assembly names the embeddings endpoint (AC3's "core imports no endpoint").
 * Google's batch wire format lives in its adapter; the breaker path has no provider branches (AC2).
-* The endpoint file holds routes and named helpers only, in at most 2,500 lines (AC3).
+* The endpoint file holds routes and named helpers only, in at most 2,500 lines (AC3); it imports neither
+  ``request_execution`` nor the adapter registry and reads only a named set of names from ``_runtime``.
+  The helper pin does not see a nested helper inside a route, a class, a module-level lambda or a ``functools.partial``.
 * ``core.LLM_Calls`` imports nothing from ``core.Embeddings``; the moved embeddings modules mention no ``Media_DB_v2``.
 
 Every pin is a function of a root, so a seeded self-test can run it on a ``tmp_path`` tree.
@@ -299,3 +301,60 @@ def test_the_function_scan_sees_a_stray_function_and_a_missing_helper() -> None:
     )
     assert endpoint_functions(tree) == (1, ["_stage_key", "stray"])
     assert endpoint_functions(ast.parse("x = 1\n")) == (0, [])
+
+
+# ---- the routes hold no execution -----------------------------------------------------------------
+
+RUNTIME_ALIAS = "_runtime"
+ENDPOINT_RUNTIME_READS = frozenset(
+    {
+        "create_embeddings_batch_async",
+        "embedding_cache",
+        "connection_manager",
+        "CACHE_CLEANUP_INTERVAL",
+        "CACHE_TTL_SECONDS",
+        "MAX_CACHE_SIZE",
+        "_refuse_unimplemented_provider",
+    }
+)
+FORBIDDEN_ENDPOINT_IMPORTS = ("core.Embeddings.request_execution", "core.LLM_Calls.embeddings_adapter_registry")
+
+
+def endpoint_forbidden_imports(tree: ast.Module) -> list[str]:
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            names = [base] + [f"{base}.{a.name}" for a in node.names]
+        else:
+            continue
+        hits += [n for n in names if n.endswith(FORBIDDEN_ENDPOINT_IMPORTS)]
+    return sorted(hits)
+
+
+def runtime_reads(tree: ast.Module) -> set[str]:
+    return {
+        n.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == RUNTIME_ALIAS
+    }
+
+
+def test_endpoint_routes_hold_no_execution() -> None:
+    tree = parse_tree(APP_ROOT)[APP_ROOT / ENDPOINT_FILE]
+    assert endpoint_forbidden_imports(tree) == []
+    assert endpoint_functions(tree)[0] == ENDPOINT_ROUTE_COUNT
+    assert runtime_reads(tree) == ENDPOINT_RUNTIME_READS  # growth and a stale entry both fail
+
+
+def test_the_execution_scan_sees_an_import_and_a_new_runtime_read() -> None:
+    bad = ast.parse(
+        "import tldw_Server_API.app.core.Embeddings.request_execution as _execution\n"
+        "from tldw_Server_API.app.core.LLM_Calls import embeddings_adapter_registry\n"
+        "_runtime.embedding_cache\n_runtime.something_new\n"
+    )
+    assert len(endpoint_forbidden_imports(bad)) == 2
+    assert runtime_reads(bad) == {"embedding_cache", "something_new"}
+    assert endpoint_forbidden_imports(ast.parse("import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime\n")) == []
