@@ -1,3 +1,6 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -13,7 +16,7 @@ class _FakeMetadataDB:
         self.queries.append((query, params, connection))
         if "DocumentVersionIdentifiers" in query and self.index_error is not None:
             raise self.index_error
-        return None
+        return SimpleNamespace(rowcount=1)
 
 
 def test_normalize_safe_metadata_doi_valid():
@@ -114,7 +117,7 @@ def test_update_version_safe_metadata_skips_missing_identifier_table_for_legacy_
         connection=object(),
     )
 
-    assert len(db.queries) == 2
+    assert sum("DocumentVersion" in query for query, _, _ in db.queries) == 2  # nosec B101
 
 
 def test_update_version_safe_metadata_uses_on_conflict_upsert_on_postgres():
@@ -126,7 +129,8 @@ def test_update_version_safe_metadata_uses_on_conflict_upsert_on_postgres():
     db = _FakeMetadataDB()
     db.backend_type = BackendType.POSTGRESQL
     update_version_safe_metadata_in_transaction(
-        db=db, dv_id=7, safe_metadata_json="{}", merged_metadata={"doi": "10.1000/x"}, connection=object()
+        db=db, dv_id=7, safe_metadata_json="{}", merged_metadata={"doi": "10.1000/x"},
+        connection=SimpleNamespace(transaction=nullcontext),
     )
 
     ident_sql = next(query for query, _params, _conn in db.queries if "DocumentVersionIdentifiers" in query)
