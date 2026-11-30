@@ -32,6 +32,8 @@ The iterator yields dicts with the following `type` fields:
 
 Note: The ephemeral endpoint validates `item_result.data` against `ProcessedMediaWikiPage`. Validation failures are streamed as `{ "type": "validation_error", ... }` lines.
 
+A historical page produces one item per revision. The total and progress fraction count eligible pages after namespace and redirect filtering. A page advances the fraction only on its last revision. An eligible page with no revisions counts toward the summary and emits no item. Ingest checkpoints record complete page IDs. An interruption within a page can replay its earlier revisions.
+
 ## Example (Ephemeral)
 
 ```python
@@ -54,6 +56,8 @@ for ev in events:
 
 - `POST /api/v1/media/mediawiki/ingest-dump`: saves upload to temp, streams iterator with `store_to_db=True`, `store_to_vector_db=True` as NDJSON.
 - `POST /api/v1/media/mediawiki/process-dump`: ephemeral processing; streams validated `ProcessedMediaWikiPage` items as NDJSON (plus `progress_*`, `summary`, `error`, `validation_error`).
+
+Each stream counts the dump before its first event and pulls one NDJSON result per network send on a dedicated worker. A disconnect prevents further reads or storage stages. An in-flight filesystem or provider call can finish before cleanup removes the staged file.
 
 Accepted form fields for both endpoints:
 - `wiki_name` (str, required)
