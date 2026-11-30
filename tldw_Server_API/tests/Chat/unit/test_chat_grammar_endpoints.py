@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoints
 from tldw_Server_API.app.api.v1.endpoints import chat_grammars as chat_grammar_endpoints
@@ -10,12 +14,93 @@ from tldw_Server_API.app.api.v1.schemas.chat_grammar_schemas import (
     ChatGrammarUpdate,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_grammar import ChatGrammarService
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def open_grammar_db(request, tmp_path):
+    config = request.getfixturevalue("pg_database_config") if request.param == "postgres" else None
+    handles = []
+
+    def open_db():
+        backend = DatabaseBackendFactory.create_backend(config) if config else None
+        db = CharactersRAGDB(tmp_path / "chat.db", client_id="owner", backend=backend)
+        handles.append((db, backend))
+        return db
+
+    yield open_db
+    for db, backend in reversed(handles):
+        db.close_connection()
+        if backend:
+            backend.get_pool().close_all()
+
+
+def _grammar_client(db):
+    app = FastAPI()
+    app.include_router(chat_grammar_endpoints.router)
+    app.dependency_overrides[chat_grammar_endpoints.get_chacha_db_for_user] = lambda: db
+    return TestClient(app)
+
+
+def test_saved_fields_survive_upgrade_patch_and_reopen(open_grammar_db):
+    old = open_grammar_db()
+    key = old.insert_chat_grammar({"name": "Legacy", "grammar_text": 'root ::= "ok"', "description": "old"})
+    if "validation_error" in old.get_chat_grammar(key):
+        with old.transaction() as conn:
+            conn.execute("ALTER TABLE chat_grammars DROP COLUMN validation_error")
+            conn.execute("ALTER TABLE chat_grammars DROP COLUMN last_validated_at")
+    old.close_connection()
+    path = f"/grammars/{key}"
+    with _grammar_client(open_grammar_db()) as client:
+        initial = client.get(path).json()
+        assert initial["description"] == "old" and initial["validation_error"] is None  # nosec B101
+        for patch in [{"validation_error": "test"}, {"last_validated_at": "2026-01-02T09:00:00Z"},
+                      {"is_archived": True}]:
+            response = client.patch(path, json=patch)
+            assert response.status_code == 200, response.text  # nosec B101
+        assert client.get("/grammars").json()["items"] == []  # nosec B101
+    with _grammar_client(open_grammar_db()) as client:
+        archived = client.get("/grammars", params={"include_archived": True}).json()["items"][0]
+        assert archived["validation_error"] == "test" and archived["last_validated_at"].startswith("2026-01-02")  # nosec B101
+        restored = client.patch(path, json={"version": archived["version"], "is_archived": False, "validation_status": "valid"})
+        assert restored.status_code == 200, restored.text  # nosec B101
+        for field in ("description", "validation_error", "last_validated_at"):
+            response = client.patch(path, json={field: None})
+            assert response.status_code == 200 and response.json()[field] is None  # nosec B101
+        assert client.get(path).json()["validation_status"] == "valid"  # nosec B101
+
+
+@pytest.mark.parametrize("other", ["update", "archive", "delete"])
+def test_same_version_has_one_winner(open_grammar_db, other):
+    first, second = open_grammar_db(), open_grammar_db()
+    key = first.insert_chat_grammar({"name": "Race", "grammar_text": "root"})
+    ready = Barrier(2)
+
+    def race(db, operation):
+        ready.wait(timeout=10)
+        try:
+            if operation == "archive":
+                db.archive_chat_grammar(key, expected_version=1)
+            elif operation == "delete":
+                db.delete_chat_grammar(key, expected_version=1)
+            else:
+                db.update_chat_grammar(key, {"description": "fresh"}, expected_version=1)
+            return "saved"
+        except ConflictError:
+            return "conflict"
+        finally:
+            db.close_connection()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(race, first, "update"), pool.submit(race, second, other)
+        assert sorted((a.result(timeout=20), b.result(timeout=20))) == ["conflict", "saved"]  # nosec B101
+    assert first.get_chat_grammar(key, include_archived=True, include_deleted=True)["version"] == 2  # nosec B101
 
 
 @pytest.fixture()

@@ -45,16 +45,12 @@ class ChatGrammarUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_at_least_one_field(self) -> "ChatGrammarUpdate":
-        if (
-            self.name is None
-            and self.description is None
-            and self.grammar_text is None
-            and self.validation_status is None
-            and self.validation_error is None
-            and self.last_validated_at is None
-            and self.is_archived is None
-        ):
+        supplied = self.model_fields_set - {"version"}
+        if not supplied:
             raise ValueError("At least one updatable field must be provided")
+        for key in supplied & {"name", "grammar_text", "validation_status", "is_archived"}:
+            if getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
         return self
 
 
