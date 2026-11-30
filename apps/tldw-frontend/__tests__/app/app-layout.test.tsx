@@ -11,16 +11,6 @@ import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
 
 vi.mock("@web/lib/i18n-web", () => ({}))
 
-vi.mock("wxt/browser", () => ({
-  browser: {
-    storage: {
-      local: {
-        get: vi.fn(async () => ({}))
-      }
-    }
-  }
-}))
-
 let resolveRuntimeBootstrap: (() => void) | null = null
 let rejectRuntimeBootstrap: ((reason?: unknown) => void) | null = null
 let runtimeBootstrapReady: Promise<void> = Promise.resolve()

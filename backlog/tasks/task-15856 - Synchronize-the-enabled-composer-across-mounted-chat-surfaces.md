@@ -40,6 +40,8 @@ After the direct composer implementation, a mounted set/remove/clear fixture fou
 Completed the clear case in a second commit. Plasmo area clears publish removed values, including the WXT Reset Settings writer. Separate session watchers stay isolated; a foreign raw clear reconciles current values. Native two-tab Chromium confirmed Plasmo clear, WXT local clear, foreign native clear, sync/session isolation and no browser errors.
 Final candidate verification: 583 shared UI tests, 271 WebUI extension/layout tests, four real settings/Markdown/shell fixtures, native three-tab composer and two-tab storage journeys. Scoped TypeScript, ESLint, whitespace, canonical task format and ID checks passed.
 Review PR #3821 includes the mounted composer synchronization and the WebUI settings reset. Both were verified in native Chromium and with the scoped TypeScript, lint and Vitest checks recorded above.
+Combined verification with other audit batches exposed a WebUI test double missing storage events. Rechecking the app shell and every existing unit fixture that replaces the browser shim as well as the real storage bridge.
+Four app shell and Help suites failed when loading their partial wxt/browser test doubles. Removed the unused doubles so the suites exercise the normal WebUI storage shim, including storage.onChanged. All 129 cases in ten app shell, Help, flashcards, language, and storage suites passed. Scoped ESLint passed. No production files changed in this verification fix.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
