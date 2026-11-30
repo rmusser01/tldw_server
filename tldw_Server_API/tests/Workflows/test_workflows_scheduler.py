@@ -360,6 +360,25 @@ async def test_scheduler_start_closes_retired_postgres_pool(pg_temp_db, monkeypa
         scheduler._db.backend.get_pool().close_all()
 
 
+def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_db, monkeypatch):
+    """TASK-15683: on the shared store the sweep disables one user's schedules and closes only its own pool."""
+    from tldw_Server_API.app.core.AuthNZ.take_back_sweep import pause_workflow_schedules
+
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    db = WorkflowsSchedulerDB()
+    try:
+        for owner in ("7", "8"):
+            db.create_schedule(id=f"s{owner}", tenant_id="default", user_id=owner, workflow_id=None,
+                               name=f"s{owner}", cron="*/5 * * * *", timezone="UTC", inputs={})
+
+        assert [p.item_id for p in pause_workflow_schedules(7)] == ["s7"]
+
+        assert (bool(db.get_schedule("s7").enabled), bool(db.get_schedule("s8").enabled)) == (False, True)
+    finally:
+        db.backend.get_pool().close_all()
+
+
 def test_build_schedule_payload_defaults_malformed_inputs_to_empty_dict():
     payload = workflows_scheduler_mod.build_schedule_payload(_schedule("bad-json", inputs_json="{not-json"))
 

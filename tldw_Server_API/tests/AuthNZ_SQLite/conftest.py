@@ -18,6 +18,9 @@ except Exception:
 
 import pytest  # noqa: E402
 
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: E402,F401 - autouse fixture
+    take_back_stores_in_tmp,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import SessionsCtx  # noqa: E402
 
 _SESSIONS_PASSWORD = "Kq7#vLm2$Zp9wRt"

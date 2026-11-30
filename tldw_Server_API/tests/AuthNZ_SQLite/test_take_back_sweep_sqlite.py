@@ -1,0 +1,242 @@
+"""TASK-15683: a take-back pauses the account's automations and removes what an intruder set up."""
+# ruff: noqa: F811 - the fixtures imported by name below are requested as test parameters
+import asyncio
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from tldw_Server_API.app.core.AuthNZ import blocked_owners, take_back_sweep
+from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
+from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
+from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport
+from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+from tldw_Server_API.app.core.exceptions import DatabaseError as AuthnzDatabaseError
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+from tldw_Server_API.app.services.scheduled_task_automation_service import ScheduledTaskAutomationService
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - fixtures
+    NEW,
+    OLD,
+    _move_email,
+    _row,
+    lock_db,
+    owner_db,
+)
+
+
+def _schedules(user_id):
+    return WorkflowsSchedulerDB(user_id=user_id).list_all_schedules(user_id=str(user_id), limit=200)
+
+
+def _definition(user_id):
+    rows, _total = ScheduledTasksDatabase.for_user(user_id).list_definitions(user_id, limit=200)
+    return rows[0]
+
+
+def _triggers(user_id):
+    db = ACPSessionsDB()
+    try:
+        return db.list_webhook_triggers(user_id)
+    finally:
+        db.close()
+
+
+def _arrange(user_id, other_id, tmp_path, monkeypatch):
+    """For each user: two enabled workflow schedules (one with acp_config_json), one disabled schedule, one
+    configured definition and one enabled ACP trigger."""
+    for uid in (user_id, other_id):
+        sched = WorkflowsSchedulerDB(user_id=uid)
+        for n, (enabled, acp) in enumerate([(True, None), (True, '{"agent": "x"}'), (False, None)]):
+            sched.create_schedule(
+                id=uuid.uuid4().hex, tenant_id="default", user_id=str(uid), workflow_id=None, name=f"s{n}",
+                cron="0 * * * *", timezone="UTC", inputs={}, enabled=enabled, acp_config_json=acp,
+            )
+        tasks = ScheduledTasksDatabase.for_user(uid)
+        tasks.ensure_schema()
+        schedule = {"kind": "interval", "every_minutes": 60}
+        preview = tasks.create_preview(
+            owner_id=uid, mode="create", family="recurring_question", definition_id=None, definition_version=None,
+            status="valid", payload_hash=f"hash-{uid}", normalized_config={}, validation_errors=[], warnings=[],
+            risk_class=None, visibility_policy="owner", schedule_preview=schedule,
+            redaction_policy={"fields": [], "mode": "none"},
+            expires_at=(datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(), created_by="test",
+        )
+        tasks.create_definition(
+            owner_id=uid, family="recurring_question", name="Test Definition", description=None,
+            lifecycle="configured", health="execution_unavailable", schedule=schedule,
+            input={"question": "What changed today?"}, visibility_policy="owner", notification_policy={},
+            approval_policy={}, preview_id=preview.id, created_by="test", updated_by="test",
+        )
+        acp = ACPSessionsDB()
+        try:
+            acp.create_webhook_trigger(uuid.uuid4().hex, "hook", "generic", "secret", uid)
+        finally:
+            acp.close()
+
+
+async def _take_back(lock_db):
+    await _move_email(lock_db, NEW)
+    report = SweepReport()
+    assert await clear_lock(lock_db.user_id, take_back=OLD, sweep=report) is not None
+    return report
+
+
+async def test_take_back_opens_no_database_outside_the_test_directory(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    opened, real_connect = [], sqlite3.connect
+
+    def _recording(database, *args, **kwargs):
+        opened.append(str(database))
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", _recording)
+    report = await _take_back(lock_db)
+    paths = [p.removeprefix("file:").split("?")[0] for p in opened]
+    paths = [p for p in paths if p != ":memory:"]  # drop in-memory opens after normalising a file: URI
+    assert paths and report.not_checked == set()
+    assert all(Path(p).resolve().is_relative_to(tmp_path.resolve()) for p in paths), paths
+
+
+async def test_take_back_pauses_schedules_definitions_and_triggers(lock_db, monkeypatch, tmp_path):  # also on PostgreSQL
+    other = lock_db.user_id + 1000
+    _arrange(lock_db.user_id, other, tmp_path, monkeypatch)
+    report = await _take_back(lock_db)
+    assert [s.enabled for s in _schedules(lock_db.user_id)] == [False, False, False]
+    assert (_definition(lock_db.user_id).lifecycle, _definition(lock_db.user_id).updated_by) == (
+        "paused",
+        "account-take-back",
+    )
+    assert _triggers(lock_db.user_id)[0]["enabled"] == 0
+    assert sorted(p.kind for p in report.paused) == [
+        "agent_trigger", "scheduled_task", "workflow_schedule", "workflow_schedule",
+    ]
+    assert report.not_checked == set()
+    # the other user's schedules, definition and trigger are unchanged
+    assert sorted(s.enabled for s in _schedules(other)) == [False, True, True]
+    assert _definition(other).lifecycle == "configured"
+    assert _triggers(other)[0]["enabled"] == 1
+
+
+async def test_sweep_leaves_the_sqlite_scheduler_store_usable(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    sid = _schedules(lock_db.user_id)[0].id
+    await _take_back(lock_db)
+    assert WorkflowsSchedulerDB(user_id=lock_db.user_id).get_schedule(sid).enabled is False  # raised DatabaseError before
+
+
+async def test_plain_unlock_pauses_nothing(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    await lock_user(lock_db.user_id)
+    await unlock_user(lock_db.user_id)
+    assert sorted(s.enabled for s in _schedules(lock_db.user_id)) == [False, True, True]
+    assert _definition(lock_db.user_id).lifecycle == "configured"
+    assert _triggers(lock_db.user_id)[0]["enabled"] == 1
+
+
+async def test_owner_resumes_a_paused_definition(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    await _take_back(lock_db)
+    paused = _definition(lock_db.user_id)
+    assert paused.lifecycle == "paused"
+    service = ScheduledTaskAutomationService(repository=ScheduledTasksDatabase.for_user(lock_db.user_id))
+    resumed = service.resume_definition(owner_id=lock_db.user_id, actor="user", definition_id=paused.id)
+    assert resumed.lifecycle == "configured"
+
+
+async def test_a_store_that_fails_is_reported_and_the_take_back_stands(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+
+    def _bad_path(_user_id):
+        raise StoragePathValidationError("bad user path")
+
+    monkeypatch.setattr(take_back_sweep, "pause_workflow_schedules", _bad_path)
+    report = await _take_back(lock_db)
+    user = await _row(lock_db)
+    assert user["security_locked_at"] is None and user["email"] == OLD
+    assert report.not_checked == {"workflow_schedule"}
+    assert {p.kind for p in report.paused} == {"scheduled_task", "agent_trigger"}
+
+
+async def test_an_authnz_database_error_is_reported_and_the_take_back_stands(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+
+    async def _no_pool():
+        raise AuthnzDatabaseError("pool unavailable")  # core.exceptions.DatabaseError, a UserRegistrationException
+
+    monkeypatch.setattr(take_back_sweep, "get_db_pool", _no_pool)  # the Telegram step's pool
+    report = await _take_back(lock_db)
+    user = await _row(lock_db)
+    assert user["security_locked_at"] is None and user["email"] == OLD
+    assert report.not_checked == {"telegram_link"}
+    assert {p.kind for p in report.paused} == {"workflow_schedule", "scheduled_task", "agent_trigger"}
+
+
+async def test_a_cancelled_take_back_stays_locked_and_the_next_one_sweeps(lock_db, monkeypatch, tmp_path):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    await _move_email(lock_db, NEW)
+    real = take_back_sweep.disable_agent_triggers
+
+    def _cancelled(_user_id):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(take_back_sweep, "disable_agent_triggers", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await clear_lock(lock_db.user_id, take_back=OLD, sweep=SweepReport())
+    user = await _row(lock_db)
+    assert user["security_locked_at"] is not None and user["previous_email"] == OLD
+    monkeypatch.setattr(take_back_sweep, "disable_agent_triggers", real)
+    report = SweepReport()
+    assert await clear_lock(lock_db.user_id, take_back=OLD, sweep=report) is not None
+    assert [p.kind for p in report.paused] == ["agent_trigger"]  # the rest were paused by the first attempt
+
+
+async def test_inside_the_sweep_the_account_reads_as_blocked_in_this_process(lock_db, monkeypatch, tmp_path):
+    seen = []
+
+    def _probe(user_id):
+        seen.append(blocked_owners.owner_blocked(user_id))  # runs in the to_thread worker: an inline read
+        return []
+
+    assert not await owner_blocked_async(lock_db.user_id)  # the cache now holds the unlocked account
+    monkeypatch.setattr(take_back_sweep, "pause_workflow_schedules", _probe)
+    report = await _take_back(lock_db)
+    assert seen == [True] and report.not_checked == set()  # force_security_lock invalidated the cache
+
+
+async def test_take_back_removes_only_the_telegram_links_of_its_window(lock_db, monkeypatch, tmp_path):
+    repo = TelegramRuntimeRepo(db_pool=lock_db.pool)
+    await repo.ensure_tables()
+    await repo.upsert_actor_link(scope_type="org", scope_id=1, telegram_user_id=21, auth_user_id=lock_db.user_id)
+    await repo.upsert_actor_link(
+        scope_type="org", scope_id=1, telegram_user_id=22, auth_user_id=lock_db.user_id,
+        now=datetime.now(timezone.utc) - timedelta(days=30),
+    )
+    report = await _take_back(lock_db)
+    assert report.removed["telegram_link"] == 1
+    links = await repo.list_actor_links(scope_type="org", scope_id=1)
+    assert [link["telegram_user_id"] for link in links] == [22]
+
+
+async def test_a_take_back_that_gives_up_leaves_the_automations_paused(lock_db, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+    _arrange(lock_db.user_id, lock_db.user_id + 1000, tmp_path, monkeypatch)
+    await _move_email(lock_db, NEW)
+    compare_and_set = AuthnzUsersRepo.clear_security_lock
+
+    async def _another_link_unlocks_first(self, user_id, **kwargs):
+        await self.db_pool.execute("UPDATE users SET security_locked_at = NULL WHERE id = ?", user_id)
+        return await compare_and_set(self, user_id, **kwargs)
+
+    monkeypatch.setattr(AuthnzUsersRepo, "clear_security_lock", _another_link_unlocks_first)
+    assert await clear_lock(lock_db.user_id, take_back=OLD, sweep=SweepReport()) is None  # a known limit
+    assert (await _row(lock_db))["security_locked_at"] is not None
+    assert [s.enabled for s in _schedules(lock_db.user_id)] == [False, False, False]
+    assert _definition(lock_db.user_id).lifecycle == "paused"
+    assert _triggers(lock_db.user_id)[0]["enabled"] == 0

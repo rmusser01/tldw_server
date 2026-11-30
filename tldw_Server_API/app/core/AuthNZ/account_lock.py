@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRep
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
     read_lock_state_for_identity_write,
     restore_previous_email,
@@ -257,7 +258,13 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
 
 
 async def _clear_once(
-    users: AuthnzUsersRepo, user_id: int, lock_value: Any, since: datetime, *, take_back: str | None
+    users: AuthnzUsersRepo,
+    user_id: int,
+    lock_value: Any,
+    since: datetime,
+    *,
+    take_back: str | None,
+    sweep: SweepReport | None = None,
 ) -> datetime | None:
     """Steps 3-7 against one stored lock value; None when another request changed that lock first."""
     now = datetime.now(timezone.utc)
@@ -265,6 +272,8 @@ async def _clear_once(
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 3.
     await _revoke_sessions(user_id)  # 4.
     if take_back is not None:  # 5.
+        if sweep is not None:  # the automations first: an error here, or a cancellation, leaves the account locked
+            await sweep_account(user_id, since=since, report=sweep)
         await _take_address_back(users, user_id, take_back, since)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 6. a key made meanwhile
 
@@ -290,8 +299,13 @@ async def _wait_until_begun(valid_after: datetime) -> None:
         await asyncio.sleep((until - now).total_seconds())
 
 
-async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime | None:
+async def clear_lock(
+    user_id: int, *, take_back: str | None = None, sweep: SweepReport | None = None
+) -> datetime | None:
     """Unlock the account; with ``take_back`` (its recent previous address) also take it back.
+
+    With ``sweep`` as well, the take-back also pauses the account's automations and removes the links bound in
+    its window, and records what it did in ``sweep`` (``sweep.since`` is set before the first step).
 
     Returns the ``credentials_valid_after`` it set, once that second has begun (it waits a second at most).
     Returns None when it did nothing to unlock: not locked and no take-back, another request cleared the same
@@ -318,6 +332,8 @@ async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime 
     if take_back is not None and changed_at is not None:
         starts.append(changed_at - week)
     since = min(starts, default=now - week)
+    if take_back is not None and sweep is not None:
+        sweep.since = since
 
     if take_back is None:
         valid_after = await _clear_once(users, user_id, user["security_locked_at"], since, take_back=None)
@@ -335,14 +351,16 @@ async def clear_lock(user_id: int, *, take_back: str | None = None) -> datetime 
     try:
         for attempt in range(1, _TAKE_BACK_ATTEMPTS + 1):
             await users.force_security_lock(user_id, now=datetime.now(timezone.utc))
+            blocked_owners.invalidate()  # the sweep's own reads see the account as blocked
             lock_value = ((await users.get_user_by_id(user_id)) or {}).get("security_locked_at")
-            valid_after = await _clear_once(users, user_id, lock_value, since, take_back=take_back)
+            valid_after = await _clear_once(users, user_id, lock_value, since, take_back=take_back, sweep=sweep)
             if valid_after is not None:
                 break
             logger.info("Take-back of user {} lost its compare-and-set (attempt {})", user_id, attempt)
     finally:
         if valid_after is None:  # another unlock may have cleared this attempt's lock before the step failed
             await users.force_security_lock(user_id, now=datetime.now(timezone.utc))
+            blocked_owners.invalidate()
     if valid_after is None:
         logger.warning(
             "Take-back of user {} gave up after {} attempts; the account stays locked", user_id, _TAKE_BACK_ATTEMPTS
