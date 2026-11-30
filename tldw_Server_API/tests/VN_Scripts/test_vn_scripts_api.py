@@ -1080,6 +1080,165 @@ def test_create_accepts_admin_created_profile_rows(
     assert response.json()["generation_profile_id"] == "custom_story"
 
 
+@pytest.mark.parametrize("named_count", [15, 16, 17])
+@pytest.mark.parametrize("explicit_default", [False, True])
+def test_generation_profile_alias_boundaries(client, chacha_dbs, named_count, explicit_default):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    scripts_url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    original = client.get(f"{scripts_url}/{script_id}").json()
+    aliases = {f"alias_{n}": "story_default" for n in range(named_count)}
+    canonical_map = {"default": "story_default", **aliases}
+    request_map = canonical_map if explicit_default else aliases
+    fields = {"title": "Profile boundary", "generation_profiles": request_map}
+    payload = {**fields, "primary_asset_pack_id": pack_id}
+    create = client.post(scripts_url, json=payload)
+    patch = client.patch(f"{scripts_url}/{script_id}", json=fields)
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+
+    if named_count > 16 or explicit_default:
+        reason = "generation_profile_map_too_large" if named_count > 16 else "generation_profile_default_reserved"
+        for response in (create, patch, template):
+            assert (response.status_code, response.json()["detail"]["details"]["reason"]) == (400, reason)
+        assert client.get(scripts_url).json()["items"] == [original]
+        assert client.get(f"{scripts_url}/{script_id}").json() == original
+        assert chacha_dbs[42].execute_query("SELECT COUNT(*) FROM vn_script_drafts").fetchone()[0] == 1
+        return
+
+    assert (create.status_code, patch.status_code, template.status_code) == (201, 200, 201)
+    expected_scripts = [create.json(), patch.json(), template.json()["script"]]
+    for script in expected_scripts:
+        assert script["generation_profiles"] == canonical_map
+        assert client.get(f"{scripts_url}/{script['id']}").json()["generation_profiles"] == canonical_map
+    listed = client.get(scripts_url).json()
+    assert listed["total"] == 3
+    assert [item["generation_profiles"] for item in listed["items"]] == [canonical_map] * 3
+
+
+def test_read_legacy_script_with_sixteen_distinct_aliases(client, chacha_dbs):
+    from json import dumps
+
+    db = chacha_dbs[42]
+    pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    stored = {"default": "story_default", **{f"alias_{n}": f"old_profile_{n}" for n in range(16)}}
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET generation_profile_ids_json = ? WHERE id = ?", (dumps(stored), script_id))
+    url = "/api/v1/vn/vn-scripts/scripts"
+    assert client.get(f"{url}/{script_id}").json()["generation_profiles"] == stored
+    assert client.get(url).json()["items"][0]["generation_profiles"] == stored
+
+
+@pytest.fixture
+def generation_profile_reads(authnz_pool, monkeypatch) -> list[str]:
+    store = VNPolicyProfileStore(authnz_pool)
+
+    async def seed():
+        await store.initialize()
+        for profile_id in ("alternate", "disabled"):
+            await store.create_generation_profile(
+                profile_id=profile_id,
+                display_name=profile_id,
+                definition=STORY_DEFAULT_GENERATION_DEFINITION,
+            )
+        await store.disable_generation_profile("disabled")
+
+    asyncio.run(seed())
+    reads = []
+    get_profile = VNPolicyProfileStore.get_generation_profile
+
+    async def record_read(self, profile_id, *, include_disabled=False):
+        # Definition bootstrap checks also see disabled records. Authoring only reads enabled ones.
+        if not include_disabled:
+            reads.append(profile_id)
+        return await get_profile(self, profile_id, include_disabled=include_disabled)
+
+    monkeypatch.setattr(VNPolicyProfileStore, "get_generation_profile", record_read)
+    return reads
+
+
+def test_authoring_reads_each_distinct_generation_profile_once(client, chacha_dbs, generation_profile_reads):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    aliases = {f"alias_{n}": "story_default" for n in range(16)}
+    payload = {"title": "Repeated profiles", "primary_asset_pack_id": pack_id, "generation_profiles": aliases}
+    created = client.post(url, json=payload)
+    assert reads == ["story_default"]
+    assert created.status_code == 201
+    assert created.json()["generation_profiles"] == {"default": "story_default", **aliases}
+
+    reads.clear()
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+    assert template.status_code == 201
+    assert reads == ["story_default"]
+
+    reads.clear()
+    target = f"{url}/{created.json()['id']}"
+    mixed = {"one": "alternate", "two": "story_default", "three": "alternate"}
+    patched = client.patch(target, json={"generation_profile_id": "story_default", "generation_profile_ids": mixed})
+    assert patched.json()["generation_profiles"] == {"default": "story_default", **mixed}
+    assert reads == ["story_default", "alternate"]
+
+    reads.clear()
+    assert client.get(f"{target}/draft/graph").status_code == 200
+    assert sorted(reads) == ["alternate", "story_default"]
+
+    reads.clear()
+    assert (
+        client.patch(target, json={"generation_profiles": {"one": "alternate", "two": "alternate"}}).status_code == 200
+    )
+    assert reads == ["alternate"]
+
+
+@pytest.mark.parametrize(
+    ("bad_map", "reason", "expected_reads"),
+    [
+        ({"one": "disabled", "unused": "alternate"}, "generation_profile_not_found", ["disabled"]),
+        ({"one": "missing", "unused": "alternate"}, "generation_profile_not_found", ["missing"]),
+        ({"first": "alternate", "Bad key": "missing"}, "generation_profile_key_invalid", []),
+        ({"one": ""}, "generation_profile_id_invalid", []),
+        ({"one": "p" * 81}, "generation_profile_id_invalid", []),
+        ({"default": "alternate"}, "generation_profile_default_reserved", []),
+    ],
+)
+def test_invalid_profile_map_reads_only_needed_ids_and_keeps_data(
+    client,
+    chacha_dbs,
+    generation_profile_reads,
+    bad_map,
+    reason,
+    expected_reads,
+):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    before = client.get(f"{url}/{script_id}").json()
+    fields = {"title": "Rejected", "generation_profiles": bad_map}
+    reads.clear()
+    create = client.post(url, json={**fields, "primary_asset_pack_id": pack_id})
+    assert (create.status_code, create.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == (["story_default", *expected_reads] if expected_reads else [])
+    reads.clear()
+    patch = client.patch(f"{url}/{script_id}", json=fields)
+    assert (patch.status_code, patch.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == expected_reads
+    assert client.get(url).json()["items"] == [before]
+
+
+@pytest.mark.parametrize("malformed", [["story_default"], {"alias": 42}])
+def test_malformed_profile_map_types_fail_request_validation(client, chacha_dbs, generation_profile_reads, malformed):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    response = client.post(
+        url, json={"title": "Invalid map", "primary_asset_pack_id": pack_id, "generation_profiles": malformed}
+    )
+    assert response.status_code == 422
+    assert generation_profile_reads == []
+    assert client.get(url).json()["total"] == 0
+
+
 def test_script_api_round_trips_authored_generation_profile_map(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],

@@ -60,6 +60,8 @@ The catalog endpoint returns preview-safe metadata only. Each item includes a st
 
 Built-in V1 template IDs are `linear_scene`, `authored_choices`, `generated_choice_set`, `scene_update`, and `confirm_gated_generation`.
 
+Script creation, metadata patches, and template creation accept up to 16 named aliases in `generation_profiles`. Set the default with `generation_profile_id`. Script responses include it as the additional `default` entry. Supplying the reserved `default` key in a request is rejected even when its value matches `generation_profile_id`.
+
 Create-from-template accepts the same script metadata as normal script creation, including `primary_asset_pack_id`, optional policy/generation profile IDs, generation profile maps, and content rating. The response contains:
 
 ```json
