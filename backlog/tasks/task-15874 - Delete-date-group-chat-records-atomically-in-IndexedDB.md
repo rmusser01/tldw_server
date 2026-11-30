@@ -11,6 +11,7 @@ references:
 - TASK-15747
 - https://github.com/rmusser01/tldw_server/pull/3758
 - Docs/ADR/049-chat-history-selection-ownership.md
+- https://github.com/rmusser01/tldw_server/pull/3840
 ---
 
 ## Description
