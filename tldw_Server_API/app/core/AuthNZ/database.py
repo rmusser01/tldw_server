@@ -71,6 +71,7 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime, is_test_mode
 from tldw_Server_API.app.core.Utils.app_services import app_services
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -796,6 +797,15 @@ class _GuardedSQLiteConnection:
 
     async def cursor(self) -> _GuardedSQLiteCursor:
         return _GuardedSQLiteCursor(await self._connection.cursor(), self)
+
+    async def enable_utc_timestamp_comparison(self) -> None:
+        """Compare historical ISO timestamps with offsets at Python datetime precision."""
+
+        def utc_iso(value: object) -> str | None:
+            instant = parse_iso_utc(value)
+            return instant.isoformat(timespec="microseconds") if instant is not None else None
+
+        await self._connection.create_function("tldw_utc_iso", 1, utc_iso, deterministic=True)
 
     @staticmethod
     def _savepoint_name(name: str) -> str:
