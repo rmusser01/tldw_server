@@ -25,9 +25,13 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     runtime_base_url_override_provenance,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
     ByokResolutionStatus,
     ResolvedByokCredentials,
     resolve_byok_credentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    capture_provider_override_call_snapshot,
 )
 
 from .semantic_capabilities import (
@@ -257,6 +261,12 @@ class NotesEmbeddingExecutor:
             or credentials.status != ByokResolutionStatus.RESOLVED
         ):
             raise SemanticEmbeddingSystemError("durable_credentials_unavailable")
+        # ADR-086: an admin-disabled provider or a denied model is refused on every credential; a model left off
+        # allowed_models is refused unless the credential is the user's own (TASK-15582).
+        try:
+            capture_provider_override_call_snapshot(provider).enforce(model, allowlist=credentials.source != "user")
+        except ByokResolutionError as exc:
+            raise SemanticEmbeddingSystemError(getattr(exc, "policy_code", exc.code)) from None
         resolved_base_url = _credential_base_url(credentials, provider)
         endpoint_origin = canonical_semantic_endpoint_origin(resolved_base_url)
         if endpoint_origin != self._config.endpoint_origin:

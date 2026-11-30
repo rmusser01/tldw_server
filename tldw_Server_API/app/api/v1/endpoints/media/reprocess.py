@@ -237,6 +237,9 @@ async def reprocess_media_item(
         unimplemented = unimplemented_provider_message(provider_name, model_name)
         if unimplemented:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=unimplemented)
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+        _refuse_admin_denied_provider(provider_name, model_name)
 
     chunks_created: int | None = None
     normalized_chunks = None

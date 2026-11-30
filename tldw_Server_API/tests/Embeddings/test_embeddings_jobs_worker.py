@@ -590,20 +590,16 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
     assert captured["error"] == ("user-707", 707, "root update failed")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "job_type",
-    ["embeddings_embedding", "content_embeddings"],
-    ids=["jobs-embedding", "jobs-content"],
-)
-async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, job_type):
+async def _run_a_refused_job(monkeypatch, job_type: str, model: str, provider: str):
+    """Run one job whose provider or model is refused; no embedding work may start."""
     root_calls: list[dict[str, object]] = []
+
     def _must_not_run(*_a, **_kw):
-        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+        raise AssertionError("a refused provider or model must be refused before any embedding work")
 
     for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
         monkeypatch.setattr(jobs_worker, name, _must_not_run)
-    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("voyage-3", "voyage"))
+    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: (model, provider))
     monkeypatch.setattr(
         jobs_worker,
         "_update_root_job",
@@ -617,8 +613,8 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
         "payload": {
             "media_id": 5,
             "root_job_uuid": "root-1",
-            "embedding_model": "voyage-3",
-            "embedding_provider": "voyage",
+            "embedding_model": model,
+            "embedding_provider": provider,
             "content": "text",
             "collection_name": "coll",
             "document_id": "doc-1",
@@ -627,7 +623,132 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
 
     with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
         await jobs_worker._handle_job(job)
+    return excinfo.value, root_calls
 
-    assert excinfo.value.retryable is False
-    assert str(excinfo.value) == "Provider 'voyage' not implemented"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, job_type):
+    error, root_calls = await _run_a_refused_job(monkeypatch, job_type, "voyage-3", "voyage")
+
+    assert error.retryable is False
+    assert str(error) == "Provider 'voyage' not implemented"
     assert root_calls == [{"root": "root-1", "status": "failed", "error": "Provider 'voyage' not implemented"}]
+
+
+DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DENIED_MESSAGE = "model_denied: The selected model is disabled by administrator policy."
+
+
+def _deny_the_huggingface_model(monkeypatch) -> None:
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[DENIED_MODEL])}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_an_admin_denied_model_without_the_fallback(monkeypatch, job_type):
+    _deny_the_huggingface_model(monkeypatch)
+
+    error, root_calls = await _run_a_refused_job(monkeypatch, job_type, DENIED_MODEL, "huggingface")
+
+    assert error.retryable is False
+    assert str(error) == DENIED_MESSAGE
+    assert root_calls == [{"root": "root-1", "status": "failed", "error": DENIED_MESSAGE}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-custom-content"],
+)
+async def test_worker_does_not_retry_a_denied_fallback_model(monkeypatch, tmp_path, job_type):
+    from fastapi import HTTPException
+
+    _deny_the_huggingface_model(monkeypatch)
+    real_batch = emb_runtime.create_embeddings_batch_async
+    calls: list[tuple[str, str]] = []
+
+    async def _primary_fails(*, texts, provider, model_id, metadata):
+        calls.append((provider, model_id))
+        if provider != "huggingface":
+            raise HTTPException(status_code=500, detail="upstream failed")
+        return await real_batch(texts=texts, provider=provider, model_id=model_id, metadata=metadata)
+
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _primary_fails)
+    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("text-embedding-3-small", "openai"))
+    monkeypatch.setattr(jobs_worker, "_artifact_dir", lambda *_a: tmp_path)
+    (tmp_path / "chunks.json").write_text('[{"text": "chunk"}]')
+    monkeypatch.setattr(jobs_worker, "_update_root_job", lambda *_a, **_kw: None)
+    monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", lambda **_kw: None)
+    job = {
+        "job_type": job_type,
+        "owner_user_id": "user-1",
+        "payload": {"media_id": 5, "content": "text", "collection_name": "coll", "document_id": "doc-1"},
+    }
+
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
+        await jobs_worker._handle_job(job)
+
+    assert calls == [("openai", "text-embedding-3-small"), ("huggingface", DENIED_MODEL)]
+    assert excinfo.value.retryable is False
+    assert str(excinfo.value) == DENIED_MESSAGE
+
+
+class _RecordingStore:
+    """A store context that yields to the loop before it is entered, as the real forced refresh does."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+
+    async def __aenter__(self) -> None:
+        await asyncio.sleep(0)
+        self.order.append("store-enter")
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.order.append("store-exit")
+
+
+@pytest.mark.asyncio
+async def test_main_loads_the_override_store_before_taking_jobs(monkeypatch):
+    import tldw_Server_API.app.core.Moderation.gateway_hooks as gateway_hooks
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+
+    order: list[str] = []
+
+    class _SDK:
+        def __init__(self, *_a, **_kw) -> None:
+            pass
+
+        async def run(self, *, handler) -> None:
+            assert handler is jobs_worker._handle_job
+            order.append("run")
+
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: order.append("hooks"))
+    monkeypatch.setattr(jobs_worker, "WorkerSDK", _SDK)
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: object())
+
+    await jobs_worker.main()
+
+    assert order == ["hooks", "store-enter", "run", "store-exit"]
