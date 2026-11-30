@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
-from tldw_Server_API.app.core.Evaluations.synthetic_eval_schemas import (
-    SyntheticEvalProvenance,
-    SyntheticEvalReviewState,
-)
-from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
+    build_dataset_snapshot_ref,
+)
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_generation import (
     SyntheticEvalCorpusScope,
     SyntheticEvalGenerationPlan,
@@ -23,11 +23,13 @@ from tldw_Server_API.app.core.Evaluations.synthetic_eval_generation import (
     resolve_corpus_scope,
     summarize_coverage,
 )
-from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
-    build_dataset_snapshot_ref,
-)
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_repository import (
     SyntheticEvalRepository,
+)
+from tldw_Server_API.app.core.Evaluations.synthetic_eval_schemas import (
+    SyntheticEvalDraftSampleCreate,
+    SyntheticEvalProvenance,
+    SyntheticEvalReviewState,
 )
 
 
@@ -84,7 +86,7 @@ class SyntheticEvalGenerationService:
         """Generate a mixed batch using real, seed, and synthetic examples."""
 
         resolved_scope = resolve_corpus_scope(corpus_scope)
-        generation_batch_id = f"synth_gen_{uuid.uuid4().hex[:12]}"
+        generation_batch_id = f"synth_gen_{uuid.uuid4().hex}"
         resolved_generation_metadata = dict(generation_metadata or {})
         context_snapshot_ref = self._resolve_generation_field(
             explicit_value=context_snapshot_ref,
@@ -139,14 +141,14 @@ class SyntheticEvalGenerationService:
             sample_payload_overrides=anchor_fields,
         )
 
-        persisted_samples: list[dict[str, Any]] = []
-        for example in self._ordered_examples(plan.examples) + synthetic_samples:
+        drafts: list[SyntheticEvalDraftSampleCreate] = []
+        for index, example in enumerate(self._ordered_examples(plan.examples) + synthetic_samples, start=1):
             provenance = self._normalize_provenance(example.get("provenance"))
-            sample_id = str(example.get("sample_id") or self._build_sample_id(recipe_kind, provenance, len(persisted_samples) + 1))
+            sample_id = str(example.get("sample_id") or f"{generation_batch_id}-example-{index}")
             sample_payload = dict(example.get("sample_payload") or {})
             for field_name, field_value in anchor_fields.items():
                 sample_payload.setdefault(field_name, field_value)
-            draft_row = self.repository.create_draft_sample(
+            draft = SyntheticEvalDraftSampleCreate(
                 sample_id=sample_id,
                 recipe_kind=example.get("recipe_kind") or recipe_kind,
                 sample_payload=sample_payload,
@@ -163,7 +165,9 @@ class SyntheticEvalGenerationService:
                 source_kind=example.get("source_kind"),
                 created_by=created_by,
             )
-            persisted_samples.append(draft_row)
+            drafts.append(draft)
+
+        persisted_samples = self.repository.create_draft_samples(drafts)
 
         coverage = summarize_coverage(persisted_samples)
         source_breakdown = self._build_source_breakdown(persisted_samples)
@@ -226,10 +230,6 @@ class SyntheticEvalGenerationService:
         metadata.setdefault("generation_metadata", dict(generation_metadata))
         return metadata
 
-    def _build_sample_id(self, recipe_kind: str, provenance: str, index: int) -> str:
-        safe_provenance = provenance.replace(" ", "_")
-        return f"{recipe_kind}-{safe_provenance}-{index}"
-
     def _count_examples(self, examples: Sequence[dict[str, Any]]) -> int:
         return len(self._ordered_examples(examples))
 
@@ -275,7 +275,8 @@ class SyntheticEvalWorkflowService:
     ) -> None:
         self.db = db
         self.user_id = (user_id or "").strip()
-        self.repository = repository or SyntheticEvalRepository(db)
+        self.repository = (repository.for_owner(self.user_id) if repository is not None
+                           else SyntheticEvalRepository(db, owner_id=self.user_id))
         self.generation_service = generation_service or SyntheticEvalGenerationService(
             repository=self.repository
         )
@@ -288,8 +289,10 @@ class SyntheticEvalWorkflowService:
     def generate_draft_batch(self, **kwargs: Any) -> SyntheticEvalGenerationResult:
         """Proxy through to the shared generation service."""
 
-        if "created_by" not in kwargs:
-            kwargs["created_by"] = self.user_id or None
+        owner = self._owner_scope()
+        if kwargs.get("created_by", owner) != owner:
+            raise ValueError("synthetic evaluation owner mismatch")
+        kwargs["created_by"] = owner
         return self.generation_service.generate_draft_batch(**kwargs)
 
     def list_queue(
@@ -365,50 +368,33 @@ class SyntheticEvalWorkflowService:
             raise ValueError("sample_ids must contain at least one sample.")
 
         owner_scope = self._owner_scope()
-        samples = self.repository.get_draft_samples(sample_ids, created_by=owner_scope)
-        recipe_kinds = {str(sample.get("recipe_kind") or "").strip() for sample in samples}
-        if "" in recipe_kinds:
-            raise ValueError("all promoted samples must include a recipe_kind")
-        if len(recipe_kinds) != 1:
-            raise ValueError("all promoted samples must share the same recipe_kind")
+        with self.repository.write_transaction() as cursor:
+            samples = self.repository.approved_samples(cursor, sample_ids, created_by=owner_scope)
+            recipe_kinds = {str(sample.get("recipe_kind") or "").strip() for sample in samples}
+            if not all(recipe_kinds):
+                raise ValueError("all promoted samples must include a recipe_kind")
+            if len(recipe_kinds) != 1:
+                raise ValueError("all promoted samples must share the same recipe_kind")
 
-        promoted_samples = [self._to_dataset_sample(sample) for sample in samples]
-        metadata = dict(dataset_metadata or {})
-        metadata.setdefault(
-            "synthetic_eval",
-            {
+            promoted_samples = [self._to_dataset_sample(sample) for sample in samples]
+            metadata = dict(dataset_metadata or {})
+            source_metadata = metadata.get("synthetic_eval")
+            metadata["synthetic_eval"] = {
+                **(source_metadata if isinstance(source_metadata, dict) else {}),
                 "recipe_kind": next(iter(recipe_kinds)),
                 "sample_ids": list(sample_ids),
                 "promotion_state": "promoted",
-            },
-        )
-
-        owner = promoted_by or owner_scope
-        dataset_id = self.db.create_dataset(
-            name=dataset_name,
-            description=dataset_description,
-            samples=promoted_samples,
-            created_by=owner,
-            metadata=metadata,
-        )
-        dataset_row = self.db.get_dataset(dataset_id, created_by=owner)
-        if not dataset_row:
-            raise ValueError(f"Promoted dataset '{dataset_id}' could not be loaded.")
-        created_value = dataset_row.get("created") or dataset_row.get("created_at") or "unknown"
-        dataset_snapshot_ref = build_dataset_snapshot_ref(dataset_id, created_value)
-
-        promotion_ids: list[str] = []
-        for sample_id in sample_ids:
-            promotion = self.repository.record_promotion(
-                sample_id=sample_id,
-                dataset_id=dataset_id,
-                dataset_snapshot_ref=dataset_snapshot_ref,
-                promoted_by=owner,
-                promotion_reason=promotion_reason,
-                promotion_metadata={"dataset_name": dataset_name},
-                created_by=owner_scope,
+            }
+            dataset_id, created = self.db.insert_dataset(
+                cursor, name=dataset_name, description=dataset_description, samples=promoted_samples,
+                created_by=owner_scope, metadata=metadata,
             )
-            promotion_ids.append(str(promotion.get("promotion_id") or ""))
+            dataset_snapshot_ref = build_dataset_snapshot_ref(dataset_id, created)
+            promotion_ids = self.repository.insert_promotions(
+                cursor, sample_ids, dataset_id=dataset_id, dataset_snapshot_ref=dataset_snapshot_ref,
+                promoted_by=promoted_by or owner_scope, promotion_reason=promotion_reason,
+                promotion_metadata={"dataset_name": dataset_name},
+            )
 
         return SyntheticEvalPromotionResult(
             dataset_id=dataset_id,
@@ -429,7 +415,7 @@ class SyntheticEvalWorkflowService:
         }
 
         promoted_sample: dict[str, Any] = dict(payload)
-        promoted_sample.setdefault("sample_id", sample.get("sample_id"))
+        promoted_sample["sample_id"] = sample["sample_id"]
 
         if sample.get("recipe_kind") == "rag_retrieval_tuning":
             targets: dict[str, Any] = {}

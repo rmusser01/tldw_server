@@ -8,8 +8,8 @@ Provides CRUD operations and query methods for:
 - Datasets
 """
 
-import json
 import importlib.util
+import json
 import os
 import sqlite3
 import threading
@@ -20,13 +20,6 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
-    ConfidenceSummary,
-    RecommendationSlot,
-    RecipeRunRecord,
-    ReviewState,
-)
-from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.config import load_comprehensive_config
 
 # Backend abstraction (optional) for PostgreSQL support
@@ -44,6 +37,13 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    ConfidenceSummary,
+    RecipeRunRecord,
+    RecommendationSlot,
+    ReviewState,
+)
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     ImportError,
@@ -2138,27 +2138,38 @@ class EvaluationsDatabase:
         created_by: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None
     ) -> str:
-        """Create a new dataset"""
-        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
-
+        """Create and commit a dataset."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                dataset_id,
-                name,
-                description,
-                json.dumps(samples),
-                len(samples),
-                created_by,
-                json.dumps(metadata) if metadata else None
-            ))
+            dataset_id, _ = self.insert_dataset(
+                conn.cursor(), name=name, samples=samples, description=description,
+                created_by=created_by, metadata=metadata,
+            )
             conn.commit()
 
         logger.info(f"Created dataset: {dataset_id} with {len(samples)} samples")
         return dataset_id
+
+    def insert_dataset(
+        self,
+        cursor: Any,
+        *,
+        name: str,
+        samples: list[dict[str, Any]],
+        description: Optional[str],
+        created_by: Optional[str],
+        metadata: Optional[dict[str, Any]],
+    ) -> tuple[str, int]:
+        """Insert on the caller's transaction and return the ID and persisted creation version."""
+        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
+        cursor.execute("""
+            INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING created_at
+        """, (
+            dataset_id, name, description, json.dumps(samples), len(samples),
+            created_by, json.dumps(metadata) if metadata else None,
+        ))
+        created = self._ensure_unix_timestamp(cursor.fetchone()["created_at"], fallback_now=True)
+        return dataset_id, created
 
     def get_dataset(
         self,

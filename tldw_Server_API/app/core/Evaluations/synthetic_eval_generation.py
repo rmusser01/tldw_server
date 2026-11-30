@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_schemas import (
     SyntheticEvalProvenance,
@@ -244,6 +245,7 @@ def convert_structured_tuples_to_draft_samples(
     resolved_payload_overrides = {
         key: value for key, value in (sample_payload_overrides or {}).items() if value is not None
     }
+    generation_batch_id = generation_batch_id or f"synth_gen_{uuid.uuid4().hex}"
     draft_samples: list[dict[str, Any]] = []
     for index, structured_tuple in enumerate(structured_tuples):
         sample_payload = {
@@ -257,7 +259,7 @@ def convert_structured_tuples_to_draft_samples(
         sample_payload.update(resolved_payload_overrides)
         draft_samples.append(
             {
-                "sample_id": f"{recipe_kind}-synthetic-{index + 1}",
+                "sample_id": f"{generation_batch_id}-synthetic-{index + 1}",
                 "recipe_kind": recipe_kind,
                 "sample_payload": sample_payload,
                 "sample_metadata": {

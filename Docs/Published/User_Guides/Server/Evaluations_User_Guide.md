@@ -9,6 +9,7 @@ See also: [Benchmark Creation and Runs (API + WebUI/Extension)](Benchmark_Creati
 - [Creating Custom Evaluations](#creating-custom-evaluations)
 - [Uploading Vendor Evaluations](#uploading-vendor-evaluations)
 - [Running Evaluations](#running-evaluations)
+- [Synthetic draft batches and promotion](#synthetic-draft-batches-and-promotion)
 - [Interpreting Results](#interpreting-results)
 - [Best Practices](#best-practices)
 - [Examples](#examples)
@@ -23,6 +24,14 @@ The Evaluations module in tldw_server provides a comprehensive framework for eva
 - **Dataset management**: Store and reuse evaluation datasets
 - **Flexible metrics**: Define custom evaluation criteria
 - **OpenAI-compatible API**: Works with existing evaluation tools
+
+## Synthetic draft batches and promotion
+
+Each successful `POST /api/v1/evaluations/synthetic/drafts/generate` creates a new batch. Save its `generation_batch_id` to retrieve the same drafts with `GET /api/v1/evaluations/synthetic/queue`. Real, seed and generated examples receive batch-specific IDs unless you supply a `sample_id`. Explicit IDs remain stable. Reusing one, including twice in a request, returns HTTP 409 and rolls back the whole batch. Retrying a request that uses only generated IDs creates a separate batch.
+
+Submit unique, approved draft IDs from one recipe to `POST /api/v1/evaluations/synthetic/promotions`. The dataset preserves your selection order and commits together with its promotion records. A failed selection or write leaves the previous state intact. Each successful submission creates a separate dataset snapshot. If the response is lost, check your datasets before submitting again.
+
+The review queue uses the signed-in account. Existing drafts with an assigned owner keep their ID and history. Legacy rows without a known owner stay outside account queues and require verified owner attribution before use.
 
 ## Getting Started
 
