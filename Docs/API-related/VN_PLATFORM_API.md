@@ -83,10 +83,13 @@ After creation, the script is a normal authored script. Clients should use the s
 Custom frontends can build guided script editors from the backend-owned authoring catalog instead of hard-coding VN opcodes or generation policy details.
 
 - `GET /api/v1/vn/vn-scripts/vn-authoring-catalog`
+- `GET /api/v1/vn/vn-scripts/scripts/{script_id}/draft/graph`
 - `POST /api/v1/vn/vn-scripts/scripts/{script_id}/draft/snippet-preview`
 - `POST /api/v1/vn/vn-scripts/scripts/{script_id}/draft/snippet-apply`
 - `POST /api/v1/vn/vn-scripts/scripts/{script_id}/draft/playtest`
 - `POST /api/v1/vn/vn-scripts/scripts/{script_id}/versions/{version_id}/playtest`
+
+The scripts list returns metadata. Fetch `GET /api/v1/vn/vn-scripts/scripts/{script_id}/draft` for the stored program, revision, and saved diagnostics. The stored graph uses the script and draft read at the start of the request. Its `base_revision`, content hash, outline, and audio diagnostics stay consistent if an edit is saved while the request resolves audio.
 
 `GET /vn-authoring-catalog` returns preview-safe metadata:
 
