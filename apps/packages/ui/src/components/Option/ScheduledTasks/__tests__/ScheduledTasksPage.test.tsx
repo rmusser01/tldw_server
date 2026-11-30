@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   listScheduledTaskRuns: vi.fn(),
   createScheduledTaskRun: vi.fn(),
   listScheduledTaskResults: vi.fn(),
+  getScheduledTaskResult: vi.fn(),
   updateScheduledTaskResultReview: vi.fn(),
   markScheduledTaskDefinitionSolved: vi.fn(),
   reopenScheduledTaskDefinition: vi.fn(),
@@ -61,6 +62,8 @@ vi.mock("@/services/scheduled-tasks-control-plane", () => ({
     mocks.createScheduledTaskRun(...args),
   listScheduledTaskResults: (...args: unknown[]) =>
     mocks.listScheduledTaskResults(...args),
+  getScheduledTaskResult: (...args: unknown[]) =>
+    mocks.getScheduledTaskResult(...args),
   updateScheduledTaskResultReview: (...args: unknown[]) =>
     mocks.updateScheduledTaskResultReview(...args),
   markScheduledTaskDefinitionSolved: (...args: unknown[]) =>
@@ -562,6 +565,7 @@ describe("ScheduledTasksPage", () => {
     expect(screen.queryByText("Home-only answer")).not.toBeInTheDocument()
     expect(screen.getByText("Review state comes from the scheduled-task results API.")).toBeInTheDocument()
     expect(mocks.listScheduledTaskResults).toHaveBeenCalledTimes(1)
+    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 100, destination: "results" })
 
     await user.click(screen.getByRole("button", { name: "Open signal for Possible answer found" }))
 
@@ -574,6 +578,38 @@ describe("ScheduledTasksPage", () => {
         { review_state: "read" }
       )
     })
+  })
+
+  it("opens a Home-only finding by its direct link without listing it in Results", async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        paths: {
+          "/api/v1/scheduled-tasks": { get: {} },
+          "/api/v1/scheduled-tasks/results": { get: {} }
+        }
+      })
+    })
+    mocks.listScheduledTasks.mockResolvedValue({ items: [], total: 0, partial: false, errors: [] })
+    mocks.listScheduledTaskResults.mockResolvedValue({ items: [], total: 0 })
+    mocks.getScheduledTaskResult.mockResolvedValue({
+      id: "result_home",
+      definition_id: "definition_1",
+      run_id: "run_home",
+      kind: "finding",
+      title: "Home-only answer",
+      summary: "Shown on Home.",
+      answer: "Directly linked finding body.",
+      answer_mode: "synthesized",
+      visibility_destination: { home: true, results: false },
+      review_state: "unread"
+    })
+
+    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results&result_id=result_home")
+
+    expect(await screen.findByText("Directly linked finding body.")).toBeInTheDocument()
+    expect(mocks.getScheduledTaskResult).toHaveBeenCalledWith("result_home")
+    expect(screen.queryByRole("button", { name: "Open signal for Home-only answer" })).not.toBeInTheDocument()
   })
 
   it("marks an automation definition solved with the latest normalized result", async () => {

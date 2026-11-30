@@ -1157,6 +1157,35 @@ async def test_run_now_finding_respects_current_visibility(
     assert [item["visibility_destination"] for item in result.json()["items"]] == expected  # nosec B101
 
 
+@pytest.mark.parametrize(("destination", "other"), [("home", "results"), ("results", "home")])
+def test_result_destination_filters_before_pagination(scheduled_tasks_client, auth_headers, destination, other):
+    client = scheduled_tasks_client
+    path = "/api/v1/scheduled-tasks"
+    definition = _create_definition(client, auth_headers)
+    run = client.post(f"{path}/definitions/{definition['id']}/runs", headers=auth_headers)
+    assert run.status_code == 201, run.text  # nosec B101
+    repo = client.scheduled_task_automation_repo
+    legacy, visible, hidden = [
+        repo.create_result(
+            owner_id=880, definition_id=definition["id"], run_id=run.json()["id"],
+            kind="finding", title=label, summary="Scheduled question output",
+            answer=None, answer_mode="evidence_only", confidence={}, source_refs=[],
+            dedupe_key=label, visibility_destination=policy,
+        )
+        for label, policy in (
+            ("Legacy", {}), ("Visible", {destination: True, other: False}),
+            ("Hidden", {destination: False, other: True}),
+        )
+    ]
+    params = {"destination": destination, "limit": 1}
+    first = client.get(f"{path}/results", headers=auth_headers, params=params).json()
+    second = client.get(f"{path}/results", headers=auth_headers, params={**params, "offset": 1}).json()
+    assert [row["id"] for row in first["items"]] == [visible.id]  # nosec B101
+    assert [row["id"] for row in second["items"]] == [legacy.id]  # nosec B101
+    assert first["total"] == 2 and first["next_offset"] == 1  # nosec B101
+    assert client.get(f"{path}/results/{hidden.id}", headers=auth_headers).json()["id"] == hidden.id  # nosec B101
+
+
 @pytest.mark.integration
 def test_agent_run_now_refuses_before_job_or_audit(
     scheduled_tasks_client, auth_headers, monkeypatch

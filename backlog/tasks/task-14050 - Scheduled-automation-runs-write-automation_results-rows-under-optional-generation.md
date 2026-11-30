@@ -72,6 +72,7 @@ PR #3637 opened against dev after all 235 affected scheduled-task tests passed o
 PR #3637 landing follow-up: independently reproduced the in-flight visibility change and destination opt-out findings. ADR required: no. The existing Phase 4B policy and ADR-003 Jobs boundary govern the correction within the current claim-checked transaction.
 Verified four failing visibility cases before the fix, then 114 focused backend tests, 85 UI tests, changed-file mypy and production Ruff, and zero Bandit findings. The claimed run reads current publication policy under the same SQLite write transaction. Results honors the stored destination flag while existing owner-authorized detail links and task history remain available.
 The present dev required workflow uses the fast lane. The separate full-lane local audit reported inherited migration-registry and Media test-quality findings on dev. The Scheduled Tasks patch addresses its own typing and worker-size findings.
+Follow-up requesting-code-review found that success notifications containing failure words could leak into Home and that post-pagination filtering could hide older findings. Home now uses the stored publication destination and excludes success notifications from that projection. The owner-scoped API filters before pagination and direct result links use the existing detail route. New regressions passed with 116 focused backend and 86 UI tests. The canonical OpenAPI fingerprint was refreshed and verified, and Bandit reported zero findings.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

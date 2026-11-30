@@ -983,7 +983,9 @@ export const buildScheduledTaskAutomationHomeItemsFromNotifications = (
   )
 
   return mergeScheduledTaskNotificationTargets(
-    notifications.map(normalizeScheduledTaskNotificationTarget)
+    notifications
+      .filter((notification) => notification.kind !== "automation_run_succeeded")
+      .map(normalizeScheduledTaskNotificationTarget)
   )
     .filter((target) => target.signalKind === "result" || target.signalKind === "failure")
     .map((target) => {

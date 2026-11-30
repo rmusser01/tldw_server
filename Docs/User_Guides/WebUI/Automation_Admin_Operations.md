@@ -30,6 +30,9 @@ visibility, a successful optional-mode run publishes its answer as an unread
 finding. The settings in effect at completion determine where it appears.
 The Home and Results settings can disable either destination. The run still
 appears in task history when both destinations are disabled.
+List requests can select `destination=home` or `destination=results` to apply
+the corresponding filter before pagination. A finding's direct link remains
+available to its owner.
 
 When retrieval finds no matching evidence, the run completes with outcome
 `no_match`. Find that outcome in the definition's run history or at

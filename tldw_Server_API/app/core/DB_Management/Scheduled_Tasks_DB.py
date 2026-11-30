@@ -826,10 +826,12 @@ class ScheduledTasksTransaction:
         run_id: str | None = None,
         review_state: str | None = None,
         kind: str | None = None,
+        destination: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[ResultRow], int]:
         _validate_limit_offset(limit, offset)
+        destination_path = f"$.{destination}" if destination is not None else None
         filter_params: list[Any] = [
             owner_id,
             definition_id,
@@ -840,6 +842,8 @@ class ScheduledTasksTransaction:
             review_state,
             kind,
             kind,
+            destination_path,
+            destination_path,
         ]
         with self._connect() as conn:
             total_row = conn.execute(
@@ -851,6 +855,8 @@ class ScheduledTasksTransaction:
                     AND (? IS NULL OR run_id = ?)
                     AND (? IS NULL OR review_state = ?)
                     AND (? IS NULL OR kind = ?)
+                    AND CASE WHEN ? IS NULL THEN 1
+                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
                 """,
                 filter_params,
             ).fetchone()
@@ -863,6 +869,8 @@ class ScheduledTasksTransaction:
                     AND (? IS NULL OR run_id = ?)
                     AND (? IS NULL OR review_state = ?)
                     AND (? IS NULL OR kind = ?)
+                    AND CASE WHEN ? IS NULL THEN 1
+                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
                 ORDER BY created_at DESC, id DESC
                 LIMIT ? OFFSET ?
                 """,
