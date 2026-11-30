@@ -109,7 +109,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Move the remaining live provider pairs, leaving dispatch and workflow in the facade until parity holds.
 - **Success Criteria:** Every batch passes offline tests and the same-scope, same-budget CI checks before the next move.
 - **Tests:** Relevant request/parser/egress tests from each task plus Stage 1 cases.
-- **Status:** In Progress
+- **Status:** Complete
 
 ### Task 4: Move Tavily, Exa and Firecrawl
 
@@ -173,7 +173,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Move the remaining live search orchestration after all providers have parity.
 - **Success Criteria:** Facade users and the new internal owners see the same results, accounting and cancellation. No back-edge imports.
 - **Tests:** Facade imports, exact module gates, real analyzer handoff, and consumer suites.
-- **Status:** Not Started
+- **Status:** In Progress
 
 ### Task 9: Move dispatch and workflow without reimplementing either
 

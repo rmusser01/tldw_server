@@ -21,7 +21,7 @@ Execute the approved staged live WebSearch provider and workflow split. Preserve
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Verify the generated inventory and offline API and analyzer handoff evidence on the implementation baseline before moving production code.
-- [ ] #2 Move the live providers with their request, parser, configuration and egress contracts and pass each reviewed checkpoint.
+- [x] #2 Move the live providers with their request, parser, configuration and egress contracts and pass each reviewed checkpoint.
 - [ ] #3 Move search workflow and dispatch while retaining facade exports and preserving crawler, scraper, preflight and RAG source.
 - [ ] #4 Verify consumers, dependency layering, import inventory, lint, and scoped Bandit; independently review the final branch.
 <!-- AC:END -->
@@ -32,6 +32,7 @@ Execute the approved staged live WebSearch provider and workflow split. Preserve
 ADR required: no new ADR. Implement the approved refactor architecture; ADR-090 and ADR-105 are unchanged. Immutable execution dev baseline: 37c94bba522a6a2c0833bdb0c3671abf2fc4dd74. Plan: Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md.
 Stage 1: pinned dev already had a correct import inventory. Added and independently reviewed offline raw/aggregate route, analyzer handoff, snippet fallback, parser and cancellation fixtures in 3ed8558d18. 30 compatibility/budget, 2 route, 23 other offline (11 existing manual skips), and 1 exact inventory check passed. No application edits.
 Stage 2: Kagi and the one lazy shared config/policy owner moved in 4d9947a678; exact public signature annotations restored and covered in 9a46775289. 164 offline/static checks plus 10 covering follow-up tests, exact inventory, cold imports, staged hooks, and matched Bandit baseline. Independent review passed after the signature correction.
+Stage 3: all remaining provider checkpoints passed independent review (b81bcfb69b, d6259bb7cf, dbf9518a78, 3bfff43e4d, de4c68143e plus 4chan parity fixes a17dcb31b0 and afbd5869b7). Verified provider wire shapes, exact Searx scope, seven call-time env reads moved without broadening, 4chan archive and failure behavior, staged hooks and inventories. Compared all 39 public facade signatures with pinned dev; exact match.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
