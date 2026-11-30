@@ -1,3 +1,4 @@
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -184,3 +185,54 @@ def test_restore_postgres_backup_sanitizes_runtime_failures(
     assert result == "pg_restore error"
     assert "leaked password" not in result
     assert "/private/.pgpass" not in result
+
+
+@pytest.mark.parametrize("timeout", [None, 10])
+def test_both_tools_honor_backend_dsn_and_omit_credentials_from_diagnostics(monkeypatch, tmp_path, timeout):
+    from tldw_Server_API.app.core.DB_Management import DB_Backups as backups
+
+    monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path))
+    monkeypatch.setattr(backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
+    backend = _postgres_backend_stub()
+    backend.config.connection_string = (
+        "postgresql://backup%20role:dummy%2Fcredential@db.example:5440/backup%20store"
+        "?sslmode=verify-full&sslrootcert=%2Fcerts%2Ftrusted%20roots.pem&connect_timeout=7"
+    )
+    credential = "dummy/credential"
+    invocations = []
+
+    class FailedProcess:
+        returncode = 1
+        stderr = credential
+
+        def communicate(self, timeout):
+            return "", self.stderr
+
+    def tool(command, *, env, **kwargs):
+        correct = (
+            command[command.index("-h") + 1] == "db.example"
+            and command[command.index("-p") + 1] == "5440"
+            and command[command.index("-U") + 1] == "backup role"
+            and (command[-1] if command[0].endswith("pg_dump") else command[command.index("-d") + 1]) == "backup store"
+            and env.get("PGPASSWORD") == credential
+            and env.get("PGSSLMODE") == "verify-full"
+            and env.get("PGSSLROOTCERT") == "/certs/trusted roots.pem"
+            and env.get("PGCONNECT_TIMEOUT") == "7"
+            and all("dummy" not in arg for arg in command)
+        )
+        invocations.append(correct)
+        return FailedProcess()
+
+    monkeypatch.setattr(backups.subprocess, "run" if timeout is None else "Popen", tool)
+    legacy = tmp_path / "content_pgdump_20200101_010101.dump"
+    legacy.write_bytes(b"archive")
+    logs = io.StringIO()
+    sink = backups.logger.add(logs)
+    try:
+        dump = create_postgres_backup(backend, str(tmp_path), timeout_seconds=timeout)
+        restored = restore_postgres_backup(backend, str(legacy), timeout_seconds=timeout)
+    finally:
+        backups.logger.remove(sink)
+    assert invocations == [True, True]
+    assert dump.startswith("pg_dump failed") and restored.startswith("pg_restore failed")
+    assert "dummy" not in dump + restored + logs.getvalue()

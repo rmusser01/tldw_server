@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from typing import Any
 
 import pytest
@@ -45,6 +47,48 @@ async def _seed_authnz_data() -> int:
         '{"ok": true}',
     )
     return int(user_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["list", "create", "restore"])
+async def test_backup_service_allows_concurrent_event_loop_progress(monkeypatch, operation):
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_data_ops as routes
+    from tldw_Server_API.app.services import admin_data_ops_service as service
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    released_during_service = []
+
+    def held_service(**kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        released_during_service.append(release.wait(timeout=2))
+        raise RuntimeError("end of service probe")
+
+    if operation == "list":
+        monkeypatch.setattr(service, "list_backup_items", held_service)
+        request = routes.list_backups(dataset=None, user_id=None, limit=10, offset=0, principal=None)
+    elif operation == "create":
+        monkeypatch.setattr(service, "create_backup_snapshot", held_service)
+        request = routes.create_backup(routes.BackupCreateRequest(dataset="authnz"), None, None)
+    else:
+        monkeypatch.setattr(service, "restore_backup_snapshot", held_service)
+        request = routes.restore_backup("old.db", routes.BackupRestoreRequest(dataset="authnz", confirm=True), None, None)
+
+    async def other_request():
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        release.set()
+
+    probe = asyncio.create_task(other_request())
+    try:
+        with pytest.raises(HTTPException) as failure:
+            await request
+        assert failure.value.status_code == 500
+        await probe
+    finally:
+        release.set()
+        probe.cancel()
+    assert released_during_service == [True]
 
 
 @pytest.mark.asyncio

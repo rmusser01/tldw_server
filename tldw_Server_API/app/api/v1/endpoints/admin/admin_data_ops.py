@@ -6,10 +6,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 
+import tldw_Server_API.app.services.admin_data_ops_service as _admin_data_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     BackupCreateRequest,
     BackupCreateResponse,
@@ -33,6 +31,9 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     RetentionPolicyPreviewRequest,
     RetentionPolicyPreviewResponse,
     RetentionPolicyUpdateRequest,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_offset_pagination_meta,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -62,7 +63,6 @@ from tldw_Server_API.app.services.admin_data_subject_requests_service import (
 from tldw_Server_API.app.services.admin_data_subject_requests_service import (
     record_data_subject_request as svc_record_data_subject_request,
 )
-import tldw_Server_API.app.services.admin_data_ops_service as _admin_data_ops_service
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -274,7 +274,8 @@ async def create_backup(
         _require_user_id_for_dataset(dataset, payload.user_id)
         if payload.user_id is not None:
             await _enforce_admin_user_scope(principal, payload.user_id, require_hierarchy=False)
-        item = _admin_data_ops_service.create_backup_snapshot(
+        item = await asyncio.to_thread(
+            _admin_data_ops_service.create_backup_snapshot,
             dataset=dataset,
             user_id=payload.user_id,
             backup_type=payload.backup_type or "full",
@@ -349,7 +350,8 @@ async def restore_backup(
         _require_user_id_for_dataset(dataset, payload.user_id)
         if payload.user_id is not None:
             await _enforce_admin_user_scope(principal, payload.user_id, require_hierarchy=False)
-        result = _admin_data_ops_service.restore_backup_snapshot(
+        result = await asyncio.to_thread(
+            _admin_data_ops_service.restore_backup_snapshot,
             dataset=dataset,
             user_id=payload.user_id,
             backup_id=backup_id,

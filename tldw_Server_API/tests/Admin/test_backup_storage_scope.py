@@ -362,14 +362,17 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
 
     monkeypatch.setenv(
         "DATABASE_URL",
-        "postgresql://auth%5Fuser:fixture%2Fpassword@localhost:15492/ignored?host=127.0.0.1&dbname=c09%5Fauth&sslmode=require",
+        "postgresql://auth%5Fuser:fixture%2Fpassword@localhost:15492/ignored?"
+        "host=127.0.0.1&dbname=c09%5Fauth&sslmode=verify-full&sslrootcert=%2Fcerts%2Froot%20CA.pem&connect_timeout=4",
     )
     reset_settings()
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
     commands = []
 
     def tool_boundary(command, *, env, capture_output, text):
-        commands.append((command, env.get("PGSSLMODE"), env.get("PGPASSWORD") == "fixture/password"))
+        matches = (env.get("PGSSLMODE"), env.get("PGSSLROOTCERT"), env.get("PGCONNECT_TIMEOUT"),
+                   env.get("PGPASSWORD")) == ("verify-full", "/certs/root CA.pem", "4", "fixture/password")
+        commands.append((command, matches))
         if command[0].endswith("pg_dump"):
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic tool boundary")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -380,9 +383,9 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
     correct = len(commands) == 2 and all(
         command[command.index("-h") + 1] == "127.0.0.1"
         and command[command.index("-U") + 1] == "auth_user"
-        and sslmode == "require"
-        and password_ok
-        for command, sslmode, password_ok in commands
+        and "fixture" not in " ".join(command[1:])
+        and settings_match
+        for command, settings_match in commands
     )
     assert correct  # nosec B101 -- command targeting and transport security must match admission; no credential output.
     assert commands[0][0][-1] == "c09_auth" and commands[1][0][commands[1][0].index("-d") + 1] == "c09_auth"  # nosec B101 -- dump and restore use the same decoded database.
