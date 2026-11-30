@@ -557,7 +557,7 @@ class PromptsDatabase:
             if not in_outer:
                 conn.commit()
                 logging.debug("Committed transaction.")
-        except Exception as e:
+        except BaseException as e:
             if not in_outer:
                 logging.error(f"Transaction failed, rolling back: {type(e).__name__}", exc_info=False)
                 try:

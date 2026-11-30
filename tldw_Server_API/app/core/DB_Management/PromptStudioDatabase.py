@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from configparser import ConfigParser
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -349,6 +349,19 @@ def _current_write_task() -> Optional[asyncio.Task[Any]]:
         return None
 
 
+@contextmanager
+def _nested_transaction(conn: Any) -> Iterator[Any]:
+    """Keep a nested operation on its caller's connection and undo only its own work."""
+    conn.execute("SAVEPOINT prompt_studio_nested")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK TO prompt_studio_nested")
+        raise
+    finally:
+        conn.execute("RELEASE prompt_studio_nested")
+
+
 class PromptStudioBackendManagedTransaction:
     """Context manager leveraging the backend's native transaction handling."""
 
@@ -531,20 +544,21 @@ class BackendPromptStudioDatabaseBase:
 
     @contextmanager
     def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
+        owner = self._active_write_connection
+        if owner is not None:
+            with _nested_transaction(owner) as conn:
+                yield conn
+            return
         writers = getattr(self._local, "write_connections", None)
         if writers is None:
             self._local.write_connections = writers = {}
         task = _current_write_task()
-        previous = writers.get(task)
         with PromptStudioBackendManagedTransaction(self) as conn:
             writers[task] = conn
             try:
                 yield conn
             finally:
-                if previous is None:
-                    del writers[task]
-                else:
-                    writers[task] = previous
+                del writers[task]
 
     # --- Query preparation helpers ---
     def _prepare_backend_statement(
@@ -581,7 +595,7 @@ class BackendPromptStudioDatabaseBase:
         *,
         connection: Optional[PromptStudioBackendConnectionWrapper] = None,
     ) -> PromptStudioBackendCursorWrapper:
-        conn = connection or self.get_connection()
+        conn = connection or self._active_write_connection or self.get_connection()
         cursor = conn.cursor()
         return cursor.execute(query, params)
 
@@ -592,7 +606,7 @@ class BackendPromptStudioDatabaseBase:
         *,
         connection: Optional[PromptStudioBackendConnectionWrapper] = None,
     ) -> PromptStudioBackendCursorWrapper:
-        conn = connection or self.get_connection()
+        conn = connection or self._active_write_connection or self.get_connection()
         cursor = conn.cursor()
         return cursor.executemany(query, params_list)
 
@@ -1040,23 +1054,30 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         "006_prompt_studio_structured_prompts.sql",
     )
 
-    @property
-    def _active_write_connection(self) -> Optional[sqlite3.Connection]:
-        """SQLite writes join the transaction on the current thread's connection."""
-        conn = self.get_connection()
-        if not conn.in_transaction:
-            return None
-        task = _current_write_task()
-        if getattr(self._local, "write_task", task) is not task:
+    def get_connection(self) -> sqlite3.Connection:
+        """Keep another async task from observing or joining the current writer."""
+        conn = super().get_connection()
+        if (
+            conn.in_transaction
+            and hasattr(self._local, "write_task")
+            and self._local.write_task is not _current_write_task()
+        ):
             raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
         return conn
 
+    @property
+    def _active_write_connection(self) -> Optional[sqlite3.Connection]:
+        conn = self.get_connection()
+        return conn if conn.in_transaction else None
+
     @contextmanager
     def transaction(self) -> Iterable[sqlite3.Connection]:
-        with super().transaction() as conn:
-            if hasattr(self._local, "write_task"):
+        owner = self._active_write_connection
+        if owner is not None:
+            with _nested_transaction(owner) as conn:
                 yield conn
-                return
+            return
+        with super().transaction() as conn:
             self._local.write_task = _current_write_task()
             try:
                 yield conn

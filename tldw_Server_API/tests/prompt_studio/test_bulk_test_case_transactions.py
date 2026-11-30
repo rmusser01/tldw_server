@@ -131,10 +131,7 @@ def test_failure_leaves_the_callers_transaction_usable(cases_api, monkeypatch):
     assert stored_names(db, project_id) == []
 
 
-@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
-def test_caller_owns_cases_when_it_already_holds_the_project_row(cases_api, monkeypatch, commit):
-    engine, db, project_id, _ = cases_api
-    peer = PromptStudioDatabase(db.db_path, "independent-reader", backend=db.backend)
+def bound_project_lock_wait(engine, db, monkeypatch):
     if engine == "postgres":
         establish_session = db._impl._apply_tenant_session
 
@@ -143,6 +140,13 @@ def test_caller_owns_cases_when_it_already_holds_the_project_row(cases_api, monk
             conn.execute("SET LOCAL lock_timeout = '150ms'")
 
         monkeypatch.setattr(db._impl, "_apply_tenant_session", bounded_wait)
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["commit", "rollback"])
+def test_caller_owns_cases_when_it_already_holds_the_project_row(cases_api, monkeypatch, commit):
+    engine, db, project_id, _ = cases_api
+    peer = PromptStudioDatabase(db.db_path, "independent-reader", backend=db.backend)
+    bound_project_lock_wait(engine, db, monkeypatch)
 
     class DiscardCallerWork(Exception):
         pass
@@ -164,6 +168,33 @@ def test_caller_owns_cases_when_it_already_holds_the_project_row(cases_api, monk
             pass
         assert stored_names(peer, project_id) == (["Bulk", "Single"] if commit else [])
         assert (peer.get_project(project_id)["description"] == "owned") is commit
+    finally:
+        peer.close_connection()
+
+
+@pytest.mark.parametrize("discard_inner", [False, True], ids=["keep_inner", "discard_inner"])
+def test_explicit_nested_scope_shares_the_project_lock_and_preserves_outer_work(cases_api, monkeypatch, discard_inner):
+    engine, db, project_id, _ = cases_api
+    peer = PromptStudioDatabase(db.db_path, "nested-reader", backend=db.backend)
+    bound_project_lock_wait(engine, db, monkeypatch)
+
+    class DiscardInner(Exception):
+        pass
+
+    expected = ["Outer"] if discard_inner else ["Inner", "Outer"]
+    try:
+        with db.transaction():
+            db.create_test_case(project_id, "Outer", inputs={})
+            try:
+                with db.transaction():
+                    db.create_test_case(project_id, "Inner", inputs={})
+                    if discard_inner:
+                        raise DiscardInner
+            except DiscardInner:
+                pass
+            assert stored_names(db, project_id) == expected
+            assert stored_names(peer, project_id) == []
+        assert stored_names(peer, project_id) == expected
     finally:
         peer.close_connection()
 
@@ -196,12 +227,56 @@ async def test_sqlite_other_task_can_retry_after_the_connection_owner_finishes(i
     async def independent_write():
         return db.create_bulk_test_cases(project_id, [{"name": "Independent"}])
 
+    async def independent_read():
+        return stored_names(db, project_id)
+
     with db.transaction():
+        db.create_test_case(project_id, "Owned", inputs={})
         with pytest.raises(ConflictError):
             await asyncio.create_task(independent_write())
-        assert stored_names(db, project_id) == []
+        with pytest.raises(ConflictError):
+            await asyncio.create_task(independent_read())
+        assert stored_names(db, project_id) == ["Owned"]
     inserted = await asyncio.create_task(independent_write())
     assert [row["name"] for row in inserted] == ["Independent"]
+    assert await asyncio.create_task(independent_read()) == ["Independent", "Owned"]
+
+
+@pytest.mark.parametrize("prime_reader", [False, True], ids=["fresh", "cached"])
+def test_caller_reads_pending_creates_through_public_database_methods(cases_api, prime_reader):
+    _, db, project_id, _ = cases_api
+    peer = PromptStudioDatabase(db.db_path, "outside-transaction", backend=db.backend)
+    try:
+        if prime_reader:
+            assert stored_names(db, project_id) == []
+        with db.transaction():
+            created = db.create_test_case(project_id, "Pending", inputs={})
+            assert db.get_test_case(created["id"])["name"] == "Pending"
+            assert stored_names(db, project_id) == ["Pending"]
+            assert stored_names(peer, project_id) == []
+        assert stored_names(peer, project_id) == ["Pending"]
+    finally:
+        peer.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_owner_releases_the_connection_for_a_new_batch(cases_api):
+    _, db, project_id, _ = cases_api
+    peer = PromptStudioDatabase(db.db_path, "after-cancellation", backend=db.backend)
+
+    async def cancelled_write():
+        with db.transaction():
+            db.create_bulk_test_cases(project_id, [{"name": "Cancelled"}])
+            raise asyncio.CancelledError
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(cancelled_write())
+        db.create_bulk_test_cases(project_id, [{"name": "Retry"}])
+        assert stored_names(db, project_id) == ["Retry"]
+        assert stored_names(peer, project_id) == ["Retry"]
+    finally:
+        peer.close_connection()
 
 
 def test_single_and_bulk_writers_cannot_use_the_same_active_name(cases_api, monkeypatch):

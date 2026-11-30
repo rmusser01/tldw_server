@@ -264,7 +264,7 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/prompts/create" \
 
 The batch commits in request order. A nonempty name must be unique among active cases in the project and within the batch after trimming whitespace. A duplicate returns HTTP 409 and rolls back the entire batch, so you can correct the name and retry the same request. You can omit the name on multiple cases.
 
-Single and bulk creates inside a caller-owned database transaction become visible when the caller commits. When a separate async operation already holds the same SQLite connection, the competing create returns a conflict and can be retried when that transaction finishes.
+The caller can look up new cases inside its transaction. Other database sessions see them after commit. If a nested operation fails, the caller can still commit its earlier work. An async operation competing for an occupied SQLite connection can retry after the owning transaction finishes. Cancelling the owning transaction discards its pending changes.
 
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/bulk" \

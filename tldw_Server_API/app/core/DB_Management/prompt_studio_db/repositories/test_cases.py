@@ -81,19 +81,6 @@ def _json_unless_empty(value: Any) -> Optional[str]:
     return json.dumps(value) if value else None
 
 
-@contextmanager
-def _batch_savepoint(conn: Any) -> Iterator[Any]:
-    """Roll back only this batch when its caller handles the failure and continues."""
-    conn.execute("SAVEPOINT bulk_test_cases")
-    try:
-        yield conn
-    except BaseException:
-        conn.execute("ROLLBACK TO bulk_test_cases")
-        raise
-    finally:
-        conn.execute("RELEASE bulk_test_cases")
-
-
 class TestCasesRepository:
     __test__ = False  # not a pytest class
 
@@ -118,11 +105,9 @@ class TestCasesRepository:
     def _create_transaction(self, project_id: int) -> Iterator[Any]:
         """Serialize named creates per project inside the caller's write transaction."""
         db = self.session
-        owner = db._active_write_connection
         # A waiting writer may hold the process lock while the caller owns the database row.
-        lock = db._write_lock if owner is None else nullcontext()
-        transaction = db.transaction() if owner is None else _batch_savepoint(owner)
-        with lock, transaction as conn:
+        lock = db._write_lock if db._active_write_connection is None else nullcontext()
+        with lock, db.transaction() as conn:
             if db.backend_type == BackendType.POSTGRESQL:
                 db._cursor_exec(
                     conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,),
