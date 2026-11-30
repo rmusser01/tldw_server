@@ -285,6 +285,7 @@
     "exportMode": "Export mode",
     "backupAllMode": "Backup supported account data",
     "selectiveMode": "Selective export",
+    "incompleteExportList": "Could not load all {{label}}. Retry, select individual items, or use Backup all.",
     "backupAllTitle": "Backup supported account data",
     "backupAllDescription": "Includes all restorable account records, stored media artifacts, embeddings, generated content, and pointer metadata tracked by tldw.",
     "backupAllExclusions": "This portable backup does not include Service Prompt overrides.",
