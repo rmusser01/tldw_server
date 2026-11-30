@@ -5,8 +5,9 @@ from contextlib import AsyncExitStack
 from typing import Self
 
 from anyio import CancelScope
-from starlette.responses import StreamingResponse
-from starlette.types import Send
+from starlette.types import Receive, Scope, Send
+
+from tldw_Server_API.app.api.v1.utils.streaming_response import DisconnectAwareStreamingResponse
 
 
 class _OrchestratorBody:
@@ -27,15 +28,15 @@ class _OrchestratorBody:
             await self._resources.aclose()
 
 
-class OrchestratorEventResponse(StreamingResponse):
+class OrchestratorEventResponse(DisconnectAwareStreamingResponse):
     """Own the suspended iterator during transport errors and disconnects."""
 
     def __init__(self, events: AsyncGenerator[str, None], resources: AsyncExitStack, headers: dict[str, str]):
         self._events = _OrchestratorBody(events, resources)
         super().__init__(self._events, media_type="text/event-stream", headers=headers)
 
-    async def stream_response(self, send: Send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            await super().stream_response(send)
+            await super().__call__(scope, receive, send)
         finally:
             await self._events.aclose()

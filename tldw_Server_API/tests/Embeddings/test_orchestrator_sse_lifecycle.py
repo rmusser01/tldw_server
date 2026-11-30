@@ -117,8 +117,8 @@ async def test_explicit_close_after_summary_joins_producer_before_redis(session)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", ["2.3", "2.4"])
-async def test_asgi_disconnect_while_sending_closes_the_active_response(session, version):
+@pytest.mark.parametrize("version,send_fails", [("2.3", False), ("2.4", False), ("2.4", True)])
+async def test_asgi_disconnect_while_sending_closes_the_active_response(session, version, send_fails):
     response = await _response()
     delivered = asyncio.Event()
 
@@ -129,13 +129,13 @@ async def test_asgi_disconnect_while_sending_closes_the_active_response(session,
     async def send(message):
         if message.get("body", b"").startswith(b"data: "):
             delivered.set()
-            if version == "2.4":
+            if send_fails:
                 raise OSError("local transport closed")
             await asyncio.Event().wait()
 
     call = response({"type": "http", "asgi": {"spec_version": version}}, receive, send)
     async with asyncio.timeout(2):
-        if version == "2.4":
+        if send_fails:
             with pytest.raises(ClientDisconnect):
                 await call
         else:
@@ -168,7 +168,11 @@ async def test_cancelled_consumer_awaits_snapshot_finalization(session):
 
 
 @pytest.mark.asyncio
-async def test_asgi_disconnect_during_first_snapshot_awaits_redis_release(session):
+@pytest.mark.parametrize("version", ["2.3", "2.4"])
+async def test_asgi_disconnect_during_first_snapshot_awaits_redis_release(session, monkeypatch, version):
+    for setting in ("STREAM_HEARTBEAT_INTERVAL_S", "STREAM_IDLE_TIMEOUT_S", "STREAM_MAX_DURATION_S"):
+        monkeypatch.setenv(setting, "0")
+
     async def pending():
         await asyncio.Event().wait()
 
@@ -183,7 +187,7 @@ async def test_asgi_disconnect_during_first_snapshot_awaits_redis_release(sessio
         assert message["type"] == "http.response.start"
 
     async with asyncio.timeout(2):
-        await response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+        await response({"type": "http", "asgi": {"spec_version": version}}, receive, send)
     assert session.closes == [[True]]
 
 
@@ -225,8 +229,8 @@ async def test_cancelled_producer_wakes_waiting_consumer(session):
     assert session.closes == [[True]]
 
 
-@pytest.mark.asyncio
-async def test_finite_iteration_after_first_snapshot_joins_its_producer(session, monkeypatch):
+@pytest.fixture
+def finite_stream(monkeypatch):
     class FiniteStream(endpoint._streams.SSEStream):
         async def iter_sse(self):
             async for line in super().iter_sse():
@@ -235,10 +239,36 @@ async def test_finite_iteration_after_first_snapshot_joins_its_producer(session,
                     return
 
     monkeypatch.setattr(endpoint._streams, "SSEStream", FiniteStream)
+
+
+@pytest.mark.asyncio
+async def test_finite_iteration_after_first_snapshot_joins_its_producer(session, finite_stream):
     body = (await _response()).body_iterator
     async with asyncio.timeout(2):
         frames = [line async for line in body]
     assert any(line.startswith("event: summary") for line in frames)
+    assert session.closes == [[True]]
+
+
+@pytest.mark.asyncio
+async def test_finite_asgi_response_joins_the_disconnect_listener(session, finite_stream):
+    stopped = asyncio.Event()
+    sent = []
+
+    async def receive():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def send(message):
+        sent.append(message)
+
+    response = await _response()
+    async with asyncio.timeout(2):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+    assert stopped.is_set()
     assert session.closes == [[True]]
 
 
