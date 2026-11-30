@@ -75,6 +75,7 @@ export interface ScheduledTaskResultItem {
   reviewState?: ScheduledTaskReviewState | null
   reviewAvailable: boolean
   retryAvailable: boolean
+  resultsVisible?: boolean
   answer?: string | null
   answerMode?: string | null
   confidenceLabel?: string | null
@@ -640,6 +641,7 @@ export const mapScheduledTaskApiResults = (
       reviewState: apiResult.review_state,
       reviewAvailable: canMutate && signalKind === "result",
       retryAvailable: false,
+      resultsVisible: apiResult.visibility_destination?.results !== false,
       answer: answerToDisplayText(apiResult.answer),
       answerMode: apiResult.answer_mode,
       confidenceLabel,

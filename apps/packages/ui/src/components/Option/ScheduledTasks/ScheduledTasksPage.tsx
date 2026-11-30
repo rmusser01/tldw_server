@@ -891,6 +891,7 @@ export const ScheduledTasksPage: React.FC = () => {
     hasLoadedResultData &&
     hasResultRouteTarget &&
     selectedResult === null
+  const resultsList = displayedResults.filter((result) => result.resultsVisible !== false)
 
   const renderOverviewTab = () => (
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
@@ -898,7 +899,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <ScheduledTaskOverview
           tasks={tasks}
           partial={Boolean(tasksQuery.data?.partial)}
-          results={displayedResults}
+          results={resultsList}
           onOpenResult={openResultSignal}
         />
       ) : null}
@@ -931,7 +932,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <DesignSystemAlert variant="warning" title="Result signal not found." />
       ) : null}
       <ScheduledTaskResultsPanel
-        results={displayedResults}
+        results={resultsList}
         taskCount={tasks.length}
         capabilityMode={
           normalizedResultsQuery.isSuccess

@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,8 +15,10 @@ from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL, TASKS_REA
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Scheduled_Tasks import agent_task_jobs
 from tldw_Server_API.app.core.Scheduled_Tasks.execution_certification import (
+    CertificationOutcome,
     ExecutionCertification,
 )
 from tldw_Server_API.app.services.scheduled_task_automation_service import (
@@ -51,7 +53,7 @@ CERTIFICATION_NOW = datetime(2026, 8, 26, 12, 0, tzinfo=timezone.utc)
 
 
 def _execution_certification(
-    outcome: str = "draft_only",
+    outcome: CertificationOutcome = "draft_only",
 ) -> ExecutionCertification:
     return ExecutionCertification(
         outcome=outcome,
@@ -76,11 +78,11 @@ def _execution_certification(
     )
 
 
-class _FakeJobManager:
+class _FakeJobManager(JobManager):
     def __init__(self) -> None:
         self.jobs: list[dict[str, Any]] = []
 
-    def create_job(self, **kwargs):
+    def create_job(self, **kwargs: Any) -> dict[str, Any]:
         self.jobs.append(kwargs)
         return {"id": len(self.jobs)}
 
@@ -171,6 +173,7 @@ def _payload(
     config: dict[str, Any] | None = None,
     schedule: dict[str, Any] | None = None,
     visibility_policy: dict[str, Any] | None = None,
+    notification_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if input_payload is None:
         input_payload = (
@@ -189,7 +192,7 @@ def _payload(
         "config": config or {},
         "schedule": schedule or {"kind": "daily", "time": "09:00", "timezone": "UTC"},
         "visibility_policy": visibility_policy or {"mode": "findings_only"},
-        "notification_policy": {"channels": ["in_app"]},
+        "notification_policy": notification_policy or {"channels": ["in_app"]},
         "approval_policy": {"required": False},
     }
 
@@ -201,7 +204,8 @@ def _create_preview(client, auth_headers, **payload_kwargs) -> dict[str, Any]:
         json=_payload(**payload_kwargs),
     )
     assert response.status_code == 201, response.text  # nosec B101
-    return response.json()
+    preview: dict[str, Any] = response.json()
+    return preview
 
 
 def _create_definition(client, auth_headers, **payload_kwargs) -> dict[str, Any]:
@@ -212,7 +216,8 @@ def _create_definition(client, auth_headers, **payload_kwargs) -> dict[str, Any]
         json={"preview_id": preview["id"], "initial_lifecycle": "configured"},
     )
     assert response.status_code == 201, response.text  # nosec B101
-    return response.json()
+    definition: dict[str, Any] = response.json()
+    return definition
 
 
 def _assert_no_raw_sentinel(value: Any) -> None:
@@ -1099,6 +1104,60 @@ async def test_run_now_dispatches_recurring_question_and_publishes_its_finding(
 
 
 @pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("restrict_during_run", "home_enabled", "results_enabled", "expected"),
+    [
+        (True, True, True, []),
+        (False, False, False, []),
+        (False, True, False, [{"home": True, "results": False}]),
+        (False, False, True, [{"home": False, "results": True}]),
+    ],
+)
+async def test_run_now_finding_respects_current_visibility(
+    scheduled_tasks_client, auth_headers, monkeypatch,
+    restrict_during_run, home_enabled, results_enabled, expected,
+):
+    from tldw_Server_API.app.core.Jobs import manager as jobs_manager_module
+
+    client = scheduled_tasks_client
+    path = "/api/v1/scheduled-tasks"
+    definition = _create_definition(
+        client, auth_headers, config={"generation_mode": "optional"},
+        notification_policy={"home_enabled": home_enabled, "results_enabled": results_enabled},
+    )
+    definition_path = f"{path}/definitions/{definition['id']}"
+    jobs: list[dict[str, Any]] = []
+
+    def capture_job(_manager, **kwargs):
+        jobs.append({**kwargs, "id": 555})
+        return jobs[-1]
+
+    async def generate_answer(_definition, _payload):
+        if restrict_during_run:
+            preview = _create_preview(
+                client, auth_headers, mode="update", definition_id=definition["id"],
+                definition_version=definition["version"],
+                visibility_policy={"mode": "task_history_only"},
+            )
+            updated = client.patch(definition_path, headers=auth_headers, json={"preview_id": preview["id"]})
+            assert updated.status_code == 200, updated.text  # nosec B101
+            assert updated.json()["visibility_policy"]["mode"] == "task_history_only"  # nosec B101
+        return "Generated answer"
+
+    monkeypatch.setattr(jobs_manager_module.JobManager, "create_job", capture_job)
+    monkeypatch.setitem(agent_task_jobs._EXECUTORS, "recurring_question", generate_answer)
+    dispatched = client.post(f"{definition_path}/run", headers=auth_headers)
+    assert dispatched.status_code == 200, dispatched.text  # nosec B101
+    run = await agent_task_jobs.handle_agent_task_job(jobs[0], scheduled_db=client.scheduled_task_automation_repo)
+    assert run["status"] == "succeeded"  # nosec B101
+
+    result = client.get(f"{path}/results", headers=auth_headers, params={"run_id": run["run_id"]})
+    assert result.status_code == 200, result.text  # nosec B101
+    assert [item["visibility_destination"] for item in result.json()["items"]] == expected  # nosec B101
+
+
+@pytest.mark.integration
 def test_agent_run_now_refuses_before_job_or_audit(
     scheduled_tasks_client, auth_headers, monkeypatch
 ):
@@ -1179,7 +1238,7 @@ def test_malformed_agent_certification_capabilities_fail_closed(
 
     service = scheduled_tasks_client.scheduled_task_automation_service
     service._execution_certification_resolver = lambda: _execution_certification(
-        "unexpected_state"
+        cast(CertificationOutcome, "unexpected_state")
     )
 
     response = scheduled_tasks_client.get(

@@ -69,6 +69,9 @@ The dev baseline reproduced the exact report. A manual optional run emitted run_
 
 Verification against origin/dev 1d8589b7c4 included 234 scheduled-task tests, followed by 40 consumer and Run Now tests on the final visibility policy. Local FastAPI and the Jobs worker used a deterministic model response. Playwright saw the generated result under Unreviewed, opened the answer, and confirmed Mark reviewed persisted read state through the API. Bandit and Ruff reported no new findings.
 PR #3637 opened against dev after all 235 affected scheduled-task tests passed on a560526fe7.
+PR #3637 landing follow-up: independently reproduced the in-flight visibility change and destination opt-out findings. ADR required: no. The existing Phase 4B policy and ADR-003 Jobs boundary govern the correction within the current claim-checked transaction.
+Verified four failing visibility cases before the fix, then 114 focused backend tests, 85 UI tests, changed-file mypy and production Ruff, and zero Bandit findings. The claimed run reads current publication policy under the same SQLite write transaction. Results honors the stored destination flag while existing owner-authorized detail links and task history remain available.
+The present dev required workflow uses the fast lane. The separate full-lane local audit reported inherited migration-registry and Media test-quality findings on dev. The Scheduled Tasks patch addresses its own typing and worker-size findings.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

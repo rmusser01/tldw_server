@@ -27,7 +27,9 @@ Attention-worthy failures can appear as separate failure entries.
 The compatibility endpoint `POST /api/v1/scheduled-tasks/definitions/{id}/run`
 uses the generation-only executor. With `findings_only` or `every_run`
 visibility, a successful optional-mode run publishes its answer as an unread
-finding in `GET /api/v1/scheduled-tasks/results`.
+finding. The settings in effect at completion determine where it appears.
+The Home and Results settings can disable either destination. The run still
+appears in task history when both destinations are disabled.
 
 When retrieval finds no matching evidence, the run completes with outcome
 `no_match`. Find that outcome in the definition's run history or at

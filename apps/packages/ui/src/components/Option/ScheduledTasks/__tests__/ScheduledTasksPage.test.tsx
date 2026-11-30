@@ -533,9 +533,24 @@ describe("ScheduledTasksPage", () => {
           visibility_destination: { home: true, results: true },
           review_state: "unread",
           created_at: "2030-01-01T09:00:00Z"
+        },
+        {
+          id: "result_home",
+          definition_id: "definition_1",
+          run_id: "run_home",
+          kind: "finding",
+          title: "Home-only answer",
+          summary: "Shown on Home.",
+          answer_mode: "synthesized",
+          confidence: {},
+          source_refs: [],
+          dedupe_key: "rq:home-only",
+          visibility_destination: { home: true, results: false },
+          review_state: "unread",
+          created_at: "2030-01-02T09:00:00Z"
         }
       ],
-      total: 1,
+      total: 2,
       limit: 50,
       offset: 0,
       has_more: false
@@ -544,6 +559,7 @@ describe("ScheduledTasksPage", () => {
     renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results")
 
     expect(await screen.findByText("Possible answer found")).toBeInTheDocument()
+    expect(screen.queryByText("Home-only answer")).not.toBeInTheDocument()
     expect(screen.getByText("Review state comes from the scheduled-task results API.")).toBeInTheDocument()
     expect(mocks.listScheduledTaskResults).toHaveBeenCalledTimes(1)
 

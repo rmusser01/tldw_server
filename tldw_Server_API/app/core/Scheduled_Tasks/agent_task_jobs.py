@@ -536,14 +536,10 @@ async def handle_agent_task_job(
             status = "succeeded"
         if status == "approval_required":
             finish_error: str | None = "tools_require_read_only_envelope"
-            finish_summary = (
-                _bound_summary(approval_note) if approval_note is not None else None
-            )
+            finish_summary = _bound_summary(approval_note) if approval_note is not None else None
         else:
             finish_error = error_text
-            finish_summary = (
-                _bound_summary(result_text) if result_text is not None else None
-            )
+            finish_summary = _bound_summary(result_text) if result_text is not None else None
         _finish(
             sdb,
             cdb,
@@ -712,11 +708,8 @@ def _optional_recurring_question_finding(
     answer: str,
     summary: str,
 ) -> dict[str, Any] | None:
-    """Build the Results entry for an eligible generation-only answer."""
-    if (
-        definition.family != "recurring_question"
-        or definition.visibility_policy not in {"findings_only", "every_run", "owner"}
-    ):
+    """Build a candidate finding from the definition used for execution."""
+    if definition.family != "recurring_question":
         return None
 
     preview = sdb.get_preview(owner_id=definition.owner_id, preview_id=definition.preview_id)
@@ -732,5 +725,4 @@ def _optional_recurring_question_finding(
         "confidence": {"label": "none"},
         "source_refs": [],
         "dedupe_key": f"automation_run:{definition.id}:{run_id}:finding",
-        "visibility_destination": {"home": True, "results": True},
     }

@@ -2613,13 +2613,22 @@ class ScheduledTasksDatabase:
                 },
             )
             if finding is not None:
-                tx.create_result(
-                    owner_id=current.owner_id,
-                    definition_id=current.definition_id,
-                    run_id=current.id,
-                    kind="finding",
-                    **finding,
-                )
+                # Publication uses the policy committed when the run finishes.
+                definition = tx.get_definition(current.owner_id, current.definition_id)
+                if definition is not None and definition.visibility_policy in {"findings_only", "every_run", "owner"}:
+                    destinations = {
+                        "home": definition.notification_policy.get("home_enabled") is not False,
+                        "results": definition.notification_policy.get("results_enabled") is not False,
+                    }
+                    if any(destinations.values()):
+                        tx.create_result(
+                            owner_id=current.owner_id,
+                            definition_id=current.definition_id,
+                            run_id=current.id,
+                            kind="finding",
+                            visibility_destination=destinations,
+                            **finding,
+                        )
         return _legacy_scheduled_task_run_from_run(updated)
 
     def get_scheduled_task_run_by_slot(
