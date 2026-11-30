@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -544,6 +544,8 @@ def script_selects(
     client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
 ) -> list[str]:
     """Trace the VN reads on the connection used by each HTTP request."""
+    from collections.abc import AsyncIterator
+
     statements: list[str] = []
     db = chacha_dbs[42]
 
