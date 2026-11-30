@@ -875,9 +875,9 @@ def _sync_live_job_cancellation(
     optimization_id: int,
     job: dict[str, Any],
     job_manager: JobManager,
-    replay: bool = False,
+    published_completion: bool = False,
 ) -> bool:
-    """Mirror a terminal Jobs cancellation into the Prompt optimization row."""
+    """Stop a cancelled job and guard any domain result it did not publish."""
 
     expected_uuid = _required_optimization_uuid(job)
     current = processor.db.get_optimization(
@@ -902,17 +902,19 @@ def _sync_live_job_cancellation(
             "error_message": reason,
         },
         expected_statuses=(
-            ("pending", "queued", "running")
-            if replay
-            else ("pending", "queued", "running", "completed", "failed", "cancelled")
+            ("pending", "queued", "running", "completed", "failed", "cancelled")
+            if published_completion
+            else ("pending", "queued", "running")
         ),
         set_completed_at=True,
         expected_uuid=expected_uuid,
         _return_transition_applied=True,
     )
     if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
-        if replay:
-            return False
+        # A delayed leased worker must still stop if another attempt published
+        # its outcome before this guarded write. Only the row identity can fail.
+        if str(updated[0].get("uuid") or "") == expected_uuid:
+            return True
         raise PromptStudioJobError(
             "Prompt Studio optimization identity changed",
             retryable=False,
@@ -1073,17 +1075,10 @@ def _converge_terminal_prompt_state(
     if current_status not in active:
         return False
     if target == "cancelled":
-        if not archived:
-            return _sync_live_job_cancellation(
-                processor=processor,
-                optimization_id=optimization_id,
-                job=job,
-                job_manager=job_manager,
-                replay=True,
-            )
-        error_message = str(
-            job.get("cancellation_reason") or "Jobs runtime cancellation"
-        )
+        source = job if archived else _read_live_job_state(job, job_manager)
+        if _terminal_prompt_target(source) != target and source.get("cancel_requested_at") is None:
+            return False
+        error_message = str(source.get("cancellation_reason") or "Jobs runtime cancellation")
     else:
         if not archived:
             live_job = _read_exact_job_state(job, job_manager)
@@ -1461,6 +1456,9 @@ async def _handle_job(
     payload.setdefault("request_id", job.get("request_id"))
 
     if job_type == "optimization":
+        # The SDK passes the same in-memory job to its completion callback.
+        # A recovered result belongs to whichever attempt actually wrote it.
+        job.pop("_prompt_completion_applied", None)
         payload = _scrub_optimization_job_payload_snapshot(
             job=job,
             payload=payload,
@@ -1757,6 +1755,10 @@ async def _handle_job(
                     "before_completion": _before_completion,
                 }
                 if job_manager is not None:
+                    def _record_prompt_completion() -> None:
+                        job["_prompt_completion_applied"] = True
+
+                    processor_kwargs["on_completion_applied"] = _record_prompt_completion
                     processor_kwargs["before_finalize"] = _before_finalize
                     if _sync_live_job_cancellation(
                         processor=processor,
@@ -1799,6 +1801,7 @@ async def _handle_job(
                     optimization_id=entity_id,
                     job=job,
                     job_manager=job_manager,
+                    published_completion=bool(job.get("_prompt_completion_applied")),
                 ):
                     raise _cancelled_job_error()
                 if latest_status != "completed":
@@ -1994,6 +1997,7 @@ async def _reconcile_rejected_optimization_completion(
                 optimization_id=optimization_id,
                 job=job,
                 job_manager=job_manager,
+                published_completion=bool(job.get("_prompt_completion_applied")),
             )
     except asyncio.CancelledError:
         raise
