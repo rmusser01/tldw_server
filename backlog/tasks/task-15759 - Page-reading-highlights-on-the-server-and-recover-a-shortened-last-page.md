@@ -33,6 +33,7 @@ Product follow-up to TASK-15723.210 and .521 from #3732 on dev 99bb66c1ae. ADR a
 Ten mounted workflow cases failed on dev before the fix. A browser integration check additionally caught the new path missing from the scoped transport registry. A permanent regression exercises just the four concrete methods used by the aggregate page, legacy reads and deletion. A separate failing typing test now verifies the 300 ms shared debounce.
 The canonical Python 3.12 OpenAPI exporter matched the dev baseline before generation. The change adds one path and two schemas, with all prior paths and schemas identical. PostgreSQL 18 and SQLite tests cover authority, literal Unicode/percent/underscore text, default colors, stable order and out-of-range totals. Bandit reported zero findings on the touched production scope. ESLint reported no errors and existing explicit-any warnings in the collections domain.
 The backend, generated API contract, browser client and regressions are in https://github.com/rmusser01/tldw_server/pull/3768.
+Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced 6b5c0c712aad and confirmed the committed path union. The focused checks passed 9 backend cases and 16 mounted UI cases. The backend count includes 1 cases in the PostgreSQL 18 fixture run.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
