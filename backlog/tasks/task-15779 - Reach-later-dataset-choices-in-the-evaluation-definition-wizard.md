@@ -31,6 +31,7 @@ The separate catalog-tab change is PR #3783. The first mounted create/edit probe
 Final verification passed all 177 evaluations UI tests in 28 files at the repository timeout, including seven service-backed wizard regressions. A separate serial run passed all 27 cases in the new tests and the two timing-sensitive adjacent suites. Both real Next.js Chromium workflows passed. TypeScript passed on the changed UI scope and ESLint reported zero errors. The eight Ruff diagnostics also occurred on dev. Scoped Bandit found zero production issues and the same three fixture findings in tests as dev. The canonical task-format suite passed 4/4. A three-way text merge with the separate catalog-tabs PR applied all three overlapping source files without conflicts.
 Review, database readback and the two browser journeys are published in https://github.com/rmusser01/tldw_server/pull/3790 against dev.
 Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced 112e190a65e6 and confirmed the committed path union. The focused checks passed 2 backend cases and 15 mounted UI cases.
+When selected for the dev merge queue, integrated dev 5f1c842c0ecf and verified the generated OpenAPI fingerprint a44300984b28 and its committed path list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
