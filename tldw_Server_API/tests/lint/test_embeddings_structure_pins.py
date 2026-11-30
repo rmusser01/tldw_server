@@ -1,10 +1,12 @@
 """Structure pins for the TASK-13950.28 embeddings adapter split (AST only; nothing here imports embeddings code).
 
 * One ``create_embeddings_batch_async`` in the app, in ``core/Embeddings/provider_runtime.py`` (AC4).
-* Only the router assembly names the embeddings endpoint (AC3's "core imports no endpoint").
-* Google's batch wire format lives in its adapter; the breaker path has no provider branches (AC2).
-* The endpoint file holds routes and named helpers only, in at most 2,500 lines (AC3); it imports neither
-  ``request_execution`` nor the adapter registry and reads only a named set of names from ``_runtime``.
+* Only the router assembly names the embeddings endpoint (AC2: core imports no endpoint).
+* Google's embedding wire format lives in its adapter; the breaker path has no provider branches (AC3).
+* The endpoint file holds routes and named helpers only, in at most 2,500 lines (AC4). It imports nothing from
+  ``core.LLM_Calls``, ``core.http_client`` or ``request_execution``, from-imports only a named set of names
+  from the moved modules, reads only named sets from ``_runtime`` and ``_engine_execution``, and reads no
+  module through another module's alias.
   The helper pin does not see a nested helper inside a route, a class, a module-level lambda or a ``functools.partial``.
 * ``core.LLM_Calls`` imports nothing from ``core.Embeddings``; the moved embeddings modules mention no ``Media_DB_v2``.
 
@@ -42,6 +44,7 @@ EMBEDDINGS_MODULES = (
     "core/Embeddings/request_policy.py",
     "core/Embeddings/request_execution.py",
     "api/v1/utils/embeddings_requests.py",
+    "core/Embeddings/engine_execution.py",
 )
 
 
@@ -132,15 +135,16 @@ def _string_parts(tree: ast.Module) -> Iterable[str]:
 
 
 def google_batch_homes(root: Path) -> list[str]:
-    return sorted(rel for rel, tree in _trees(root) if any("batchEmbedContents" in s for s in _string_parts(tree)))
+    return sorted(rel for rel, tree in _trees(root) if any("embedcontent" in s.lower() for s in _string_parts(tree)))
 
 
 def test_google_batch_embedding_lives_in_the_google_adapter() -> None:
     assert google_batch_homes(APP_ROOT) == [GOOGLE_ADAPTER]
 
 
-def test_the_google_scan_sees_an_fstring_part(tmp_path: Path) -> None:
-    (tmp_path / "a.py").write_text('def f(base):\n    return f"{base}:batchEmbedContents"\n')
+@pytest.mark.parametrize("suffix", ["batchEmbedContents", "embedContent"])
+def test_the_google_scan_sees_an_fstring_part(tmp_path: Path, suffix: str) -> None:
+    (tmp_path / "a.py").write_text(f'def f(base):\n    return f"{{base}}:{suffix}"\n')
     (tmp_path / "b.py").write_text("x = 1\n")
     assert google_batch_homes(tmp_path) == ["a.py"]
 
@@ -317,7 +321,20 @@ ENDPOINT_RUNTIME_READS = frozenset(
         "_refuse_unimplemented_provider",
     }
 )
-FORBIDDEN_ENDPOINT_IMPORTS = ("core.Embeddings.request_execution", "core.LLM_Calls.embeddings_adapter_registry")
+ENGINE_ALIAS = "_engine_execution"
+ENDPOINT_ENGINE_READS = frozenset({"EMBEDDINGS_AVAILABLE"})
+_APP = "tldw_Server_API.app."
+FORBIDDEN_ENDPOINT_IMPORTS = (_APP + "core.Embeddings.request_execution", _APP + "core.LLM_Calls", _APP + "core.http_client")
+# The names the endpoint may take by ``from <moved module> import``; everything else is read through the alias.
+ENDPOINT_FROM_IMPORTS = {
+    "core/Embeddings/provider_runtime.py": frozenset(
+        {"_EMBEDDINGS_NONCRITICAL_EXCEPTIONS", "EmbeddingProvider", "get_or_create_counter", "get_or_create_gauge"}
+    ),
+}
+
+
+def _dotted(rel: str) -> str:
+    return "tldw_Server_API.app." + rel.removesuffix(".py").replace("/", ".")
 
 
 def endpoint_forbidden_imports(tree: ast.Module) -> list[str]:
@@ -330,15 +347,49 @@ def endpoint_forbidden_imports(tree: ast.Module) -> list[str]:
             names = [base] + [f"{base}.{a.name}" for a in node.names]
         else:
             continue
-        hits += [n for n in names if n.endswith(FORBIDDEN_ENDPOINT_IMPORTS)]
+        hits += [n for n in names if any(n == f or n.startswith(f + ".") for f in FORBIDDEN_ENDPOINT_IMPORTS)]
     return sorted(hits)
 
 
-def runtime_reads(tree: ast.Module) -> set[str]:
+def moved_from_imports(tree: ast.Module) -> dict[str, set[str]]:
+    """``{moved module: names}`` the tree takes by ``from <moved module> import``."""
+    dotted = {_dotted(rel): rel for rel in EMBEDDINGS_MODULES}
+    out: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in dotted:
+            out.setdefault(dotted[node.module], set()).update(a.name for a in node.names)
+    return out
+
+
+def module_aliases(root: Path) -> dict[str, set[str]]:
+    """``{alias the endpoint uses: aliases that module binds by ``import x as _y``}`` for the moved modules."""
+    trees = dict(_trees(root))
+    endpoint = trees[ENDPOINT_FILE]
+    dotted = {_dotted(rel): rel for rel in EMBEDDINGS_MODULES}
+    out: dict[str, set[str]] = {}
+    for node in endpoint.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.name in dotted and dotted[a.name] in trees:
+                    inner = trees[dotted[a.name]]
+                    out[a.asname] = {x.asname for n in inner.body if isinstance(n, ast.Import) for x in n.names if x.asname}
+    return out
+
+
+def chained_alias_reads(tree: ast.Module, aliases: dict[str, set[str]]) -> list[str]:
+    """``_outer._inner`` reads where ``_inner`` is a module alias of the module ``_outer`` names."""
+    return sorted(
+        f"{n.value.id}.{n.attr}"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.attr in aliases.get(n.value.id, set())
+    )
+
+
+def runtime_reads(tree: ast.Module, alias: str = RUNTIME_ALIAS) -> set[str]:
     return {
         n.attr
         for n in ast.walk(tree)
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == RUNTIME_ALIAS
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == alias
     }
 
 
@@ -346,7 +397,35 @@ def test_endpoint_routes_hold_no_execution() -> None:
     tree = parse_tree(APP_ROOT)[APP_ROOT / ENDPOINT_FILE]
     assert endpoint_forbidden_imports(tree) == []
     assert endpoint_functions(tree)[0] == ENDPOINT_ROUTE_COUNT
-    assert runtime_reads(tree) == ENDPOINT_RUNTIME_READS  # growth and a stale entry both fail
+    # growth and a stale entry both fail
+    assert runtime_reads(tree) == ENDPOINT_RUNTIME_READS
+    assert runtime_reads(tree, ENGINE_ALIAS) == ENDPOINT_ENGINE_READS
+    assert moved_from_imports(tree) == ENDPOINT_FROM_IMPORTS
+    aliases = module_aliases(APP_ROOT)
+    assert "_execution" in aliases["_requests"]  # not vacuous: the requests module binds request_execution
+    assert chained_alias_reads(tree, aliases) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "_engine_execution.run_engine_embeddings('openai', {})",
+        "from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async",
+        "import tldw_Server_API.app.core.http_client as _http",
+        "from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GoogleEmbeddingsAdapter",
+        "_requests._execution._create_owned_batches_with_oauth_retry",
+    ],
+)
+def test_the_execution_scan_sees_each_way_round_it(line: str) -> None:
+    tree = ast.parse(line + "\n")
+    aliases = {"_requests": {"_execution", "_runtime"}}
+    found = (
+        endpoint_forbidden_imports(tree)
+        or runtime_reads(tree, ENGINE_ALIAS) - ENDPOINT_ENGINE_READS
+        or moved_from_imports(tree) not in ({}, ENDPOINT_FROM_IMPORTS)
+        or chained_alias_reads(tree, aliases)
+    )
+    assert found, line
 
 
 def test_the_execution_scan_sees_an_import_and_a_new_runtime_read() -> None:
@@ -355,6 +434,7 @@ def test_the_execution_scan_sees_an_import_and_a_new_runtime_read() -> None:
         "from tldw_Server_API.app.core.LLM_Calls import embeddings_adapter_registry\n"
         "_runtime.embedding_cache\n_runtime.something_new\n"
     )
-    assert len(endpoint_forbidden_imports(bad)) == 2
+    # the from-import is two hits: the package and the module in it
+    assert len(endpoint_forbidden_imports(bad)) == 3
     assert runtime_reads(bad) == {"embedding_cache", "something_new"}
     assert endpoint_forbidden_imports(ast.parse("import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime\n")) == []

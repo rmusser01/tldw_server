@@ -594,8 +594,8 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
     resolutions: list[str] = []
 
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     credentials = _cohere_credentials(emb_execution)
 
@@ -883,7 +883,11 @@ _OAUTH_CASES = {
     "retry_403": (_oauth(), _oauth("new"), HTTPException(403, "x"), (502, 403), ["retry_failed"], 2, 1),
     "retry_500": (_oauth(), _oauth("new"), HTTPException(500, "x"), (500, None), ["retry_failed"], 2, 1),
     "not_oauth": (_oauth(auth_source="api_key"), None, None, (502, 401), [], 1, 0),
+    # a first failure that is not a 401 is never refreshed (500 is passed on, 403 is the auth error)
+    "first_500": (_oauth(), _oauth("new"), [[1.0]], (500, None), [], 1, 0),
+    "first_403": (_oauth(), _oauth("new"), [[1.0]], (502, 403), [], 1, 0),
 }
+_FIRST_REPLY = {"first_500": HTTPException(500, "x"), "first_403": HTTPException(403, "x")}
 
 
 @pytest.mark.parametrize("case", list(_OAUTH_CASES))
@@ -891,7 +895,7 @@ def test_owned_batches_retry_one_openai_oauth_401(monkeypatch, case):
     import tldw_Server_API.app.core.Embeddings.request_execution as execution
 
     first, refresh, retry, expected, outcomes, batch_calls, refresh_calls = _OAUTH_CASES[case]
-    replies = [HTTPException(401, "expired"), retry]
+    replies = [_FIRST_REPLY.get(case, HTTPException(401, "expired")), retry]
     seen: dict[str, list[Any]] = {"batches": [], "refresh": [], "outcomes": []}
 
     async def batches(texts, **kwargs):
