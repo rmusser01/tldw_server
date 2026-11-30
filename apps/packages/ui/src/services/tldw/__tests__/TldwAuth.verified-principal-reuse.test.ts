@@ -144,6 +144,51 @@ describe("TldwAuthService verified principal reuse", () => {
     expect(authMeCalls()).toBe(2)
   })
 
+  it.each([
+    ["a 401", Object.assign(new Error("Unauthorized"), { status: 401 })],
+    ["a 403", Object.assign(new Error("Forbidden"), { status: 403 })],
+    ["a network error", new TypeError("Failed to fetch")]
+  ])("forgets the verified principal when a later check fails with %s", async (_failure, error) => {
+    const auth = new TldwAuthService()
+    await auth.getCurrentUser()
+    mocks.bgRequest.mockRejectedValueOnce(error)
+    await expect(auth.getCurrentUser()).rejects.toBe(error)
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(3)
+  })
+
+  it("forgets the verified principal when the auth principal changes", async () => {
+    const auth = new TldwAuthService()
+    await auth.getCurrentUser()
+
+    window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", {
+      detail: { kind: "login" }
+    }))
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
+  it("does not keep a verification in flight when the auth principal changes", async () => {
+    const auth = new TldwAuthService()
+    let resolveMe: (value: unknown) => void = () => {}
+    mocks.bgRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveMe = resolve })
+    )
+    const inFlight = auth.getCurrentUser()
+    await vi.waitFor(() => expect(authMeCalls()).toBe(1))
+
+    window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", {
+      detail: { kind: "login" }
+    }))
+    resolveMe(user(7))
+    await inFlight
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
   it("does not reuse a principal after the short window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     const auth = new TldwAuthService()

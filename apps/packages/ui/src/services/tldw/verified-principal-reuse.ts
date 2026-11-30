@@ -18,8 +18,9 @@ import type { TldwConfig } from "@/services/tldw/TldwApiClient"
  *    web app binds authStorage's, which advances on every signal that drops
  *    its stored-auth snapshot (#3435). Without a bound generation (the
  *    extension) nothing is reused;
- *  - until a logout, which forgets it. A verification still in flight when
- *    it is forgotten is not kept either.
+ *  - until it is forgotten: by a logout, a tldw:auth-principal-changed
+ *    event, or a later auth/me check that fails. A verification still in
+ *    flight when it is forgotten is not kept either.
  *
  * A caller that must observe a rotation, such as the bootstrap's own
  * check that decides a sign-out, never opts in.
@@ -49,9 +50,19 @@ let verified: VerifiedPrincipal | null = null
 // Advances on every forget, so a verification started before it is not kept.
 let forgetEpoch = 0
 
+let stopWatchingPrincipal: (() => void) | null = null
+
 export const forgetVerifiedPrincipal = (): void => {
   forgetEpoch += 1
   verified = null
+}
+
+const watchPrincipalChanges = (): void => {
+  if (stopWatchingPrincipal || typeof window === "undefined") return
+  const forget = () => forgetVerifiedPrincipal()
+  window.addEventListener("tldw:auth-principal-changed", forget)
+  stopWatchingPrincipal = () =>
+    window.removeEventListener("tldw:auth-principal-changed", forget)
 }
 
 /** Tie reuse to the host's stored-auth generation; null turns reuse off. */
@@ -60,6 +71,12 @@ export const bindVerifiedPrincipalGeneration = (
 ): void => {
   readGeneration = read
   forgetVerifiedPrincipal()
+  if (read) {
+    watchPrincipalChanges()
+  } else {
+    stopWatchingPrincipal?.()
+    stopWatchingPrincipal = null
+  }
 }
 
 /** Start a verification; null when nothing it verifies can be kept. */
@@ -116,3 +133,11 @@ export const takeVerifiedPrincipal = <T extends object>(key: string): T | null =
   }
   return current.key === key ? ({ ...current.principal } as T) : null
 }
+
+const hot = (
+  import.meta as { hot?: { dispose: (callback: () => void) => void } }
+).hot
+hot?.dispose(() => {
+  stopWatchingPrincipal?.()
+  stopWatchingPrincipal = null
+})

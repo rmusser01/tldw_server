@@ -587,7 +587,14 @@ export class TldwAuthService {
       const reused = takeVerifiedPrincipal<UserInfo>(reuseKey)
       if (reused) return reused
     }
-    const me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
+    let me: UserInfo
+    try {
+      me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
+    } catch (error) {
+      // A check that fails (401, 403 or any other error) retires the last one.
+      forgetVerifiedPrincipal()
+      throw error
+    }
     if (reuseKey && verification && me) {
       rememberVerifiedPrincipal(reuseKey, verification, me)
     }
