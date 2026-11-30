@@ -20,7 +20,7 @@ def test_frontend_required_enforces_strict_shared_security_boundaries() -> None:
         for step in data["jobs"]["frontend-required"]["steps"]
         if step.get("name") == "Run strict shared-boundary typecheck"
     )
-    assert step["if"] == "needs.changes.outputs.tldw_frontend_changed == 'true'"
+    assert step["if"] == "inputs.tldw_frontend_changed == 'true'"
     assert step["working-directory"] == "apps/tldw-frontend"
     assert step["run"] == "bunx tsc --project tsconfig.strict.json"
     assert not step.get("continue-on-error", False)
@@ -35,7 +35,7 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     step = next(
         step for step in data["jobs"]["frontend-required"]["steps"] if step.get("name") == "Run WebUI typecheck"
     )
-    assert step["if"] == "needs.changes.outputs.tldw_frontend_changed == 'true'"
+    assert step["if"] == "inputs.tldw_frontend_changed == 'true'"
     assert step["working-directory"] == "apps/tldw-frontend"
     assert step["run"] == "bun run typecheck --incremental false"
     assert not step.get("continue-on-error", False)
@@ -91,7 +91,7 @@ def test_frontend_required_does_not_publish_or_enforce_license_policy() -> None:
     step_names = {step.get("name") for step in steps}
     workflow_text = workflow_path.read_text(encoding="utf-8")
 
-    assert checkout["if"] == "needs.changes.outputs.frontend_changed == 'true'"
+    assert checkout["if"] == "inputs.frontend_changed == 'true'"
     assert checkout["with"]["fetch-depth"] == 0
     assert "Enforce temporary frontend licensing contribution freeze" not in step_names
     assert "check_frontend_license_gate.py" not in workflow_text
@@ -106,15 +106,14 @@ def test_frontend_required_fails_closed_on_unit_shard_outcomes() -> None:
     unit_job = jobs["frontend-unit-tests"]
     final_job = jobs["frontend-required"]
 
-    assert "needs.changes.result == 'success'" in unit_job["if"]
-    assert "needs.changes.outputs.tldw_frontend_changed == 'true'" in unit_job["if"]
-    # The license verdict comes from the wait that is now a step of `changes` (TASK-15735).
-    assert "needs.changes.outputs.license_passed == 'true'" in unit_job["if"]
-    assert final_job["needs"] == ["changes", "frontend-unit-tests"]
+    # The orchestrator runs this lane only after its license wait passed and its change detection
+    # succeeded (TASK-15788), so the shards need only the dev-PR exclusion and their path flag.
+    assert " ".join(unit_job["if"].split()) == "github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'"
+    assert final_job["needs"] == ["frontend-unit-tests"]
 
     guard = next(step for step in final_job["steps"] if step.get("name") == "Require frontend unit shard success")
     assert guard["env"] == {
-        "TLDW_FRONTEND_CHANGED": "${{ needs.changes.outputs.tldw_frontend_changed }}",
+        "TLDW_FRONTEND_CHANGED": "${{ inputs.tldw_frontend_changed }}",
         "UNIT_SHARDS_RESULT": "${{ needs.frontend-unit-tests.result }}",
     }
     assert '"$TLDW_FRONTEND_CHANGED" == "false"' in guard["run"]

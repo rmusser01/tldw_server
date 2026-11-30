@@ -133,5 +133,6 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-109](109-watchlists-partial-runs.md) | Proposed | A Watchlists run with both failing and usable sources ends `partial`, briefs on what was collected, and is never presented as success. |
 | [ADR-110](110-embeddings-adapter-execution.md) | Proposed | Run default embeddings provider execution through the adapter registry (`aembed`), refuse unimplemented providers with 400, and keep one `create_embeddings_batch_async`. |
 | [ADR-113](113-revocable-recipient-share-library.md) | Accepted | Ordinary workspace and Chatbook imports create recipient library links that follow the owner's token lifetime. |
+| [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.

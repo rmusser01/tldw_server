@@ -1,83 +1,46 @@
 name: frontend-required
 
+# A lane of required-checks.yml (TASK-15788), which runs it when frontend paths changed. The
+# license wait, change detection, refusal steps and queue-tick live in the orchestrator. `verdict`
+# is the frontend-required job's result: that job still judges the main-only unit shards, and the
+# advisory shared-UI coverage jobs cannot turn the required check red.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      base_sha:
-        description: Exact base commit for failure-ratchet comparison
-        required: true
+      frontend_changed:
+        description: Whether frontend paths changed.
         type: string
+        required: true
+      tldw_frontend_changed:
+        description: Whether the primary web frontend paths changed.
+        type: string
+        required: true
+      family_guardrails_changed:
+        description: Whether family guardrails browser-gate paths changed.
+        type: string
+        required: true
+      admin_ui_changed:
+        description: Whether admin-ui paths changed.
+        type: string
+        required: true
+    outputs:
+      verdict:
+        description: The frontend-required job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.frontend-required.result }}
 
 permissions:
   contents: read
 
 # DIGEST_TRUST_BOUNDARY:
-# - workflow_run uses the default-branch workflow definition as the trust boundary.
 # - pull_request is a same-workflow consistency check because the PR controls both.
 # - workflow_dispatch follows the selected workflow ref and inherits that ref's trust.
-concurrency:
-  group: frontend-required-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  # The license wait (license-first) is a step of this job, right after the checkout it is read
-  # from, not a job of its own. The account's hosted runners are shared and often all busy, so
-  # every job that starts after another waits in the queue again: the separate await_license job
-  # took seconds of runner time but cost this workflow one whole extra queue wait (TASK-15735).
-  # Every later step of this job runs only once the wait has passed, and every job after it
-  # reads its verdict from needs.changes.outputs.license_passed.
-  # The admission job went too: it ran only on workflow_run, which this workflow no longer
-  # triggers on (6dc0d9d14e).
-  changes:
-    name: Detect Gate Changes
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      statuses: read
-    outputs:
-      license_passed: ${{ steps.license.outputs.license_passed }}
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      tldw_frontend_changed: ${{ steps.detect.outputs.tldw_frontend_changed }}
-      family_guardrails_changed: ${{ steps.detect.outputs.family_guardrails_changed }}
-      admin_ui_changed: ${{ steps.detect.outputs.admin_ui_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - id: license
-        name: Wait for the license audit on this PR head
-        timeout-minutes: 20
-        uses: ./.github/actions/license-first-gate
-        with:
-          enforce: ${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' && github.event_name == 'pull_request' }}
-      - id: detect
-        name: Classify changed files
-        if: steps.license.outputs.license_passed == 'true'
-        uses: ./.github/actions/detect-required-gate-changes
-
   frontend-unit-tests:
     name: frontend-unit-tests (${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    needs: [changes]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      needs.changes.outputs.license_passed == 'true' &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.tldw_frontend_changed == 'true'
-      )
+      inputs.tldw_frontend_changed == 'true'
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -92,7 +55,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -104,6 +67,9 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.2"
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
         working-directory: apps
@@ -131,7 +97,7 @@ jobs:
         working-directory: apps
         shell: bash
         env:
-          RATCHET_BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
+          RATCHET_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -uo pipefail
 
@@ -526,13 +492,9 @@ jobs:
   # The monolithic run could not finish the growing suite within its 15m budget.
   shared-ui-coverage:
     name: shared-ui-coverage (${{ matrix.shard }}/32)
-    needs: [changes]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      needs.changes.outputs.license_passed == 'true' &&
-      needs.changes.result == 'success' &&
-      needs.changes.outputs.tldw_frontend_changed == 'true'
+      inputs.tldw_frontend_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -547,7 +509,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -557,6 +519,9 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.2"
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
       - name: Install frontend dependencies
         working-directory: apps
         shell: bash
@@ -597,12 +562,10 @@ jobs:
 
   shared-ui-coverage-report:
     name: Shared UI coverage summary (report-only)
-    needs: [changes, shared-ui-coverage]
+    needs: [shared-ui-coverage]
     if: >-
       always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      needs.changes.outputs.license_passed == 'true' &&
-      needs.changes.result == 'success' &&
       needs.shared-ui-coverage.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -614,7 +577,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -624,6 +587,9 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.2"
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
       - name: Install frontend dependencies
         working-directory: apps
         run: bun install --frozen-lockfile
@@ -662,11 +628,8 @@ jobs:
     # 2026-10-11 merge-queue redesign: the queue no longer dispatches this gate, so no actor is exempt).
     name: ${{ github.event_name == 'workflow_dispatch' && 'frontend-required-diagnostic' || 'frontend-required' }}
     runs-on: ubuntu-latest
-    needs: [changes, frontend-unit-tests]
-    # Deliberately no test of the `changes` result or of the license verdict: GitHub counts a
-    # skipped required job as satisfied, so a change detection that did not succeed, or a
-    # license wait that did not pass, has to reach the first steps and fail there
-    # (TASK-13462, TASK-13502, spec 4.9).
+    needs: [frontend-unit-tests]
+    # always(): it judges the unit shards' result below, so it must run when they failed.
     if: always() && !cancelled()
     timeout-minutes: 120
     env:
@@ -678,39 +641,11 @@ jobs:
       PRIVILEGE_METADATA_VALIDATE_ON_STARTUP: '0'
       SKIP_WXT_PREPARE: '1'
     steps:
-      # `changes` runs the license wait, so a `changes` that ended before the wait reported (a
-      # failed checkout, a lost runner, a wait that crashed or timed out) leaves no verdict: that
-      # is reported as change detection not finishing, not as a licence failure.
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name == 'pull_request' &&
-          needs.changes.outputs.license_passed != 'true'
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          if [ "$CHANGES_RESULT" != "success" ]; then
-            echo "::error::Change detection (the 'changes' job, which runs the license wait) ended as '${CHANGES_RESULT}' before the wait reported a verdict, so the gates were not run. Re-run the workflow."
-          else
-            echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          fi
-          exit 1
-
-      - name: Require change detection success
-        shell: bash
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "::error::Change detection did not succeed (changes job result: ${CHANGES_RESULT}), so frontend-required cannot know what to test. Failing instead of reporting a skipped check that would count as passed."
-            exit 1
-          fi
-
       - name: Require frontend unit shard success
         if: github.base_ref != 'dev'
         shell: bash
         env:
-          TLDW_FRONTEND_CHANGED: ${{ needs.changes.outputs.tldw_frontend_changed }}
+          TLDW_FRONTEND_CHANGED: ${{ inputs.tldw_frontend_changed }}
           UNIT_SHARDS_RESULT: ${{ needs.frontend-unit-tests.result }}
         run: |
           set -euo pipefail
@@ -724,43 +659,46 @@ jobs:
           exit 1
 
       - name: No-op pass (frontend unchanged)
-        if: needs.changes.outputs.frontend_changed != 'true'
+        if: inputs.frontend_changed != 'true'
         run: echo "No frontend paths changed; frontend-required passed by policy."
 
       - name: Checkout
-        if: needs.changes.outputs.frontend_changed == 'true'
+        if: inputs.frontend_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || (github.base_ref == 'dev' && github.sha) || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ (github.base_ref == 'dev' && github.sha) || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        if: needs.changes.outputs.frontend_changed == 'true'
+        if: inputs.frontend_changed == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "20"
 
       - name: Setup Bun
-        if: needs.changes.outputs.frontend_changed == 'true'
+        if: inputs.frontend_changed == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.2"
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps
         run: bun install
 
       - name: Install PortAudio build dependencies
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python for auth lifecycle
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: '3.12'
@@ -772,12 +710,12 @@ jobs:
           extras: dev
 
       - name: Run frontend lint
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bun run lint
 
       - name: Run WebUI typecheck
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bun run typecheck --incremental false
 
@@ -788,22 +726,22 @@ jobs:
       # node, not bun: ESLint's parallel lint workers need worker_threads SHARE_ENV (about
       # 4x faster here), which Bun lacks.
       - name: Run shared UI lint and hook enforcement
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: node scripts/check-shared-hooks.mjs
 
       - name: Run shared UI import-cycle ratchet
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bun scripts/check-ui-import-cycles.mjs
 
       - name: Run strict shared-boundary typecheck
-        if: needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bunx tsc --project tsconfig.strict.json
 
       - name: Run all WebUI-owned tests with coverage
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         timeout-minutes: 17
         working-directory: apps/tldw-frontend
         run: |
@@ -813,61 +751,61 @@ jobs:
           timeout --kill-after=30s 15m bun run test:coverage --maxWorkers=2 --exclude '../packages/ui/**'
 
       - name: Run family guardrails parity tests
-        if: github.base_ref != 'dev' && needs.changes.outputs.family_guardrails_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.family_guardrails_changed == 'true'
         working-directory: apps/packages/ui
         run: bun run test:family-guardrails
 
       - name: Install Playwright Chromium
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bunx playwright install --with-deps chromium
 
       - name: Run family guardrails e2e
-        if: github.base_ref != 'dev' && needs.changes.outputs.family_guardrails_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.family_guardrails_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bun run e2e:family-guardrails
 
       - name: Build production Chrome extension
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         working-directory: apps/extension
         run: bun run build:chrome:prod
 
       - name: Run WebUI API-key persistence lifecycle
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bunx playwright test e2e/manual-api-key-persistence.spec.ts --reporter=line
 
       - name: Run extension API-key persistence lifecycle
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         run: bunx playwright test e2e/extension-api-key-persistence.spec.ts --reporter=line
 
       - name: Run single-user cookie persistence lifecycle
-        if: github.base_ref != 'dev' && needs.changes.outputs.tldw_frontend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend
         env:
           TLDW_E2E_PYTHON: python
         run: bun run e2e:cookie-lifecycle
 
       - name: Install admin-ui dependencies
-        if: needs.changes.outputs.admin_ui_changed == 'true'
+        if: inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         run: bun install --frozen-lockfile
 
       - name: Install admin-ui Playwright Chromium
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         run: bunx playwright install --with-deps chromium
 
       - name: Install PortAudio build dependencies
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and server dependencies
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: '3.12'
@@ -879,20 +817,20 @@ jobs:
           extras: dev
 
       - name: Run admin-ui lint
-        if: needs.changes.outputs.admin_ui_changed == 'true'
+        if: inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         run: bun run lint
 
       - name: Run admin-ui typecheck
-        if: needs.changes.outputs.admin_ui_changed == 'true'
+        if: inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         run: bun run typecheck
 
       - name: Run admin-ui unit tests
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         shell: bash
         env:
-          RATCHET_BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
+          RATCHET_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -uo pipefail
 
@@ -1055,7 +993,7 @@ jobs:
             --changed-files "$CHANGED_FILES_PATH"
 
       - name: Upload admin-ui ratchet reports
-        if: ${{ always() && github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true' }}
+        if: ${{ always() && github.base_ref != 'dev' && inputs.admin_ui_changed == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: admin-ui-ratchet-reports
@@ -1068,40 +1006,13 @@ jobs:
           retention-days: 14
 
       - name: Run admin-ui real-backend e2e
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         env:
           TLDW_ADMIN_E2E_PYTHON: python
         run: bun run test:real-backend
 
       - name: Run admin-ui build
-        if: github.base_ref != 'dev' && needs.changes.outputs.admin_ui_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.admin_ui_changed == 'true'
         working-directory: admin-ui
         run: bun run build
-
-  # Wakes the merge queue when the gate above fails (spec 4.6 of
-  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
-  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
-  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
-  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
-  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
-  queue-tick:
-    name: Merge queue tick
-    needs: [frontend-required]
-    if: >-
-      always() && !cancelled() &&
-      needs.frontend-required.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"

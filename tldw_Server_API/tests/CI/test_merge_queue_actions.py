@@ -24,7 +24,32 @@ BACKEND, E2E, CONTAINER = "backend-required", "e2e-required", "container-build-c
 SECURITY = "security-required"
 LICENSE = "frontend-license-policy/trusted/dev"
 LICENSE_GATE = "frontend-license-gate.yml"
-CHECK_NAMES = tuple(c.name for c in mq.CONTEXTS if c.kind == "check")
+# These tests exercise the queue's per-context machinery with several gate workflows. Production has
+# one gate, the orchestrator's aggregate (TASK-15788), plus `Server CI verdict` from ci.yml whenever
+# the dev ruleset requires it, so the multi-workflow paths stay live. The seven gates the queue had
+# before TASK-15788 give every one of those paths a case; test_merge_queue_single_gate.py runs the
+# production table.
+SEVERAL_GATES = (
+    mq.Context("backend-required", "backend-required.yml"),
+    mq.Context("security-required", "security-required.yml"),
+    mq.Context("coverage-required", "coverage-required.yml"),
+    mq.Context("frontend-required", "frontend-required.yml"),
+    mq.Context("e2e-required", "e2e-required.yml"),
+    mq.Context("container-build-check", "container-build-check.yml"),
+    mq.Context("E2E Critical (Tier 1 + Journeys)", "frontend-e2e-tiers.yml"),
+    mq.Context(LICENSE, LICENSE_GATE, kind="status"),
+)
+CHECK_NAMES = tuple(c.name for c in SEVERAL_GATES if c.kind == "check")
+
+
+@pytest.fixture(autouse=True)
+def _several_gates(monkeypatch):
+    """Install the several-gate table above for every test in this module."""
+    monkeypatch.setattr(mq, "CONTEXTS", SEVERAL_GATES)
+    monkeypatch.setattr(mq, "ALL_CONTEXTS", tuple(c.name for c in SEVERAL_GATES))
+    monkeypatch.setattr(mq, "BY_NAME", {c.name: c for c in SEVERAL_GATES})
+    monkeypatch.setattr(mq, "GATE_WORKFLOWS", frozenset(c.workflow for c in SEVERAL_GATES if c.kind == "check"))
+    monkeypatch.setattr(mq, "LICENSE", SEVERAL_GATES[-1])
 
 
 @pytest.fixture(autouse=True)
@@ -47,11 +72,13 @@ def _node(number, *, head=OLD, armed="2026-10-04T10:00:00Z", state="BEHIND", rep
     }
 
 
-def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None):
+def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None, cid=None):
     check = {"name": name, "status": "completed", "conclusion": conclusion, "completed_at": completed,
              "html_url": url or f"https://check/{name}"}
     if suite is not None:
         check["check_suite"] = {"id": suite}
+    if cid is not None:
+        check["id"] = cid
     return check
 
 
@@ -77,7 +104,7 @@ def _run_of(workflow, rid, status="in_progress", conclusion=None, event="pull_re
             "conclusion": conclusion, "html_url": f"https://run/{rid}", **extra}
 
 
-GATE_FILES = tuple(c.workflow for c in mq.CONTEXTS if c.kind == "check")
+GATE_FILES = tuple(c.workflow for c in SEVERAL_GATES if c.kind == "check")
 
 
 def _held(rid, workflow="backend-required.yml", actor="github-actions[bot]", event="pull_request", repo=None):
@@ -132,6 +159,10 @@ class FakeGh:
     `late_nodes`, if given, replaces the line from its second read on: what another queue run
     or the author did between this run's decision and its action.
 
+    `jobs[check_run_id]` is the Actions job behind a check run (`run_id`, `run_attempt`), and
+    `attempts[(run_id, attempt)]` that attempt's run, as GitHub's jobs and attempts endpoints
+    serve them.
+
     `late_runs[sha]` joins the head's runs from its second unfiltered runs read on, and
     `late_statuses[sha]` its statuses from the second statuses read on: a run another queue run
     started after this one decided. A dispatch of a `dispatch_refused` workflow fails with
@@ -142,8 +173,11 @@ class FakeGh:
                  reread=None, dispatch_refused=(), rebase_lag=1, disarm_error=False, line_page_size=None,
                  late_runs=None, late_statuses=None, dispatch_status=422,
                  late_nodes=None, rebase_error_text="gh: rebase refused (HTTP 422)", approve_error=None, rerun_error=None,
-                 run_status=None, behind_by=None, license_runs=None):
+                 run_status=None, behind_by=None, license_runs=None, jobs=None, attempts=None):
         self.nodes = {n["number"]: n for n in nodes}
+        self.jobs = jobs or {}
+        self.attempts = attempts or {}
+        self.attempt_reads = []
         self.checks = checks or {}
         self.statuses = statuses or {}
         self.runs = runs or {}
@@ -328,6 +362,12 @@ class FakeGh:
                 return {"id": rid, **entry} if isinstance(entry, dict) else {"id": rid, "status": entry}
             run = next((r for runs in self.runs.values() for r in runs if r.get("id") == rid), {"status": "completed"})
             return dict(run)
+        if method == "GET" and re.search(r"/actions/jobs/\d+$", path):
+            return dict(self.jobs.get(int(path.rsplit("/", 1)[1]), {}))
+        if method == "GET" and re.search(r"/actions/runs/\d+/attempts/\d+$", path):
+            rid, attempt = (int(part) for part in re.findall(r"\d+", path.split("/actions/runs/")[1]))
+            self.attempt_reads.append((rid, attempt))
+            return dict(self.attempts.get((rid, attempt), {}))
         if method == "GET" and "/compare/" in path:
             self.reads += 1
             behind = self.behind_by.get(path.split("...")[1].split("?")[0], 0)
@@ -1383,7 +1423,7 @@ def test_a_rebase_whose_gates_are_not_all_held_in_time_wakes_a_kick():
     gh = FakeGh([_node(1)], runs={NEW: _held_gates()[:4]})
     _run(gh)
     assert ("dispatch", "security-required.yml", {"ref": "dev", "inputs[queue_kick]": "true"}) in gh.calls
-    assert f"approved 4 of its {len(GATE_FILES)} required gates" in gh.calls[-1][2]
+    assert f"approved 4 of its {len(GATE_FILES)} required gate runs" in gh.calls[-1][2]
 
 
 def test_rebase_approves_only_after_the_new_head_appears():
@@ -1918,7 +1958,7 @@ def test_on_mode_rebases_the_front_only():
     assert [c for c in gh.calls if c[0] == "cancel"] == [("cancel", "11"), ("cancel", "12")]
     comment = next(c for c in gh.calls if c[0] == "comment")
     assert comment[1] == 1 and f"<!-- merge-queue:rebased:{NEW} -->" in comment[2]
-    assert f"approved its {len(GATE_FILES)} required gates" in comment[2]
+    assert f"approved its {len(GATE_FILES)} required gate runs" in comment[2]
     assert all(c[1] != "PR_2" for c in gh.calls if c[0] in ("rebase", "disarm"))
 
 
