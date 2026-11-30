@@ -4,6 +4,7 @@ import zipfile
 from collections.abc import AsyncIterator
 from contextlib import ExitStack
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.Chat.document_generator import (
 from tldw_Server_API.app.core.Chatbooks.chatbook_account_inventory import ACCOUNT_DATA_INVENTORY
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
+    ChatbookContent,
     ChatbookManifest,
     ChatbookVersion,
     ConflictResolution,
@@ -34,10 +36,13 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.exceptions import ExportError
 from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import ChatbooksJobError, _handle_export
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
 pytestmark = pytest.mark.integration
@@ -338,6 +343,108 @@ async def test_full_account_character_image_round_trips_with_complete_manifest(
     assert success is True, message
     assert result["imported_items"]["character"] == 1
     assert restored_db.get_character_card_by_name("Image character")["image"] == image
+
+
+@pytest.mark.parametrize(
+    ("version", "storage"),
+    [
+        (ChatbookVersion.V1, "sqlite"),
+        (ChatbookVersion.V1_1, "sqlite"),
+        pytest.param(ChatbookVersion.V1_1, "postgres", marks=pytest.mark.postgres),
+    ],
+)
+def test_mounted_portrait_and_plain_character_round_trip(
+    export_client, tmp_path, monkeypatch, version, storage, request
+):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    client, _ = export_client
+    client.app.add_middleware(ChaChaOperationMiddleware)
+    del client.app.dependency_overrides[chatbooks_endpoints.get_chatbook_service]
+    database_dep = chatbooks_endpoints.get_chacha_db
+    backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
+    with ExitStack() as cleanup, scoped_context(user_id=1, is_admin=False):
+        source = CharactersRAGDB(tmp_path / "source.db", client_id="1", owner_user_id="1", backend=backend)
+        destination = CharactersRAGDB(tmp_path / "destination.db", client_id="2")
+        cleanup.callback(source.close_all_connections)
+        cleanup.callback(destination.close_all_connections)
+        source.add_keyword("Portraits")
+        assert source.count_chatbook_scope_category("tags_categories_relationships") == 1  # nosec B101
+        images = {"Illustrated": b"\x00\xff\xc2", "Plain": None}
+        ids = [
+            str(source.add_character_card({"name": name, "description": "Résumé", "image": image}))
+            for name, image in images.items()
+        ]
+        if storage == "sqlite" and version is ChatbookVersion.V1_1:
+            # Older PostgreSQL drivers expose bytea as a memoryview; exercise both shapes on CI.
+            get_card = source.get_character_card_by_id
+
+            def get_card_with_byte_view(identifier):
+                card = get_card(identifier)
+                if card and card["image"] is not None:
+                    card["image"] = memoryview(card["image"])
+                return card
+
+            monkeypatch.setattr(source, "get_character_card_by_id", get_card_with_byte_view)
+        client.app.dependency_overrides[database_dep] = lambda: source
+        created = client.post(
+            "/api/v1/chatbooks/export",
+            json=_payload(
+                content_selections={"character": ids},
+                async_mode=False,
+                format_version=version.value,
+            ),
+        )
+        created.raise_for_status()
+        download = client.get(created.json()["download_url"])
+        download.raise_for_status()
+        with zipfile.ZipFile(BytesIO(download.content)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            members = {entry["file_path"] for entry in manifest["content_items"]}
+            assert members == {f"content/characters/character_{identifier}.json" for identifier in ids}  # nosec B101
+            assert members == {path for path in archive.namelist() if path.startswith("content/characters/")}  # nosec B101
+            if version is ChatbookVersion.V1_1:
+                assert members <= {entry["path"] for entry in manifest["file_inventory"]}  # nosec B101
+            for member in members:
+                card = json.loads(archive.read(member))
+                assert card["description"] == "Résumé"  # nosec B101
+                if card["image"] is not None:
+                    assert base64.b64decode(card["image"], validate=True) == images[card["name"]]  # nosec B101
+
+        client.app.dependency_overrides[database_dep] = lambda: destination
+        restored = client.post(
+            "/api/v1/chatbooks/import",
+            files={"file": ("cards.chatbook", download.content)},
+            data={"async_mode": "false", "prefix_imported": "false"},
+        )
+        restored.raise_for_status()
+        assert restored.json()["imported_items"] == {"character": 2}  # nosec B101
+        for name, image in images.items():
+            card = destination.get_character_card_by_name(name)
+            assert (card["description"], card["image"]) == ("Résumé", image)  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("raw_size", "error"),
+    [
+        (3 * 1024**2 // 4 + 1, "portrait"),
+        (3 * 1024**2 // 4, "character record"),
+    ],
+)
+def test_oversize_portrait_fails_before_staging_a_character(tmp_path, monkeypatch, raw_size, error):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setenv("CHATBOOKS_MAX_FILE_IN_ARCHIVE_MB", "1")
+    db = CharactersRAGDB(tmp_path / "source.db", client_id="1")
+    try:
+        # Check both the encoded portrait alone and the complete JSON member at the boundary.
+        identifier = db.add_character_card({"name": "Too large", "image": bytes(raw_size)})
+        service = ChatbookService(user_id="1", db=db, user_id_int=1)
+        manifest = ChatbookManifest(ChatbookVersion.V1, "Oversize", "")
+        with pytest.raises(ExportError, match=f"(?i){error}"):
+            service._collect_characters([str(identifier)], tmp_path, manifest, ChatbookContent())
+        assert not manifest.content_items  # nosec B101
+        assert not list((tmp_path / "content").rglob("*.json"))  # nosec B101
+    finally:
+        db.close_all_connections()
 
 
 @pytest.mark.asyncio

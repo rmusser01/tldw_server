@@ -4974,6 +4974,8 @@ class CharactersRAGDB:
 
     def count_chatbook_scope_category(self, category: str) -> int:
         """Return the active row count for a Chatbooks account-scope category."""
+        if category == "tags_categories_relationships":
+            return self.count_keywords()
         queries = {
             "conversations": "SELECT COUNT(*) AS count FROM conversations WHERE deleted = 0",
             "notes": "SELECT COUNT(*) AS count FROM notes WHERE deleted = 0",
@@ -4981,7 +4983,6 @@ class CharactersRAGDB:
             "world_books": "SELECT COUNT(*) AS count FROM world_books WHERE deleted = 0",
             "dictionaries": "SELECT COUNT(*) AS count FROM chat_dictionaries WHERE deleted = 0",
             "generated_documents": "SELECT COUNT(*) AS count FROM generated_documents",
-            "tags_categories_relationships": "SELECT COUNT(*) AS count FROM keywords WHERE deleted = 0",
         }
         query = queries.get(category)
         if query is None:

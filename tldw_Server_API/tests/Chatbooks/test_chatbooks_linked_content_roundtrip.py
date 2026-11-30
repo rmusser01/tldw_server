@@ -15,6 +15,13 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 
 pytestmark = pytest.mark.integration
 NOTE = "\n# Rowan\n\nSelene\n\n"
+RAG_CONTEXT = {
+    "retrieved_documents": [{"id": "atlas", "excerpt": "Moon", "page_number": 4, "score": 0.85}],
+    "citations": [{"document_id": "atlas", "label": "[1]"}],
+    "settings_snapshot": {"mode": "hybrid", "top_k": 2},
+    "generated_answer": "Selene",
+    "search_query": "lunar atlas",
+}
 
 
 @pytest.fixture
@@ -37,6 +44,7 @@ async def linked_archive(tmp_path, monkeypatch, request):
                 "parent_message_id": question,
             }
         )
+        assert source.set_message_rag_context(answer, RAG_CONTEXT)  # nosec B101
         note = source.add_note(
             "Rowan Note", getattr(request, "param", NOTE), conversation_id=conversation, message_id=answer
         )
@@ -109,6 +117,49 @@ async def test_public_roundtrip_remaps_links_and_preserves_note_whitespace(linke
         messages["Selene"]["id"],
     )
     assert len(documents) == 1 and documents[0]["conversation_id"] == conversation["id"]  # nosec B101 -- Pytest behavior assertion.
+
+
+async def test_native_conversation_reexport_preserves_message_evidence(linked_archive):
+    _source, destination, service, path, ids, _question, answer = linked_archive
+    selected = {ContentType.CONVERSATION: ids[ContentType.CONVERSATION]}
+    okay, message, result = await service.import_chatbook(
+        str(path), content_selections=selected, prefix_imported=False, async_mode=False
+    )
+    assert okay and result["imported_items"] == {"conversation": 1}, message  # nosec B101
+    conversation = destination.search_conversations_by_title("Rowan conversation")[0]["id"]
+    messages = {row["content"]: row["id"] for row in destination.get_messages_for_conversation(conversation)}
+    assert messages["Selene"] != answer  # nosec B101
+    assert destination.get_message_rag_context(messages["Selene"]) == RAG_CONTEXT  # nosec B101
+    assert destination.get_message_rag_context(messages["Telescope?"]) is None  # nosec B101
+    okay, message, exported = await service.create_chatbook(
+        name="Second export",
+        description="",
+        content_selections={ContentType.CONVERSATION: [conversation]},
+        async_mode=False,
+    )
+    assert okay, message  # nosec B101
+    fields = {"citations", "formal_citations", "rag_settings", "rag_generated_answer", "rag_search_query"}
+
+    def evidence(archive_path, identifier):
+        with zipfile.ZipFile(archive_path) as archive:
+            payload = json.loads(archive.read(f"content/conversations/conversation_{identifier}.json"))
+        return {row["content"]: {key: row[key] for key in fields if key in row} for row in payload["messages"]}
+
+    assert evidence(exported, conversation) == evidence(path, ids[ContentType.CONVERSATION][0])  # nosec B101
+
+
+async def test_native_conversation_metadata_write_failure_rolls_back(linked_archive, monkeypatch):
+    _source, destination, service, path, ids, _question, _answer = linked_archive
+    monkeypatch.setattr(destination, "set_message_rag_context", lambda *_args: False)
+    okay, _message, result = await service.import_chatbook(
+        str(path),
+        content_selections={ContentType.CONVERSATION: ids[ContentType.CONVERSATION]},
+        prefix_imported=False,
+        async_mode=False,
+    )
+    assert not okay and not result["imported_items"]  # nosec B101
+    assert any("RAG context" in warning for warning in result["warnings"])  # nosec B101
+    assert not destination.search_conversations_by_title("Rowan conversation")  # nosec B101
 
 
 async def test_unselected_conversation_cannot_bind_notes_or_documents_to_old_destination_ids(linked_archive):
