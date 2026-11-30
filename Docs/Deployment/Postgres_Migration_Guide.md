@@ -189,6 +189,23 @@ option to omit auxiliary tables such as large logs.
   `pg_stat_activity` for sessions waiting on locks. Enable the stress suite with reduced batch size
   (set `TLDW_WORKFLOW_STRESS_BATCH=25`) to reproduce issues under controlled load.
 
+## Migrating evaluations
+
+Run the CLI with `--evaluations-sqlite /path/to/evaluations.db` and the PostgreSQL connection
+options above. Supply one complete source for the destination tables. Each run replaces the
+selected evaluation tables, so running it once per user against a shared destination would
+replace the preceding user's import. The CLI rejects `--user-id` with evaluations because
+runs, datasets, and other evaluation tables have no ownership column that scopes every row.
+
+The migration copies one SQLite snapshot, including unified parent links, soft-delete timestamps,
+rate-limit settings, and webhook delivery history. Internally generated v5 rows that lack a
+storage ID use their existing public evaluation ID. The SQLite schema-version ledger stays in
+the source. Unknown tables, columns, or newer ledger versions produce a diagnostic, and a
+failed import rolls back changes to the destination. Optional SQLite-only service tables
+such as `rate_limit_tracking` and `daily_usage` must be retained separately if present.
+Use `--skip-table` to explicitly omit a table and leave its destination rows in place.
+A referenced row must still be available to satisfy destination constraints.
+
 ## Next steps
 
 - Update deployment scripts to point at PostgreSQL hosts.

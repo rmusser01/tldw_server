@@ -761,6 +761,12 @@ class EvaluationsDatabase:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
         if self.backend is None:
             raise RuntimeError("Evaluations backend is not configured")
+        with self.backend.transaction() as conn:
+            self.create_postgres_schema(self.backend, conn)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
         ddl = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
@@ -864,9 +870,9 @@ class EvaluationsDatabase:
             evaluation_id TEXT UNIQUE,
             name TEXT NOT NULL,
             evaluation_type TEXT NOT NULL,
-            input_data JSONB NOT NULL,
+            input_data JSONB,
             results JSONB,
-            status TEXT NOT NULL DEFAULT 'completed',
+            status TEXT DEFAULT 'completed',
             user_id TEXT,
             metadata JSONB,
             embedding_provider TEXT,
@@ -874,6 +880,51 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             completed_at TIMESTAMPTZ,
             eval_spec JSONB
+        );
+        -- Upgrade existing unified tables as well as newly created ones. SQLite v5
+        -- allows null inputs/status and stores a separate internal ID for chains.
+        ALTER TABLE evaluations_unified
+            ALTER COLUMN input_data DROP NOT NULL,
+            ALTER COLUMN status DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS description TEXT,
+            ADD COLUMN IF NOT EXISTS error_message TEXT,
+            ADD COLUMN IF NOT EXISTS progress DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_by TEXT,
+            ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+            ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS dataset_id TEXT REFERENCES datasets(id),
+            ADD COLUMN IF NOT EXISTS run_id TEXT,
+            ADD COLUMN IF NOT EXISTS parent_evaluation_id TEXT CONSTRAINT unified_parent_fk
+                REFERENCES evaluations_unified(id) DEFERRABLE INITIALLY IMMEDIATE,
+            ADD COLUMN IF NOT EXISTS target_model TEXT,
+            ADD COLUMN IF NOT EXISTS evaluator_model TEXT,
+            ADD COLUMN IF NOT EXISTS token_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS processing_time_seconds DOUBLE PRECISION,
+            ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_events JSONB,
+            ADD COLUMN IF NOT EXISTS rate_limit_tier TEXT DEFAULT 'free',
+            ADD COLUMN IF NOT EXISTS tags JSONB,
+            ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS user_rate_limits (
+            user_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL DEFAULT 'free',
+            evaluations_per_minute INTEGER DEFAULT 10,
+            batch_evaluations_per_minute INTEGER DEFAULT 2,
+            evaluations_per_day INTEGER DEFAULT 100,
+            total_tokens_per_day INTEGER DEFAULT 100000,
+            burst_size INTEGER DEFAULT 5,
+            max_cost_per_day DOUBLE PRECISION DEFAULT 10,
+            max_cost_per_month DOUBLE PRECISION DEFAULT 100,
+            custom_limits JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ,
+            notes TEXT
         );
         CREATE TABLE IF NOT EXISTS internal_evaluations (
             evaluation_id TEXT PRIMARY KEY,
@@ -921,6 +972,29 @@ class EvaluationsDatabase:
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             webhook_id TEXT
         );
+        ALTER TABLE webhook_registrations ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            webhook_id BIGINT NOT NULL REFERENCES webhook_registrations(id),
+            -- The webhook manager can deliver events for runs outside the unified table.
+            evaluation_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            status_code INTEGER,
+            response_body TEXT,
+            response_time_ms INTEGER,
+            delivered BOOLEAN DEFAULT FALSE,
+            retry_count INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_unified_eval_parent ON evaluations_unified(parent_evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_webhook ON webhook_deliveries(webhook_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_eval ON webhook_deliveries(evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_retry ON webhook_deliveries(next_retry_at);
         CREATE TABLE IF NOT EXISTS embedding_abtests (
             test_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1011,8 +1085,7 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl, connection=conn)
+        backend.create_tables(ddl, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
