@@ -8,11 +8,13 @@ import html
 import json
 import os
 import re
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from loguru import logger
 
 if TYPE_CHECKING:
@@ -22,13 +24,17 @@ try:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 except ImportError:  # pragma: no cover - optional
     JobManager = None  # type: ignore
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
     get_media_repository,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+    has_persisted_email_graph,
     read_persisted_email_content,
 )
+from tldw_Server_API.app.core.exceptions import DatabaseError, EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
@@ -44,6 +50,22 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
+
+
+_CONNECTOR_STATE_ERRORS = _CONNECTOR_NONCRITICAL_EXCEPTIONS + (
+    DatabaseError, MediaDatabaseError, BackendDatabaseError, sqlite3.Error,
+)
+_GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS + (
+    httpx.HTTPError, EgressPolicyError, NetworkError, RetryExhaustedError,
+)
+
+
+class _GmailSyncFailure(RuntimeError):
+    """Carry bounded domain outcomes to the leased Jobs failure transition."""
+
+    def __init__(self, reason: str, result: dict[str, Any]) -> None:
+        super().__init__(reason)
+        self.result = {"reason": reason, "failed": 0, **result}
 
 
 DOMAIN = "connectors"
@@ -634,7 +656,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                     )
                     continue
                 job_type = str(job.get("job_type") or "import")
-                await _process_import_job(
+                source_settled = await _process_import_job(
                     jm,
                     jid,
                     lease_id,
@@ -642,7 +664,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                     source_id,
                     user_id,
                     job_type=job_type,
+                    manage_gmail_source=True,
                 )
+                if source_settled:
+                    continue
                 async with pool.transaction() as db:
                     await finish_source_sync_job(
                         db,
@@ -651,7 +676,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         outcome="success",
                     )
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
-                with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
                         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
                         from tldw_Server_API.app.core.External_Sources.connectors_service import finish_source_sync_job
@@ -664,8 +689,16 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 job_id=str(jid),
                                 outcome="failure",
                                 error=str(_e),
+                                reserved_transaction=isinstance(_e, _GmailSyncFailure),
                             )
-                jm.fail_job(jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
+                details = (
+                    {"error_code": "gmail_sync_failed", "error_stack": _e.result}
+                    if isinstance(_e, _GmailSyncFailure) else {}
+                )
+                jm.fail_job(
+                    jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id,
+                    completion_token=lease_id, **details,
+                )
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
 
@@ -688,25 +721,28 @@ async def _process_import_job(
     user_id: int,
     *,
     job_type: str = "import",
-) -> None:
-    """Fetch source/account, enumerate items, and ingest into Media DB."""
+    manage_gmail_source: bool = False,
+) -> bool | None:
+    """Ingest a source and report whether Gmail acknowledged its own source reservation."""
     # DB access
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.External_Sources import get_connector_by_name
     from tldw_Server_API.app.core.External_Sources.connectors_service import (
         FILE_SYNC_PROVIDERS,
         REFERENCE_MANAGER_PROVIDERS,
-        get_external_item_binding,
+        SourceSyncReservationLost,
+        finish_source_sync_job,
         get_account_for_user,
         get_account_tokens,
-        record_item_event,
+        get_external_item_binding,
         get_source_by_id,
         get_source_sync_state,
         record_ingested_item,
+        record_item_event,
         should_ingest_item,
+        update_account_tokens,
         upsert_external_item_binding,
         upsert_source_sync_state,
-        update_account_tokens,
     )
 
     pool = await get_db_pool()
@@ -825,16 +861,17 @@ async def _process_import_job(
         and hasattr(mdb, "mark_email_sync_run_succeeded")
         and hasattr(mdb, "mark_email_sync_run_failed")
     )
-    gmail_sync_state_started = False
     gmail_previous_cursor: str | None = None
     gmail_cursor_candidate: str | None = None
-    gmail_sync_errors: list[str] = []
+    gmail_sync_errors: set[str] = set()
     gmail_sync_source_key = str(source_id)
     gmail_sync_tenant_id = str(user_id)
     gmail_previous_success_at: datetime | None = None
     gmail_latest_message_internal_at: datetime | None = None
     gmail_run_status: str | None = None
     gmail_failure_reason: str | None = None
+    gmail_failure_detail: str | None = None
+    gmail_history_enumerated = False
     gmail_cursor_recovery_active = False
     gmail_cursor_recovery_window_days = _safe_positive_int(
         os.getenv("EMAIL_SYNC_CURSOR_RECOVERY_WINDOW_DAYS"),
@@ -844,6 +881,51 @@ async def _process_import_job(
         os.getenv("EMAIL_SYNC_CURSOR_RECOVERY_MAX_MESSAGES"),
         2000,
     )
+
+    def mark_gmail_failed(reason: str) -> None:
+        if gmail_sync_state_supported:
+            try:
+                mdb.mark_email_sync_run_failed(
+                    provider="gmail", source_key=gmail_sync_source_key,
+                    tenant_id=gmail_sync_tenant_id, error_state=reason,
+                )
+            except _GMAIL_OPERATION_ERRORS as exc:
+                logger.warning("Gmail failure state unavailable for source {} ({})", source_id, type(exc).__name__)
+
+    async def settle_gmail_source(outcome: str, result: dict[str, Any], last_error: str | None = None) -> None:
+        """Fence source settlement and publish the Jobs outcome only after both stores acknowledge."""
+
+        def write_checkpoint() -> None:
+            if outcome == "success" and gmail_sync_state_supported:
+                mdb.mark_email_sync_run_succeeded(
+                    provider="gmail",
+                    source_key=gmail_sync_source_key,
+                    tenant_id=gmail_sync_tenant_id,
+                    cursor=_merge_gmail_history_cursor(gmail_previous_cursor, gmail_cursor_candidate),
+                )
+
+        stage = "checkpoint_finalize_failed"
+        try:
+            if not manage_gmail_source:
+                write_checkpoint()
+                return
+            stage = "source_finalize_failed"
+            async with pool.transaction() as db:
+                await finish_source_sync_job(
+                    db,
+                    source_id=source_id,
+                    job_id=str(jid),
+                    outcome=outcome,
+                    error=last_error,
+                    reserved_transaction=True,
+                )
+                stage = "checkpoint_finalize_failed"
+                write_checkpoint()
+                stage = "source_finalize_failed"
+        except SourceSyncReservationLost:
+            raise _GmailSyncFailure("source_reservation_lost", result) from None
+        except _GMAIL_OPERATION_ERRORS:
+            raise _GmailSyncFailure(stage, result) from None
 
     if gmail_sync_state_supported:
         try:
@@ -861,6 +943,7 @@ async def _process_import_job(
                     base_seconds=base_seconds,
                     max_backoff_seconds=max_backoff_seconds,
                 )
+                skipped_result = None
                 if retry_count >= max_attempts:
                     logger.warning(
                         "gmail sync retry budget exhausted for source_id={} user_id={} "
@@ -870,32 +953,17 @@ async def _process_import_job(
                         retry_count,
                         max_attempts,
                     )
-                    jm.complete_job(
-                        jid,
-                        result={
-                            "processed": 0,
-                            "total": 0,
-                            "skipped": "retry_budget_exhausted",
-                            "retry_backoff_count": retry_count,
-                            "retry_backoff_seconds": backoff_seconds,
-                            "last_error": last_error,
-                        },
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        completion_token=lease_id,
-                    )
-                    _email_sync_metrics_increment(
-                        "email_sync_runs_total",
-                        labels=_email_sync_metric_labels(
-                            provider="gmail",
-                            status="skipped",
-                        ),
-                    )
-                    _close_connector_media_db(mdb)
-                    return
+                    skipped_result = {
+                        "processed": 0,
+                        "total": 0,
+                        "skipped": "retry_budget_exhausted",
+                        "retry_backoff_count": retry_count,
+                        "retry_backoff_seconds": backoff_seconds,
+                        "last_error": last_error,
+                    }
 
                 last_run_at = _parse_iso_utc((state or {}).get("last_run_at"))
-                if last_run_at is not None:
+                if skipped_result is None and last_run_at is not None:
                     retry_after_ts = last_run_at.timestamp() + float(backoff_seconds)
                     now_ts = datetime.now(timezone.utc).timestamp()
                     if now_ts < retry_after_ts:
@@ -904,37 +972,36 @@ async def _process_import_job(
                             tz=timezone.utc,
                         ).isoformat()
                         logger.info(
-                            "gmail sync backoff active for source_id={} user_id={} "
-                            "(retry_count={}, retry_after={})",
+                            "gmail sync backoff active for source_id={} user_id={} (retry_count={}, retry_after={})",
                             source_id,
                             user_id,
                             retry_count,
                             retry_after_iso,
                         )
-                        jm.complete_job(
-                            jid,
-                            result={
-                                "processed": 0,
-                                "total": 0,
-                                "skipped": "backoff_active",
-                                "retry_backoff_count": retry_count,
-                                "retry_backoff_seconds": backoff_seconds,
-                                "retry_after": retry_after_iso,
-                                "last_error": last_error,
-                            },
-                            worker_id=worker_id,
-                            lease_id=lease_id,
-                            completion_token=lease_id,
-                        )
-                        _email_sync_metrics_increment(
-                            "email_sync_runs_total",
-                            labels=_email_sync_metric_labels(
-                                provider="gmail",
-                                status="skipped",
-                            ),
-                        )
-                        _close_connector_media_db(mdb)
-                        return
+                        skipped_result = {
+                            "processed": 0,
+                            "total": 0,
+                            "skipped": "backoff_active",
+                            "retry_backoff_count": retry_count,
+                            "retry_backoff_seconds": backoff_seconds,
+                            "retry_after": retry_after_iso,
+                            "last_error": last_error,
+                        }
+                if skipped_result is not None:
+                    await settle_gmail_source("skipped", skipped_result, last_error)
+                    jm.complete_job(
+                        jid,
+                        result=skipped_result,
+                        worker_id=worker_id,
+                        lease_id=lease_id,
+                        completion_token=lease_id,
+                    )
+                    _email_sync_metrics_increment(
+                        "email_sync_runs_total",
+                        labels=_email_sync_metric_labels(provider="gmail", status="skipped"),
+                    )
+                    _close_connector_media_db(mdb)
+                    return manage_gmail_source
 
             gmail_previous_cursor = _normalize_gmail_history_cursor((state or {}).get("cursor"))
             gmail_previous_success_at = _parse_iso_utc((state or {}).get("last_success_at"))
@@ -944,13 +1011,17 @@ async def _process_import_job(
                 tenant_id=gmail_sync_tenant_id,
                 cursor=gmail_previous_cursor,
             )
-            gmail_sync_state_started = True
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"gmail sync-state start failed for source {source_id}: {e}")
+        except _GmailSyncFailure:
+            _close_connector_media_db(mdb)
+            raise
+        except _GMAIL_OPERATION_ERRORS:
+            mark_gmail_failed("checkpoint_start_failed")
+            _close_connector_media_db(mdb)
+            raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0}) from None
     # Determine listing function
     async def _enumerate_items() -> list[dict[str, Any]]:
         nonlocal gmail_cursor_candidate
-        nonlocal gmail_cursor_recovery_active
+        nonlocal gmail_cursor_recovery_active, gmail_history_enumerated
         items: list[dict[str, Any]] = []
         page_size = 100
         recursive = bool(options.get("recursive", True))
@@ -1004,7 +1075,9 @@ async def _process_import_job(
                 gmail_previous_cursor and hasattr(conn, "list_history")
             )
             if can_use_history_api:
-                seen_ids: set[str] = set()
+                from tldw_Server_API.app.core.External_Sources.gmail import merge_gmail_history_item
+
+                history_items: dict[str, dict[str, Any]] = {}
                 while True:
                     try:
                         batch, cursor, history_cursor = await _attempt_with_refresh(
@@ -1015,32 +1088,23 @@ async def _process_import_job(
                             page_size=page_size,
                             cursor=cursor,
                         )
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
+                    except _GMAIL_OPERATION_ERRORS as exc:
                         if not _is_gmail_history_cursor_invalid(exc):
                             raise
+                        gmail_cursor_candidate = None
                         gmail_cursor_recovery_active = True
-                        logger.warning(
-                            "gmail history cursor invalid for source_id={} user_id={} "
-                            "(cursor={}): {}",
-                            source_id,
-                            user_id,
-                            gmail_previous_cursor,
-                            exc,
-                        )
+                        logger.warning("Gmail history cursor invalid for source {} ({})", source_id, type(exc).__name__)
                         break
                     gmail_cursor_candidate = _merge_gmail_history_cursor(
                         gmail_cursor_candidate,
                         history_cursor,
                     )
-                    for row in (batch or []):
-                        if not isinstance(row, dict):
-                            continue
-                        msg_id = str(row.get("id") or "").strip()
-                        if not msg_id or msg_id in seen_ids:
-                            continue
-                        seen_ids.add(msg_id)
-                        items.append(row)
+                    for row in batch or ():
+                        if isinstance(row, dict):
+                            merge_gmail_history_item(history_items, row)
                     if not cursor:
+                        gmail_history_enumerated = True
+                        items.extend(history_items.values())
                         break
             if gmail_cursor_recovery_active or not can_use_history_api:
                 replay_query = query
@@ -1086,7 +1150,7 @@ async def _process_import_job(
         return items
 
     processed = 0
-    total = 1
+    total = 0 if provider == "gmail" else 1
     failed = 0
     degraded = 0
     bootstrap_sync_storage_enabled = False
@@ -1107,6 +1171,14 @@ async def _process_import_job(
         )
     except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
         email_native_persist_enabled = True
+
+    def record_gmail_item_error(stage: str, exc: Exception | None = None) -> None:
+        nonlocal failed
+        failed += 1
+        gmail_sync_errors.add(stage)
+        logger.warning(
+            "Gmail {} failed for source {} ({})", stage, source_id, type(exc).__name__ if exc else "missing_result",
+        )
 
     async def _process_subscription_renewal() -> bool:
         if job_type != "subscription_renewal":
@@ -1543,7 +1615,7 @@ async def _process_import_job(
                     source_id,
                 )
             items = await _enumerate_items()
-            total = max(1, len(items))
+            total = len(items) if provider == "gmail" else max(1, len(items))
 
             for idx, it in enumerate(items):
                 try:
@@ -1608,10 +1680,11 @@ async def _process_import_job(
                             )
                             if bool((state_res or {}).get("applied")):
                                 processed += 1
+                            elif (state_res or {}).get("reason") == "delete_failed":
+                                record_gmail_item_error("state_reconcile")
                             continue
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"gmail state reconcile failed for {fid}: {e}")
-                            gmail_sync_errors.append(f"state_reconcile:{fid}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            record_gmail_item_error("state_reconcile", e)
                             continue
 
                     if (
@@ -1636,16 +1709,14 @@ async def _process_import_job(
                             delta_reason = str((delta_res or {}).get("reason") or "").strip().lower()
                             if delta_reason not in {"message_not_found", "source_not_found"}:
                                 continue
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"gmail label delta apply failed for {fid}: {e}")
-                            gmail_sync_errors.append(f"label_delta:{fid}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            record_gmail_item_error("label_delta", e)
                             continue
 
                     try:
                         message = await _attempt_with_refresh(conn.get_message, acct, message_id=fid, format="full")
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"gmail get_message failed for {fid}: {e}")
-                        gmail_sync_errors.append(f"get_message:{fid}")
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        record_gmail_item_error("get_message", e)
                         continue
 
                     payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
@@ -1683,23 +1754,29 @@ async def _process_import_job(
                         ):
                             gmail_latest_message_internal_at = internal_date_dt
                     history_id = str(message.get("historyId") or "").strip() or None
-                    gmail_cursor_candidate = _merge_gmail_history_cursor(
-                        gmail_cursor_candidate,
-                        history_id,
-                    )
+                    if not gmail_history_enumerated:
+                        # A full-message read may be newer than the enumerated history window.
+                        gmail_cursor_candidate = _merge_gmail_history_cursor(gmail_cursor_candidate, history_id)
                     content_hash = hashlib.sha256(body_text.encode()).hexdigest() if body_text else None
 
-                    async with pool.transaction() as db:
-                        should = await should_ingest_item(
-                            db,
-                            source_id=source_id,
-                            provider=provider,
-                            external_id=fid,
-                            version=history_id,
-                            modified_at=internal_date,
-                            content_hash=content_hash,
-                        )
-                    if not should:
+                    try:
+                        async with pool.transaction() as db:
+                            # Labels and other native metadata can change without a new body or delivery date.
+                            use_native_revision = email_native_persist_enabled and bool(history_id)
+                            should = await should_ingest_item(
+                                db, source_id=source_id, provider=provider, external_id=fid, version=history_id,
+                                modified_at=None if use_native_revision else internal_date,
+                                content_hash=None if use_native_revision else content_hash,
+                            )
+                        if not should and (
+                            not email_native_persist_enabled
+                            or has_persisted_email_graph(
+                                mdb, tenant_id=str(user_id), provider=provider, source_key=str(source_id), message_id=fid,
+                            )
+                        ):
+                            continue
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        record_gmail_item_error("revision_check", e)
                         continue
 
                     metadata_map: dict[str, Any] = {
@@ -1737,12 +1814,15 @@ async def _process_import_job(
                             ingestion_date=internal_date,
                             overwrite=False,
                         )
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"add_media_with_keywords failed for gmail:{fid}: {e}")
-                        gmail_sync_errors.append(f"ingest:{fid}")
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        record_gmail_item_error("ingest", e)
                         continue
 
-                    if media_id and email_native_persist_enabled:
+                    if not media_id:
+                        record_gmail_item_error("ingest")
+                        continue
+
+                    if email_native_persist_enabled:
                         try:
                             saved_metadata, saved_body = read_persisted_email_content(
                                 mdb, int(media_id), tenant_id=str(user_id),
@@ -1765,22 +1845,27 @@ async def _process_import_job(
                                 source_message_id=fid,
                                 labels=label_ids,
                             )
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"email native upsert failed for gmail:{fid}: {e}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            record_gmail_item_error("native_graph", e)
+                            continue
 
-                    async with pool.transaction() as db:
-                        await record_ingested_item(
-                            db,
-                            source_id=source_id,
-                            provider=provider,
-                            external_id=fid,
-                            name=subject,
-                            mime="message/rfc822",
-                            size=None,
-                            version=history_id,
-                            modified_at=internal_date,
-                            content_hash=content_hash,
-                        )
+                    try:
+                        async with pool.transaction() as db:
+                            await record_ingested_item(
+                                db,
+                                source_id=source_id,
+                                provider=provider,
+                                external_id=fid,
+                                name=subject,
+                                mime="message/rfc822",
+                                size=None,
+                                version=history_id,
+                                modified_at=internal_date,
+                                content_hash=content_hash,
+                            )
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        record_gmail_item_error("revision_marker", e)
+                        continue
                     processed += 1
                     continue
                 fid = str(it.get("id"))
@@ -1965,16 +2050,9 @@ async def _process_import_job(
                         last_sync_succeeded_at=_utc_now_db_text(),
                         last_error=None,
                     )
-    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-        if gmail_sync_state_supported and gmail_sync_state_started:
-            with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=f"run_exception:{type(e).__name__}",
-                )
+    except _GMAIL_OPERATION_ERRORS as e:
         if provider == "gmail":
+            mark_gmail_failed("run_exception")
             _email_sync_metrics_increment(
                 "email_sync_failures_total",
                 labels=_email_sync_metric_labels(
@@ -1990,6 +2068,10 @@ async def _process_import_job(
                 ),
             )
         _close_connector_media_db(mdb)
+        if provider == "gmail":
+            raise _GmailSyncFailure(
+                "run_exception", {"processed": processed, "total": total, "failed": failed, "degraded": degraded},
+            ) from e
         raise
 
     cursor_recovery_full_backfill_required = bool(
@@ -1998,60 +2080,26 @@ async def _process_import_job(
         and not bool(_normalize_gmail_history_cursor(gmail_cursor_candidate))
     )
 
-    if gmail_sync_state_supported and gmail_sync_state_started:
-        try:
-            if cursor_recovery_full_backfill_required:
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=(
-                        "cursor_invalid_full_backfill_required:"
-                        f"window={gmail_cursor_recovery_window_days}d"
-                    ),
-                )
-                gmail_run_status = "failed"
-                gmail_failure_reason = "cursor_invalid_full_backfill_required"
-            elif gmail_sync_errors:
-                summary = ", ".join(gmail_sync_errors[:5])
-                if len(gmail_sync_errors) > 5:
-                    summary = f"{summary}, +{len(gmail_sync_errors) - 5} more"
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=f"partial_failure:{summary}",
-                )
-                gmail_run_status = "failed"
-                gmail_failure_reason = "partial_failure"
-            else:
-                final_cursor = _merge_gmail_history_cursor(
-                    gmail_previous_cursor,
-                    gmail_cursor_candidate,
-                )
-                mdb.mark_email_sync_run_succeeded(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    cursor=final_cursor,
-                )
-                gmail_run_status = "success"
-                gmail_failure_reason = None
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"gmail sync-state finalize failed for source {source_id}: {e}")
-
-    if provider == "gmail" and gmail_run_status is None:
+    if provider == "gmail":
         if cursor_recovery_full_backfill_required:
-            gmail_run_status = "failed"
             gmail_failure_reason = "cursor_invalid_full_backfill_required"
         elif gmail_sync_errors:
-            gmail_run_status = "failed"
             gmail_failure_reason = "partial_failure"
-        else:
-            gmail_run_status = "success"
-            gmail_failure_reason = None
+        if not gmail_failure_reason:
+            try:
+                await settle_gmail_source("success", {})
+            except _GmailSyncFailure as exc:
+                gmail_failure_reason = str(exc)
+        if gmail_failure_reason:
+            gmail_failure_detail = gmail_failure_reason
+            if gmail_sync_errors:
+                gmail_failure_detail += ":" + ",".join(sorted(gmail_sync_errors))
+            elif cursor_recovery_full_backfill_required:
+                gmail_failure_detail += f":window={gmail_cursor_recovery_window_days}d"
+            if gmail_failure_reason != "source_reservation_lost":
+                mark_gmail_failed(gmail_failure_detail)
+        gmail_run_status = "failed" if gmail_failure_reason else "success"
 
-    if provider == "gmail":
         if gmail_run_status == "failed":
             _email_sync_metrics_increment(
                 "email_sync_failures_total",
@@ -2114,6 +2162,12 @@ async def _process_import_job(
         )
         result_payload["cursor_recovery_window_days"] = gmail_cursor_recovery_window_days
 
+    if gmail_failure_reason:
+        result_payload["reason"] = gmail_failure_reason
+        if gmail_sync_errors:
+            result_payload["item_errors"] = sorted(gmail_sync_errors)
+        _close_connector_media_db(mdb)
+        raise _GmailSyncFailure(gmail_failure_detail or gmail_failure_reason, result_payload)
     # Complete job
     jm.complete_job(
         jid,
@@ -2123,6 +2177,7 @@ async def _process_import_job(
         completion_token=lease_id,
     )
     _close_connector_media_db(mdb)
+    return provider == "gmail" and manage_gmail_source
 
 
 if __name__ == "__main__":

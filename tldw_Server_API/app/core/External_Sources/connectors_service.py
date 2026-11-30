@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -276,19 +276,27 @@ def _coerce_int(value: Any, default: int = 0) -> int:
         return int(default)
 
 
+def connector_job_result(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Read counts saved atomically with a successful or failed Jobs transition."""
+    result = job.get("result")
+    if job.get("status") == "failed" and job.get("error_code") == "gmail_sync_failed":
+        result = _json_loads(job.get("error_stack"), None)
+    return result if isinstance(result, dict) else None
+
+
+def connector_job_counts(job: dict[str, Any]) -> dict[str, int]:
+    result = connector_job_result(job) or {}
+    return {key: _coerce_int(result.get(key), 0) for key in ("processed", "skipped", "failed")}
+
+
 def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type: str) -> dict[str, Any]:
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "source_id": source_id,
         "type": str(job.get("job_type") or default_type),
         "status": str(job.get("status") or "queued"),
         "progress_pct": _coerce_int(job.get("progress_percent") or job.get("progress_pct") or 0),
-        "counts": {
-            "processed": _coerce_int((result or {}).get("processed"), 0),
-            "skipped": _coerce_int((result or {}).get("skipped"), 0),
-            "failed": _coerce_int((result or {}).get("failed"), 0),
-        },
+        "counts": connector_job_counts(job),
     }
 
 
@@ -1259,6 +1267,10 @@ async def start_source_sync_job(
     return await get_source_sync_state(db, source_id=source_id) or {}
 
 
+class SourceSyncReservationLost(RuntimeError, TransactionPassthroughError):
+    """The source no longer belongs to the job performing its final acknowledgement."""
+
+
 async def finish_source_sync_job(
     db,
     *,
@@ -1266,120 +1278,43 @@ async def finish_source_sync_job(
     job_id: str,
     outcome: str,
     error: str | None = None,
+    reserved_transaction: bool = False,
 ) -> dict[str, Any]:
+    """Settle source state. A reserved transaction requires the active owner and commits with its caller."""
     await _ensure_tables(db)
-    completed_at = _utc_now_text()
     outcome_key = str(outcome or "").strip().lower()
-    is_pg = _is_postgres_connection(db)
-
-    if outcome_key == "success":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_succeeded_at = $1,
-                    last_sync_failed_at = NULL,
-                    last_error = NULL,
-                    retry_backoff_count = 0,
-                    needs_full_rescan = FALSE
-                WHERE source_id = $2
-                  AND (active_job_id IS NULL OR active_job_id = $3)
-                RETURNING *
-                """,
-                completed_at,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_succeeded_at = ?,
-                last_sync_failed_at = NULL,
-                last_error = NULL,
-                retry_backoff_count = 0,
-                needs_full_rescan = 0
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if outcome_key == "failure":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_failed_at = $1,
-                    last_error = $2,
-                    retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-                WHERE source_id = $3
-                  AND (active_job_id IS NULL OR active_job_id = $4)
-                RETURNING *
-                """,
-                completed_at,
-                error,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_failed_at = ?,
-                last_error = ?,
-                retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, error, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if is_pg:
-        row = await db.fetchrow(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_error = NULL
-            WHERE source_id = $1
-              AND (active_job_id IS NULL OR active_job_id = $2)
-            RETURNING *
-            """,
-            source_id,
-            str(job_id),
-        )
-        return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-    cur = await db.execute(
-        """
+    sql = """
         UPDATE external_source_sync_state
         SET active_job_id = NULL,
             active_job_started_at = NULL,
-            last_error = NULL
-        WHERE source_id = ?
-          AND (active_job_id IS NULL OR active_job_id = ?)
-        """,
-        (source_id, str(job_id)),
+            last_sync_succeeded_at = CASE WHEN $1 = 'success' THEN CURRENT_TIMESTAMP ELSE last_sync_succeeded_at END,
+            last_sync_failed_at = CASE WHEN $1 = 'success' THEN NULL WHEN $1 = 'failure' THEN CURRENT_TIMESTAMP
+                                       ELSE last_sync_failed_at END,
+            last_error = $2,
+            retry_backoff_count = CASE WHEN $1 = 'success' THEN 0 WHEN $1 = 'failure'
+                                       THEN COALESCE(retry_backoff_count, 0) + 1 ELSE retry_backoff_count END,
+            needs_full_rescan = CASE WHEN $1 = 'success' THEN FALSE ELSE needs_full_rescan END
+        WHERE source_id = $3 AND (active_job_id = $4 OR ($5 AND active_job_id IS NULL))
+        RETURNING *
+    """
+    params = (
+        outcome_key,
+        error if outcome_key in {"failure", "skipped"} else None,
+        source_id,
+        str(job_id),
+        not reserved_transaction,
     )
-    await getattr(db, "commit", lambda: None)()
-    if getattr(cur, "rowcount", 0) == 0:
-        return await get_source_sync_state(db, source_id=source_id) or {}
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        cur = await db.execute(sql.replace("$", "?"), params)
+        row = await cur.fetchone()
+        if not reserved_transaction:
+            await db.commit()
+    if row:
+        return _normalize_sync_state_row(row) or {}
+    if reserved_transaction:
+        raise SourceSyncReservationLost()
     return await get_source_sync_state(db, source_id=source_id) or {}
 
 

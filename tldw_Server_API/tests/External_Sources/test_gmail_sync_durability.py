@@ -1,0 +1,444 @@
+"""End-to-end Gmail checkpoint and replay with local transports and three SQLite stores."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from contextlib import asynccontextmanager
+from secrets import token_urlsafe
+from types import SimpleNamespace
+
+import aiosqlite
+import httpx
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.External_Sources import connectors_service as sources
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+
+
+@pytest.fixture
+async def gmail_sync(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core import External_Sources, config
+    from tldw_Server_API.app.core.AuthNZ import database, orgs_teams
+    from tldw_Server_API.app.core.External_Sources import gmail
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    async with aiosqlite.connect(tmp_path / "sources.db") as db:
+        db.row_factory = aiosqlite.Row
+        db._is_sqlite = True
+
+        @asynccontextmanager
+        async def transaction():
+            try:
+                yield db
+            except Exception:
+                await db.rollback()
+                raise
+            else:
+                if fixture.fail_next_commit:
+                    fixture.fail_next_commit = False
+                    await db.rollback()
+                    raise sqlite3.OperationalError("private source commit diagnostic")
+                await db.commit()
+
+        account = await sources.create_account(
+            db,
+            user_id=42,
+            provider="gmail",
+            display_name="Synthetic",
+            email="user@example.test",
+            tokens={"access_token": token_urlsafe(20)},
+        )
+        source = await sources.create_source(
+            db,
+            account_id=account["id"],
+            provider="gmail",
+            remote_id="root",
+            type_="label",
+            path="/",
+            options={},
+        )
+        media_path = tmp_path / "media.db"
+        media = MediaDatabase(db_path=str(media_path), client_id="42")
+        scope = {"provider": "gmail", "source_key": str(source["id"]), "tenant_id": "42"}
+        fixture = SimpleNamespace(
+            pages=[],
+            ids=["m1", "m2"],
+            message_fetches=[],
+            start_cursors=[],
+            fault=None,
+            fail_next_commit=False,
+            mailbox_revision="20",
+            body_revision="10",
+            body_labels=["INBOX"],
+            media=media,
+            source=source["id"],
+            scope=scope,
+            db=db,
+        )
+
+        async def pool():
+            return SimpleNamespace(transaction=transaction)
+
+        async def memberships(*_a):
+            return []
+
+        async def transport(*, method, url, params=None, **_kwargs):
+            if url.endswith("/history"):
+                fixture.start_cursors.append(params["startHistoryId"])
+                page = int(params.get("pageToken", 0))
+                history = fixture.pages[page] if fixture.pages else []
+                result = {"history": history, "historyId": fixture.mailbox_revision}
+                if page + 1 < len(fixture.pages):
+                    result["nextPageToken"] = str(page + 1)
+            elif url.endswith("/messages"):
+                result = {"messages": [{"id": mid} for mid in fixture.ids]}
+            else:
+                mid = url.rsplit("/", 1)[1]
+                fixture.message_fetches.append(mid)
+                if mid not in fixture.ids:
+                    return httpx.Response(404, request=httpx.Request(method, url))
+                result = {
+                    "id": mid,
+                    "historyId": fixture.body_revision,
+                    "snippet": f"body {mid}",
+                    "labelIds": fixture.body_labels,
+                }
+            return httpx.Response(200, json=result, request=httpx.Request(method, url))
+
+        def new_media(_user):
+            opened = MediaDatabase(db_path=str(media_path), client_id="42")
+            original_graph = opened.upsert_email_message_graph
+            original_checkpoint = opened.mark_email_sync_run_succeeded
+            original_reconcile = opened.reconcile_email_message_state
+
+            def reconcile(**kwargs):
+                if fixture.fault == "delete":
+                    return {"applied": False, "reason": "delete_failed"}
+                return original_reconcile(**kwargs)
+
+            def graph(**kwargs):
+                if fixture.fault == "graph" and kwargs["source_message_id"] == "m1":
+                    raise DatabaseError("private graph driver diagnostic")
+                return original_graph(**kwargs)
+
+            def checkpoint(**kwargs):
+                if fixture.fault == "checkpoint":
+                    raise sqlite3.OperationalError("private checkpoint diagnostic")
+                return original_checkpoint(**kwargs)
+
+            opened.upsert_email_message_graph = graph
+            opened.mark_email_sync_run_succeeded = checkpoint
+            opened.reconcile_email_message_state = reconcile
+            return opened
+
+        monkeypatch.setattr(database, "get_db_pool", pool)
+        monkeypatch.setattr(orgs_teams, "list_memberships_for_user", memberships)
+        monkeypatch.setattr(External_Sources, "get_connector_by_name", lambda _: gmail.GmailConnector())
+        monkeypatch.setattr(gmail, "afetch", transport)
+        record_marker = sources.record_ingested_item
+
+        async def marker(db, **kwargs):
+            if fixture.fault == "marker" and kwargs["external_id"] == "m1":
+                raise sqlite3.OperationalError("private revision marker diagnostic")
+            await record_marker(db, **kwargs)
+            if fixture.fault == "reservation":
+                await sources.upsert_source_sync_state(db, source_id=fixture.source, active_job_id="successor")
+
+        finish_source = sources.finish_source_sync_job
+
+        async def finish(db, **kwargs):
+            if fixture.fault == "source_finalize" and kwargs["outcome"] in {"success", "skipped"}:
+                raise sqlite3.OperationalError("private source checkpoint diagnostic")
+            state = await finish_source(db, **kwargs)
+            if fixture.fault == "source_commit" and kwargs["outcome"] == "success":
+                fixture.fail_next_commit = True
+            return state
+
+        monkeypatch.setattr(sources, "record_ingested_item", marker)
+        monkeypatch.setattr(sources, "finish_source_sync_job", finish)
+        monkeypatch.setattr(worker, "_create_connector_media_db", new_media)
+        monkeypatch.setitem(config.settings, "EMAIL_NATIVE_PERSIST_ENABLED", True)
+        monkeypatch.setenv("EMAIL_GMAIL_CONNECTOR_ENABLED", "true")
+        monkeypatch.setenv("CONNECTORS_POLL_INTERVAL_SECONDS", "0.001")
+        monkeypatch.setenv("JOBS_BACKEND", "sqlite")
+        manager = JobManager(tmp_path / "jobs.db")
+        fixture.manager = manager
+
+        async def run():
+            stop = asyncio.Event()
+            job = manager.create_job(
+                domain="connectors",
+                queue="default",
+                job_type="import",
+                owner_user_id="42",
+                payload={"source_id": source["id"], "user_id": 42},
+            )
+            acquire = manager.acquire_next_job
+
+            def acquire_one(**kwargs):
+                found = acquire(**kwargs)
+                if found is None:
+                    stop.set()
+                return found
+
+            with monkeypatch.context() as patch:
+                patch.setattr(manager, "acquire_next_job", acquire_one)
+                patch.setattr(worker, "JobManager", lambda: manager)
+                await asyncio.wait_for(worker.run_connectors_worker(stop), timeout=10)
+            return manager.get_job(int(job["id"]))
+
+        fixture.run = run
+        try:
+            yield fixture
+        finally:
+            media.close_connection()
+
+
+def history(record_id, message_id, kind, labels=()):
+    message = {"id": message_id, "threadId": "thread"}
+    return {"id": str(record_id), "messages": [message], kind: [{"message": message, "labelIds": list(labels)}]}
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one-page", "two-pages"])
+@pytest.mark.parametrize("last_adds", [False, True], ids=["last-removes", "last-adds"])
+async def test_mailbox_history_is_ordered_and_idempotent(gmail_sync, split, last_adds):
+    g = gmail_sync
+    assert (await g.run())["status"] == "completed"
+    g.message_fetches.clear()
+    add, remove = "labelsAdded", "labelsRemoved"
+    events = [
+        history(11, "m1", add, ["STARRED"]),
+        history(12, "m1", add, ["WORK"]),
+        history(13, "m1", remove if last_adds else add, ["INBOX"]),
+        history(14, "m1", add if last_adds else remove, ["INBOX"]),
+        history(15, "m2", "messagesAdded"),
+        history(16, "m2", "messagesDeleted"),
+    ]
+    g.ids.remove("m2")
+    g.pages = [events[:3], events[2:]] if split else [[*events[:3], *events[2:]]]
+    g.pages[-1].append(events[-1])
+    for _ in range(2):
+        g.media.mark_email_sync_run_succeeded(**g.scope, cursor="10")
+        assert (await g.run())["status"] == "completed"
+        assert g.media.get_email_sync_state(**g.scope)["cursor"] == "20"
+        rows, total = g.media.search_email_messages(tenant_id="42")
+        assert total == 1
+        detail = g.media.get_email_message_detail(email_message_id=rows[0]["email_message_id"], tenant_id="42")
+        assert {label["label_name"] for label in detail["labels"]} == (
+            {"STARRED", "WORK"} | ({"INBOX"} if last_adds else set())
+        )
+    assert g.message_fetches == []
+
+
+@pytest.mark.parametrize("fault", ["graph", "marker", "checkpoint", "source_finalize"])
+async def test_failed_materialization_or_checkpoint_retries_same_revision(gmail_sync, fault):
+    g = gmail_sync
+    await sources.upsert_source_sync_state(g.db, source_id=g.source, needs_full_rescan=True)
+    g.fault = fault
+    job = await g.run()
+    assert job["status"] == "failed"
+    counts = job["error_stack"]
+    if isinstance(counts, str):
+        counts = json.loads(counts)
+    all_materialized = fault in {"checkpoint", "source_finalize"}
+    assert (counts["processed"], counts["failed"], counts["total"]) == ((2, 0, 2) if all_materialized else (1, 1, 2))
+    assert "private" not in job["last_error"]
+    failed_state = g.media.get_email_sync_state(**g.scope)
+    assert failed_state["cursor"] is None and failed_state["error_state"]
+    source = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert source["last_error"] and source["last_sync_failed_at"] and not source["last_sync_succeeded_at"]
+    markers = await sources.list_external_items_for_source(g.db, source_id=g.source)
+    assert {item["external_id"] for item in markers} == ({"m1", "m2"} if all_materialized else {"m2"})
+
+    g.fault = None
+    skipped = await g.run()
+    assert skipped["result"]["skipped"] == "backoff_active"
+    deferred = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert deferred["last_error"] == source["last_error"] == failed_state["error_state"]
+    assert deferred["retry_backoff_count"] == source["retry_backoff_count"]
+    assert source["needs_full_rescan"] and deferred["needs_full_rescan"]
+    assert not deferred["last_sync_succeeded_at"] and deferred["active_job_id"] is None
+    with g.media.transaction() as conn:
+        conn.execute("UPDATE email_sync_state SET last_run_at='2000-01-01T00:00:00+00:00'")
+    retry = await g.run()
+    assert retry["status"] == "completed"
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+    assert g.media.search_email_messages(tenant_id="42")[1] == 2
+    recovered = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert recovered["last_sync_succeeded_at"] and not recovered["last_error"]
+
+
+async def test_disabled_native_import_reports_success_without_graph(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.core import config
+
+    g = gmail_sync
+    monkeypatch.setitem(config.settings, "EMAIL_NATIVE_PERSIST_ENABLED", False)
+    g.fault = "graph"
+    job = await g.run()
+    assert job["status"] == "completed" and job["result"]["processed"] == 2
+    assert g.media.search_email_messages(tenant_id="42")[1] == 0
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+
+
+async def test_preexisting_marker_does_not_hide_a_missing_native_row(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.core import config
+
+    g = gmail_sync
+    g.ids = ["m1"]
+    monkeypatch.setitem(config.settings, "EMAIL_NATIVE_PERSIST_ENABLED", False)
+    await g.run()
+    monkeypatch.setitem(config.settings, "EMAIL_NATIVE_PERSIST_ENABLED", True)
+    g.pages = [[history(11, "m1", "labelsAdded", ["INBOX"])]]
+    result = await g.run()
+    assert result["status"] == "completed" and result["result"]["processed"] == 1
+    assert g.media.search_email_messages(tenant_id="42")[1] == 1
+
+
+async def test_connector_job_endpoint_reports_partial_counts(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import connectors
+    from tldw_Server_API.app.core.Jobs import manager
+
+    g = gmail_sync
+    g.fault = "graph"
+    failed = await g.run()
+    monkeypatch.setattr(manager, "JobManager", lambda: g.manager)
+    response = await connectors.get_job_status(failed["id"], principal=SimpleNamespace(user_id=42))
+    assert response["status"] == "failed"
+    assert response["result"]["processed"] == response["result"]["failed"] == 1
+    assert response["result"]["total"] == 2
+
+
+async def test_message_fetch_cannot_advance_beyond_enumerated_mailbox_history(gmail_sync):
+    g = gmail_sync
+    await g.run()
+    g.ids.append("m3")
+    g.pages = [[history(18, "m3", "messagesAdded")]]
+    g.body_revision = "25"
+    assert (await g.run())["status"] == "completed"
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "20"
+
+
+async def test_new_native_revision_with_unchanged_body_retries_after_graph_failure(gmail_sync):
+    g = gmail_sync
+    g.ids = ["m1"]
+    assert (await g.run())["status"] == "completed"
+    g.pages = [[history(15, "m1", "messagesAdded")]]
+    g.body_revision = "15"
+    g.body_labels = ["STARRED"]
+    g.fault = "graph"
+    assert (await g.run())["status"] == "failed"
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+    assert (await sources.list_external_items_for_source(g.db, source_id=g.source))[0]["version"] == "10"
+    g.fault = None
+    with g.media.transaction() as conn:
+        conn.execute("UPDATE email_sync_state SET last_run_at='2000-01-01T00:00:00+00:00'")
+    assert (await g.run())["status"] == "completed"
+    rows, total = g.media.search_email_messages(tenant_id="42")
+    assert total == 1
+    detail = g.media.get_email_message_detail(email_message_id=rows[0]["email_message_id"], tenant_id="42")
+    assert {label["label_name"] for label in detail["labels"]} == {"STARRED"}
+    assert (await sources.list_external_items_for_source(g.db, source_id=g.source))[0]["version"] == "15"
+
+
+async def test_delete_failure_receipt_retains_cursor_for_idempotent_replay(gmail_sync):
+    g = gmail_sync
+    assert (await g.run())["status"] == "completed"
+    g.pages = [[history(15, "m1", "messagesDeleted")]]
+    g.fault = "delete"
+    g.message_fetches.clear()
+    assert (await g.run())["status"] == "failed"
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+    assert g.media.search_email_messages(tenant_id="42")[1] == 2
+    g.fault = None
+    with g.media.transaction() as conn:
+        conn.execute("UPDATE email_sync_state SET last_run_at='2000-01-01T00:00:00+00:00'")
+    assert (await g.run())["status"] == "completed"
+    assert g.media.search_email_messages(tenant_id="42")[1] == 1
+    assert g.message_fetches == []
+
+
+async def test_source_reservation_loss_fences_mailbox_and_job_completion(gmail_sync):
+    g = gmail_sync
+    g.fault = "reservation"
+    job = await g.run()
+    assert job["status"] == "failed" and json.loads(job["error_stack"])["reason"] == "source_reservation_lost"
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] is None
+    state = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert state["active_job_id"] == "successor" and not state["last_sync_succeeded_at"]
+
+
+async def test_failed_source_ack_during_backoff_preserves_mailbox_failure(gmail_sync):
+    g = gmail_sync
+    g.fault = "graph"
+    assert (await g.run())["status"] == "failed"
+    original = g.media.get_email_sync_state(**g.scope)
+    g.fault = "source_finalize"
+    job = await g.run()
+    assert job["status"] == "failed" and json.loads(job["error_stack"])["reason"] == "source_finalize_failed"
+    assert g.media.get_email_sync_state(**g.scope) == original
+    state = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert state["last_error"] == "source_finalize_failed" and state["active_job_id"] is None
+
+
+async def test_postgres_source_settlement_obeys_reservation_and_outer_rollback(pg_temp_db):
+    import asyncpg
+
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+
+    db = await asyncpg.connect(pg_temp_db["dsn"])
+    try:
+        await ensure_connectors_tables(db, is_postgres=True)
+        owner = await db.fetchval("INSERT INTO external_accounts (user_id, provider) VALUES (42, 'gmail') RETURNING id")
+        source = await db.fetchval(
+            "INSERT INTO external_sources (account_id, provider, remote_id, type) VALUES ($1, 'gmail', 'root', 'label') RETURNING id",
+            owner,
+        )
+        await db.execute(
+            "INSERT INTO external_source_sync_state (source_id, active_job_id) VALUES ($1, 'current')", source
+        )
+        with pytest.raises(DatabaseError):
+            async with db.transaction():
+                await sources.finish_source_sync_job(
+                    db, source_id=source, job_id="current", outcome="success", reserved_transaction=True
+                )
+                raise DatabaseError("mailbox checkpoint failed")
+        state = await sources.get_source_sync_state(db, source_id=source)
+        assert state["active_job_id"] == "current" and not state["last_sync_succeeded_at"]
+        with pytest.raises(sources.SourceSyncReservationLost):
+            async with db.transaction():
+                await sources.finish_source_sync_job(
+                    db, source_id=source, job_id="stale", outcome="skipped", reserved_transaction=True
+                )
+        async with db.transaction():
+            state = await sources.finish_source_sync_job(
+                db, source_id=source, job_id="current", outcome="skipped", error="backoff", reserved_transaction=True
+            )
+        assert state["active_job_id"] is None and state["last_error"] == "backoff"
+    finally:
+        await db.close()
+
+
+async def test_source_commit_failure_can_acknowledge_already_applied_mailbox_items(gmail_sync):
+    g = gmail_sync
+    g.fault = "source_commit"
+    job = await g.run()
+    assert job["status"] == "failed" and json.loads(job["error_stack"])["reason"] == "source_finalize_failed"
+    state = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert state["last_error"] == "source_finalize_failed" and not state["last_sync_succeeded_at"]
+    checkpoint = g.media.get_email_sync_state(**g.scope)
+    assert checkpoint["error_state"] == "source_finalize_failed" and checkpoint["cursor"] == "10"
+    assert g.media.search_email_messages(tenant_id="42")[1] == 2
+    g.fault = None
+    g.mailbox_revision = "10"
+    g.message_fetches.clear()
+    with g.media.transaction() as conn:
+        conn.execute("UPDATE email_sync_state SET last_run_at='2000-01-01T00:00:00+00:00'")
+    assert (await g.run())["status"] == "completed"
+    assert not g.message_fetches and g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+    assert (await sources.get_source_sync_state(g.db, source_id=g.source))["last_sync_succeeded_at"]

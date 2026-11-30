@@ -1607,19 +1607,20 @@ async def test_worker_gmail_invalid_cursor_escalates_full_backfill_required(monk
     )
 
     jm = FakeJM()
-    await worker._process_import_job(
-        jm,
-        jid=11,
-        lease_id="L11",
-        worker_id="W",
-        source_id=99,
-        user_id=42,
-    )
+    with pytest.raises(worker._GmailSyncFailure, match="cursor_invalid_full_backfill_required") as failure:
+        await worker._process_import_job(
+            jm,
+            jid=11,
+            lease_id="L11",
+            worker_id="W",
+            source_id=99,
+            user_id=42,
+        )
 
-    assert jm.completed is not None
-    assert jm.completed["result"]["processed"] == 0
-    assert jm.completed["result"]["cursor_recovery"] == "full_backfill_required"
-    assert jm.completed["result"]["cursor_recovery_window_days"] == 5
+    assert jm.completed is None
+    assert failure.value.result["processed"] == 0
+    assert failure.value.result["cursor_recovery"] == "full_backfill_required"
+    assert failure.value.result["cursor_recovery_window_days"] == 5
     assert FakeGmailConn.list_history_calls == 1
     assert FakeGmailConn.list_messages_queries
     assert "newer_than:5d" in str(FakeGmailConn.list_messages_queries[0] or "")
