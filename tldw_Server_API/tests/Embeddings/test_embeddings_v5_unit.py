@@ -999,13 +999,17 @@ async def test_batch_generic_provider_error_is_sanitized(monkeypatch):
 @pytest.mark.asyncio
 async def test_mlx_adapter_runtime_error_is_sanitized(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    from tldw_Server_API.app.core.LLM_Calls.providers.mlx_provider import MLXEmbeddingsAdapter
 
     class FakeBreaker:
         async def call_async(self, func, *args, **kwargs):
             return await func(*args, **kwargs)
 
-    class FakeAdapter:
-        def embed(self, payload):
+    class FakeAdapter(MLXEmbeddingsAdapter):
+        def __init__(self):
+            pass
+
+        def embed(self, payload, *, timeout=None):
             _ = payload
             raise RuntimeError("mlx cache exploded at /private/models")
 

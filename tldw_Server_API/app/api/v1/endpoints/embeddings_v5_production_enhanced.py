@@ -16,6 +16,7 @@ import asyncio
 import atexit
 import base64
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -137,7 +138,6 @@ from tldw_Server_API.app.core.exceptions import (
     raise_detached_error,
 )
 from tldw_Server_API.app.core.http_client import (
-    RetryPolicy as _RetryPolicy,
     create_async_client as _create_async_client,
 )
 
@@ -150,13 +150,10 @@ from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     create_async_redis_client,
 )
-from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
-    encode_huggingface_model_path,
-    encode_provider_model_path,
-)
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.providers.base import (
     EmbeddingsAdapterUnavailableError,
+    EmbeddingsUpstreamError,
 )
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
@@ -191,7 +188,6 @@ import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpe
 import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 import tldw_Server_API.app.core.Streaming.streams as _streams
 import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.http_client as _http_client
 import tldw_Server_API.app.core.testing as _testing
 
 # Exception buckets to replace broad Exception catches while preserving behavior.
@@ -1757,6 +1753,12 @@ async def _create_owned_provider_batches(
     return all_vectors
 
 
+def _sync_embeddings_adapter(provider: str) -> Any | None:
+    """Return the adapter the LLM_EMBEDDINGS_ADAPTERS_ENABLED path calls; None when it has no sync path."""
+    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
+    return adapter if getattr(adapter, "supports_sync_embed", True) else None
+
+
 @dataclass(frozen=True, slots=True)
 class _EmbeddingAdapterFailure:
     """Non-sensitive adapter failure metadata returned across the dispatch boundary."""
@@ -2454,6 +2456,56 @@ def build_provider_config(
 # Enhanced Embedding Function with Circuit Breaker
 # ============================================================================
 
+def _vectors_as_rows(vectors: Any) -> Any:
+    """Wrap engine vectors as indexed rows; anything that is not a list passes through."""
+    if not isinstance(vectors, list):
+        return vectors
+    return [{"index": i, "embedding": vector} for i, vector in enumerate(vectors)]
+
+
+def _adapter_execution_request(
+    texts: list[str],
+    *,
+    provider: str,
+    model_id: str | None,
+    config: dict[str, Any],
+    metadata: dict[str, Any] | None,
+    dimensions: int | None,
+) -> dict[str, Any]:
+    """Build the request an adapter's ``aembed`` runs: wire fields and the session factory."""
+    return {
+        "input": texts,
+        "model": config.get("model_name_or_path", model_id),
+        "api_key": config.get("api_key"),
+        "base_url": config.get("api_url"),
+        "timeout": REQUEST_TIMEOUT,
+        "http_client": functools.partial(connection_manager.get_session, provider),
+        "model_id": model_id,
+        "dimensions": dimensions,
+        "metadata": metadata,
+        "provider_config": config,
+    }
+
+
+async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
+    """Run one batch through the registered adapter and return its unvalidated rows."""
+    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
+    if adapter is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{provider.upper()} embeddings adapter unavailable",
+        )
+    failure: tuple[int, str] | None = None
+    rows: Any = None
+    try:
+        rows = (await adapter.aembed(request)).get("data")
+    except EmbeddingsUpstreamError as exc:
+        failure = (exc.status_code, exc.message)
+    if failure is not None:
+        raise HTTPException(status_code=failure[0], detail=failure[1])
+    return rows
+
+
 async def create_embeddings_with_circuit_breaker(
     texts: list[str],
     provider: str,
@@ -2469,79 +2521,22 @@ async def create_embeddings_with_circuit_breaker(
     try:
         # Use circuit breaker to protect the call
         async def _create():
-            # Build proper typed ModelCfg based on provider
-            if provider == "huggingface" and config.get("api_url"):
-                api_key = config.get("api_key")
-                if not isinstance(api_key, str) or not api_key.strip():
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="Hugging Face API key not configured",
-                    )
-                raw_model = str(config.get("model_name_or_path", model_id) or "").strip()
-                try:
-                    encoded_model = encode_huggingface_model_path(raw_model)
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Invalid Hugging Face embedding model identifier",
-                    ) from exc
-                base = str(config["api_url"]).rstrip("/")
-                client = await connection_manager.get_session(provider)
-                resp = await _http_client.afetch(
-                    method="POST",
-                    url=f"{base}/{encoded_model}",
-                    client=client,
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"inputs": texts, "options": {"wait_for_model": True}},
-                    timeout=REQUEST_TIMEOUT,
-                    retry=_RetryPolicy(attempts=1),
+            if provider in {"google", "cohere", "mlx"} or (
+                provider == "huggingface" and config.get("api_url")
+            ):
+                return await _embed_with_adapter(
+                    provider,
+                    _adapter_execution_request(
+                        texts,
+                        provider=provider,
+                        model_id=model_id,
+                        config=config,
+                        metadata=metadata,
+                        dimensions=dimensions,
+                    ),
                 )
-                try:
-                    status_code = int(getattr(resp, "status_code", 0))
-                    if status_code >= 400:
-                        raise HTTPException(
-                            status_code=status_code,
-                            detail="Hugging Face embeddings error",
-                        )
-                    data = resp.json()
-                finally:
-                    close = getattr(resp, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(resp, "close", None)
-                        if callable(close):
-                            close()
-
-                if isinstance(data, dict):
-                    if isinstance(data.get("data"), list):
-                        data = [
-                            item.get("embedding") if isinstance(item, dict) else None
-                            for item in data["data"]
-                        ]
-                    else:
-                        data = data.get("embeddings")
-                if (
-                    len(texts) == 1
-                    and isinstance(data, list)
-                    and data
-                    and not isinstance(data[0], list)
-                ):
-                    data = [data]
-                if (
-                    not isinstance(data, list)
-                    or len(data) != len(texts)
-                    or any(not isinstance(vector, list) or not vector for vector in data)
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Invalid Hugging Face embeddings response format",
-                    )
-                return data
-            elif provider == "huggingface":
+            # Build proper typed ModelCfg based on provider
+            if provider == "huggingface":
                 model_cfg = HFModelCfg(
                     provider="huggingface",
                     model_name_or_path=config.get("model_name_or_path", model_id),
@@ -2569,136 +2564,6 @@ async def create_embeddings_with_circuit_breaker(
                     api_url=config.get("api_url"),
                     api_key=config.get("api_key"),
                 )
-            elif provider == "cohere":
-                # Direct async call to Cohere embeddings
-                api_key = config.get("api_key") or _config.settings.get("COHERE_API_KEY")
-                if not api_key:
-                    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Cohere API key not configured")
-                mdl = config.get("model_name_or_path", model_id) or "embed-english-v3.0"
-                client = await connection_manager.get_session(provider)
-                url = "https://api.cohere.com/v1/embed"
-                headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-                payload = {"model": mdl, "texts": texts, "input_type": "search_document"}
-                resp = await _http_client.afetch(
-                    method="POST",
-                    url=url,
-                    client=client,
-                    headers=headers,
-                    json=payload,
-                    timeout=REQUEST_TIMEOUT,
-                    retry=_RetryPolicy(attempts=1),
-                )
-                try:
-                    status_code = int(getattr(resp, "status_code", 0))
-                    if status_code >= 400:
-                        raise HTTPException(status_code=status_code, detail="Cohere embeddings error")
-                    data = resp.json()
-                finally:
-                    close = getattr(resp, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(resp, "close", None)
-                        if callable(close):
-                            close()
-                embs = None
-                try:
-                    if isinstance(data.get("embeddings"), list):
-                        embs = data["embeddings"]
-                    elif isinstance(data.get("embeddings"), dict) and "float" in data["embeddings"]:
-                        embs = data["embeddings"]["float"]
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    embs = None
-                if not embs:
-                    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Invalid Cohere response format")
-                return embs
-            elif provider == "google":
-                # Direct async call to Google Generative Language API (text-embedding-004)
-                api_key = config.get("api_key") or _config.settings.get("GOOGLE_API_KEY")
-                if not api_key:
-                    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Google API key not configured")
-                raw_model = str(
-                    config.get("model_name_or_path", model_id) or "models/text-embedding-004"
-                ).strip()
-                if raw_model.startswith("models/"):
-                    raw_model = raw_model[len("models/") :]
-                try:
-                    encoded_model = encode_provider_model_path(raw_model)
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Invalid Google embedding model identifier",
-                    ) from exc
-                model_name = f"models/{raw_model}"
-                client = await connection_manager.get_session(provider)
-                base = str(
-                    config.get("api_url")
-                    or "https://generativelanguage.googleapis.com/v1beta"
-                ).rstrip("/")
-                url = f"{base}/models/{encoded_model}:batchEmbedContents"
-                headers = {
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": str(api_key),
-                }
-                reqs = [{"model": model_name, "content": {"parts": [{"text": t}]}} for t in texts]
-                payload = {"requests": reqs}
-                resp = await _http_client.afetch(
-                    method="POST",
-                    url=url,
-                    client=client,
-                    headers=headers,
-                    json=payload,
-                    timeout=REQUEST_TIMEOUT,
-                    retry=_RetryPolicy(attempts=1),
-                )
-                try:
-                    status_code = int(getattr(resp, "status_code", 0))
-                    if status_code >= 400:
-                        raise HTTPException(status_code=status_code, detail="Google embeddings error")
-                    data = resp.json()
-                finally:
-                    close = getattr(resp, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(resp, "close", None)
-                        if callable(close):
-                            close()
-                embs = []
-                try:
-                    items = data.get("embeddings") or []
-                    for it in items:
-                        vec = it.get("values") or it.get("embedding") or []
-                        if isinstance(vec, dict) and "values" in vec:
-                            vec = vec["values"]
-                        if not isinstance(vec, list):
-                            raise ValueError("invalid embedding vector")
-                        embs.append(vec)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    embs = []
-                if not embs or len(embs) != len(texts):
-                    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Invalid Google embeddings response format")
-                return embs
-            elif provider == "mlx":
-                loop = asyncio.get_running_loop()
-                registry = _embeddings_adapter_registry.get_embeddings_registry()
-                adapter = registry.get_adapter("mlx")
-                if adapter is None:
-                    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="MLX embeddings adapter unavailable")
-
-                try:
-                    resp = await loop.run_in_executor(
-                        None,
-                        lambda: adapter.embed({"input": texts, "model": model_id}),
-                    )
-                    data = resp.get("data") if isinstance(resp, dict) else None
-                    if not data:
-                        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="MLX embeddings returned empty data")
-                    return [item.get("embedding", []) for item in data]
-                except HTTPException:
-                    raise
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-                    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="MLX embeddings error") from exc
             else:
                 raise ValueError(f"Unknown provider: {provider}")
 
@@ -2727,27 +2592,32 @@ async def create_embeddings_with_circuit_breaker(
                 "openai",
                 "local_api",
             }:
-                return await create_explicit_embeddings_batch_async(
-                    texts,
-                    app_config,
-                    model_id_override=provider_qualified_id,
-                    api_key_override=config.get("api_key"),
-                    base_url_override=(
-                        config.get("api_base_url") or config.get("api_url")
-                    ),
-                    credentials_resolved=True,
+                return _vectors_as_rows(
+                    await create_explicit_embeddings_batch_async(
+                        texts,
+                        app_config,
+                        model_id_override=provider_qualified_id,
+                        api_key_override=config.get("api_key"),
+                        base_url_override=(
+                            config.get("api_base_url") or config.get("api_url")
+                        ),
+                        credentials_resolved=True,
+                    )
                 )
 
             # Pass provider-qualified override to avoid implicit defaults inside the batcher
-            return await batching_create_embeddings_batch_async(
-                texts=texts,
-                config=app_config,
-                model_id_override=provider_qualified_id,
-                metadata=metadata,
+            return _vectors_as_rows(
+                await batching_create_embeddings_batch_async(
+                    texts=texts,
+                    config=app_config,
+                    model_id_override=provider_qualified_id,
+                    metadata=metadata,
+                )
             )
 
-        vectors = await _create() if breaker is None else await breaker.call_async(_create)
-        validated = validated_embedding_vectors(vectors, expected=len(texts))
+        rows = await _create() if breaker is None else await breaker.call_async(_create)
+        # Validation stays outside the breaker: a malformed reply is a breaker success.
+        validated = validated_indexed_embedding_data(rows, expected=len(texts))
         if validated is None:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -3296,8 +3166,7 @@ class _EndpointEmbeddingExecutor:
         adapter = None
         lookup_failure: _EmbeddingAdapterFailure | None = None
         try:
-            registry = _embeddings_adapter_registry.get_embeddings_registry()
-            adapter = registry.get_adapter(provider)
+            adapter = _sync_embeddings_adapter(provider)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
             lookup_failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
         if lookup_failure is not None:
@@ -4448,8 +4317,7 @@ async def _create_embedding_legacy(
             adapter = None
             lookup_failure: _EmbeddingAdapterFailure | None = None
             try:
-                registry = _embeddings_adapter_registry.get_embeddings_registry()
-                adapter = registry.get_adapter(provider)
+                adapter = _sync_embeddings_adapter(provider)
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
                 lookup_failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
 
