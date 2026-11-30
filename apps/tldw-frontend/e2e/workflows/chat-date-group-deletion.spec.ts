@@ -10,9 +10,9 @@ for (const scenario of ["pending settings", "attachment failure", "success"] as 
     await page.goto("http://localhost/date-group-fixture")
     await injectHistoryStorage(page)
     const result = await page.evaluate(async scenario => {
-      const { db, deleteHistoriesByDateRange } = (window as Window & {
-        __h1Storage: typeof HistoryStorage
-      }).__h1Storage
+      const storage = (window as Window & { __h1Storage?: typeof HistoryStorage }).__h1Storage
+      if (!storage) throw new Error("The history storage fixture did not load")
+      const { db, deleteHistoriesByDateRange } = storage
       const ids = ["first", "second", "pinned", "yesterday", "lastWeek", "older"]
       const day = (daysAgo: number) => {
         const date = new Date()
