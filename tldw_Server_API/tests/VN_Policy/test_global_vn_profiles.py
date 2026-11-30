@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     LOCAL_DEFAULT_POLICY_DEFINITION,
     STORY_DEFAULT_GENERATION_DEFINITION,
+    VN_PROFILE_DEFINITION_SCHEMA_POSTGRES_STATEMENTS,
     VNPolicyProfileStore,
 )
 from tldw_Server_API.app.services import admin_data_ops_service
@@ -281,6 +282,43 @@ async def test_warm_workers_reinitialize_profiles_after_in_place_sqlite_restore(
                 assert await first.fetchval(
                     "SELECT display_name FROM vn_policy_profile_versions WHERE profile_id='legacy'"
                 ) == "Old policy"
+    finally:
+        await first.close()
+        await second.close()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("first_reader", ["policy", "scripts"])
+async def test_warm_postgres_workers_reseed_recreated_profile_relations(
+    isolated_test_environment, tmp_path, first_reader,
+):
+    import psycopg
+
+    _, name = isolated_test_environment
+    first, second = DatabasePool(), DatabasePool()
+    try:
+        for pool in (first, second):
+            assert await pool.fetchval("SELECT current_database()") == name
+        async with api_client(tmp_path, first) as (policy, _), api_client(tmp_path, second) as (scripts, _):
+            url = "/vn-policy/generation-profiles/story_default"
+            script = {"title": "Restored story", "primary_asset_pack_id": 1}
+            (await policy.get(url)).raise_for_status()
+            (await scripts.post("/vn-scripts/scripts", json=script)).raise_for_status()
+
+            # pg_restore --clean recreates the tables present in its archive. This older
+            # set of generation profiles contains no story_default definition or version.
+            async with await psycopg.AsyncConnection.connect(first.settings.DATABASE_URL) as conn:
+                identity = await conn.execute("SELECT current_database()")
+                assert await identity.fetchone() == (name,)
+                await conn.execute("DROP TABLE vn_generation_profile_versions, vn_generation_profiles")
+                for statement in VN_PROFILE_DEFINITION_SCHEMA_POSTGRES_STATEMENTS:
+                    await conn.execute(statement)
+            if first_reader == "policy":
+                assert (await policy.get(url)).status_code == 200
+            else:
+                assert (await scripts.post("/vn-scripts/scripts", json=script)).status_code == 201
+            assert await first.fetchval("SELECT COUNT(*) FROM vn_generation_profile_versions") == 1
+            assert await first.fetchval("SELECT COUNT(*) FROM vn_policy_profile_versions") == 2
     finally:
         await first.close()
         await second.close()

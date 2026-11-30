@@ -459,9 +459,21 @@ class VNPolicyProfileStore:
 
     @staticmethod
     async def _database_identity(pool: DatabasePool, conn: Any = None) -> object | None:
-        """Identify the native pool or the current SQLite file and schema generation."""
+        """Identify the open database and the schema seen by the active profile store."""
         if pool.pool is not None:
-            return pool.pool
+            # pg_restore --clean recreates archived tables without reopening application pools.
+            reader = pool if conn is None else conn
+            relations = await reader.fetchval(
+                """
+                SELECT ARRAY[
+                    to_regclass('vn_policy_profiles')::oid,
+                    to_regclass('vn_policy_profile_versions')::oid,
+                    to_regclass('vn_generation_profiles')::oid,
+                    to_regclass('vn_generation_profile_versions')::oid
+                ]
+                """
+            )
+            return pool.pool, tuple(relations)
         path = pool._sqlite_fs_path
         if path and path != ":memory:":
             try:
