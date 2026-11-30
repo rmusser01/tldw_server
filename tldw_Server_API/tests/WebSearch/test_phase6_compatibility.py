@@ -3,6 +3,7 @@
 import asyncio
 from copy import deepcopy
 from importlib import import_module
+from inspect import signature
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -193,6 +194,18 @@ def test_phase6_profiled_provider_exports(provider):
         assert exported.__module__ == owner.__name__
     if provider == "brave":
         assert websearch.brave_http_get is owner.brave_http_get
+
+
+def test_phase6_searx_exports():
+    owner = import_module(f"{search_support.__package__}.search_providers.searx")
+    for name in ("search_web_searx", "parse_searx_results", "parse_html_search_results_generic"):
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+    assert str(signature(websearch.search_web_searx)) == (
+        "(search_query, language='auto', time_range='', safesearch=0, pageno=1, "
+        "categories='general', searx_url=None, json_mode: 'bool' = False)"
+    )
 
 
 def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
