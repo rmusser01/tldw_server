@@ -105,10 +105,11 @@ def test_backend_required_runs_the_check_on_every_pr() -> None:
     jobs = workflow["jobs"]
     checks = [step for step in jobs["changes"]["steps"]
               if "Helper_Scripts/ci/check_backlog_task_ids.py" in step.get("run", "")]
-    # One step in the changes job, which every PR runs, with no condition of its own, and it blocks:
-    # no continue-on-error on the step or the job, and nothing appended to the command (no `|| true`).
+    # One step in the changes job, which every PR runs, conditioned only on the license wait before it
+    # having passed (TASK-15735), as the whole job used to be, and it blocks: no continue-on-error on
+    # the step or the job, and nothing appended to the command (no `|| true`).
     assert [(step.get("if"), step.get("continue-on-error"), step["run"].strip()) for step in checks] == [
-        (None, None, "python3 Helper_Scripts/ci/check_backlog_task_ids.py .")
+        ("steps.license.outputs.license_passed == 'true'", None, "python3 Helper_Scripts/ci/check_backlog_task_ids.py .")
     ]
     assert jobs["changes"].get("continue-on-error") is None
     # These tests run in a required step too, so the lines above are enforced, not decoration.

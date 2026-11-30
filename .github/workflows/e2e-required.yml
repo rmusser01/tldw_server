@@ -21,121 +21,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  admission:
-    if: >-
-      vars.LICENSE_FIRST_CI_ENABLED == 'true' &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success'
-    uses: ./.github/workflows/license-first-admission.yml
-    with:
-      workflow_file: e2e-required.yml
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      statuses: read
-
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request' && github.base_ref != 'dev'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
+  # The license wait (license-first) is a step of this job, right after the checkout it is read
+  # from, not a job of its own. The account's hosted runners are shared and often all busy, so
+  # every job that starts after another waits in the queue again: the separate await_license job
+  # took seconds of runner time but cost this workflow one whole extra queue wait (TASK-15735).
+  # Every later step of this job runs only once the wait has passed, and every job after it
+  # reads its verdict from needs.changes.outputs.license_passed.
+  # The admission job went too: it ran only on workflow_run, which this workflow no longer
+  # triggers on (6dc0d9d14e).
   changes:
     name: Detect Gate Changes
-    needs: [admission, await_license]
-    if: >-
-      always() && !cancelled() &&
-      github.base_ref != 'dev' &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      )
+    if: github.base_ref != 'dev'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: read
     outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed || steps.detect_admitted.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed || steps.detect_admitted.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed || steps.detect_admitted.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed || steps.detect_admitted.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required || steps.detect_admitted.outputs.coverage_required }}
+      license_passed: ${{ steps.license.outputs.license_passed }}
+      backend_changed: ${{ steps.detect.outputs.backend_changed }}
+      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
+      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
+      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
+      coverage_required: ${{ steps.detect.outputs.coverage_required }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - id: license
+        name: Wait for the license audit on this PR head
+        timeout-minutes: 20
+        uses: ./.github/actions/license-first-gate
+        with:
+          enforce: ${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' && github.event_name == 'pull_request' }}
       - id: detect
         name: Classify changed files
-        if: github.event_name != 'workflow_run'
+        if: steps.license.outputs.license_passed == 'true'
         uses: ./.github/actions/detect-required-gate-changes
-      - id: detect_admitted
-        name: Classify admitted changed files
-        if: github.event_name == 'workflow_run'
-        shell: bash
-        env:
-          BASE_SHA: ${{ needs.admission.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.admission.outputs.head_sha }}
-        run: |
-          set -euo pipefail
-          CHANGED_FILES_PATH="${RUNNER_TEMP}/required-gate-changed-files.txt"
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          fi
-          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$HEAD_SHA"
-          fi
-          git cat-file -e "${BASE_SHA}^{commit}"
-          git cat-file -e "${HEAD_SHA}^{commit}"
-          git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" > "$CHANGED_FILES_PATH"
-          mapfile -t CHANGED_FILES < "$CHANGED_FILES_PATH"
-          python -m Helper_Scripts.ci.emit_ci_gate_flags "${CHANGED_FILES[@]}"
 
   e2e-required:
     name: e2e-required
     runs-on: ubuntu-latest
-    needs: [changes, admission, await_license]
-    # Runs whenever change detection was admitted, not only when it succeeded,
-    # and also when the license wait did not pass: in both cases this job used
-    # to be skipped, and GitHub counts a skipped required job as satisfied. It
-    # now runs and its first steps fail it (TASK-13462, TASK-13502). Only the
-    # workflow_run path with admission declined still skips it, as before.
+    needs: [changes]
+    # Runs whenever `changes` was started, not only when it succeeded, and also
+    # when the license wait did not pass: in both cases this job used to be
+    # skipped, and GitHub counts a skipped required job as satisfied. It now runs
+    # and its first steps fail it (TASK-13462, TASK-13502).
     if: >-
       always() && !cancelled() &&
-      github.base_ref != 'dev' &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
-        )
-      )
+      github.base_ref != 'dev'
     timeout-minutes: 40
     services:
       redis:
@@ -160,13 +96,21 @@ jobs:
       EMBEDDINGS_REDIS_URL: redis://127.0.0.1:6379/0
       WORKFLOWS_EGRESS_ALLOWLIST: "93.184.216.34,does-not-resolve.invalid,example.com"
     steps:
+      # `changes` runs the license wait, so a `changes` that ended before the wait reported (a
+      # failed checkout, a lost runner, a wait that crashed or timed out) leaves no verdict: that
+      # is reported as change detection not finishing, not as a licence failure.
       - name: Require the license audit to have passed
         if: >-
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
+          github.event_name == 'pull_request' &&
+          needs.changes.outputs.license_passed != 'true'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
         run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change detection (the 'changes' job, which runs the license wait) ended as '${CHANGES_RESULT}' before the wait reported a verdict, so the gates were not run. Re-run the workflow."
+          else
+            echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
+          fi
           exit 1
 
       # Stays directly after the license refusal: no later step uses a status
@@ -187,7 +131,7 @@ jobs:
         if: needs.changes.outputs.e2e_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)

@@ -47,8 +47,7 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
     assert unit_step.get("continue-on-error") is not True
     assert "working-directory" not in unit_step
     assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
+        "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
     )
 
     run_script = str(unit_step["run"])
@@ -227,8 +226,7 @@ def test_package_ratchet_uses_required_base_and_trusted_helper() -> None:
     run_script = str(unit_step["run"])
 
     assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
+        "${{ github.event.pull_request.base.sha || inputs.base_sha }}"
     )
     assert 'BASE_SHA="$RATCHET_BASE_SHA"' in run_script
     assert "${{ inputs.base_sha }}" not in run_script

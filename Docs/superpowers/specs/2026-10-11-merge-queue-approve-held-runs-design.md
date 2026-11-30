@@ -96,6 +96,9 @@ gate's `await_license` job runs in a `pull_request` run and, when `LICENSE_FIRST
 minutes for that status on the head. With the variable unset, as it is today, the wait passes at once. Re-enabling
 it also needs a gate the license refused to be re-run in full, not by failed jobs: a failed-jobs re-run keeps the old
 `await_license` verdict.
+(2026-11-29, TASK-15735: in five of the seven gates the wait is now a step of the `changes` job rather than an
+`await_license` job, to save a runner-queue wait per workflow. The failed-jobs caveat is unchanged: that job also
+succeeds with a negative verdict.)
 
 **4.5, non-required workflows.** Still not run on the rebased head. Their six held runs are deleted, as the queue already
 does for every held run today (`cleanup_approval_runs`); the function now skips the six gate workflows. Deleting removes

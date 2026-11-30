@@ -1097,11 +1097,14 @@ export const collectionsMethods = {
       source: ImportSource
       file: File
       merge_tags?: boolean
-    }
+    },
+    options?: ScopedRequestOptions
   ): Promise<ReadingImportJobResponse> {
     const buffer = await data.file.arrayBuffer()
     const fileData = Array.from(new Uint8Array(buffer))
     return await this.upload<ReadingImportJobResponse>({
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       path: "/api/v1/reading/import",
       method: "POST",
       fileFieldName: "file",
@@ -1129,9 +1132,11 @@ export const collectionsMethods = {
     })
   },
 
-  async getReadingImportJob(job_id: number | string): Promise<ReadingImportJobStatus> {
+  async getReadingImportJob(job_id: number | string, options?: ScopedRequestOptions): Promise<ReadingImportJobStatus> {
     const id = String(job_id)
     return await bgRequest<ReadingImportJobStatus>({
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       path: `/api/v1/reading/import/jobs/${id}`,
       method: "GET"
     })

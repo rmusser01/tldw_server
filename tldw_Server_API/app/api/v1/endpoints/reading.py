@@ -15,7 +15,12 @@ try:
     import bleach  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, User
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    rbac_rate_limit,
+    require_expected_user_if_present,
+)
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
@@ -813,7 +818,7 @@ async def bulk_update_reading_items(
     response_model=ReadingImportJobResponse,
     status_code=202,
     summary="Import Pocket/Instapaper export into reading list",
-    dependencies=[Depends(rbac_rate_limit("reading.import"))],
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
 )
 async def import_reading_items(
     file: UploadFile = File(...),
@@ -916,7 +921,7 @@ async def list_reading_import_jobs(
     "/import/jobs/{job_id}",
     response_model=ReadingImportJobStatus,
     summary="Get a reading import job",
-    dependencies=[Depends(rbac_rate_limit("reading.import.status"))],
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import.status"))],
 )
 async def get_reading_import_job(
     job_id: int,
