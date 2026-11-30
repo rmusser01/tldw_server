@@ -349,17 +349,17 @@ class EmbeddingStateMachine(RuleBasedStateMachine):
         super().__init__()
         # Mock metrics to avoid issues
         from unittest.mock import MagicMock
-        import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_module
+        import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
         import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
         mock_metrics = MagicMock()
         mock_metrics.labels.return_value.inc = MagicMock()
         mock_metrics.labels.return_value.observe = MagicMock()
         mock_metrics.inc = MagicMock()
         mock_metrics.dec = MagicMock()
-        emb_module.embedding_requests_total = mock_metrics
-        emb_module.embedding_request_duration = mock_metrics
+        emb_requests.embedding_requests_total = mock_metrics
+        emb_requests.embedding_request_duration = mock_metrics
         emb_runtime.embedding_cache_hits = mock_metrics
-        emb_module.active_embedding_requests = mock_metrics
+        emb_requests.active_embedding_requests = mock_metrics
 
         self.client = TestClient(app)
         # Set CSRF token

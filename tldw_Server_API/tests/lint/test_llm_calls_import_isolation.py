@@ -31,6 +31,7 @@ CASES = [
     ("tldw_Server_API.app.core.LLM_Calls.gateway", "tldw_Server_API.app.core.Moderation"),  # TASK-13950.27
     ("tldw_Server_API.app.core.Embeddings.provider_runtime", "tldw_Server_API.app.api.v1.endpoints"),  # TASK-13950.28
     ("tldw_Server_API.app.core.Embeddings.request_policy", "tldw_Server_API.app.api.v1.endpoints"),  # TASK-13950.28
+    ("tldw_Server_API.app.core.Embeddings.request_execution", "tldw_Server_API.app.api.v1.endpoints"),  # TASK-13950.28
 ]
 
 

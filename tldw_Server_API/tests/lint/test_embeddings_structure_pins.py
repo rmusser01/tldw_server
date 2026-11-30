@@ -3,6 +3,7 @@
 * One ``create_embeddings_batch_async`` in the app, in ``core/Embeddings/provider_runtime.py`` (AC4).
 * Only the router assembly names the embeddings endpoint (AC3's "core imports no endpoint").
 * Google's batch wire format lives in its adapter; the breaker path has no provider branches (AC2).
+* The endpoint file holds routes and named helpers only, in at most 2,500 lines (AC3).
 * ``core.LLM_Calls`` imports nothing from ``core.Embeddings``; the moved embeddings modules mention no ``Media_DB_v2``.
 
 Every pin is a function of a root, so a seeded self-test can run it on a ``tmp_path`` tree.
@@ -27,7 +28,6 @@ ENDPOINT_NAMERS = frozenset(
         ENDPOINT_FILE,
         "api/v1/router_groups/content.py",
         "api/v1/router_groups/minimal.py",
-        "api/v1/endpoints/metrics.py",  # TASK-13950.28 PR E drops this entry
     }
 )
 BATCH_FUNCTION = "create_embeddings_batch_async"
@@ -38,6 +38,8 @@ BREAKER_FUNCTIONS = ("create_embeddings_with_circuit_breaker", "_embed_with_adap
 EMBEDDINGS_MODULES = (
     "core/Embeddings/provider_runtime.py",
     "core/Embeddings/request_policy.py",
+    "core/Embeddings/request_execution.py",
+    "api/v1/utils/embeddings_requests.py",
 )
 
 
@@ -242,3 +244,58 @@ def test_the_media_db_scan_sees_a_mention_and_skips_a_missing_module(tmp_path: P
     (tmp_path / "m.py").write_text("# Media_DB_v2\n")
     (tmp_path / "ok.py").write_text("x = 1\n")
     assert media_db_v2_mentions(tmp_path, ["m.py", "ok.py", "absent.py"]) == ["m.py"]
+
+
+# ---- the endpoint holds routes and named helpers only --------------------------------------------
+
+ENDPOINT_MAX_LINES = 2500
+ENDPOINT_ROUTE_COUNT = 32
+ENDPOINT_HELPERS = frozenset(
+    {
+        "_dlq_stream_name",
+        "_live_stream_name",
+        "_chroma_manager_for_user",
+        "_embeddings_router_lifespan",
+        "_redact_obj",
+        "_dlq_state_key",
+        "_stage_key",
+        "_skip_key",
+        "_sse_orchestrator_stream",
+    }
+)
+
+
+def _is_route(node: ast.AST) -> bool:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        isinstance(d, ast.Call)
+        and isinstance(d.func, ast.Attribute)
+        and isinstance(d.func.value, ast.Name)
+        and d.func.value.id == "router"
+        for d in node.decorator_list
+    )
+
+
+def endpoint_functions(tree: ast.Module) -> tuple[int, list[str]]:
+    """(route count, names of the other top-level functions)."""
+    funcs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    routes = [n for n in funcs if _is_route(n)]
+    return len(routes), sorted(n.name for n in funcs if not _is_route(n))
+
+
+def test_the_endpoint_file_is_at_most_2500_lines() -> None:
+    lines = (APP_ROOT / ENDPOINT_FILE).read_text(encoding="utf-8").count("\n")
+    assert lines <= ENDPOINT_MAX_LINES, lines
+
+
+def test_the_endpoint_defines_routes_and_named_helpers_only() -> None:
+    routes, others = endpoint_functions(parse_tree(APP_ROOT)[APP_ROOT / ENDPOINT_FILE])
+    assert routes == ENDPOINT_ROUTE_COUNT
+    assert others == sorted(ENDPOINT_HELPERS)  # growth and a stale entry both fail
+
+
+def test_the_function_scan_sees_a_stray_function_and_a_missing_helper() -> None:
+    tree = ast.parse(
+        "@router.get('/a')\nasync def a():\n    pass\n\ndef _stage_key():\n    pass\n\nasync def stray():\n    pass\n"
+    )
+    assert endpoint_functions(tree) == (1, ["_stage_key", "stray"])
+    assert endpoint_functions(ast.parse("x = 1\n")) == (0, [])

@@ -99,7 +99,7 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
     client,
     monkeypatch,
 ):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
@@ -182,7 +182,7 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
         "map_model_for_provider",
         lambda _src, dst, model: fallback_model if dst == "openai" else model,
     )
-    monkeypatch.setattr(mod, "_resolve_embeddings_byok", resolve_credentials)
+    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async)
     app.dependency_overrides[get_request_user] = _override_user()
 

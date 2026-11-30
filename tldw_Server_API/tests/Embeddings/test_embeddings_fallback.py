@@ -56,10 +56,10 @@ def test_provider_fallback_to_hf(client, monkeypatch):
         def inc(self, *args, **kwargs):
             return None
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
-    monkeypatch.setattr(mod, "embedding_fallbacks_total", _MC(), raising=False)
+    monkeypatch.setattr(emb_requests, "embedding_fallbacks_total", _MC())
 
     # Disable synthetic OpenAI so the endpoint uses the async path we patched
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "true")
@@ -137,9 +137,7 @@ def test_legacy_credential_policy_failure_never_uses_provider_fallback(
     expected_status,
 ):
     """Credential-policy failures are request terminal, not provider outages."""
-    from tldw_Server_API.app.api.v1.endpoints import (
-        embeddings_v5_production_enhanced as mod,
-    )
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
         ProviderOverridePolicyError,
@@ -158,12 +156,12 @@ def test_legacy_credential_policy_failure_never_uses_provider_fallback(
             error = (
                 ProviderOverridePolicyError(error_code, provider)
                 if error_code in {"provider_disabled", "model_not_allowed"}
-                else mod.ByokResolutionError(error_code, provider)
+                else emb_execution.ByokResolutionError(error_code, provider)
             )
-            raise mod._embeddings_credential_http_exception(
+            raise emb_execution._embeddings_credential_http_exception(
                 error
             )
-        return mod.ResolvedByokCredentials(
+        return emb_execution.ResolvedByokCredentials(
             provider=provider,
             api_key="fallback-key-must-not-be-used",
             app_config={},
@@ -180,7 +178,7 @@ def test_legacy_credential_policy_failure_never_uses_provider_fallback(
     monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
-    monkeypatch.setattr(mod, "_resolve_embeddings_byok", resolve_credentials)
+    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", provider_dispatch)
 
     response = client.post(

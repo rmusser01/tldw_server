@@ -13,16 +13,9 @@ Key enhancements over v5:
 from __future__ import annotations
 
 import asyncio
-import base64
-import copy
-import hashlib
 import json
 import os
-import time
-import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -34,169 +27,40 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
+import tldw_Server_API.app.api.v1.utils.embeddings_requests as _requests
 import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
+import tldw_Server_API.app.core.Embeddings.request_execution as _execution
 import tldw_Server_API.app.core.Embeddings.request_policy as _policy
-import tldw_Server_API.app.core.Embeddings.result_mapping as _result_mapping
-import tldw_Server_API.app.core.Embeddings.workflow_runner as _workflow_runner
 import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry as _embeddings_adapter_registry
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 import tldw_Server_API.app.core.Streaming.streams as _streams
-import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
     User,
     get_request_user,
     rbac_rate_limit,
-    resolve_user_id_for_request,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
-from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
-    CreateEmbeddingRequest,
-    CreateEmbeddingResponse,
-    EmbeddingData,
-    EmbeddingUsage,
-)
+from tldw_Server_API.app.api.v1.schemas.embeddings_models import CreateEmbeddingRequest, CreateEmbeddingResponse
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal, is_single_user_principal
-from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_profile_mode
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
-from tldw_Server_API.app.core.Chat.Chat_Deps import (
-    ChatAPIError,
-    ChatAuthenticationError,
-    ChatBadRequestError,
-    ChatConfigurationError,
-    ChatProviderError,
-)
-from tldw_Server_API.app.core.config_sections.redis import redis_url_env
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.dlq_crypto import decrypt_payload_if_present
 from tldw_Server_API.app.core.Embeddings.messages import validate_schema
-from tldw_Server_API.app.core.Embeddings.orchestrator import (
-    EmbeddingExecutorOutput,
-    EmbeddingRequestOrchestrator,
-    PreparedEmbeddingRequest,
-)
-from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
     EmbeddingProvider,
-    _cfg_int,
     get_or_create_counter,
     get_or_create_gauge,
-    get_or_create_histogram,
 )
-from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
-from tldw_Server_API.app.core.Embeddings.request_types import (
-    EmbeddingDomainError,
-    EmbeddingExecutionError,
-    EmbeddingExecutionOutcome,
-    EmbeddingInputError,
-    EmbeddingPolicyError,
-    EmbeddingProviderError,
-    EmbeddingRateLimitError,
-    EmbeddingRequestContext,
-)
-from tldw_Server_API.app.core.Embeddings.vector_validation import (
-    validated_embedding_vectors,
-    validated_indexed_embedding_data,
-)
-from tldw_Server_API.app.core.Embeddings.workflow_runner import EmbeddingInlineWorkflowRunner, PreExecuteHook
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
-from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
-    CircuitBreakerOpenError as CircuitBreakerError,
-)
-from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
-    registry as circuit_breaker_registry,
-)
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_async_redis_client
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
-from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsAdapterUnavailableError
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as circuit_breaker_registry
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
-    PROVIDER_APP_CONFIG_KEYS,
-    runtime_base_url_override_provenance,
-)
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
-    ByokResolutionError,
-    ResolvedByokCredentials,
-    record_byok_missing_credentials,
-    resolve_static_server_fallback_from_snapshot,
-)
-from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
-from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
-from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
-from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode, is_truthy
-from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger, log_llm_usage
-
-# Rate limiting
-# Monitoring
-# ============================================================================
-# Metrics and Monitoring
-# ============================================================================
-
-
-# Schemas
-
-# Authentication
-# Configuration
-
-# Audit logging: unify later via unified audit DI; legacy import removed (unused here)
-
-
-# Create metrics using safe getters
-embedding_requests_total = get_or_create_counter(
-    'embedding_requests_total',
-    'Total number of embedding requests',
-    ['provider', 'model', 'status']
-)
-
-embedding_request_duration = get_or_create_histogram(
-    'embedding_request_duration_seconds',
-    'Duration of embedding requests',
-    ['provider', 'model']
-)
-
-
-active_embedding_requests = get_or_create_gauge(
-    'active_embedding_requests',
-    'Number of active embedding requests'
-)
-
-# Additional observability counters
-embedding_provider_failures = get_or_create_counter(
-    'embedding_provider_failures_total',
-    'Provider failures by reason',
-    ['provider', 'model', 'reason']
-)
-
-embedding_fallbacks_total = get_or_create_counter(
-    'embedding_fallbacks_total',
-    'Count of provider fallbacks taken',
-    ['from_provider', 'to_provider']
-)
-
-
-embedding_token_inputs_total = get_or_create_counter(
-    'embedding_token_inputs_total',
-    'Number of requests using token array inputs',
-    ['mode']  # single or batch
-)
-
-byok_oauth_401_retry_total = get_or_create_counter(
-    'byok_oauth_401_retry_total',
-    'OpenAI OAuth 401 retry outcomes',
-    ['provider', 'outcome']
-)
+from tldw_Server_API.app.core.testing import env_flag_enabled
 
 # DLQ/admin metrics
 dlq_requeued_total = get_or_create_counter(
@@ -228,20 +92,6 @@ orchestrator_summary_failures_total = get_or_create_counter(
     []
 )
 
-# Export queue age and stage flags for Prometheus scraping
-embedding_queue_age_current_seconds = get_or_create_gauge(
-    'embedding_queue_age_current_seconds',
-    'Current age (seconds) of oldest message per queue',
-    ['queue_name']
-)
-
-embedding_stage_flag = get_or_create_gauge(
-    'embedding_stage_flag',
-    'Per-stage control flags as gauges (1=true,0=false)',
-    ['stage', 'flag']
-)
-
-## Backpressure and quotas (configured later; depends on _cfg_int defined below)
 
 # ============================================================================
 # Configuration and Constants
@@ -250,233 +100,12 @@ embedding_stage_flag = get_or_create_gauge(
 
 EMBEDDING_MODEL_WARMUP_FAILED_DETAIL = "Warmup failed"
 EMBEDDING_MODEL_DOWNLOAD_FAILED_DETAIL = "Download failed"
-_AUTHORITATIVE_SYNC_EMBEDDING_PROVIDERS = frozenset({"openai", "local_api"})
-
-
-# Backpressure and quotas configuration
-def _cfg_float(name: str, default_val: float) -> float:
-    try:
-        v = _config.settings.get(name, None)
-        if isinstance(v, (int, float)):
-            return float(v)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    try:
-        env = os.getenv(name)
-        if env is not None and str(env).strip() != "":
-            return float(env)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return float(default_val)
-
-BP_MAX_DEPTH = int(_cfg_int("EMB_BACKPRESSURE_MAX_DEPTH", 25000))
-BP_MAX_AGE_S = _cfg_float("EMB_BACKPRESSURE_MAX_AGE_SECONDS", 300.0)
-TENANT_RPS = int(_cfg_int("EMBEDDINGS_TENANT_RPS", 0))  # 0 disables
-# Orchestrator snapshot scan cap (prevent unbounded SCAN work per build)
-ORCH_SCAN_MAX_KEYS = int(_cfg_int("EMB_ORCH_MAX_SCAN_KEYS", 500))
-
-
-def _tenant_rps_runtime() -> int:
-    """Resolve the effective tenant RPS limit at runtime.
-
-    Prefers the environment variable (handy for tests/overrides) and otherwise
-    returns the module-level default.
-
-    Note: The module-level `TENANT_RPS` is already initialized from config/env
-    at import time and is also frequently monkeypatched in unit tests. Reading
-    `core.config.settings` here would bypass those monkeypatches, so we treat it
-    as an initialization-time input only.
-    """
-    try:
-        env_val = os.getenv("EMBEDDINGS_TENANT_RPS")
-        if env_val is not None and str(env_val).strip() != "":
-            parsed = int(env_val)
-            # In pytest, the global conftest sets EMBEDDINGS_TENANT_RPS=0 to
-            # disable tenant quotas by default. Allow explicit monkeypatches
-            # of TENANT_RPS to override that default within unit tests.
-            if (
-                parsed <= 0
-                and os.getenv("PYTEST_CURRENT_TEST") is not None
-                and int(globals().get("TENANT_RPS", 0) or 0) > 0
-            ):
-                return int(TENANT_RPS)
-            return parsed
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return TENANT_RPS
-
-
-async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
-    """Return (max_queue_depth, max_queue_age_seconds) for core embeddings queues."""
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
-    depths = []
-    ages = []
-    now = time.time()
-    for q in queues:
-        try:
-            d = await client.xlen(q)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            d = 0
-        depths.append(int(d or 0))
-        try:
-            items = await client.xrange(q, "-", "+", count=1)
-            if items:
-                first_id = items[0][0]
-                ts_ms = float(first_id.split("-", 1)[0])
-                ages.append(max(0.0, now - (ts_ms / 1000.0)))
-            else:
-                ages.append(0.0)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            ages.append(0.0)
-    return (max(depths) if depths else 0, max(ages) if ages else 0.0)
-
-
-def _is_embeddings_backpressure_redis_enabled() -> bool:
-    """Return whether Redis-backed embeddings backpressure should inspect streams."""
-
-    redis_enabled_env = os.getenv("REDIS_ENABLED")
-    if redis_enabled_env is not None:
-        return is_truthy(redis_enabled_env)
-
-    try:
-        configured = _config.settings.get("REDIS_ENABLED", None)
-        if configured is not None:
-            if isinstance(configured, str):
-                return is_truthy(configured)
-            return bool(configured)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    return bool(os.getenv("EMBEDDINGS_REDIS_URL") or redis_url_env())
-
-
-def _should_enforce_tenant_rps(request: Request) -> bool:
-    """
-    Decide whether to enforce per-tenant RPS quotas for this request.
-
-    Behaviour:
-    - When EMBEDDINGS_TENANT_RPS_PROFILE_AWARE is unset/false (\"0\"/\"false\"/\"off\"):
-      fall back to the legacy mode/profile guard via ``_is_multi_user_runtime()``,
-      preserving existing behaviour.
-    - When the flag is enabled (any other truthy value):
-      * Disable tenant quotas for single-user profiles (PROFILE indicating
-        local single-user/desktop), regardless of AUTH_MODE.
-      * Disable tenant quotas when the authenticated principal is explicitly
-        tagged as the single-user profile (helper-detected).
-      * Otherwise, treat the runtime as multi-tenant and enforce quotas when
-        a positive RPS limit is configured.
-    """
-    flag = os.getenv("EMBEDDINGS_TENANT_RPS_PROFILE_AWARE", "").strip().lower()
-    if flag in {"", "0", "false", "off"}:
-        # Compatibility path: preserve legacy AUTH_MODE/profile heuristics.
-        return _is_multi_user_runtime()
-
-    principal: AuthPrincipal | None = None
-    try:
-        ctx = getattr(request.state, "auth", None)
-        if isinstance(ctx, AuthContext):
-            principal = ctx.principal
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        principal = None
-
-    try:
-        single_profile = _is_single_user_profile()
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        single_profile = False
-
-    if single_profile:
-        # Local single-user/desktop profiles should not see tenant-style
-        # RPS quotas even when AUTH_MODE is misconfigured.
-        return False
-
-    # Principal-first: if we can see an explicit single-user principal, do not
-    # enforce tenant quotas even under multi-user profiles.
-    if principal is not None and is_single_user_principal(principal):  # noqa: SIM103
-        return False
-
-    # Multi-tenant runtime: enforce quotas when a positive RPS is configured.
-    return True
-
-async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPException | None:
-    """Return HTTPException(429) if backpressure or tenant quota exceeded; else None."""
-    # Orchestrator-based backpressure
-    client = None
-    if _is_embeddings_backpressure_redis_enabled():
-        try:
-            client = await _get_redis_client()
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            client = None
-        try:
-            if client is not None:
-                depth, age = await _orchestrator_depth_and_age(client)
-                if depth >= BP_MAX_DEPTH or age >= BP_MAX_AGE_S:
-                    retry_after = 5
-                    if age >= BP_MAX_AGE_S:
-                        retry_after = min(60, int(max(5, age / 2)))
-                    headers = {"Retry-After": str(retry_after)}
-                    return HTTPException(status_code=429, detail="Backpressure: queue overload", headers=headers)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-        finally:
-            try:
-                if client is not None:
-                    await _redis_factory.ensure_async_client_closed(client)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("Failed to close embeddings backpressure Redis client: {}", exc)
-
-    # Per-tenant quotas in multi-user mode
-    try:
-        # Read tenant RPS dynamically so tests can monkeypatch env at runtime
-        tenant_rps = _tenant_rps_runtime()
-
-        if _should_enforce_tenant_rps(request) and tenant_rps > 0:
-            client2 = None
-            try:
-                client2 = await _get_redis_client()
-                # Use a single rolling key with 1-second TTL to avoid flakiness across second boundaries
-                key = f"embeddings:tenant:rps:{getattr(user, 'id', 'anon')}"
-                current = await client2.incr(key)
-                # Ensure expiry of 1 second for a strict RPS window
-                await client2.expire(key, 1)
-                remaining = max(0, tenant_rps - int(current or 0))
-                if current > tenant_rps:
-                    headers = {"Retry-After": "1", "X-RateLimit-Limit": str(tenant_rps), "X-RateLimit-Remaining": str(0)}
-                    return HTTPException(status_code=429, detail="Tenant quota exceeded", headers=headers)
-                else:
-                    if hasattr(request, 'state'):
-                        try:
-                            request.state.rate_limit_limit = tenant_rps
-                            request.state.rate_limit_remaining = remaining
-                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                            pass
-            finally:
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                    if client2 is not None:
-                        await _redis_factory.ensure_async_client_closed(client2)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        user_id = getattr(user, "id", "anon")
-        request_state = getattr(request, "state", None)
-        request_id = getattr(request_state, "request_id", None)
-        logger.bind(
-            user_id=str(user_id),
-            request_id=str(request_id) if request_id is not None else None,
-            exception_type=type(exc).__name__,
-            event="embeddings_tenant_quota_redis_unavailable",
-        ).opt(exception=exc).warning("Embeddings tenant quota Redis unavailable; failing closed")
-        return HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Tenant quota temporarily unavailable",
-            headers={"Retry-After": "1"},
-        )
-    return None
 
 
 # ============================================================================
 # Redis helpers for DLQ admin endpoints
 # ============================================================================
 
-async def _get_redis_client() -> aioredis.Redis:
-    return await create_async_redis_client(context="embeddings_api")
 
 def _dlq_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
@@ -489,170 +118,6 @@ def _live_stream_name(stage: str) -> str:
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
     return f"embeddings:{stage}"
-
-
-EMBEDDINGS_PROVIDERS_REQUIRE_KEY = {
-    "openai",
-    "cohere",
-    "google",
-}
-
-_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
-    "invalid_provider_credentials": "The selected provider credentials are invalid.",
-    "credential_store_unavailable": "Provider credential storage is temporarily unavailable.",
-    "credential_scope_revoked": "The selected provider credential scope is no longer available.",
-    "provider_disabled": "The selected provider is disabled by administrator policy.",
-    "model_not_allowed": "The selected model is not allowed for this provider.",
-    "model_denied": "The selected model is disabled by administrator policy.",
-}
-_EMBEDDINGS_CREDENTIAL_ERROR_CODES = frozenset(
-    {"missing_provider_credentials", *_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES}
-)
-
-
-def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
-    """Return whether a bounded HTTP error represents credential or policy state."""
-    try:
-        detail = exc.detail
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return False
-    return (
-        isinstance(detail, dict)
-        and detail.get("error_code") in _EMBEDDINGS_CREDENTIAL_ERROR_CODES
-    )
-
-
-def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
-    """Map a typed credential-resolution failure to a bounded public response."""
-    code = getattr(exc, "policy_code", exc.code)
-    message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES.get(code)
-    if message is None:
-        code = "invalid_provider_credentials"
-        message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]
-    return HTTPException(
-        status_code=(
-            status.HTTP_403_FORBIDDEN
-            if code in ADMIN_POLICY_CODES
-            else status.HTTP_503_SERVICE_UNAVAILABLE
-        ),
-        detail={"error_code": code, "message": message},
-    )
-
-
-async def _resolve_embeddings_byok(
-    provider: str,
-    current_user: User | None,
-    request: Request | None,
-    *,
-    model: str | None = None,
-    force_oauth_refresh: bool = False,
-    rejected_credentials: ResolvedByokCredentials | None = None,
-) -> ResolvedByokCredentials:
-    user_id_int = getattr(current_user, "id_int", None) if current_user else None
-    if user_id_int is None and current_user is not None:
-        try:
-            user_id_int = int(getattr(current_user, "id", None))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            user_id_int = None
-    try:
-        override_snapshot = capture_provider_override_call_snapshot(provider)
-        override_snapshot.enforce(model)
-
-        rejected_credential_generation = None
-        if force_oauth_refresh and rejected_credentials is not None:
-            if not isinstance(rejected_credentials, ResolvedByokCredentials):
-                raise ByokResolutionError("invalid_provider_credentials", provider)
-            try:
-                rejected_credential_generation = getattr(
-                    rejected_credentials,
-                    "_credential_generation",
-                    None,
-                )
-            except Exception:  # noqa: BLE001 - credential metadata fails closed
-                raise ByokResolutionError(
-                    "invalid_provider_credentials",
-                    provider,
-                ) from None
-            if (
-                rejected_credential_generation is not None
-                and (
-                    not isinstance(rejected_credential_generation, str)
-                    or not rejected_credential_generation.strip()
-                )
-            ):
-                raise ByokResolutionError("invalid_provider_credentials", provider)
-
-        try:
-            server_config_snapshot = _byok_helpers.load_server_config_snapshot()
-            static_fallback = resolve_static_server_fallback_from_snapshot(
-                provider,
-                server_config_snapshot,
-            )
-            fallback_override = (
-                override_snapshot.server_fallback(static_fallback)
-                or static_fallback
-            )
-        except ByokResolutionError:
-            raise
-        except Exception:  # noqa: BLE001 - config capture failures must fail closed
-            raise ByokResolutionError(
-                "invalid_provider_credentials",
-                provider,
-            ) from None
-
-        resolver_kwargs: dict[str, Any] = {
-            "user_id": user_id_int,
-            "request": request,
-            "force_oauth_refresh": force_oauth_refresh,
-            "fallback_override": fallback_override,
-            "server_config_snapshot": server_config_snapshot,
-        }
-        if force_oauth_refresh and rejected_credential_generation is not None:
-            resolver_kwargs["rejected_credential_generation"] = (
-                rejected_credential_generation
-            )
-        resolution = await _byok_runtime.resolve_byok_credentials(
-            provider,
-            **resolver_kwargs,
-        )
-        override_snapshot.ensure_healthy()
-        return resolution
-    except ByokResolutionError as exc:
-        raise _embeddings_credential_http_exception(exc) from None
-
-
-def _raise_missing_embeddings_key(provider: str) -> None:
-    record_byok_missing_credentials(provider, operation="embeddings")
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail={
-            "error_code": "missing_provider_credentials",
-            "message": f"Embeddings provider '{provider}' requires an API key.",
-        },
-    )
-
-
-def _is_http_401_error(exc: BaseException) -> bool:
-    return _runtime._provider_auth_status_code(exc) == status.HTTP_401_UNAUTHORIZED
-
-
-def _record_oauth_401_retry(provider: str, outcome: str) -> None:
-    try:
-        byok_oauth_401_retry_total.labels(provider=provider, outcome=outcome).inc()
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-
-def _should_skip_missing_key(
-    provider: str,
-    credentials: ResolvedByokCredentials | None = None,
-) -> bool:
-    if not _testing.is_test_context():
-        return False
-    if credentials is None:
-        return True
-    source = getattr(credentials, "source", None)
-    return not source or source == "none"
 
 
 # Provider models configuration
@@ -698,26 +163,6 @@ def _chroma_manager_for_user(user: User) -> ChromaDBManager:
     cfg["USER_DB_BASE_DIR"] = user_db_base_dir
     user_id = getattr(user, "id", None) or _config.settings.get("SINGLE_USER_FIXED_ID", "1")
     return _ChromaDB_Library.ChromaDBManager(user_id=str(user_id), user_embedding_config=cfg)
-
-
-def _build_user_metadata(user: User | None) -> dict[str, Any] | None:
-    """Create metadata dict for rate limiter propagation.
-
-    In test contexts (TESTING=true), skip attaching user metadata so that
-    the embeddings batcher does not apply rate limiting during tests.
-    """
-    try:
-        # Bypass rate limiting propagation in tests
-        if env_flag_enabled("TESTING"):
-            return None
-        if user is None:
-            return None
-        user_id = getattr(user, "id", None)
-        if user_id is None:
-            return None
-        return {"user_id": str(user_id)}
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return None
 
 
 @asynccontextmanager
@@ -811,392 +256,6 @@ router = APIRouter(
 # ============================================================================
 
 
-_BYOK_API_URL_FIELD_CANDIDATES = (
-    "base_url",
-    "api_base_url",
-    "api_url",
-    "embedding_api_url",
-    "endpoint_url",
-    "endpoint",
-)
-
-
-def _first_config_url_value(values: Mapping[str, object] | None) -> str | None:
-    """Return the first supported endpoint URL value from a config mapping."""
-    if not isinstance(values, Mapping):
-        return None
-    for key in _BYOK_API_URL_FIELD_CANDIDATES:
-        value = values.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
-def _provider_app_config_sections(provider: str) -> tuple[str, ...]:
-    """Return likely app-config sections for a provider's endpoint overrides."""
-    provider_key = (provider or "").strip().lower()
-    candidates = [
-        PROVIDER_APP_CONFIG_KEYS.get(provider_key),
-        f"{provider_key}_api" if provider_key else None,
-        provider_key,
-        provider_key.replace("_", "-") if provider_key else None,
-    ]
-    seen: set[str] = set()
-    sections: list[str] = []
-    for candidate in candidates:
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
-        sections.append(candidate)
-    return tuple(sections)
-
-
-def _resolve_credentials_api_url(
-    provider: str,
-    credentials: ResolvedByokCredentials | None,
-) -> str | None:
-    """Resolve a BYOK endpoint override from credential fields or merged app config."""
-    if credentials is None:
-        return None
-
-    credential_fields = getattr(credentials, "credential_fields", None)
-    api_url = _first_config_url_value(credential_fields if isinstance(credential_fields, Mapping) else None)
-    if api_url:
-        return api_url
-
-    app_config = getattr(credentials, "app_config", None)
-    if not isinstance(app_config, Mapping):
-        return None
-    for section_name in _provider_app_config_sections(provider):
-        section = app_config.get(section_name)
-        api_url = _first_config_url_value(section if isinstance(section, Mapping) else None)
-        if api_url:
-            return api_url
-    return None
-
-
-def _resolve_embeddings_adapter_base_url(
-    provider: str,
-    credentials: ResolvedByokCredentials,
-) -> str | None:
-    """Resolve one request-local endpoint before an embedding adapter dispatches."""
-    selected = _resolve_credentials_api_url(provider, credentials)
-    if selected:
-        return selected.rstrip("/")
-
-    provider_key = (provider or "").strip().lower()
-    default_endpoint = _runtime._EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS.get(provider_key)
-    if default_endpoint is None:
-        return None
-    if provider_key == "huggingface" and not (
-        isinstance(getattr(credentials, "api_key", None), str)
-        and credentials.api_key.strip()
-    ):
-        return None
-    return default_endpoint
-
-
-def _credentials_require_cache_isolation(
-    credentials: ResolvedByokCredentials | None,
-) -> bool:
-    """Return whether private BYOK state must bypass provider-global state."""
-    if credentials is None:
-        return False
-    uses_byok = getattr(credentials, "uses_byok", None)
-    if isinstance(uses_byok, bool):
-        return uses_byok
-    source = getattr(credentials, "source", None)
-    return isinstance(source, str) and source.strip().lower() in {"user", "team", "org"}
-
-
-def _build_embeddings_adapter_request(
-    texts: list[str],
-    *,
-    provider: str,
-    model: str,
-    dimensions: int | None,
-    credentials: ResolvedByokCredentials,
-) -> dict[str, Any]:
-    """Build an isolated adapter request from one resolved credential snapshot."""
-    app_config = getattr(credentials, "app_config", None)
-    request: dict[str, Any] = {
-        "input": texts if len(texts) > 1 else texts[0],
-        "model": model,
-        "api_key": getattr(credentials, "api_key", None),
-        "app_config": copy.deepcopy(app_config) if isinstance(app_config, dict) else {},
-        "credentials_resolved": True,
-    }
-    base_url = _resolve_embeddings_adapter_base_url(provider, credentials)
-    if base_url:
-        request["base_url"] = base_url
-        request["_runtime_base_url_override"] = runtime_base_url_override_provenance()
-    if (
-        dimensions is not None
-        and (provider or "").strip().lower() == "openai"
-        and _policy._supports_openai_dimensions(model)
-    ):
-        request["dimensions"] = dimensions
-    return request
-
-
-def _extract_validated_adapter_vectors(
-    result: object,
-    *,
-    expected: int,
-) -> list[list[float]] | None:
-    """Validate indexed adapter data and reconstruct vectors in input order."""
-    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
-        return None
-    return validated_indexed_embedding_data(result["data"], expected=expected)
-
-
-async def _await_explicit_sync_embeddings(
-    awaitable: Awaitable[Any],
-    *,
-    provider: str,
-    expected: int,
-    on_valid_late_result: Callable[[], Awaitable[None] | None],
-) -> Any:
-    """Own explicit sync fallback work and mark only a strict-valid late result."""
-
-    if (provider or "").strip().lower() not in _AUTHORITATIVE_SYNC_EMBEDDING_PROVIDERS:
-        return await awaitable
-
-    async def _mark_valid_result(result: Any) -> None:
-        if validated_embedding_vectors(result, expected=expected) is None:
-            return
-        callback_result = on_valid_late_result()
-        if callback_result is not None:
-            await callback_result
-
-    return await await_owned_worker(
-        awaitable,
-        on_cancel_result=_mark_valid_result,
-    )
-
-
-async def _create_owned_provider_batches(
-    texts: list[str],
-    *,
-    provider: str,
-    model: str,
-    dimensions: int | None,
-    credentials: ResolvedByokCredentials,
-    metadata: dict[str, Any] | None,
-) -> list[list[float]]:
-    """Create public provider batches and mark this exact attempt at most once."""
-
-    usage_marked = False
-
-    async def _mark_usage_once() -> None:
-        nonlocal usage_marked
-        if usage_marked:
-            return
-        usage_marked = True
-        touch_last_used = getattr(credentials, "touch_last_used", None)
-        if not callable(touch_last_used):
-            return
-        result = touch_last_used()
-        if asyncio.iscoroutine(result):
-            await await_owned_worker(result)
-
-    all_vectors: list[list[float]] = []
-    for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
-        batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
-        batch_vectors = await _await_explicit_sync_embeddings(
-            _runtime.create_embeddings_batch_async(
-                texts=batch_texts,
-                provider=provider,
-                model_id=model,
-                dimensions=dimensions,
-                api_key=credentials.api_key,
-                api_url=_resolve_embeddings_adapter_base_url(
-                    provider,
-                    credentials,
-                ),
-                metadata=metadata,
-                cache_scope_sensitive=_credentials_require_cache_isolation(
-                    credentials
-                ),
-            ),
-            provider=provider,
-            expected=len(batch_texts),
-            on_valid_late_result=_mark_usage_once,
-        )
-        validated = validated_embedding_vectors(
-            batch_vectors,
-            expected=len(batch_texts),
-        )
-        if validated is None:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Embedding provider returned invalid embedding vectors",
-            )
-        await _mark_usage_once()
-        all_vectors.extend(validated)
-    return all_vectors
-
-
-def _sync_embeddings_adapter(provider: str) -> Any | None:
-    """Return the adapter the LLM_EMBEDDINGS_ADAPTERS_ENABLED path calls; None when it has no sync path."""
-    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
-    return adapter if getattr(adapter, "supports_sync_embed", True) else None
-
-
-@dataclass(frozen=True, slots=True)
-class _EmbeddingAdapterFailure:
-    """Non-sensitive adapter failure metadata returned across the dispatch boundary."""
-
-    kind: str
-    error_type: str
-    status_code: int | None = None
-
-
-async def _invoke_embeddings_adapter(
-    adapter: object,
-    adapter_request: dict[str, Any],
-    *,
-    on_cancel_result: Callable[[Any], Awaitable[None] | None] | None = None,
-) -> tuple[object | None, _EmbeddingAdapterFailure | None]:
-    """Invoke a sync adapter without retaining raw provider exception objects."""
-    result: object | None = None
-    failure: _EmbeddingAdapterFailure | None = None
-    try:
-        result = await _bounded_daemon.await_bounded_sync_call(
-            lambda: adapter.embed(adapter_request),
-            pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
-            exhaustion_message="Embeddings adapter capacity is exhausted",
-            on_cancel_result=on_cancel_result,
-        )
-    except EmbeddingsAdapterUnavailableError as exc:
-        failure = _EmbeddingAdapterFailure("unavailable", type(exc).__name__)
-    except ChatAuthenticationError as exc:
-        status_code = 403 if exc.status_code == 403 else 401
-        failure = _EmbeddingAdapterFailure(
-            "authentication",
-            type(exc).__name__,
-            status_code,
-        )
-    except ChatBadRequestError as exc:
-        failure = _EmbeddingAdapterFailure("bad_request", type(exc).__name__, 400)
-    except ChatConfigurationError as exc:
-        failure = _EmbeddingAdapterFailure("configuration", type(exc).__name__)
-    except ChatProviderError as exc:
-        failure = _EmbeddingAdapterFailure("provider", type(exc).__name__)
-    except ChatAPIError as exc:
-        status_code = getattr(exc, "status_code", None)
-        try:
-            status_code = int(status_code) if status_code is not None else None
-        except (TypeError, ValueError):
-            status_code = None
-        failure = _EmbeddingAdapterFailure(
-            "authentication" if status_code in {401, 403} else "http",
-            type(exc).__name__,
-            status_code,
-        )
-    except HTTPException as exc:
-        failure = _EmbeddingAdapterFailure(
-            "authentication" if exc.status_code in {401, 403} else "http",
-            type(exc).__name__,
-            exc.status_code,
-        )
-    except EmbeddingDomainError as exc:
-        failure = _EmbeddingAdapterFailure("provider", type(exc).__name__)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
-    return result, failure
-
-
-async def _execute_embeddings_adapter_with_oauth_retry(
-    adapter: object,
-    texts: list[str],
-    *,
-    provider: str,
-    model: str,
-    dimensions: int | None,
-    credentials: ResolvedByokCredentials,
-    refresh_credentials: Callable[[], Awaitable[ResolvedByokCredentials]] | None,
-) -> tuple[object | None, _EmbeddingAdapterFailure | None, ResolvedByokCredentials]:
-    """Execute an adapter and retry one OpenAI OAuth 401 with a fresh snapshot."""
-
-    def _touch_valid_late_result(
-        snapshot: ResolvedByokCredentials,
-    ) -> Callable[[Any], Awaitable[None]]:
-        async def _touch(result: Any) -> None:
-            if _extract_validated_adapter_vectors(result, expected=len(texts)) is not None:
-                await snapshot.touch_last_used()
-
-        return _touch
-
-    try:
-        request = _build_embeddings_adapter_request(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-        )
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        return None, _EmbeddingAdapterFailure("execution", type(exc).__name__), credentials
-
-    result, failure = await _invoke_embeddings_adapter(
-        adapter,
-        request,
-        on_cancel_result=_touch_valid_late_result(credentials),
-    )
-    should_refresh = (
-        failure is not None
-        and failure.kind == "authentication"
-        and failure.status_code == 401
-        and provider == "openai"
-        and getattr(credentials, "auth_source", None) == "oauth"
-        and refresh_credentials is not None
-    )
-    if not should_refresh:
-        return result, failure, credentials
-
-    try:
-        refreshed = await refresh_credentials()
-    except HTTPException as exc:
-        _record_oauth_401_retry(provider, "refresh_failed")
-        raise exc from None
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        _record_oauth_401_retry(provider, "refresh_failed")
-        return (
-            None,
-            _EmbeddingAdapterFailure("authentication", type(exc).__name__, 401),
-            credentials,
-        )
-    if not getattr(refreshed, "api_key", None):
-        _record_oauth_401_retry(provider, "refresh_missing_api_key")
-        return None, failure, credentials
-
-    try:
-        retry_request = _build_embeddings_adapter_request(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=refreshed,
-        )
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        _record_oauth_401_retry(provider, "retry_failed")
-        return None, _EmbeddingAdapterFailure("execution", type(exc).__name__), refreshed
-    retry_result, retry_failure = await _invoke_embeddings_adapter(
-        adapter,
-        retry_request,
-        on_cancel_result=_touch_valid_late_result(refreshed),
-    )
-    if retry_failure is None:
-        _record_oauth_401_retry(provider, "success")
-    elif retry_failure.kind == "authentication" and retry_failure.status_code == 401:
-        _record_oauth_401_retry(provider, "retry_auth_failed")
-        retry_failure = failure
-    else:
-        _record_oauth_401_retry(provider, "retry_failed")
-    return retry_result, retry_failure, refreshed
-
-
 # ---------------------------------------------------------------------------
 # On-demand vector compaction (admin only)
 # ---------------------------------------------------------------------------
@@ -1278,936 +337,6 @@ async def get_embeddings_providers_config(current_user: User = Depends(get_reque
         raise HTTPException(status_code=500, detail="Failed to load embeddings configuration") from e
 
 # ============================================================================
-# Enhanced Embedding Function with Circuit Breaker
-# ============================================================================
-
-
-class _EndpointEmbeddingCache:
-    def __init__(self, should_bypass: Callable[[], bool] | None = None) -> None:
-        self._should_bypass = should_bypass or (lambda: False)
-
-    async def get(self, key: str) -> list[float] | None:
-        if self._should_bypass():
-            return None
-        return await _runtime.embedding_cache.get(key)
-
-    async def set(self, key: str, value: list[float]) -> object:
-        if self._should_bypass():
-            return None
-        return await _runtime.embedding_cache.set(key, value)
-
-
-class _EndpointEmbeddingExecutor:
-    def __init__(
-        self,
-        *,
-        request: Request,
-        current_user: User,
-        user_metadata: dict[str, Any] | None,
-    ) -> None:
-        self._request = request
-        self._current_user = current_user
-        self._user_metadata = user_metadata
-        self._credential_cache: dict[tuple[str, str], ResolvedByokCredentials] = {}
-        self._touched_credentials: set[tuple[str, object]] = set()
-
-    async def create(
-        self,
-        texts: list[str],
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-    ) -> list[list[float]] | EmbeddingExecutorOutput:
-        provider = (provider or "").strip().lower()
-        try:
-            provider_enum = EmbeddingProvider(provider)
-        except ValueError as exc:
-            raise EmbeddingPolicyError(
-                "unknown_provider",
-                f"Unknown provider: {provider}",
-                provider=provider,
-                model=model,
-            ) from exc
-
-        credentials = await self._resolve_provider_credentials(provider, model)
-        self._ensure_provider_key(provider, model, credentials)
-
-        try:
-            vectors = await self._create_provider_batches(
-                texts,
-                provider_enum,
-                provider=provider,
-                model=model,
-                dimensions=dimensions,
-                credentials=credentials,
-            )
-        except HTTPException as exc:
-            if not (
-                provider == "openai"
-                and getattr(credentials, "auth_source", None) == "oauth"
-                and _is_http_401_error(exc)
-            ):
-                provider_auth_status = _runtime._provider_auth_status_code(exc)
-                if provider_auth_status is not None:
-                    _runtime._raise_provider_auth_http_exception(provider_auth_status)
-                if _is_nonretryable_provider_http_error(exc):
-                    raise
-                raise _http_exception_to_embedding_domain_error(exc, provider, model) from exc
-            try:
-                refreshed_credentials = await self._resolve_provider_credentials(
-                    provider,
-                    model,
-                    force_oauth_refresh=True,
-                )
-            except HTTPException:
-                _record_oauth_401_retry(provider, "refresh_failed")
-                raise
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                _record_oauth_401_retry(provider, "refresh_failed")
-                _runtime._raise_provider_auth_http_exception(
-                    _runtime._provider_auth_status_code(exc)
-                )
-            if not getattr(refreshed_credentials, "api_key", None):
-                _record_oauth_401_retry(provider, "refresh_missing_api_key")
-                _runtime._raise_provider_auth_http_exception(
-                    _runtime._provider_auth_status_code(exc)
-                )
-            try:
-                vectors = await self._create_provider_batches(
-                    texts,
-                    provider_enum,
-                    provider=provider,
-                    model=model,
-                    dimensions=dimensions,
-                    credentials=refreshed_credentials,
-                )
-            except HTTPException as retry_exc:
-                retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
-                if retry_auth_status is not None:
-                    if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
-                        _record_oauth_401_retry(provider, "retry_auth_failed")
-                    else:
-                        _record_oauth_401_retry(provider, "retry_failed")
-                    _runtime._raise_provider_auth_http_exception(retry_auth_status)
-                _record_oauth_401_retry(provider, "retry_failed")
-                if _is_nonretryable_provider_http_error(retry_exc):
-                    raise
-                raise _http_exception_to_embedding_domain_error(retry_exc, provider, model) from retry_exc
-            _record_oauth_401_retry(provider, "success")
-            credentials = refreshed_credentials
-        except EmbeddingDomainError:
-            raise
-        except EmbeddingsRateLimitError as exc:
-            raise EmbeddingRateLimitError(
-                "provider_rate_limited",
-                "Rate limit exceeded",
-                retryable=True,
-                provider=provider,
-                model=model,
-                retry_after=getattr(exc, "retry_after", None),
-            ) from exc
-        except CircuitBreakerError as exc:
-            raise EmbeddingExecutionError(
-                "circuit_breaker_open",
-                "Embedding provider circuit breaker is open",
-                retryable=True,
-                provider=provider,
-                model=model,
-                cause_class=type(exc).__name__,
-            ) from exc
-        except (NetworkError, RetryExhaustedError, ConnectionError, TimeoutError) as exc:
-            raise EmbeddingProviderError(
-                "provider_unavailable",
-                "Embedding provider unavailable",
-                retryable=True,
-                provider=provider,
-                model=model,
-                cause_class=type(exc).__name__,
-            ) from exc
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            raise EmbeddingExecutionError(
-                "internal_execution_failure",
-                "Embedding provider execution failed",
-                retryable=True,
-                provider=provider,
-                model=model,
-                cause_class=type(exc).__name__,
-            ) from exc
-
-        vectors = self._validate_vector_count(
-            vectors,
-            expected=len(texts),
-            provider=provider,
-            model=model,
-        )
-        await self._touch_credentials(credentials, provider)
-        return vectors
-
-    async def create_adapter(
-        self,
-        texts: list[str],
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-    ) -> EmbeddingExecutorOutput | None:
-        provider = (provider or "").strip().lower()
-        try:
-            EmbeddingProvider(provider)
-        except ValueError as exc:
-            raise EmbeddingPolicyError(
-                "unknown_provider",
-                f"Unknown provider: {provider}",
-                provider=provider,
-                model=model,
-            ) from exc
-
-        credentials = await self._resolve_provider_credentials(provider, model)
-        self._ensure_provider_key(provider, model, credentials)
-        adapter_vectors = await self._try_adapter_execution(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-        )
-        if adapter_vectors is not None:
-            credentials = self._credential_cache.get(
-                self._credential_cache_key(provider, model),
-                credentials,
-            )
-            await self._touch_credentials(credentials, provider)
-            return EmbeddingExecutorOutput(
-                adapter_vectors,
-                embeddings_from_adapter=True,
-            )
-        return None
-
-    async def _resolve_provider_credentials(
-        self,
-        provider: str,
-        model: str,
-        *,
-        force_oauth_refresh: bool = False,
-    ) -> ResolvedByokCredentials:
-        cache_key = self._credential_cache_key(provider, model)
-        cached = self._credential_cache.get(cache_key)
-        if cached is not None and not force_oauth_refresh:
-            return cached
-        credentials = await _resolve_embeddings_byok(
-            provider,
-            self._current_user,
-            self._request,
-            model=model,
-            force_oauth_refresh=force_oauth_refresh,
-            rejected_credentials=(cached if force_oauth_refresh else None),
-        )
-        self._credential_cache[cache_key] = credentials
-        return credentials
-
-    @staticmethod
-    def _credential_cache_key(provider: str, model: str) -> tuple[str, str]:
-        """Return the normalized provider and exact dispatched-model identity."""
-        return (provider or "").strip().lower(), model or ""
-
-    async def preflight_provider(self, provider: str, model: str) -> None:
-        credentials = await self._resolve_provider_credentials(provider, model)
-        self._ensure_provider_key(provider, model, credentials)
-
-    async def touch_resolved_credentials(self, provider: str, model: str) -> None:
-        provider_key = (provider or "").strip().lower()
-        if not provider_key:
-            return
-        credentials = self._credential_cache.get(
-            self._credential_cache_key(provider_key, model)
-        )
-        if credentials is not None:
-            await self._touch_credentials(credentials, provider_key)
-
-    def has_cache_sensitive_credentials(self) -> bool:
-        """Return whether this request has credentials unsafe for shared caching."""
-        return any(
-            _credentials_require_cache_isolation(credentials)
-            for credentials in self._credential_cache.values()
-        )
-
-    def backend_identity(self, provider: str, model: str) -> str | None:
-        """Return a cache backend identity using any resolved BYOK endpoint config."""
-        provider_key = (provider or "").strip().lower()
-        credentials = self._credential_cache.get(
-            self._credential_cache_key(provider_key, model)
-        )
-        try:
-            return _orchestrator_backend_identity(provider_key, model, credentials)
-        except TypeError:
-            return _orchestrator_backend_identity(provider_key, model)
-
-    @staticmethod
-    def _ensure_provider_key(
-        provider: str,
-        model: str,
-        credentials: ResolvedByokCredentials,
-    ) -> None:
-        if provider in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
-            if not _should_skip_missing_key(provider, credentials):
-                raise EmbeddingProviderError(
-                    "missing_provider_credentials",
-                    f"Embeddings provider '{provider}' requires an API key.",
-                    provider=provider,
-                    model=model,
-                )
-
-    async def _try_adapter_execution(
-        self,
-        texts: list[str],
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-        credentials: ResolvedByokCredentials,
-    ) -> list[list[float]] | None:
-        try:
-            adapters_enabled = is_truthy(os.getenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", ""))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            adapters_enabled = False
-        if not adapters_enabled:
-            return None
-
-        adapter = None
-        lookup_failure: _EmbeddingAdapterFailure | None = None
-        try:
-            adapter = _sync_embeddings_adapter(provider)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            lookup_failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
-        if lookup_failure is not None:
-            logger.debug(
-                "Embeddings adapter lookup failed",
-                extra=_safe_adapter_failure_metadata(lookup_failure),
-            )
-            raise _adapter_failure_to_domain_error(lookup_failure, provider, model)
-        if adapter is None:
-            return None
-
-        async def _refresh_credentials() -> ResolvedByokCredentials:
-            return await self._resolve_provider_credentials(
-                provider,
-                model,
-                force_oauth_refresh=True,
-            )
-
-        result, failure, _used_credentials = await _execute_embeddings_adapter_with_oauth_retry(
-            adapter,
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-            refresh_credentials=_refresh_credentials,
-        )
-        if failure is not None:
-            logger.debug(
-                "Embeddings adapter execution failed",
-                extra=_safe_adapter_failure_metadata(failure),
-            )
-            if failure.kind == "unavailable":
-                return None
-            if failure.kind == "authentication":
-                _runtime._raise_provider_auth_http_exception(failure.status_code)
-            raise _adapter_failure_to_domain_error(failure, provider, model)
-
-        vectors = self._extract_adapter_vectors(result, expected=len(texts))
-        if vectors is not None:
-            return vectors
-        raise EmbeddingProviderError(
-            "provider_malformed_response",
-            "Embedding provider returned an invalid response",
-            provider=provider,
-            model=model,
-        )
-
-    @staticmethod
-    def _extract_adapter_vectors(result: object, *, expected: int) -> list[list[float]] | None:
-        return _extract_validated_adapter_vectors(result, expected=expected)
-
-    async def _create_provider_batches(
-        self,
-        texts: list[str],
-        provider_enum: EmbeddingProvider,
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-        credentials: ResolvedByokCredentials,
-    ) -> list[list[float]]:
-        if (
-            provider == "openai"
-            and env_flag_enabled("TESTING")
-            and not env_flag_enabled("USE_REAL_OPENAI_IN_TESTS")
-        ):
-            return _synthesize_openai_embeddings(texts, model)
-
-        config = _runtime.build_provider_config(
-            provider_enum,
-            model,
-            credentials.api_key,
-            _resolve_embeddings_adapter_base_url(provider, credentials),
-            dimensions,
-        )
-        config["_runtime_credentials_resolved"] = True
-        config["_runtime_credentials_private"] = _credentials_require_cache_isolation(
-            credentials
-        )
-        all_vectors: list[list[float]] = []
-        for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
-            batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
-            batch_vectors = await _await_explicit_sync_embeddings(
-                _runtime.create_embeddings_with_circuit_breaker(
-                    batch_texts,
-                    provider,
-                    model,
-                    config,
-                    metadata=self._user_metadata,
-                    dimensions=dimensions,
-                ),
-                provider=provider,
-                expected=len(batch_texts),
-                on_valid_late_result=lambda: self._touch_credentials(
-                    credentials,
-                    provider,
-                ),
-            )
-            batch_vectors = self._validate_vector_count(
-                batch_vectors,
-                expected=len(batch_texts),
-                provider=provider,
-                model=model,
-            )
-            await self._touch_credentials(credentials, provider)
-            all_vectors.extend(batch_vectors)
-        return all_vectors
-
-    @staticmethod
-    def _validate_vector_count(
-        vectors: object,
-        *,
-        expected: int,
-        provider: str,
-        model: str,
-    ) -> list[list[float]]:
-        validated = validated_embedding_vectors(vectors, expected=expected)
-        if validated is None:
-            count: int | str = len(vectors) if isinstance(vectors, list) else "invalid"
-            raise EmbeddingProviderError(
-                "provider_malformed_response",
-                f"Embedding provider returned {count} embeddings, expected {expected} for batch",
-                provider=provider,
-                model=model,
-            )
-        return validated
-
-    async def _touch_credentials(self, credentials: ResolvedByokCredentials, provider: str) -> None:
-        provider_key = (provider or "").strip().lower()
-        generation = getattr(credentials, "_credential_generation", None)
-        snapshot_key: object = (
-            generation
-            if isinstance(generation, str) and generation.strip()
-            else id(credentials)
-        )
-        usage_key = (provider_key, snapshot_key)
-        if usage_key in self._touched_credentials:
-            return
-        self._touched_credentials.add(usage_key)
-        touch_last_used = getattr(credentials, "touch_last_used", None)
-        if not callable(touch_last_used):
-            return
-        try:
-            result = touch_last_used()
-            if asyncio.iscoroutine(result):
-                await await_owned_worker(result)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(
-                "BYOK touch_last_used failed provider={} error_type={}",
-                provider_key or "unknown",
-                type(exc).__name__,
-            )
-
-
-def _synthesize_openai_embeddings(texts: list[str], model: str) -> list[list[float]]:
-    dim = 3072 if "3-large" in (model or "").lower() else 1536
-    embeddings: list[list[float]] = []
-    for text in texts:
-        seed = int(hashlib.sha256((model + "|" + text).encode("utf-8")).hexdigest()[:16], 16)
-        rng = np.random.default_rng(seed)
-        vec = rng.standard_normal(dim, dtype=np.float32)
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        embeddings.append(vec.tolist())
-    return embeddings
-
-
-def _http_exception_to_embedding_domain_error(
-    exc: HTTPException,
-    provider: str,
-    model: str,
-) -> EmbeddingDomainError:
-    detail = getattr(exc, "detail", None)
-    message = str(detail if not isinstance(detail, dict) else detail.get("message") or detail)
-    if (
-        exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-        and isinstance(detail, dict)
-        and detail.get("error_code") == "missing_provider_credentials"
-    ):
-        return EmbeddingProviderError(
-            "missing_provider_credentials",
-            str(detail.get("message") or f"Embeddings provider '{provider}' requires an API key."),
-            provider=provider,
-            model=model,
-        )
-    if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-        retry_after = None
-        try:
-            retry_after = int((getattr(exc, "headers", None) or {}).get("Retry-After") or 0) or None
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            retry_after = None
-        return EmbeddingRateLimitError(
-            "provider_rate_limited",
-            message,
-            retryable=True,
-            provider=provider,
-            model=model,
-            retry_after=retry_after,
-        )
-    if exc.status_code == status.HTTP_502_BAD_GATEWAY:
-        return EmbeddingProviderError(
-            "provider_malformed_response",
-            message,
-            provider=provider,
-            model=model,
-        )
-    if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
-        return EmbeddingProviderError(
-            "provider_unavailable",
-            message,
-            retryable=True,
-            provider=provider,
-            model=model,
-        )
-    if exc.status_code == status.HTTP_400_BAD_REQUEST:
-        return EmbeddingInputError(
-            "invalid_input_type",
-            message,
-            provider=provider,
-            model=model,
-        )
-    return EmbeddingExecutionError(
-        "internal_execution_failure",
-        message,
-        retryable=True,
-        provider=provider,
-        model=model,
-    )
-
-
-def _safe_adapter_failure_metadata(
-    failure: _EmbeddingAdapterFailure,
-) -> dict[str, Any]:
-    """Return the already-bounded metadata from an adapter invocation failure."""
-    metadata: dict[str, Any] = {
-        "failure_kind": failure.kind,
-        "error_type": failure.error_type,
-    }
-    if failure.status_code is not None:
-        metadata["status_code"] = failure.status_code
-    return metadata
-
-
-def _adapter_failure_to_domain_error(
-    failure: _EmbeddingAdapterFailure,
-    provider: str,
-    model: str,
-) -> EmbeddingDomainError:
-    """Convert non-sensitive adapter failure metadata into a public domain error."""
-    if failure.kind == "bad_request" or failure.status_code == 400:
-        return EmbeddingInputError(
-            "invalid_input_type",
-            "Invalid embedding provider request",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.kind == "configuration":
-        return EmbeddingProviderError(
-            "provider_unavailable",
-            "Embedding provider configuration invalid",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.status_code == 429:
-        return EmbeddingRateLimitError(
-            "provider_rate_limited",
-            "Embedding provider rate limited the request",
-            retryable=True,
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.status_code == 502:
-        return EmbeddingProviderError(
-            "provider_malformed_response",
-            "Embedding provider returned an invalid response",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    return EmbeddingProviderError(
-        "provider_unavailable",
-        "Embedding provider request failed",
-        retryable=True,
-        provider=provider,
-        model=model,
-        cause_class=failure.error_type,
-    )
-
-
-def _is_nonretryable_provider_http_error(exc: HTTPException) -> bool:
-    try:
-        code = int(getattr(exc, "status_code", 0) or 0)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return False
-    return 400 <= code < 500 and code != status.HTTP_429_TOO_MANY_REQUESTS
-
-
-def _record_orchestrator_dimension_adjustment(provider: str, model: str, method: str) -> None:
-    _policy.embedding_dimension_adjustments_total.labels(
-        provider=provider,
-        model=model,
-        method=method,
-    ).inc()
-
-
-def _record_orchestrator_cache_hits(outcome: EmbeddingExecutionOutcome) -> None:
-    """Record cache hits from the orchestrator path on the legacy metric."""
-    try:
-        cache_hits = int(outcome.cache_hits or 0)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        cache_hits = 0
-    if cache_hits <= 0:
-        return
-    try:
-        _runtime.embedding_cache_hits.labels(
-            provider=outcome.provider,
-            model=outcome.model,
-        ).inc(cache_hits)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-
-def _build_embedding_request_orchestrator(
-    *,
-    request: Request,
-    current_user: User,
-    user_metadata: dict[str, Any] | None,
-    context: EmbeddingRequestContext,
-    executor: _EndpointEmbeddingExecutor | None = None,
-) -> EmbeddingRequestOrchestrator:
-    try:
-        settings_config = _config.settings.get("EMBEDDING_CONFIG", {}) or {}
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        settings_config = {}
-    settings_config = settings_config if isinstance(settings_config, dict) else {}
-
-    max_tokens = 8192
-    try:
-        intent = resolve_provider_model(
-            context.model_field,
-            context.provider_header,
-            settings_config=settings_config,
-            require_model=True,
-            guess_provider=_policy.guess_provider_for_model,
-        )
-        max_tokens = _policy._get_model_max_tokens(intent.provider, intent.model)
-    except EmbeddingPolicyError:
-        pass
-
-    endpoint_executor = executor or _EndpointEmbeddingExecutor(
-        request=request,
-        current_user=current_user,
-        user_metadata=user_metadata,
-    )
-
-    return EmbeddingRequestOrchestrator(
-        count_tokens=_policy.count_tokens,
-        tokens_to_texts=_policy.tokens_to_texts,
-        cache_key_fn=_runtime.get_cache_key,
-        cache=_EndpointEmbeddingCache(endpoint_executor.has_cache_sensitive_credentials),
-        executor=endpoint_executor,
-        settings_config=settings_config,
-        max_tokens=max_tokens,
-        implemented_providers=_policy.IMPLEMENTED_PROVIDERS,
-        allowed_providers=_policy._get_allowed_providers(),
-        allowed_models=_policy._get_allowed_models(),
-        enforce_policy=_policy._should_enforce_policy_for_request(request, current_user),
-        allow_fallback_with_header=_policy._allow_fallback_with_header(),
-        settings_fallback_chain=_policy._embedding_policy_setting("EMBEDDINGS_FALLBACK_CHAIN", {}) or {},
-        settings_fallback_model_map=_policy._embedding_policy_setting("EMBEDDINGS_FALLBACK_MODEL_MAP", None),
-        dimension_policy=_policy._dimension_policy(),
-        guess_provider=_policy.guess_provider_for_model,
-        backend_identity_resolver=endpoint_executor.backend_identity,
-        record_dimension_adjustment=(
-            None
-            if context.encoding_format == "base64"
-            else _record_orchestrator_dimension_adjustment
-        ),
-        provider_preflight=endpoint_executor.preflight_provider,
-        execution_path="adapter" if context.adapters_enabled else "legacy",
-    )
-
-
-def _build_embedding_inline_workflow_runner(
-    orchestrator: EmbeddingRequestOrchestrator,
-    *,
-    pre_execute: PreExecuteHook | None = None,
-) -> EmbeddingInlineWorkflowRunner:
-    """Build the inline workflow runner for the feature-flagged embeddings path."""
-    return _workflow_runner.EmbeddingInlineWorkflowRunner(
-        orchestrator.preparation_pipeline,
-        orchestrator.execution_coordinator,
-        pre_execute=pre_execute,
-    )
-
-
-def _orchestrator_backend_identity(
-    provider: str,
-    model: str,
-    credentials: ResolvedByokCredentials | None = None,
-) -> str | None:
-    try:
-        provider_enum = EmbeddingProvider(provider)
-        config = _runtime.build_provider_config(
-            provider_enum,
-            model,
-            getattr(credentials, "api_key", None),
-            _resolve_credentials_api_url(provider, credentials),
-            None,
-        )
-        return _runtime._normalize_cache_backend_identity(config, provider)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return None
-
-
-def _build_embedding_request_context(
-    *,
-    request: Request,
-    embedding_request: CreateEmbeddingRequest,
-    current_user: User,
-    x_provider: str | None,
-) -> EmbeddingRequestContext:
-    request_id = None
-    try:
-        request_id = (
-            getattr(request.state, "request_id", None)
-            or request.headers.get("X-Request-ID")
-        )
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        request_id = None
-    return EmbeddingRequestContext(
-        user_id=getattr(current_user, "id", None),
-        model_field=embedding_request.model,
-        provider_header=x_provider,
-        dimensions=embedding_request.dimensions,
-        encoding_format=embedding_request.encoding_format,
-        request_id=request_id,
-        endpoint_path=str(getattr(getattr(request, "url", None), "path", "/api/v1/embeddings")),
-        testing=env_flag_enabled("TESTING") or is_test_mode(),
-        adapters_enabled=is_truthy(os.getenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "")),
-    )
-
-
-def _embedding_domain_error_to_http(exc: EmbeddingDomainError) -> HTTPException | JSONResponse:
-    if exc.code == "input_too_long":
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content={
-                "error": "input_too_long",
-                "message": exc.message,
-                "details": exc.details,
-            },
-        )
-
-    if exc.code in {
-        "empty_input",
-        "invalid_input_type",
-        "too_many_inputs",
-        "invalid_token_array",
-        "unknown_provider",
-        "provider_model_mismatch",
-        "invalid_dimensions",
-        "model_required",
-    } or isinstance(exc, EmbeddingInputError):
-        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
-
-    if exc.code in {"provider_denied", "model_denied"}:
-        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message)
-
-    if exc.code == "provider_unsupported":
-        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
-
-    if exc.code == "provider_rate_limited" or isinstance(exc, EmbeddingRateLimitError):
-        headers = None
-        if exc.retry_after is not None:
-            headers = {"Retry-After": str(int(exc.retry_after))}
-        return HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=exc.message,
-            headers=headers,
-        )
-
-    if exc.code == "missing_provider_credentials":
-        provider = exc.provider or "unknown"
-        return HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "error_code": "missing_provider_credentials",
-                "message": exc.message or f"Embeddings provider '{provider}' requires an API key.",
-            },
-        )
-
-    if exc.code == "provider_malformed_response":
-        return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=exc.message)
-
-    if exc.code in {
-        "provider_unavailable",
-        "fallback_exhausted",
-        "circuit_breaker_open",
-        "internal_execution_failure",
-    }:
-        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message)
-
-    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=exc.message)
-
-
-async def _reserve_embedding_rg_tokens(
-    *,
-    request: Request,
-    current_user: User,
-    token_total: int,
-) -> tuple[Any | None, str | None, str | None, int]:
-    try:
-        rg_governor = getattr(request.app.state, "rg_governor", None)
-        rg_loader = getattr(request.app.state, "rg_policy_loader", None)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return None, None, None, 0
-
-    if rg_governor is None or rg_loader is None:
-        return None, None, None, 0
-
-    try:
-        policy_id = str(getattr(request.state, "rg_policy_id", None) or "embeddings.default")
-        # Never the client's X-Request-ID: a repeated op_id replays the cached reservation.
-        op_id = str(uuid.uuid4())
-        entity = derive_entity_key(request)
-        try:
-            entity_scope, entity_value = entity.split(":", 1)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            user_id = resolve_user_id_for_request(
-                current_user,
-                error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-            entity_scope, entity_value = "user", str(user_id)
-
-        daily_cap = 0
-        try:
-            pol = rg_loader.get_policy(policy_id) or {}
-            daily_cap = int((pol.get("tokens") or {}).get("daily_cap") or 0)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            daily_cap = 0
-        if daily_cap > 0:
-            await backfill_legacy_tokens_to_ledger(
-                entity_scope=str(entity_scope),
-                entity_value=str(entity_value),
-            )
-
-        reserved_units = max(1, int(token_total or 0))
-        dec, handle_id = await rg_governor.reserve(
-            RGRequest(
-                entity=entity,
-                categories={"tokens": {"units": int(reserved_units)}},
-                tags={"policy_id": policy_id, "endpoint": request.url.path},
-            ),
-            op_id=op_id,
-        )
-        if not bool(getattr(dec, "allowed", False)):
-            retry_after = int(getattr(dec, "retry_after", None) or 1)
-            headers = {"Retry-After": str(retry_after)}
-            try:
-                pol = rg_loader.get_policy(policy_id) or {}
-                per_min = int((pol.get("tokens") or {}).get("per_min") or 0)
-                limit_val = per_min or int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                if limit_val:
-                    headers.update(
-                        {
-                            "X-RateLimit-Limit": str(limit_val),
-                            "X-RateLimit-Remaining": "0",
-                            "X-RateLimit-Reset": str(retry_after),
-                        }
-                    )
-                    if per_min > 0:
-                        headers.update(
-                            {
-                                "X-RateLimit-PerMinute-Limit": str(per_min),
-                                "X-RateLimit-PerMinute-Remaining": "0",
-                                "X-RateLimit-Tokens-Remaining": "0",
-                            }
-                        )
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded",
-                headers=headers,
-            )
-        return rg_governor, str(handle_id), op_id, reserved_units
-    except HTTPException:
-        raise
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as rg_exc:
-        logger.debug(f"RG tokens reserve skipped: {rg_exc}")
-        return None, None, None, 0
-
-
-def _prepared_total_tokens(prepared: Any) -> int:
-    normalized = getattr(prepared, "normalized_input", None)
-    if normalized is None:
-        normalized = getattr(prepared, "normalized", None)
-    return int(getattr(normalized, "total_tokens", None) or getattr(prepared, "total_tokens", 0) or 0)
-
-
-def _format_embedding_result_data(
-    vectors: Sequence[Sequence[float]],
-    encoding_format: str | None,
-    *,
-    embeddings_from_adapter: bool = False,
-) -> list[EmbeddingData]:
-    output_data: list[EmbeddingData] = []
-    fmt = encoding_format or "float"
-    for index, embedding in enumerate(vectors):
-        embedding_values = list(embedding)
-        arr, did_l2 = _policy.decide_and_apply_l2(
-            embedding_values,
-            fmt,
-            embeddings_from_adapter=embeddings_from_adapter,
-        )
-        if fmt == "base64":
-            processed_value = base64.b64encode(arr.tobytes()).decode("utf-8")
-        else:
-            processed_value = arr.tolist() if did_l2 else embedding_values
-        output_data.append(EmbeddingData(embedding=processed_value, index=index))
-    return output_data
-
-
-# ============================================================================
 # API Endpoints
 # ============================================================================
 
@@ -2235,7 +364,7 @@ async def create_embedding_endpoint(
     response: Response = None
 ):
     if env_flag_enabled("EMBEDDINGS_ORCHESTRATOR_ENABLED"):
-        return await _create_embedding_with_orchestrator(
+        return await _requests._create_embedding_with_orchestrator(
             request=request,
             embedding_request=embedding_request,
             current_user=current_user,
@@ -2243,7 +372,7 @@ async def create_embedding_endpoint(
             x_provider=x_provider,
             response=response,
         )
-    return await _create_embedding_legacy(
+    return await _requests._create_embedding_legacy(
         request=request,
         embedding_request=embedding_request,
         current_user=current_user,
@@ -2252,855 +381,6 @@ async def create_embedding_endpoint(
         response=response,
     )
 
-
-async def _create_embedding_with_orchestrator(
-    *,
-    request: Request,
-    embedding_request: CreateEmbeddingRequest,
-    current_user: User,
-    background_tasks: BackgroundTasks,
-    x_provider: str | None,
-    response: Response | None,
-) -> CreateEmbeddingResponse | JSONResponse:
-    """Create embeddings through the feature-flagged inline workflow."""
-    _ = background_tasks
-    if not _engine_execution.EMBEDDINGS_AVAILABLE:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Embeddings service unavailable; dependencies not installed",
-        )
-
-    active_embedding_requests.inc()
-    start_time = time.time()
-    rg_governor = None
-    rg_handle_id: str | None = None
-    rg_commit_op_id: str | None = None
-    rg_reserved_units = 0
-    rg_actual_units = 0
-
-    try:
-        exc = await _check_backpressure_and_quotas(request, current_user)
-        if exc is not None:
-            raise exc
-
-        user_metadata = _build_user_metadata(current_user)
-        context = _build_embedding_request_context(
-            request=request,
-            embedding_request=embedding_request,
-            current_user=current_user,
-            x_provider=x_provider,
-        )
-        endpoint_executor = _EndpointEmbeddingExecutor(
-            request=request,
-            current_user=current_user,
-            user_metadata=user_metadata,
-        )
-        orchestrator = _build_embedding_request_orchestrator(
-            request=request,
-            current_user=current_user,
-            user_metadata=user_metadata,
-            context=context,
-            executor=endpoint_executor,
-        )
-
-        mapped_domain_error: HTTPException | None = None
-        try:
-            async def _reserve_before_execute(prepared: PreparedEmbeddingRequest) -> None:
-                """Reserve RG units after planning and before cache/provider execution."""
-                nonlocal rg_governor, rg_handle_id, rg_commit_op_id, rg_reserved_units
-                rg_reserved_units = max(1, _prepared_total_tokens(prepared))
-                rg_governor, rg_handle_id, rg_commit_op_id, rg_reserved_units = await _reserve_embedding_rg_tokens(
-                    request=request,
-                    current_user=current_user,
-                    token_total=rg_reserved_units,
-                )
-
-            workflow_runner = _build_embedding_inline_workflow_runner(
-                orchestrator,
-                pre_execute=_reserve_before_execute,
-            )
-            outcome = await workflow_runner.run(embedding_request.input, context)
-        except EmbeddingDomainError as domain_exc:
-            mapped = _embedding_domain_error_to_http(domain_exc)
-            if isinstance(mapped, JSONResponse):
-                return mapped
-            mapped_domain_error = mapped
-        if mapped_domain_error is not None:
-            raise mapped_domain_error
-
-        await endpoint_executor.touch_resolved_credentials(outcome.provider, outcome.model)
-        _record_orchestrator_cache_hits(outcome)
-        rg_actual_units = int(outcome.total_tokens or outcome.prompt_tokens or rg_reserved_units)
-        for header_name, header_value in _result_mapping.map_embedding_response_headers(outcome).items():
-            if response is not None:
-                response.headers[str(header_name)] = str(header_value)
-
-        output_data = _format_embedding_result_data(
-            outcome.vectors,
-            embedding_request.encoding_format,
-            embeddings_from_adapter=outcome.embeddings_from_adapter,
-        )
-
-        duration = time.time() - start_time
-        embedding_request_duration.labels(
-            provider=outcome.provider,
-            model=outcome.model,
-        ).observe(duration)
-        embedding_requests_total.labels(
-            provider=outcome.provider,
-            model=outcome.model,
-            status="success",
-        ).inc()
-
-        logger.info(
-            f"Created {len(output_data)} embeddings",
-            extra={
-                "user_id": current_user.id,
-                "provider": outcome.provider,
-                "model": outcome.model,
-                "duration": duration,
-                "fallback_from": outcome.fallback_from,
-            },
-        )
-
-        try:
-            user_id = getattr(current_user, "id", None)
-            api_key_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    api_key_id = getattr(request.state, "api_key_id", None)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                api_key_id = None
-            await log_llm_usage(
-                user_id=user_id,
-                key_id=api_key_id,
-                request=request,
-                endpoint=f"{request.method}:{request.url.path}",
-                operation="embeddings",
-                provider=outcome.provider,
-                model=outcome.model,
-                status=200,
-                latency_ms=int(duration * 1000),
-                prompt_tokens=int(outcome.prompt_tokens or 0),
-                completion_tokens=0,
-                total_tokens=int(outcome.total_tokens or 0),
-                request_id=(
-                    getattr(getattr(request, "state", None), "request_id", None)
-                    or request.headers.get("X-Request-ID")
-                ),
-            )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        try:
-            if hasattr(request, "state") and response is not None:
-                if getattr(request.state, "rate_limit_limit", None) is not None:
-                    response.headers["X-RateLimit-Limit"] = str(request.state.rate_limit_limit)
-                    response.headers["X-RateLimit-Remaining"] = str(request.state.rate_limit_remaining)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        return CreateEmbeddingResponse(
-            data=output_data,
-            model=(
-                f"{outcome.provider}:{outcome.model}"
-                if outcome.provider != "openai"
-                else outcome.model
-            ),
-            usage=EmbeddingUsage(
-                prompt_tokens=int(outcome.prompt_tokens or 0),
-                total_tokens=int(outcome.total_tokens or 0),
-            ),
-        )
-    finally:
-        try:
-            if rg_governor is not None and rg_handle_id:
-                actual = int(rg_actual_units or rg_reserved_units or 0)
-                actual = max(0, actual)
-                await rg_governor.commit(
-                    rg_handle_id,
-                    actuals={"tokens": int(actual)},
-                    op_id=rg_commit_op_id,
-                )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as rg_commit_exc:
-            logger.debug(f"RG tokens commit skipped/failed: {rg_commit_exc}")
-        active_embedding_requests.dec()
-
-
-async def _create_embedding_legacy(
-    request: Request,
-    embedding_request: CreateEmbeddingRequest = Body(...),
-    current_user: User = Depends(get_request_user),
-    background_tasks: BackgroundTasks = BackgroundTasks(),
-    x_provider: str | None = Header(None, alias="x-provider"),
-    response: Response = None
-):
-    """Create embeddings with circuit breaker protection and enhanced error recovery"""
-
-    if not _engine_execution.EMBEDDINGS_AVAILABLE:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Embeddings service unavailable; dependencies not installed"
-        )
-
-    active_embedding_requests.inc()
-    start_time = time.time()
-
-    user_metadata = _build_user_metadata(current_user)
-    rg_handle_id: str | None = None
-    rg_commit_op_id: str | None = None
-    rg_reserved_units: int = 0
-    rg_actual_units: int = 0
-    rg_governor = None
-
-    try:
-        # Backpressure and tenant quotas
-        exc = await _check_backpressure_and_quotas(request, current_user)
-        if exc is not None:
-            raise exc
-        # Validate provider (defer policy checks until after input validation)
-        provider = x_provider or "openai"
-        model = embedding_request.model
-        if not model:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="model is required",
-            )
-
-        # Auto-detect provider based on model name if not specified
-        if ":" in model:
-            parts = model.split(":", 1)
-            provider = parts[0]
-            model = parts[1]
-        elif not x_provider:  # Only auto-detect if provider not explicitly set
-            # Common HuggingFace model prefixes/patterns
-            huggingface_patterns = [
-                "sentence-transformers/",
-                "BAAI/",
-                "thenlper/",
-                "intfloat/",
-                "hkunlp/",
-                "Qwen/",
-                "microsoft/",
-                "google/",
-                "facebook/",
-                "bert-",
-                "roberta-",
-                "xlm-",
-                "distilbert-",
-                "all-MiniLM-",
-                "all-mpnet-",
-            ]
-
-            for pattern in huggingface_patterns:
-                if model.startswith(pattern) or "/" in model:
-                    openai_models = ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"]
-                    if model not in openai_models:
-                        provider = "huggingface"
-                        break
-
-        provider = (provider or "").lower()
-
-        # Parse and validate input FIRST (before policy checks)
-        texts_to_embed: list[str] = []
-        provided_token_arrays = False
-        provided_token_count = 0
-        token_lengths: list[int] | None = None
-
-        if isinstance(embedding_request.input, str):
-            if not embedding_request.input.strip():
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Input cannot be empty")
-            texts_to_embed = [embedding_request.input]
-        elif isinstance(embedding_request.input, list):
-            if not embedding_request.input:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Input list cannot be empty")
-
-            # Support list[str], list[int], or list[list[int]]
-            if all(isinstance(item, str) for item in embedding_request.input):
-                if len(embedding_request.input) > 2048:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Maximum 2048 inputs allowed")
-                if any(not (item or "").strip() for item in embedding_request.input):  # type: ignore[union-attr]
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Input list cannot contain empty strings",
-                    )
-                texts_to_embed = embedding_request.input  # type: ignore[assignment]
-            elif all(isinstance(item, int) for item in embedding_request.input):
-                # Single token array
-                try:
-                    texts_to_embed, provided_token_count, token_lengths = _policy.tokens_to_texts(embedding_request.input, model)
-                    provided_token_arrays = True
-                    embedding_token_inputs_total.labels(mode="single").inc()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid token array input") from e
-            elif all(isinstance(item, list) for item in embedding_request.input):
-                if len(embedding_request.input) > 2048:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Maximum 2048 inputs allowed")
-                # Batch of token arrays
-                try:
-                    texts_to_embed, provided_token_count, token_lengths = _policy.tokens_to_texts(embedding_request.input, model)
-                    provided_token_arrays = True
-                    embedding_token_inputs_total.labels(mode="batch").inc()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid token array input") from e
-            else:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid input type")
-        else:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid input type")
-
-        # Enforce per-model token length limits (fail-fast)
-        max_tokens = _policy._get_model_max_tokens(provider, model)
-        too_long: list[tuple[int, int]] = []  # (index, token_count)
-        token_total = 0
-        if provided_token_arrays and token_lengths is not None:
-            for idx, tok in enumerate(token_lengths):
-                if tok > max_tokens:
-                    too_long.append((idx, tok))
-            token_total = int(provided_token_count or 0)
-        else:
-            for idx, t in enumerate(texts_to_embed):
-                tok = _policy.count_tokens(t, model)
-                token_total += int(tok or 0)
-                if tok > max_tokens:
-                    too_long.append((idx, tok))
-        if too_long:
-            # Return top-level JSON error object to match tests (not nested under "detail")
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={
-                    "error": "input_too_long",
-                    "message": f"One or more inputs exceed max tokens {max_tokens} for model {model}",
-                    "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
-                }
-            )
-
-        # Provider/model policy enforcement (after input validation)
-        # Enforce allowlists based on config/env; admin may bypass unless STRICT is set.
-        enforce_policy = _policy._should_enforce_policy_for_request(request, current_user)
-        allowed_providers = _policy._get_allowed_providers()
-        allowed_models = _policy._get_allowed_models()
-        policy_decision = _policy._enforce_embedding_policy_decision(
-            provider=provider,
-            model=model,
-            provider_header=x_provider,
-            dimensions=embedding_request.dimensions,
-            encoding_format=embedding_request.encoding_format,
-            enforce_policy=enforce_policy,
-            allowed_providers=allowed_providers,
-            allowed_models=allowed_models,
-        )
-
-        byok_cache: dict[tuple[str, str], ResolvedByokCredentials] = {}
-
-        async def _resolve_provider_credentials(
-            name: str,
-            dispatched_model: str,
-            *,
-            force_oauth_refresh: bool = False,
-        ) -> ResolvedByokCredentials:
-            """Resolve credentials and policy for the exact model to dispatch."""
-            provider_key = (name or "").strip().lower()
-            key = provider_key, dispatched_model or ""
-            cached = byok_cache.get(key)
-            if cached and not force_oauth_refresh:
-                return cached
-            resolved = await _resolve_embeddings_byok(
-                provider_key,
-                current_user,
-                request,
-                model=dispatched_model,
-                force_oauth_refresh=force_oauth_refresh,
-                rejected_credentials=(cached if force_oauth_refresh else None),
-            )
-            byok_cache[key] = resolved
-            return resolved
-
-        # ResourceGovernor tokens enforcement (per-minute + durable tokens/day caps).
-        # Requests are enforced at ingress via RGSimpleMiddleware when enabled; token
-        # accounting needs endpoint-level units.
-        try:
-            rg_governor = getattr(request.app.state, "rg_governor", None)
-            rg_loader = getattr(request.app.state, "rg_policy_loader", None)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            rg_governor = None
-            rg_loader = None
-
-        if rg_governor is not None and rg_loader is not None:
-            try:
-                policy_id = str(getattr(request.state, "rg_policy_id", None) or "embeddings.default")
-                # Never the client's X-Request-ID: a repeated op_id replays the cached reservation.
-                rg_commit_op_id = str(uuid.uuid4())
-
-                entity = derive_entity_key(request)
-                try:
-                    entity_scope, entity_value = entity.split(":", 1)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    user_id = resolve_user_id_for_request(
-                        current_user,
-                        error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    )
-                    entity_scope, entity_value = "user", str(user_id)
-
-                daily_cap = 0
-                try:
-                    pol = rg_loader.get_policy(policy_id) or {}
-                    daily_cap = int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    daily_cap = 0
-                if daily_cap > 0:
-                    await backfill_legacy_tokens_to_ledger(
-                        entity_scope=str(entity_scope),
-                        entity_value=str(entity_value),
-                    )
-
-                rg_reserved_units = max(1, int(token_total or 0))
-                rg_actual_units = int(rg_reserved_units)
-                dec, hid = await rg_governor.reserve(
-                    RGRequest(
-                        entity=entity,
-                        categories={"tokens": {"units": int(rg_reserved_units)}},
-                        tags={"policy_id": policy_id, "endpoint": request.url.path},
-                    ),
-                    op_id=rg_commit_op_id,
-                )
-                if not bool(getattr(dec, "allowed", False)):
-                    retry_after = int(getattr(dec, "retry_after", None) or 1)
-                    headers = {"Retry-After": str(retry_after)}
-                    try:
-                        pol = rg_loader.get_policy(policy_id) or {}
-                        per_min = int((pol.get("tokens") or {}).get("per_min") or 0)
-                        limit_val = per_min or int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                        if limit_val:
-                            headers.update(
-                                {
-                                    "X-RateLimit-Limit": str(limit_val),
-                                    "X-RateLimit-Remaining": "0",
-                                    "X-RateLimit-Reset": str(retry_after),
-                                }
-                            )
-                            if per_min > 0:
-                                headers.update(
-                                    {
-                                        "X-RateLimit-PerMinute-Limit": str(per_min),
-                                        "X-RateLimit-PerMinute-Remaining": "0",
-                                        "X-RateLimit-Tokens-Remaining": "0",
-                                    }
-                                )
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail="Rate limit exceeded",
-                        headers=headers,
-                    )
-                rg_handle_id = hid
-            except HTTPException:
-                raise
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as rg_exc:
-                logger.debug(f"RG tokens reserve skipped: {rg_exc}")
-                rg_handle_id = None
-
-        # Create embeddings
-        # Special-case for OpenAI in test mode: synthesize vectors deterministically
-        use_synthetic_openai = (
-            provider == "openai"
-            and env_flag_enabled("TESTING")
-            and not env_flag_enabled("USE_REAL_OPENAI_IN_TESTS")
-        )
-
-        embeddings: list[list[float]] = []
-        embeddings_from_adapter = False
-        fallback_provider_usage_marked = False
-
-        original_provider = provider
-        original_model = model
-        requested_provider = provider
-
-        # Optional adapter-backed path (Stage 4 wiring): allow routing to
-        # Embeddings adapters when explicitly enabled via env flag. Adapters take
-        # precedence over synthetic OpenAI vectors when enabled to honor explicit
-        # configuration in tests and production.
-        try:
-            adapters_enabled = is_truthy(os.getenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", ""))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            adapters_enabled = False
-        if adapters_enabled:
-            adapter = None
-            lookup_failure: _EmbeddingAdapterFailure | None = None
-            try:
-                adapter = _sync_embeddings_adapter(provider)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-                lookup_failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
-
-            adapter_failure = lookup_failure
-            adapter_fallback_allowed = adapter is None and lookup_failure is None
-            result: object | None = None
-            if adapter is not None and adapter_failure is None:
-                byok_resolution = await _resolve_provider_credentials(provider, model)
-                if provider in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not byok_resolution.api_key:
-                    if not _should_skip_missing_key(provider, byok_resolution):
-                        _raise_missing_embeddings_key(provider)
-
-                async def _refresh_adapter_credentials() -> ResolvedByokCredentials:
-                    return await _resolve_provider_credentials(
-                        provider,
-                        model,
-                        force_oauth_refresh=True,
-                    )
-
-                result, adapter_failure, byok_resolution = (
-                    await _execute_embeddings_adapter_with_oauth_retry(
-                        adapter,
-                        texts_to_embed,
-                        provider=provider,
-                        model=model,
-                        dimensions=embedding_request.dimensions,
-                        credentials=byok_resolution,
-                        refresh_credentials=_refresh_adapter_credentials,
-                    )
-                )
-                byok_cache[(provider.strip().lower(), model)] = byok_resolution
-
-            if adapter_failure is not None:
-                logger.debug(
-                    "Embeddings adapter execution failed",
-                    extra=_safe_adapter_failure_metadata(adapter_failure),
-                )
-                if adapter_failure.kind == "unavailable":
-                    adapter_fallback_allowed = True
-                    adapter_failure = None
-                elif adapter_failure.kind == "authentication":
-                    _runtime._raise_provider_auth_http_exception(
-                        adapter_failure.status_code
-                    )
-                else:
-                    domain_error = _adapter_failure_to_domain_error(
-                        adapter_failure,
-                        provider,
-                        model,
-                    )
-                    mapped_error = _embedding_domain_error_to_http(domain_error)
-                    if isinstance(mapped_error, JSONResponse):
-                        return mapped_error
-                    raise mapped_error
-
-            if (
-                adapter is not None
-                and adapter_failure is None
-                and result is None
-                and not adapter_fallback_allowed
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Embedding provider returned an invalid response",
-                )
-
-            if adapter is not None and adapter_failure is None and result is not None:
-                embs = _extract_validated_adapter_vectors(
-                    result,
-                    expected=len(texts_to_embed),
-                )
-                if embs is not None:
-                    processed: list[list[float]] = []
-                    for vector in embs:
-                        arr, did_l2 = _policy.decide_and_apply_l2(
-                            vector,
-                            embedding_request.encoding_format,
-                            embeddings_from_adapter=True,
-                        )
-                        processed.append(arr.tolist() if did_l2 else vector)
-                    embeddings = processed
-                    embeddings_from_adapter = True
-                else:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Embedding provider returned an invalid response",
-                    )
-
-        if use_synthetic_openai and not embeddings:
-            dim = 1536
-            mid = (model or "").lower()
-            if "3-large" in mid:
-                dim = 3072
-            import numpy as _np
-            embeddings = []
-            for t in texts_to_embed:
-                seed = int(hashlib.sha256((model + "|" + t).encode("utf-8")).hexdigest()[:16], 16)
-                rng = _np.random.default_rng(seed)
-                vec = rng.standard_normal(dim, dtype=_np.float32)
-                nrm = _np.linalg.norm(vec)
-                if nrm > 0:
-                    vec = vec / nrm
-                embeddings.append(vec.tolist())
-        elif not embeddings:
-            # Try provider with fallback chain on failure
-            last_error: Exception | None = None
-            chain = policy_decision.fallback_chain
-            fallback_from: str | None = None
-            for p in chain:
-                try:
-                    if p != provider:
-                        embedding_fallbacks_total.labels(from_provider=provider, to_provider=p).inc()
-                        fallback_from = provider
-                    # Map model id to destination provider if needed
-                    target_model_id = _policy.map_model_for_provider(original_provider, p, original_model)
-                    credentials = await _resolve_provider_credentials(p, target_model_id)
-                    if p in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
-                        if _should_skip_missing_key(p, credentials):
-                            pass
-                        elif p == requested_provider:
-                            _raise_missing_embeddings_key(p)
-                        else:
-                            continue
-                    try:
-                        embeddings = await _create_owned_provider_batches(
-                            texts_to_embed,
-                            provider=p,
-                            model=target_model_id,
-                            dimensions=embedding_request.dimensions,
-                            credentials=credentials,
-                            metadata=user_metadata,
-                        )
-                        fallback_provider_usage_marked = True
-                    except HTTPException as auth_exc:
-                        if not (
-                            p == "openai"
-                            and getattr(credentials, "auth_source", None) == "oauth"
-                            and _is_http_401_error(auth_exc)
-                        ):
-                            raise
-                        try:
-                            refreshed_credentials = await _resolve_provider_credentials(
-                                p,
-                                target_model_id,
-                                force_oauth_refresh=True,
-                            )
-                        except HTTPException:
-                            _record_oauth_401_retry(p, "refresh_failed")
-                            raise
-                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as refresh_exc:
-                            _record_oauth_401_retry(p, "refresh_failed")
-                            raise auth_exc from refresh_exc
-                        if not refreshed_credentials.api_key:
-                            _record_oauth_401_retry(p, "refresh_missing_api_key")
-                            _runtime._raise_provider_auth_http_exception(
-                                _runtime._provider_auth_status_code(auth_exc)
-                            )
-                        try:
-                            embeddings = await _create_owned_provider_batches(
-                                texts_to_embed,
-                                provider=p,
-                                model=target_model_id,
-                                dimensions=embedding_request.dimensions,
-                                credentials=refreshed_credentials,
-                                metadata=user_metadata,
-                            )
-                            fallback_provider_usage_marked = True
-                        except HTTPException as retry_exc:
-                            if _is_http_401_error(retry_exc):
-                                _record_oauth_401_retry(p, "retry_auth_failed")
-                                raise auth_exc from retry_exc
-                            _record_oauth_401_retry(p, "retry_failed")
-                            raise
-                        _record_oauth_401_retry(p, "success")
-                    provider = p
-                    if target_model_id:
-                        model = target_model_id
-                    # Add response headers to indicate fallback
-                    try:
-                        if response is not None:
-                            response.headers['X-Embeddings-Provider'] = provider
-                            if fallback_from and fallback_from != provider:
-                                response.headers['X-Embeddings-Fallback-From'] = fallback_from
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    break
-                except HTTPException as he:
-                    if _is_embeddings_credential_http_exception(he):
-                        raise
-                    provider_auth_status = _runtime._provider_auth_status_code(he)
-                    if provider_auth_status is not None:
-                        _runtime._raise_provider_auth_http_exception(provider_auth_status)
-                    if he.status_code and 400 <= he.status_code < 500 and he.status_code != 429:
-                        embedding_provider_failures.labels(provider=p, model=model, reason=f"http_{he.status_code}").inc()
-                        last_error = he
-                        break
-                    embedding_provider_failures.labels(provider=p, model=model, reason=f"http_{he.status_code or 'unknown'}").inc()
-                    last_error = he
-                    continue
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    embedding_provider_failures.labels(provider=p, model=model, reason="exception").inc()
-                    last_error = e
-                    continue
-            if not embeddings:
-                logger.error(
-                    "Embedding creation failed providers={} error_type={}",
-                    chain,
-                    type(last_error).__name__ if last_error is not None else "None",
-                )
-                if isinstance(last_error, HTTPException):
-                    raise last_error
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Embedding providers unavailable",
-                ) from last_error
-
-        try:
-            final_credentials = byok_cache.get(
-                (provider.strip().lower(), model)
-            )
-            if final_credentials and not fallback_provider_usage_marked:
-                await await_owned_worker(final_credentials.touch_last_used())
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(
-                "BYOK touch_last_used failed provider={} error_type={}",
-                (provider or "").strip().lower() or "unknown",
-                type(exc).__name__,
-            )
-
-        # Optional dimension adjustment (post-process)
-        dims_policy_used = None
-        if embedding_request.dimensions is not None:
-            # For base64 outputs, always reduce to requested dims for deterministic length
-            if embedding_request.encoding_format == "base64":
-                try:
-                    import numpy as _np
-                    target = int(embedding_request.dimensions)
-                    adjusted: list[list[float]] = []
-                    for v in embeddings:
-                        try:
-                            arr = _np.asarray(v, dtype=_np.float32)
-                            if arr.shape[0] > target:
-                                arr = arr[:target]
-                            adjusted.append(arr.tolist())
-                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                            adjusted.append(v)
-                    embeddings = adjusted
-                    dims_policy_used = "reduce"
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    # Fallback to normal policy if anything goes wrong
-                    dims_policy_used = _policy._dimension_policy()
-                    embeddings = _policy.adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
-            else:
-                dims_policy_used = _policy._dimension_policy()
-                embeddings = _policy.adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
-            # Add response header for visibility
-            try:
-                if response is not None and dims_policy_used:
-                    response.headers['X-Embeddings-Dimensions-Policy'] = dims_policy_used
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        # Format response
-        output_data = []
-        for i, embedding in enumerate(embeddings):
-            # Adapter-provided vectors may already be normalized. Preserve them as-is
-            # unless LLM_EMBEDDINGS_L2_NORMALIZE explicitly requests normalization.
-            arr, did_l2 = _policy.decide_and_apply_l2(
-                embedding,
-                embedding_request.encoding_format,
-                embeddings_from_adapter=embeddings_from_adapter,
-            )
-            if embedding_request.encoding_format == "base64":
-                processed_value = base64.b64encode(arr.tobytes()).decode('utf-8')
-            else:
-                # Preserve exact adapter-supplied values when not L2-normalizing
-                processed_value = embedding if not did_l2 else arr.tolist()
-
-            output_data.append(
-                EmbeddingData(
-                    embedding=processed_value,
-                    index=i
-                )
-            )
-
-        # Calculate token usage (reused for usage logging and RG commit).
-        num_tokens = int(token_total or 0)
-        rg_actual_units = int(num_tokens)
-
-        # Track metrics
-        duration = time.time() - start_time
-        embedding_request_duration.labels(
-            provider=provider,
-            model=model
-        ).observe(duration)
-
-        embedding_requests_total.labels(
-            provider=provider,
-            model=model,
-            status="success"
-        ).inc()
-
-        logger.info(
-            f"Created {len(output_data)} embeddings",
-            extra={
-                "user_id": current_user.id,
-                "provider": provider,
-                "model": model,
-                "duration": duration,
-                "fallback_from": original_provider if original_provider != provider else None,
-                "dimensions_policy": dims_policy_used,
-            }
-        )
-
-        # Persist a usage log entry (best-effort)
-        try:
-            user_id = getattr(current_user, 'id', None)
-            api_key_id = None
-            try:
-                if request is not None and hasattr(request, 'state'):
-                    api_key_id = getattr(request.state, 'api_key_id', None)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                api_key_id = None
-            await log_llm_usage(
-                user_id=user_id,
-                key_id=api_key_id,
-                request=request,
-                endpoint=f"{request.method}:{request.url.path}",
-                operation="embeddings",
-                provider=provider,
-                model=model,
-                status=200,
-                latency_ms=int((duration) * 1000),
-                prompt_tokens=int(num_tokens or 0),
-                completion_tokens=0,
-                total_tokens=int(num_tokens or 0),
-                request_id=getattr(getattr(request, "state", None), "request_id", None) or request.headers.get('X-Request-ID'),
-            )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        # Attach quota headers if set
-        try:
-            if hasattr(request, 'state') and response is not None:
-                if getattr(request.state, 'rate_limit_limit', None) is not None:
-                    response.headers["X-RateLimit-Limit"] = str(request.state.rate_limit_limit)
-                    response.headers["X-RateLimit-Remaining"] = str(request.state.rate_limit_remaining)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        return CreateEmbeddingResponse(
-            data=output_data,
-            model=f"{provider}:{model}" if provider != "openai" else model,
-            usage=EmbeddingUsage(
-                prompt_tokens=num_tokens,
-                total_tokens=num_tokens
-            )
-        )
-
-    finally:
-        try:
-            if rg_governor is not None and rg_handle_id:
-                actual = int(rg_actual_units or rg_reserved_units or 0)
-                actual = max(0, actual)
-                await rg_governor.commit(
-                    rg_handle_id,
-                    actuals={"tokens": int(actual)},
-                    op_id=rg_commit_op_id,
-                )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as rg_commit_exc:
-            logger.debug(f"RG tokens commit skipped/failed: {rg_commit_exc}")
-        active_embedding_requests.dec()
 
 class EmbeddingsBatchRequest(BaseModel):
     texts: list[str] = Field(..., min_length=1, description="Texts to embed")
@@ -3183,7 +463,7 @@ async def create_embeddings_batch_endpoint(
     # Backpressure and tenant quotas (best-effort; request may be None in some test paths)
     try:
         if request is not None:
-            exc = await _check_backpressure_and_quotas(request, current_user)
+            exc = await _requests._check_backpressure_and_quotas(request, current_user)
             if exc is not None:
                 raise exc
     except HTTPException:
@@ -3191,20 +471,20 @@ async def create_embeddings_batch_endpoint(
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         pass
 
-    user_metadata = _build_user_metadata(current_user)
+    user_metadata = _requests._build_user_metadata(current_user)
 
-    credentials = await _resolve_embeddings_byok(
+    credentials = await _execution._resolve_embeddings_byok(
         provider,
         current_user,
         request,
         model=model,
     )
-    if provider in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
-        if not _should_skip_missing_key(provider, credentials):
-            _raise_missing_embeddings_key(provider)
+    if provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
+        if not _execution._should_skip_missing_key(provider, credentials):
+            _execution._raise_missing_embeddings_key(provider)
     active_credentials = credentials
     try:
-        embeddings = await _create_owned_provider_batches(
+        embeddings = await _execution._create_owned_provider_batches(
             texts,
             provider=provider,
             model=model,
@@ -3216,14 +496,14 @@ async def create_embeddings_batch_endpoint(
         if not (
             provider == "openai"
             and getattr(active_credentials, "auth_source", None) == "oauth"
-            and _is_http_401_error(auth_exc)
+            and _execution._is_http_401_error(auth_exc)
         ):
             provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
             if provider_auth_status is not None:
                 _runtime._raise_provider_auth_http_exception(provider_auth_status)
             raise
         try:
-            active_credentials = await _resolve_embeddings_byok(
+            active_credentials = await _execution._resolve_embeddings_byok(
                 provider,
                 current_user,
                 request,
@@ -3232,20 +512,20 @@ async def create_embeddings_batch_endpoint(
                 rejected_credentials=active_credentials,
             )
         except HTTPException:
-            _record_oauth_401_retry(provider, "refresh_failed")
+            _execution._record_oauth_401_retry(provider, "refresh_failed")
             raise
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            _record_oauth_401_retry(provider, "refresh_failed")
+            _execution._record_oauth_401_retry(provider, "refresh_failed")
             _runtime._raise_provider_auth_http_exception(
                 _runtime._provider_auth_status_code(auth_exc)
             )
         if not active_credentials.api_key:
-            _record_oauth_401_retry(provider, "refresh_missing_api_key")
+            _execution._record_oauth_401_retry(provider, "refresh_missing_api_key")
             _runtime._raise_provider_auth_http_exception(
                 _runtime._provider_auth_status_code(auth_exc)
             )
         try:
-            embeddings = await _create_owned_provider_batches(
+            embeddings = await _execution._create_owned_provider_batches(
                 texts,
                 provider=provider,
                 model=model,
@@ -3257,13 +537,13 @@ async def create_embeddings_batch_endpoint(
             retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
             if retry_auth_status is not None:
                 if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
-                    _record_oauth_401_retry(provider, "retry_auth_failed")
+                    _execution._record_oauth_401_retry(provider, "retry_auth_failed")
                 else:
-                    _record_oauth_401_retry(provider, "retry_failed")
+                    _execution._record_oauth_401_retry(provider, "retry_failed")
                 _runtime._raise_provider_auth_http_exception(retry_auth_status)
-            _record_oauth_401_retry(provider, "retry_failed")
+            _execution._record_oauth_401_retry(provider, "retry_failed")
             raise
-        _record_oauth_401_retry(provider, "success")
+        _execution._record_oauth_401_retry(provider, "success")
 
     if payload.dimensions is not None:
         embeddings = _policy.adjust_dimensions(embeddings, payload.dimensions, provider, model)
@@ -3345,20 +625,20 @@ async def get_embedding_model_info(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not available")
     _runtime._refuse_unimplemented_provider(resolved_provider)
 
-    user_metadata = _build_user_metadata(current_user)
+    user_metadata = _requests._build_user_metadata(current_user)
 
     try:
-        credentials = await _resolve_embeddings_byok(
+        credentials = await _execution._resolve_embeddings_byok(
             resolved_provider,
             current_user,
             request,
             model=model,
         )
-        if resolved_provider in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
-            _raise_missing_embeddings_key(resolved_provider)
+        if resolved_provider in _execution.EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
+            _execution._raise_missing_embeddings_key(resolved_provider)
         active_credentials = credentials
         try:
-            vectors = await _create_owned_provider_batches(
+            vectors = await _execution._create_owned_provider_batches(
                 ["model probe"],
                 provider=resolved_provider,
                 model=model,
@@ -3370,14 +650,14 @@ async def get_embedding_model_info(
             if not (
                 resolved_provider == "openai"
                 and getattr(active_credentials, "auth_source", None) == "oauth"
-                and _is_http_401_error(auth_exc)
+                and _execution._is_http_401_error(auth_exc)
             ):
                 provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
                 if provider_auth_status is not None:
                     _runtime._raise_provider_auth_http_exception(provider_auth_status)
                 raise
             try:
-                active_credentials = await _resolve_embeddings_byok(
+                active_credentials = await _execution._resolve_embeddings_byok(
                     resolved_provider,
                     current_user,
                     request,
@@ -3386,20 +666,20 @@ async def get_embedding_model_info(
                     rejected_credentials=active_credentials,
                 )
             except HTTPException:
-                _record_oauth_401_retry(resolved_provider, "refresh_failed")
+                _execution._record_oauth_401_retry(resolved_provider, "refresh_failed")
                 raise
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                _record_oauth_401_retry(resolved_provider, "refresh_failed")
+                _execution._record_oauth_401_retry(resolved_provider, "refresh_failed")
                 _runtime._raise_provider_auth_http_exception(
                     _runtime._provider_auth_status_code(auth_exc)
                 )
             if not active_credentials.api_key:
-                _record_oauth_401_retry(resolved_provider, "refresh_missing_api_key")
+                _execution._record_oauth_401_retry(resolved_provider, "refresh_missing_api_key")
                 _runtime._raise_provider_auth_http_exception(
                     _runtime._provider_auth_status_code(auth_exc)
                 )
             try:
-                vectors = await _create_owned_provider_batches(
+                vectors = await _execution._create_owned_provider_batches(
                     ["model probe"],
                     provider=resolved_provider,
                     model=model,
@@ -3411,16 +691,16 @@ async def get_embedding_model_info(
                 retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
                 if retry_auth_status is not None:
                     if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
-                        _record_oauth_401_retry(
+                        _execution._record_oauth_401_retry(
                             resolved_provider,
                             "retry_auth_failed",
                         )
                     else:
-                        _record_oauth_401_retry(resolved_provider, "retry_failed")
+                        _execution._record_oauth_401_retry(resolved_provider, "retry_failed")
                     _runtime._raise_provider_auth_http_exception(retry_auth_status)
-                _record_oauth_401_retry(resolved_provider, "retry_failed")
+                _execution._record_oauth_401_retry(resolved_provider, "retry_failed")
                 raise
-            _record_oauth_401_retry(resolved_provider, "success")
+            _execution._record_oauth_401_retry(resolved_provider, "success")
     except HTTPException:
         raise
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
@@ -3453,34 +733,17 @@ class TenantQuotaResponse(BaseModel):
     remaining: int | None = None
 
 
-def _is_single_user_profile() -> bool:
-    """Check if profile indicates single-user deployment."""
-    try:
-        return is_single_user_profile_mode()
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Failed to resolve profile for runtime mode: {}", exc)
-        return False
-
-
-def _is_multi_user_runtime() -> bool:
-    """Detect whether the current runtime should be treated as multi-user."""
-    try:
-        return not _is_single_user_profile()
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return True
-
-
 @router.get("/embeddings/tenant/quotas", summary="Get current tenant quotas (if multi-tenant)")
 async def get_tenant_quotas(
     request: Request,
     current_user: User = Depends(get_request_user),
 ) -> TenantQuotaResponse:
-    tenant_rps = _tenant_rps_runtime()
-    if not _should_enforce_tenant_rps(request) or tenant_rps <= 0:
+    tenant_rps = _requests._tenant_rps_runtime()
+    if not _requests._should_enforce_tenant_rps(request) or tenant_rps <= 0:
         return TenantQuotaResponse(limit_rps=0, remaining=None)
     client = None
     try:
-        client = await _get_redis_client()
+        client = await _requests._get_redis_client()
         key = f"embeddings:tenant:rps:{getattr(current_user, 'id', 'anon')}"
         val = await client.get(key)
         used = int(val or 0)
@@ -3531,7 +794,7 @@ async def bump_job_priority(
         pass
     client: aioredis.Redis | None = None
     try:
-        client = await _get_redis_client()
+        client = await _requests._get_redis_client()
         key = f"embeddings:priority:override:{req.job_id}"
         await client.set(key, pr)
         await client.expire(key, int(req.ttl_seconds or 600))
@@ -3588,7 +851,7 @@ async def warmup_model(
     provider = _policy.guess_provider_for_model(payload.model, payload.provider)
     if not _policy.is_model_allowed(provider, payload.model):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Model/provider not allowed")
-    user_metadata = _build_user_metadata(current_user)
+    user_metadata = _requests._build_user_metadata(current_user)
 
     try:
         await _runtime.create_embeddings_batch_async(
@@ -3620,7 +883,7 @@ async def download_model(
     provider = _policy.guess_provider_for_model(payload.model, payload.provider)
     if not _policy.is_model_allowed(provider, payload.model):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Model/provider not allowed")
-    user_metadata = _build_user_metadata(current_user)
+    user_metadata = _requests._build_user_metadata(current_user)
 
     try:
         # Trigger a load without depending on real content by generating a small embedding
@@ -3687,7 +950,7 @@ async def create_collection(
 
     manager = _chroma_manager_for_user(current_user)
 
-    user_metadata = _build_user_metadata(current_user)
+    user_metadata = _requests._build_user_metadata(current_user)
 
     try:
         manager.client.get_collection(name=name)
@@ -3863,7 +1126,7 @@ async def health_check():
         "service": "embeddings_v5_production_enhanced",
         "timestamp": datetime.utcnow().isoformat(),
         "cache_stats": _runtime.embedding_cache.stats(),
-        "active_requests": active_embedding_requests._value.get(),
+        "active_requests": _requests.active_embedding_requests._value.get(),
         "circuit_breakers": breaker_status,
         "hyde": hyde_info,
     }
@@ -3967,23 +1230,23 @@ async def get_metrics(
 
     payload = {
         "cache": _runtime.embedding_cache.stats(),
-        "active_requests": _safe_gauge_value(active_embedding_requests),
+        "active_requests": _safe_gauge_value(_requests.active_embedding_requests),
         "circuit_breakers": circuit_breaker_registry.get_all_status(),
         "counters": {
-            "requests_total": _sum_counter(embedding_requests_total),
-            "provider_failures_total": _sum_counter(embedding_provider_failures),
-            "fallbacks_total": _sum_counter(embedding_fallbacks_total),
+            "requests_total": _sum_counter(_requests.embedding_requests_total),
+            "provider_failures_total": _sum_counter(_requests.embedding_provider_failures),
+            "fallbacks_total": _sum_counter(_requests.embedding_fallbacks_total),
             "policy_denied_total": _sum_counter(_policy.embedding_policy_denied_total),
             "dimension_adjustments_total": _sum_counter(_policy.embedding_dimension_adjustments_total),
-            "token_inputs_total": _sum_counter(embedding_token_inputs_total),
+            "token_inputs_total": _sum_counter(_requests.embedding_token_inputs_total),
         },
         "details": {
-            "requests": _details(embedding_requests_total),
-            "provider_failures": _details(embedding_provider_failures),
-            "fallbacks": _details(embedding_fallbacks_total),
+            "requests": _details(_requests.embedding_requests_total),
+            "provider_failures": _details(_requests.embedding_provider_failures),
+            "fallbacks": _details(_requests.embedding_fallbacks_total),
             "policy_denied": _details(_policy.embedding_policy_denied_total),
             "dimension_adjustments": _details(_policy.embedding_dimension_adjustments_total),
-            "token_inputs": _details(embedding_token_inputs_total),
+            "token_inputs": _details(_requests.embedding_token_inputs_total),
         },
         "config": {
             "enforce_policy": _policy._should_enforce_policy_for_request(request, current_user),
@@ -4053,7 +1316,7 @@ async def list_dlq_items(
     stream = _dlq_stream_name(stage)
     client: aioredis.Redis | None = None
     try:
-        client = await _get_redis_client()
+        client = await _requests._get_redis_client()
         # Reverse range: most recent first
         entries = await client.xrevrange(stream, "+", "-", count=count)
         items: list[DLQItem] = []
@@ -4129,7 +1392,7 @@ async def requeue_dlq_item(
 ) -> dict[str, Any]:
     dlq_stream = _dlq_stream_name(req.stage)
     live_stream = _live_stream_name(req.stage)
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         # Fetch the specific entry
         # XCLAIM not suitable; use XRANGE and filter by ID
@@ -4233,7 +1496,7 @@ async def requeue_dlq_bulk(
 ) -> dict[str, Any]:
     dlq_stream = _dlq_stream_name(req.stage)
     live_stream = _live_stream_name(req.stage)
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     results: list[dict[str, Any]] = []
     try:
         for eid in req.entry_ids:
@@ -4335,7 +1598,7 @@ async def requeue_dlq_bulk(
 async def get_dlq_stats(
     current_user: User = Depends(get_request_user),
 ):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
         depths = {}
@@ -4362,7 +1625,7 @@ async def get_dlq_stats(
             while True:
                 cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=100)
                 for k in keys:
-                    if processed >= ORCH_SCAN_MAX_KEYS:
+                    if processed >= _requests.ORCH_SCAN_MAX_KEYS:
                         cursor = 0
                         break
                     data = await client.get(k)
@@ -4410,7 +1673,7 @@ def _dlq_state_key(stream: str, entry_id: str) -> str:
     dependencies=[Depends(RequirePermission(EMBEDDINGS_ADMIN))],
 )
 async def set_dlq_state(req: DLQStateSetRequest, current_user: User = Depends(get_request_user)):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         dlq_stream = _dlq_stream_name(req.stage)
         # Validate entry exists
@@ -4475,7 +1738,7 @@ def _stage_key(stage: str, suffix: str) -> str:
     dependencies=[Depends(RequirePermission(EMBEDDINGS_ADMIN))],
 )
 async def get_stage_status(current_user: User = Depends(get_request_user)):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         out = {}
         for st in ("chunking", "embedding", "storage", "content"):
@@ -4496,7 +1759,7 @@ async def get_stage_status(current_user: User = Depends(get_request_user)):
     dependencies=[Depends(RequirePermission(EMBEDDINGS_ADMIN))],
 )
 async def control_stage(req: StageControlRequest, current_user: User = Depends(get_request_user)):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         stages = [req.stage] if req.stage != "all" else ["chunking", "embedding", "storage", "content"]
         for st in stages:
@@ -4554,7 +1817,7 @@ def _skip_key(job_id: str) -> str:
     dependencies=[Depends(RequirePermission(EMBEDDINGS_ADMIN))],
 )
 async def mark_job_skipped(req: JobSkipRequest, current_user: User = Depends(get_request_user)):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         await client.set(_skip_key(req.job_id), "1", ex=int(req.ttl_seconds))
         # Audit
@@ -4587,7 +1850,7 @@ async def mark_job_skipped(req: JobSkipRequest, current_user: User = Depends(get
     dependencies=[Depends(RequirePermission(EMBEDDINGS_ADMIN))],
 )
 async def get_job_skip_status(job_id: str = Query(..., description="Job ID to check"), current_user: User = Depends(get_request_user)):
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         val = await client.get(_skip_key(job_id))
         return {"job_id": job_id, "skipped": str(val).lower() in ("1", "true", "yes")}
@@ -4629,7 +1892,7 @@ async def get_ledger_status(
     """
     if not idempotency_key and not dedupe_key:
         raise HTTPException(status_code=400, detail="Provide idempotency_key and/or dedupe_key")
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
     try:
         out: dict[str, LedgerEntry | None] = {"idempotency": None, "dedupe": None}
         if idempotency_key:
@@ -4800,115 +2063,13 @@ async def schedule_reembed(
 # Orchestrator snapshot + SSE (admin only)
 # ---------------------------------------------------------------------------
 
-async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | None = None) -> dict[str, Any]:
-    """Compute a single orchestrator snapshot.
-
-    Returns dict with keys: queues, dlq, ages, stages, flags, ts
-    """
-    from time import time as _now
-    if now_ts is None:
-        now_ts = _now()
-
-    # Build the same structure as get_dlq_stats and add queue ages and stage flags
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
-    depths: dict[str, int] = {}
-    dlq_depths: dict[str, int] = {}
-    ages: dict[str, float] = {}
-    # Optional per-priority depths when priority routing is enabled
-    priority_enabled = str(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")).lower() in ("1", "true", "yes")
-    priority_depths: dict[str, dict[str, int]] = {"chunking": {}, "embedding": {}, "storage": {}, "content": {}}
-    for q in queues:
-        try:
-            depths[q] = await client.xlen(q)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            depths[q] = 0
-        # Expose per-priority sub-queue depths (high/normal/low)
-        if priority_enabled:
-            stage = q.split(":", 1)[1]
-            for pr in ("high", "normal", "low"):
-                sub = f"{q}:{pr}"
-                try:
-                    dsub = await client.xlen(sub)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    dsub = 0
-                depths[sub] = dsub
-                priority_depths[stage][pr] = dsub
-        # queue age (oldest entry)
-        try:
-            rng = await client.xrange(q, min='-', max='+', count=1)
-            if rng:
-                first_id, _ = rng[0]
-                ts_ms = int(str(first_id).split('-')[0])
-                ages[q] = max(0.0, (now_ts * 1000 - ts_ms) / 1000.0)
-            else:
-                ages[q] = 0.0
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            ages[q] = 0.0
-        dq = f"{q}:dlq"
-        try:
-            dlq_depths[dq] = await client.xlen(dq)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            dlq_depths[dq] = 0
-        with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-            embedding_queue_age_current_seconds.labels(queue_name=q).set(float(ages.get(q, 0.0)))
-
-    # stage counters (aggregate from worker snapshots)
-    stages: dict[str, dict[str, int]] = {
-        "chunking": {"processed": 0, "failed": 0},
-        "embedding": {"processed": 0, "failed": 0},
-        "storage": {"processed": 0, "failed": 0},
-        "content": {"processed": 0, "failed": 0},
-    }
-    try:
-        cursor = 0
-        processed = 0
-        while True:
-            cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=100)
-            for k in keys:
-                if processed >= ORCH_SCAN_MAX_KEYS:
-                    cursor = 0
-                    break
-                data = await client.get(k)
-                processed += 1
-                if not data:
-                    continue
-                try:
-                    m = json.loads(data)
-                    st = str(m.get("worker_type", "")).lower()
-                    if st in stages:
-                        stages[st]["processed"] += int(m.get("jobs_processed", 0) or 0)
-                        stages[st]["failed"] += int(m.get("jobs_failed", 0) or 0)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    continue
-            if cursor == 0:
-                break
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    # stage flags
-    flags: dict[str, dict[str, bool]] = {}
-    for st in ("chunking", "embedding", "storage", "content"):
-        p = await client.get(f"embeddings:stage:{st}:paused")
-        d = await client.get(f"embeddings:stage:{st}:drain")
-        flags[st] = {
-            "paused": str(p).lower() in ("1", "true", "yes"),
-            "drain": str(d).lower() in ("1", "true", "yes"),
-        }
-        try:
-            embedding_stage_flag.labels(stage=st, flag="paused").set(1.0 if flags[st]["paused"] else 0.0)
-            embedding_stage_flag.labels(stage=st, flag="drain").set(1.0 if flags[st]["drain"] else 0.0)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    return {"queues": depths, "dlq": dlq_depths, "ages": ages, "stages": stages, "flags": flags, "priority": priority_depths if priority_enabled else {}, "ts": now_ts}
-
 
 async def _sse_orchestrator_stream(client: aioredis.Redis):
     import asyncio as _asyncio
     import random as _random
     while True:
         try:
-            payload = await _build_orchestrator_snapshot(client)
+            payload = await _requests._build_orchestrator_snapshot(client)
             data = json.dumps(payload)
             # Emit event type for clients that use it
             yield f"event: summary\ndata: {data}\n\n"
@@ -4948,7 +2109,7 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         # Audit logging is best-effort and must not break the SSE stream
         pass
-    client = await _get_redis_client()
+    client = await _requests._get_redis_client()
 
     # Legacy path (default): keep existing SSE generator behavior
     if os.getenv("STREAMS_UNIFIED", "0") != "1":
@@ -4982,7 +2143,7 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
             async def _produce():
                 while True:
                     try:
-                        payload = await _build_orchestrator_snapshot(client)
+                        payload = await _requests._build_orchestrator_snapshot(client)
                         await stream.send_event("summary", payload)
                     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                         # Emit a non-fatal sanitized error frame and continue; log details server-side
@@ -5040,7 +2201,7 @@ async def orchestrator_summary(current_user: User = Depends(get_request_user)):
         return {"queues": {}, "dlq": {}, "ages": {}, "stages": {}, "flags": {}, "ts": datetime.utcnow().timestamp()}
 
     try:
-        client = await _get_redis_client()
+        client = await _requests._get_redis_client()
         if getattr(client, "_tldw_is_stub", False):
             with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                 orchestrator_summary_failures_total.inc()
@@ -5053,7 +2214,7 @@ async def orchestrator_summary(current_user: User = Depends(get_request_user)):
             orchestrator_summary_failures_total.inc()
         return _zero_snapshot()
     try:
-        return await _build_orchestrator_snapshot(client)
+        return await _requests._build_orchestrator_snapshot(client)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
             orchestrator_summary_failures_total.inc()

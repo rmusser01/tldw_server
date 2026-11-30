@@ -6,7 +6,7 @@ from tldw_Server_API.app.main import app
 @pytest.mark.unit
 def test_batch_endpoint_adds_rate_headers(disable_heavy_startup, admin_user, monkeypatch, test_client):
      # Patch backpressure/quotas checker to inject rate limit state
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def _stub_check(request, user):
@@ -17,7 +17,7 @@ def test_batch_endpoint_adds_rate_headers(disable_heavy_startup, admin_user, mon
             _ = None
         return None
 
-    monkeypatch.setattr(emb_mod, "_check_backpressure_and_quotas", _stub_check)
+    monkeypatch.setattr(emb_requests, "_check_backpressure_and_quotas", _stub_check)
 
     # Patch the batch async creator to return deterministic vectors quickly
     async def _stub_batch(

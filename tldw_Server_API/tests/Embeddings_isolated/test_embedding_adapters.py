@@ -573,8 +573,8 @@ def _token_counter(monkeypatch):
     get_tokenizer.cache_clear()
 
 
-def _cohere_credentials(mod):
-    return mod.ResolvedByokCredentials(
+def _cohere_credentials(execution):
+    return execution.ResolvedByokCredentials(
         provider="cohere",
         api_key="cohere-key",
         app_config=None,
@@ -594,10 +594,10 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
     resolutions: list[str] = []
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-    credentials = _cohere_credentials(mod)
+    credentials = _cohere_credentials(emb_execution)
 
     async def counted(provider, **_kwargs):
         resolutions.append(provider)
@@ -606,7 +606,7 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", counted)
 
     if path == "executor":
-        executor = mod._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
+        executor = emb_execution._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
         with pool.lease(exhaustion_message="held by the test"):
             result = _run(
                 executor._try_adapter_execution(
@@ -838,9 +838,9 @@ def test_adapters_flag_declines_engine_providers_without_a_slot(monkeypatch, pro
     pool = BoundedDaemonPool(1)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
         api_key="k",
         app_config=None,
@@ -848,7 +848,7 @@ def test_adapters_flag_declines_engine_providers_without_a_slot(monkeypatch, pro
         source="server_default",
         allowlisted=True,
     )
-    executor = mod._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
+    executor = emb_execution._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
     with pool.lease(exhaustion_message="held by the test"):
         result = _run(
             executor._try_adapter_execution(

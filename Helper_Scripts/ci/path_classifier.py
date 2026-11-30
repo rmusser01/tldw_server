@@ -338,6 +338,7 @@ E2E_BACKEND_GLOBS = [
     "tldw_Server_API/app/core/Embeddings/engine_execution.py",
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
     "tldw_Server_API/app/core/Embeddings/provider_runtime.py",
+    "tldw_Server_API/app/core/Embeddings/request_execution.py",
     "tldw_Server_API/app/core/Embeddings/request_policy.py",
     "tldw_Server_API/app/core/Prompt_Management/prompt_studio/ws_connections.py",
     "tldw_Server_API/app/core/AuthNZ/**",

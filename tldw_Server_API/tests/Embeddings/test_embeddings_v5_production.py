@@ -67,10 +67,10 @@ def mock_metrics():
     mock_gauge._value = MagicMock()
     mock_gauge._value.get.return_value = 0
 
-    with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_requests_total', mock_counter), \
-         patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_request_duration', mock_histogram), \
+    with patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.embedding_requests_total', mock_counter), \
+         patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.embedding_request_duration', mock_histogram), \
          patch('tldw_Server_API.app.core.Embeddings.provider_runtime.embedding_cache_hits', mock_counter), \
-         patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.active_embedding_requests', mock_gauge):
+         patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.active_embedding_requests', mock_gauge):
              yield
 
 

@@ -82,10 +82,10 @@ def mock_metrics():
     mock_gauge._value = MagicMock()
     mock_gauge._value.get.return_value = 0
 
-    with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_requests_total', mock_counter), \
-         patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_request_duration', mock_histogram), \
+    with patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.embedding_requests_total', mock_counter), \
+         patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.embedding_request_duration', mock_histogram), \
          patch('tldw_Server_API.app.core.Embeddings.provider_runtime.embedding_cache_hits', mock_counter), \
-         patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.active_embedding_requests', mock_gauge):
+         patch('tldw_Server_API.app.api.v1.utils.embeddings_requests.active_embedding_requests', mock_gauge):
              yield
 
 
@@ -1034,7 +1034,7 @@ async def test_adapter_builder_copies_runtime_config_and_preserves_endpoint_prov
     monkeypatch,
 ):
     """Execution-scoped endpoint/key state is copied atomically for the adapter."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         is_runtime_base_url_override,
         runtime_base_url_override_provenance,
@@ -1049,7 +1049,7 @@ async def test_adapter_builder_copies_runtime_config_and_preserves_endpoint_prov
             "nested": {"value": "original"},
         }
     }
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider="huggingface",
         api_key="runtime-key",
         app_config=original_app_config,
@@ -1072,7 +1072,7 @@ async def test_adapter_builder_copies_runtime_config_and_preserves_endpoint_prov
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1133,13 +1133,13 @@ def test_adapter_builder_selects_endpoint_atomically_with_stable_precedence(
     default_endpoint,
 ):
     """A resolved credential snapshot wins over later ambient env changes."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     env_endpoint = f"https://{provider}-env.example/v1"
     config_endpoint = f"https://{provider}-config.example/v1"
     credential_endpoint = f"https://{provider}-credential.example/v1"
     monkeypatch.setenv(environment, env_endpoint)
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
         api_key=f"{provider}-key",
         app_config={section: {"api_base_url": config_endpoint}},
@@ -1148,7 +1148,7 @@ def test_adapter_builder_selects_endpoint_atomically_with_stable_precedence(
         allowlisted=True,
     )
 
-    built = mod._build_embeddings_adapter_request(
+    built = emb_execution._build_embeddings_adapter_request(
         ["hello"],
         provider=provider,
         model="embedding-model",
@@ -1159,7 +1159,7 @@ def test_adapter_builder_selects_endpoint_atomically_with_stable_precedence(
     assert built["api_key"] == f"{provider}-key"
 
     credentials.credential_fields = {}
-    assert mod._build_embeddings_adapter_request(
+    assert emb_execution._build_embeddings_adapter_request(
         ["hello"],
         provider=provider,
         model="embedding-model",
@@ -1168,7 +1168,7 @@ def test_adapter_builder_selects_endpoint_atomically_with_stable_precedence(
     )["base_url"] == config_endpoint
 
     credentials.app_config = None
-    assert mod._build_embeddings_adapter_request(
+    assert emb_execution._build_embeddings_adapter_request(
         ["hello"],
         provider=provider,
         model="embedding-model",
@@ -1187,7 +1187,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
     native_flag,
 ):
     """Opt-in adapters that are disabled remain a clean legacy fallback signal."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -1223,7 +1223,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
         native_client,
     )
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
         api_key="runtime-key",
         app_config=None,
@@ -1231,7 +1231,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
         source="server_default",
         allowlisted=True,
     )
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1255,7 +1255,7 @@ async def test_plain_not_implemented_adapter_failure_never_triggers_legacy_repla
     """Only the dedicated pre-dispatch sentinel may opt into legacy fallback."""
     from loguru import logger
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     sentinel = "post-dispatch-not-implemented-secret-sentinel"
     records = []
@@ -1271,7 +1271,7 @@ async def test_plain_not_implemented_adapter_failure_never_triggers_legacy_repla
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider="huggingface",
         api_key="runtime-key",
         app_config=None,
@@ -1279,14 +1279,14 @@ async def test_plain_not_implemented_adapter_failure_never_triggers_legacy_repla
         source="server_default",
         allowlisted=True,
     )
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
     )
     sink_id = logger.add(records.append, format="{message} {extra}")
     try:
-        with pytest.raises(mod.EmbeddingProviderError) as exc_info:
+        with pytest.raises(emb_execution.EmbeddingProviderError) as exc_info:
             await executor._try_adapter_execution(
                 ["hello"],
                 provider="huggingface",
@@ -1314,7 +1314,7 @@ async def test_adapter_provider_failure_becomes_bounded_embedding_error_without_
     """Chat adapter exceptions cannot escape the embeddings HTTP error boundary."""
     from loguru import logger
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
 
     sentinel = f"raw-{provider}-endpoint-key-body-sentinel"
@@ -1335,7 +1335,7 @@ async def test_adapter_provider_failure_becomes_bounded_embedding_error_without_
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
         api_key="runtime-key",
         app_config=None,
@@ -1343,7 +1343,7 @@ async def test_adapter_provider_failure_becomes_bounded_embedding_error_without_
         source="server_default",
         allowlisted=True,
     )
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1351,7 +1351,7 @@ async def test_adapter_provider_failure_becomes_bounded_embedding_error_without_
     sink_id = logger.add(records.append, format="{message} {extra}")
 
     try:
-        with pytest.raises(mod.EmbeddingProviderError) as exc_info:
+        with pytest.raises(emb_execution.EmbeddingProviderError) as exc_info:
             await executor._try_adapter_execution(
                 ["hello"],
                 provider=provider,
@@ -1378,7 +1378,7 @@ async def test_raw_adapter_auth_http_failure_becomes_detached_upstream_502(
     provider_status,
 ):
     """HTTP-shaped provider auth failures cannot retain client-auth semantics."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     sentinel = f"raw-adapter-auth-{provider_status}-secret-sentinel"
 
@@ -1400,7 +1400,7 @@ async def test_raw_adapter_auth_http_failure_becomes_detached_upstream_502(
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider="google",
         api_key="runtime-key",
         app_config=None,
@@ -1408,7 +1408,7 @@ async def test_raw_adapter_auth_http_failure_becomes_detached_upstream_502(
         source="server_default",
         allowlisted=True,
     )
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1447,10 +1447,10 @@ async def test_openai_oauth_adapter_refreshes_once_only_after_401(
     expected_calls,
 ):
     """Adapter OAuth retry keeps refreshed key and endpoint in one snapshot."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
 
-    initial = mod.ResolvedByokCredentials(
+    initial = emb_execution.ResolvedByokCredentials(
         provider="openai",
         api_key="oauth-old-key",
         app_config={"openai_api": {"api_base_url": "https://old-oauth.example/v1"}},
@@ -1459,7 +1459,7 @@ async def test_openai_oauth_adapter_refreshes_once_only_after_401(
         allowlisted=True,
         auth_source="oauth",
     )
-    refreshed = mod.ResolvedByokCredentials(
+    refreshed = emb_execution.ResolvedByokCredentials(
         provider="openai",
         api_key="oauth-new-key",
         app_config={"openai_api": {"api_base_url": "https://new-oauth.example/v1"}},
@@ -1511,9 +1511,9 @@ async def test_openai_oauth_adapter_refreshes_once_only_after_401(
                 return _ForbiddenAdapter()
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr(mod, "_resolve_embeddings_byok", _resolve)
+    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", _resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1564,7 +1564,7 @@ async def test_resolved_credentials_touch_log_omits_callback_error_details(monke
     """The credential object's callback boundary never logs raw exception text."""
     from loguru import logger
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     sentinel = "touch-db-path-token-sentinel"
     records = []
@@ -1572,7 +1572,7 @@ async def test_resolved_credentials_touch_log_omits_callback_error_details(monke
     async def _fail_touch():
         raise RuntimeError(sentinel)
 
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider="openai",
         api_key="runtime-key",
         app_config=None,
@@ -1581,7 +1581,7 @@ async def test_resolved_credentials_touch_log_omits_callback_error_details(monke
         allowlisted=True,
         _touch_cb=_fail_touch,
     )
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -1604,7 +1604,7 @@ async def test_endpoint_touch_credentials_log_omits_callback_error_details():
     """The endpoint's generic credential boundary also keeps logs bounded."""
     from loguru import logger
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     sentinel = "endpoint-touch-db-path-token-sentinel"
     records = []
@@ -1614,7 +1614,7 @@ async def test_endpoint_touch_credentials_log_omits_callback_error_details():
 
     credentials = MagicMock()
     credentials.touch_last_used = _fail_touch
-    executor = mod._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=MagicMock(),
         current_user=MagicMock(),
         user_metadata=None,
@@ -2285,9 +2285,9 @@ def test_resolve_model_and_provider_rejects_mismatch():
 )
 def test_only_private_byok_credentials_require_shared_state_isolation(source, expected):
     """Server defaults retain shared caches and breakers; private credentials do not."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
-    credentials = mod.ResolvedByokCredentials(
+    credentials = emb_execution.ResolvedByokCredentials(
         provider="local_api",
         api_key="configured-key",
         app_config=None,
@@ -2296,7 +2296,7 @@ def test_only_private_byok_credentials_require_shared_state_isolation(source, ex
         allowlisted=True,
     )
 
-    assert mod._credentials_require_cache_isolation(credentials) is expected
+    assert emb_execution._credentials_require_cache_isolation(credentials) is expected
 
 
 @pytest.mark.unit
