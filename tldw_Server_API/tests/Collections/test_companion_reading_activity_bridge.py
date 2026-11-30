@@ -1,5 +1,6 @@
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -74,7 +75,7 @@ def client_with_companion_opt_in(monkeypatch):
 async def test_create_highlight_failure_log_is_sanitized(monkeypatch):
     class _FailingHighlightsDB:
         def get_content_item(self, item_id: int):
-            raise KeyError(item_id)
+            return SimpleNamespace(origin="reading", metadata_json=None, summary=None, notes=None, content_hash=None)
 
         def create_highlight(self, **kwargs: Any):
             raise RuntimeError("highlight backend exploded at /private/highlights.db")
