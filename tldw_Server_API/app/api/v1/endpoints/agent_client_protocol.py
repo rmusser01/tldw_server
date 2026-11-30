@@ -3581,19 +3581,24 @@ async def acp_session_fork(
             detail="Failed to create forked ACP session",
         ) from exc
 
-    forked = await store.fork_session(
-        source_session_id=session_id,
-        new_session_id=new_session_id,
-        message_index=payload.message_index,
-        user_id=int(user.id),
-        name=payload.name,
-    )
-    if not forked:
+    try:
+        forked = await store.fork_session(
+            source_session_id=session_id,
+            new_session_id=new_session_id,
+            message_index=payload.message_index,
+            user_id=int(user.id),
+            name=payload.name,
+        )
+        if not forked:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="fork_failed")
+    except (Exception, asyncio.CancelledError):
         closer = getattr(client, "close_session", None)
         if callable(closer):
-            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await closer(new_session_id)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="fork_failed")
+            try:
+                await asyncio.shield(closer(new_session_id))
+            except Exception as exc:
+                logger.warning("Failed to close ACP runtime {} after fork failure ({})", new_session_id, type(exc).__name__)
+        raise
 
     return ACPSessionForkResponse(
         session_id=forked.session_id,
