@@ -7,7 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as web_search
 from tldw_Server_API.app.core.Web_Scraping import search_support
-from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google, kagi, tavily
+from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google, kagi, serper, tavily
 
 
 def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -632,7 +632,7 @@ def test_search_web_serper_builds_expected_request(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        serper,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -642,7 +642,7 @@ def test_search_web_serper_builds_expected_request(monkeypatch: pytest.MonkeyPat
         },
     )
 
-    result = web_search.search_web_serper(
+    result = serper.search_web_serper(
         search_query="capital of france",
         result_count=7,
         content_country="FR",
@@ -801,7 +801,7 @@ def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        serper,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -812,7 +812,7 @@ def test_search_web_serper_uses_env_key_when_config_missing(monkeypatch: pytest.
     monkeypatch.delenv("SEARCH_ENGINE_API_KEY_SERPER", raising=False)
     monkeypatch.setenv("SERPER_API_KEY", "env-serper-key")
 
-    result = web_search.search_web_serper(search_query="capital of france")
+    result = serper.search_web_serper(search_query="capital of france")
 
     assert result == {"organic": []}
     assert captured["method"] == "POST"

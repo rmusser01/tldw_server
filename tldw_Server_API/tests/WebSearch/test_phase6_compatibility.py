@@ -31,6 +31,7 @@ def phase6_dns(monkeypatch):
             "api.firecrawl.dev",
             "api.tavily.com",
             "example.test",
+            "google.serper.dev",
             "html.duckduckgo.com",
             "kagi.com",
         }
@@ -205,6 +206,73 @@ def test_phase6_searx_exports():
     assert str(signature(websearch.search_web_searx)) == (
         "(search_query, language='auto', time_range='', safesearch=0, pageno=1, "
         "categories='general', searx_url=None, json_mode: 'bool' = False)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("explicit", "configured", "first_alias", "second_alias", "expected"),
+    [
+        ("explicit", "configured", "first", "second", "explicit"),
+        ("", "configured", "first", "second", "configured"),
+        ("", "", "first", "second", "first"),
+        ("", "", "", "second", "second"),
+        ("", "", "", "", None),
+    ],
+    ids=["explicit", "config", "first-alias", "second-alias", "missing"],
+)
+def test_phase6_serper_config_precedence(
+    monkeypatch, phase6_config, phase6_dns, explicit, configured, first_alias, second_alias, expected
+):
+    def url(value):
+        return f"https://example.test/{value}" if value else ""
+
+    phase6_config["search_engines"].update(
+        serper_search_api_key=configured,
+        serper_search_api_url=url(configured),
+    )
+    monkeypatch.setenv("SERPER_API_KEY", first_alias)
+    monkeypatch.setenv("SERPER_API_URL", url(first_alias))
+    monkeypatch.setenv("SEARCH_ENGINE_API_KEY_SERPER", second_alias)
+    monkeypatch.setenv("SEARCH_ENGINE_API_URL_SERPER", url(second_alias))
+    raw = {"organic": []}
+    fetch = Mock(return_value=raw)
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    if expected is None:
+        with pytest.raises(ValueError, match="^Please provide a valid Serper API key$"):
+            websearch.search_web_serper("fixture")
+        fetch.assert_not_called()
+        assert websearch.search_web_serper("fixture", serper_api_key="explicit") is raw
+        expected_url, expected_key = "https://google.serper.dev/search", "explicit"
+    else:
+        assert websearch.search_web_serper("fixture", serper_api_key=explicit, serper_api_url=url(explicit)) is raw
+        expected_url, expected_key = url(expected), expected
+
+    fetch.assert_called_once()
+    request = fetch.call_args.kwargs
+    assert request["url"] == expected_url
+    assert request["headers"]["X-API-KEY"] == expected_key
+
+
+def test_phase6_serper_exports():
+    owner = import_module(f"{search_support.__package__}.search_providers.serper")
+    for name in (
+        "search_web_serper",
+        "parse_serper_results",
+        "_map_serper_date_range",
+        "_build_serper_query",
+        "_as_list_or_empty",
+    ):
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+    assert str(signature(websearch.search_web_serper)) == (
+        "(search_query: 'str', result_count: 'int' = 10, content_country: 'str | None' = None, "
+        "search_lang: 'str | None' = None, output_lang: 'str | None' = None, date_range: 'str | None' = None, "
+        "safesearch: 'str | None' = None, site_whitelist: 'list[str] | str | None' = None, "
+        "site_blacklist: 'list[str] | str | None' = None, exactTerms: 'str | None' = None, "
+        "excludeTerms: 'str | None' = None, serper_api_key: 'str | None' = None, "
+        "serper_api_url: 'str | None' = None)"
     )
 
 
