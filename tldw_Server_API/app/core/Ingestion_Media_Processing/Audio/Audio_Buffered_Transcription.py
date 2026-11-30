@@ -257,6 +257,28 @@ def _merge_tokens_longest_common_subsequence(
     return buffer.tokens
 
 
+def _source_intersection(begin: float, finish: float, start: float, end: float) -> Optional[tuple[float, float]]:
+    """Intersect a model interval with real samples in the half-open source window."""
+    if end <= start or begin >= end or finish < start or (begin < start and finish == start):
+        return None
+    return max(begin, start), min(finish, end)
+
+
+def _observed_token(token: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Publish timing only for real samples, after aligning the model's complete token sequence."""
+    window = token.get("_source_window")
+    if window is None:
+        return token
+    bounds = _source_intersection(token["start"], token["end"], *window)
+    if bounds is None:
+        return None
+    word = token.copy()
+    del word["_source_window"]
+    word["start"], word["end"] = bounds
+    word["duration"] = word["end"] - word["start"]
+    return word
+
+
 def _tokens_to_sentence_dicts(tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Group token timing into sentence-like segments with aggregate confidence."""
     if not tokens:
@@ -278,8 +300,11 @@ def _tokens_to_sentence_dicts(tokens: list[dict[str, Any]]) -> list[dict[str, An
         text = "".join(str(token.get("text", "")) for token in sentence_tokens).strip()
         if not text:
             continue
-        start = _safe_float(sentence_tokens[0].get("start"))
-        end = _safe_float(sentence_tokens[-1].get("end"), start)
+        words = [word for token in sentence_tokens if (word := _observed_token(token)) is not None]
+        if words:
+            start, end = words[0]["start"], words[-1]["end"]
+        else:
+            start, end = sentence_tokens[0]["_source_window"][0], sentence_tokens[-1]["_source_window"][1]
         confidences = np.array([max(_safe_float(token.get("confidence"), 1.0), 1e-10) for token in sentence_tokens])
         confidence = float(np.exp(np.mean(np.log(confidences)))) if confidences.size else 1.0
         out.append(
@@ -289,9 +314,11 @@ def _tokens_to_sentence_dicts(tokens: list[dict[str, Any]]) -> list[dict[str, An
                 "end": max(end, start),
                 "duration": max(end - start, 0.0),
                 "confidence": confidence,
-                "tokens": sentence_tokens,
+                "tokens": words,
             }
         )
+        if not words:
+            out[-1]["timing_source"] = "chunk"
     return out
 
 
@@ -776,16 +803,24 @@ def _window_parts(result: Any, start: float, end: float) -> list[_RecognitionSpa
             word["start"] += start
             word["end"] += start
             word["duration"] = max(word["end"] - word["start"], 0.0)
+            if word["start"] < start or word["start"] >= end or word["end"] > end:
+                # Decoder timings participate in alignment even when a subword
+                # falls in zero padding. Clip its public evidence after merging.
+                word["_source_window"] = start, end
         if words and (not text or text.split() == timed_text.split()):
             return _RecognitionSpan(start, end, timed=_TimedTokenBuffer(words))
         if words:
-            words = _word_evidence_in_text(text, words, 0, len(text))
+            words = [
+                observed
+                for word in _word_evidence_in_text(text, words, 0, len(text))
+                if (observed := _observed_token(word)) is not None
+            ]
         begin = _safe_float(row.get("start"), math.nan)
         finish = _safe_float(row.get("end"), math.nan)
-        if sentence and 0 <= begin < finish and math.isfinite(finish):
-            return _RecognitionSpan(
-                start + begin, start + finish, text=text, sentence_timing=True, partial_tokens=words
-            )
+        if sentence and math.isfinite(begin) and math.isfinite(finish) and begin < finish:
+            bounds = _source_intersection(start + begin, start + finish, start, end)
+            if bounds is not None:
+                return _RecognitionSpan(*bounds, text=text, sentence_timing=True, partial_tokens=words)
         return _RecognitionSpan(start, end, text=text, partial_tokens=words)
 
     words = _extract_tokens_from_mlx_artifact(result)
@@ -845,12 +880,12 @@ def _buffered_artifact(spans: list[_RecognitionSpan]) -> dict[str, Any]:
             sentences.append(sentence)
         else:
             observed = span.timed.tokens
-            tokens.extend(observed)
+            tokens.extend(word for token in observed if (word := _observed_token(token)) is not None)
             text = "".join(t["text"] for t in observed).strip()
             if text:
                 text_parts.append(text)
             sentences.extend(_tokens_to_sentence_dicts(observed))
-    has_timing = bool(tokens) or any(span.sentence_timing for span in spans)
+    has_timing = bool(tokens) or any(span.sentence_timing or span.timed is not None for span in spans)
     return {"text": " ".join(text_parts), "tokens": tokens, "sentences": sentences if has_timing else []}
 
 

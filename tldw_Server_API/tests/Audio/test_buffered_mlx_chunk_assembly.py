@@ -469,3 +469,84 @@ def test_timed_overlap_replaces_only_the_duplicate_from_a_partly_timed_window(mo
         ("East", 0.6),
         ("West", 1.0),
     ]
+
+
+@pytest.mark.parametrize("mode", ["middle", "lcs"])
+@pytest.mark.parametrize("kind", ["words", "sentence", "partial"])
+def test_real_file_padding_keeps_text_and_only_reports_observed_intersections(tmp_path, monkeypatch, mode, kind):
+    import soundfile as sf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as library
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_MLX import (
+        _as_structured_artifact,
+    )
+
+    path = tmp_path / "ends-in-midword.wav"
+    sf.write(path, np.zeros(36_000), 16_000)
+    # Real 2.25 s WAV. The last window begins at 1.25 s, has 1 s of source
+    # and is padded to 1.5 s before recognition. "page." crosses its true edge.
+    words = [
+        token(" read", 0.25, 0.45, 1),
+        token(" p", 0.8, 1.12, 2),
+        token("age", 1.12, 1.22, 3),
+        token(".", 1.22, 1.41, 4),
+    ]
+    if kind == "words":
+        final = {"text": "read page.", "tokens": words}
+    else:
+        final = {
+            "text": "read page. afterward",
+            "sentences": [
+                {"text": "read page.", "start": 0.25, "end": 1.41, "tokens": words[:2] if kind == "partial" else []},
+                {"text": "afterward", "start": 1.42, "end": 1.49, "tokens": []},
+            ],
+        }
+    events = iter([{"text": "begin", "tokens": [token("begin", 0.1, 0.3)]}, {"text": ""}, final])
+    recognized = []
+
+    def recognize_window(audio, **kwargs):
+        recognized.append(len(audio))
+        return _as_structured_artifact(next(events))
+
+    monkeypatch.setitem(
+        sys.modules,
+        f"{abt.__package__}.Audio_Transcription_Parakeet_MLX",
+        SimpleNamespace(
+            check_mlx_available=lambda: True,
+            transcribe_with_parakeet_mlx=recognize_window,
+        ),
+    )
+    monkeypatch.setattr(
+        library,
+        "get_stt_config",
+        lambda: {"mlx_chunk_duration": "1", "mlx_overlap_duration": "0.25", "buffered_merge_algo": mode},
+    )
+    public = library.speech_to_text_parakeet(str(path), variant="mlx", base_dir=tmp_path)
+    assert recognized == [24_000, 24_000, 24_000]  # nosec B101
+    assert " ".join(s["Text"] for s in public) == "begin " + final["text"]  # nosec B101
+    assert all(0 <= s["Time_Start"] <= s["Time_End"] <= 2.25 for s in public)  # nosec B101
+    expected = (
+        [("begin", 0.1, 0.3)] if kind == "sentence" else [("begin", 0.1, 0.3), ("read", 1.5, 1.7), ("p", 2.05, 2.25)]
+    )
+    assert [(w["word"], w["start"], w["end"]) for s in public for w in s.get("words", [])] == expected  # nosec B101
+    if kind != "words":
+        assert public[-2]["Time_Start"] == 1.5 and public[-2]["Time_End"] == 2.25  # nosec B101
+        assert public[-1]["timing_source"] == "chunk" and "words" not in public[-1]  # nosec B101
+
+
+def test_padding_of_an_earlier_window_is_not_word_evidence_even_when_the_recording_continues(monkeypatch):
+    # The first call receives 1.25 s of actual input plus 0.25 s of zeros.
+    # The recording itself lasts 2.25 s, beyond this predicted sentence.
+    observed, parts = public_recognition(
+        monkeypatch,
+        [
+            {"text": "North.", "tokens": [token("North.", 1.3, 1.4)]},
+            {"text": ""},
+            {"text": "South", "tokens": [token(" South", 0.3, 0.4)]},
+        ],
+        buffer=1.5,
+    )
+    assert observed["text"] == "North. South"  # nosec B101
+    assert [t["text"].strip() for t in observed["tokens"]] == ["South"]  # nosec B101
+    assert (parts[0]["Time_Start"], parts[0]["Time_End"], parts[0]["timing_source"]) == (0, 1.25, "chunk")  # nosec B101
+    assert "words" not in parts[0]  # nosec B101
