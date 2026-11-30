@@ -81,6 +81,7 @@ class ACPAuditDB:
         self._write_buffer: list[tuple[str, str, str, int, str]] = []
         self._buffer_lock = threading.Lock()
         self._flush_lock = threading.Lock()
+        self._closed = False
         self._conn_local = threading.local()
         self._initialized = False
         self._init_lock = threading.Lock()
@@ -116,11 +117,19 @@ class ACPAuditDB:
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record an audit event. Adds to hot cache and write buffer."""
+        user_id = int(user_id)
+        if not -(2**63) <= user_id < 2**63:
+            raise ValueError("ACP audit user ID is outside SQLite's INTEGER range")
+        # SQLite binds TEXT as UTF-8. Reject invalid fields before queuing the row.
+        action = str(action)
+        session_id = str(session_id)
+        action.encode("utf-8")
+        session_id.encode("utf-8")
         event = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "action": str(action),
-            "user_id": int(user_id),
-            "session_id": str(session_id),
+            "action": action,
+            "user_id": user_id,
+            "session_id": session_id,
             "metadata": dict(metadata or {}),
         }
         row = (
@@ -128,6 +137,8 @@ class ACPAuditDB:
             json.dumps(event["metadata"]),
         )
         with self._buffer_lock:
+            if self._closed:
+                raise RuntimeError("ACP audit writer is closed")
             self._hot_cache.append(event)
             self._write_buffer.append(row)
         return event
@@ -244,9 +255,12 @@ class ACPAuditDB:
     def close(self) -> None:
         """Drain pending events, then close the thread-local connection."""
         try:
-            while self._flush_pending():
-                # An event may have arrived while the previous batch was committing.
-                continue
+            while True:
+                self._flush_pending()
+                with self._buffer_lock:
+                    if not self._write_buffer:
+                        self._closed = True
+                        break
         finally:
             conn = getattr(self._conn_local, "conn", None)
             if conn is not None:
@@ -303,7 +317,7 @@ def get_acp_audit_db(
             )
         elif retention_days is not None:
             _audit_db._retention_days = _normalize_retention_days(retention_days)
-    return _audit_db
+        return _audit_db
 
 
 def shutdown_acp_audit_db() -> None:
