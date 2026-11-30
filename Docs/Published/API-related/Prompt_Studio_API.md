@@ -96,8 +96,10 @@ curl -X DELETE "http://localhost:8000/api/v1/prompt-studio/evaluations/501" -H "
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/cancel/701" \
   -H "Content-Type: application/json" -H "X-API-KEY: $API_KEY" \
-  -d '{"reason": "Stopping for manual review"}'
+  -d '"Stopping for manual review"'
 ```
+
+The request cancels the project owner's latest matching job before updating an active optimization. A rejected job cancellation returns HTTP 409. A Jobs storage failure returns HTTP 500. If the optimization has no job, its active record can still be cancelled. A completion already published by a newer attempt is preserved.
 
 ### Record an Optimization Iteration
 ```bash
@@ -116,6 +118,8 @@ curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/iterations
 ```bash
 curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/history/701" -H "X-API-KEY: $API_KEY"
 ```
+
+The `job` field contains the newest matching job. The `timeline` contains up to 50 matching jobs, oldest first. Both use the project owner's jobs for this optimization. Jobs that share a creation time follow numeric Jobs ID order.
 
 ## Endpoints
 

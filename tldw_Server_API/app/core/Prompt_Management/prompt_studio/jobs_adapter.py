@@ -76,13 +76,14 @@ def _format_datetime(value: Any) -> str | None:
     return str(value)
 
 
-def _cursor_datetime(value: Any) -> datetime:
+def _cursor_timestamp(value: Any) -> datetime | str:
     """Return a Jobs cursor timestamp or fail instead of truncating the lookup."""
     if isinstance(value, datetime):
         return value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return value
         except ValueError as exc:
             raise RuntimeError("Prompt Studio job lookup returned an invalid cursor") from exc
     raise RuntimeError("Prompt Studio job lookup returned an invalid cursor")
@@ -200,8 +201,8 @@ class PromptStudioJobsAdapter:
                 return []
 
             matched: list[dict[str, Any]] = []
-            created_before: datetime | None = None
-            before_id: int | None = None
+            cursor_time: datetime | str | None = None
+            cursor_id: int | None = None
             while len(matched) < requested_limit:
                 raw_jobs = self._jm.list_jobs(
                     domain=_PROMPT_STUDIO_DOMAIN,
@@ -209,11 +210,14 @@ class PromptStudioJobsAdapter:
                     status=None,
                     owner_user_id=owner_id,
                     job_type=job_type,
-                    created_before=created_before,
-                    before_id=before_id,
+                    **(
+                        {"created_after": cursor_time, "after_id": cursor_id}
+                        if ascending
+                        else {"created_before": cursor_time, "before_id": cursor_id}
+                    ),
                     limit=_ENTITY_LOOKUP_PAGE_SIZE,
                     sort_by="created_at",
-                    sort_order="desc",
+                    sort_order="asc" if ascending else "desc",
                 )
                 for job in raw_jobs:
                     if not self._matches(
@@ -233,17 +237,14 @@ class PromptStudioJobsAdapter:
 
                 cursor_job = raw_jobs[-1]
                 try:
-                    next_before_id = int(cursor_job["id"])
+                    next_id = int(cursor_job["id"])
                 except (KeyError, TypeError, ValueError) as exc:
-                    raise RuntimeError(
-                        "Prompt Studio job lookup returned an invalid cursor"
-                    ) from exc
-                next_created_before = _cursor_datetime(cursor_job.get("created_at"))
-                if (next_created_before, next_before_id) == (created_before, before_id):
+                    raise RuntimeError("Prompt Studio job lookup returned an invalid cursor") from exc
+                next_time = _cursor_timestamp(cursor_job.get("created_at"))
+                if (next_time, next_id) == (cursor_time, cursor_id):
                     raise RuntimeError("Prompt Studio job lookup did not advance")
-                created_before, before_id = next_created_before, next_before_id
+                cursor_time, cursor_id = next_time, next_id
 
-            matched.sort(key=lambda row: _format_datetime(row.get("created_at")) or "", reverse=not ascending)
             return [self._format_job(job) for job in matched]
         return []
 
@@ -308,18 +309,15 @@ class PromptStudioJobsAdapter:
         resolved_job_type = str(job.get("job_type") or "").strip()
         if not job_uuid or not resolved_job_type:
             return False
-        try:
-            return bool(
-                self._jm.cancel_job(
-                    int(job["id"]),
-                    reason=reason,
-                    expected_uuid=job_uuid,
-                    expected_domain=_PROMPT_STUDIO_DOMAIN,
-                    expected_job_type=resolved_job_type,
-                )
+        return bool(
+            self._jm.cancel_job(
+                int(job["id"]),
+                reason=reason,
+                expected_uuid=job_uuid,
+                expected_domain=_PROMPT_STUDIO_DOMAIN,
+                expected_job_type=resolved_job_type,
             )
-        except Exception:
-            return False
+        )
 
     def _lookup_core_job(
         self,
@@ -329,38 +327,13 @@ class PromptStudioJobsAdapter:
         job_type: str | None,
     ) -> dict[str, Any] | None:
         owner_id = _require_user_id(user_id)
-        job = None
-        if job_id:
-            try:
-                job = self._jm.get_job_by_uuid(str(job_id))
-            except Exception:
-                job = None
+        if not job_id:
+            return None
+        job = self._jm.get_job_by_uuid(str(job_id))
         if job is None and str(job_id).isdigit():
-            try:
-                job = self._jm.get_job(int(job_id))
-            except Exception:
-                job = None
+            job = self._jm.get_job(int(job_id))
         if job and self._matches(job, user_id=owner_id, job_type=job_type):
             return job
-
-        try:
-            jobs = self._jm.list_jobs(
-                domain=_PROMPT_STUDIO_DOMAIN,
-                queue=None,
-                status=None,
-                owner_user_id=owner_id,
-                job_type=job_type,
-                limit=200,
-            )
-        except Exception as exc:
-            logger.debug(f"Prompt studio jobs adapter list failed: {exc}")
-            return None
-
-        for candidate in jobs:
-            if self._matches(candidate, user_id=owner_id, job_type=job_type):
-                cid = candidate.get("uuid") or candidate.get("id")
-                if cid and str(cid) == str(job_id):
-                    return candidate
         return None
 
     def _matches(self, job: dict[str, Any], *, user_id: str | None, job_type: str | None) -> bool:

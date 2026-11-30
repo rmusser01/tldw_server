@@ -1135,7 +1135,6 @@ async def cancel_optimization(
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
         )
-        core_cancellation_authoritative = False
         if latest_job:
             job_cancelled = adapter.cancel_job(
                 latest_job["id"],
@@ -1159,32 +1158,16 @@ async def cancel_optimization(
                             f"(status: {current_job_status})"
                         ),
                     )
-            core_cancellation_authoritative = True
 
-        if core_cancellation_authoritative:
-            cancelled = db.update_optimization(
-                optimization_id,
-                {
-                    "status": "cancelled",
-                    "error_message": reason or "Cancelled by user",
-                },
-                expected_statuses=(
-                    "pending",
-                    "queued",
-                    "running",
-                    "completed",
-                    "failed",
-                    "cancelled",
-                ),
-                set_completed_at=True,
-            )
-        else:
-            cancelled = db.set_optimization_status(
-                optimization_id,
-                "cancelled",
-                error_message=reason or "Cancelled by user",
-                mark_completed=True,
-            )
+        # The worker can resolve a late result from its own attempt. A request
+        # cannot attribute a terminal Prompt row to the Jobs attempt it cancelled.
+        cancelled = db.update_optimization(
+            optimization_id,
+            {"status": "cancelled", "error_message": reason or "Cancelled by user"},
+            expected_statuses=("pending", "queued", "running"),
+            expected_uuid=optimization.get("uuid"),
+            set_completed_at=True,
+        )
         cancelled_status = str(cancelled.get("status") or "unknown").lower()
         if cancelled_status != "cancelled":
             raise HTTPException(
@@ -1376,16 +1359,23 @@ async def get_optimization_history(
             db=db,
         )
 
+        # For ordinary callers the access check verified this owner. Admins
+        # can inspect another project whose Jobs belong to that project's owner.
+        owner_id = (
+            _require_project_owner_user_id(db, optimization["project_id"])
+            if user_context.get("is_admin")
+            else user_context.get("user_id")
+        )
         adapter = _jobs_adapter.PromptStudioJobsAdapter()
         job = adapter.get_latest_job_for_entity(
             db=db,
-            user_id=user_context.get("user_id"),
+            user_id=owner_id,
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
         )
         timeline_records = adapter.list_jobs_for_entity(
             db=db,
-            user_id=user_context.get("user_id"),
+            user_id=owner_id,
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
             limit=50,

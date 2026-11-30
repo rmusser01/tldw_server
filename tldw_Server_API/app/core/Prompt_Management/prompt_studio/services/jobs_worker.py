@@ -875,6 +875,7 @@ def _sync_live_job_cancellation(
     optimization_id: int,
     job: dict[str, Any],
     job_manager: JobManager,
+    replay: bool = False,
 ) -> bool:
     """Mirror a terminal Jobs cancellation into the Prompt optimization row."""
 
@@ -901,18 +902,17 @@ def _sync_live_job_cancellation(
             "error_message": reason,
         },
         expected_statuses=(
-            "pending",
-            "queued",
-            "running",
-            "completed",
-            "failed",
-            "cancelled",
+            ("pending", "queued", "running")
+            if replay
+            else ("pending", "queued", "running", "completed", "failed", "cancelled")
         ),
         set_completed_at=True,
         expected_uuid=expected_uuid,
         _return_transition_applied=True,
     )
     if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
+        if replay:
+            return False
         raise PromptStudioJobError(
             "Prompt Studio optimization identity changed",
             retryable=False,
@@ -1004,16 +1004,6 @@ def _archive_cursor_from_job(
     )
 
 
-def _cancelled_job_should_override_prompt(
-    _cancelled_job: dict[str, Any],
-    optimization: dict[str, Any],
-) -> bool:
-    """Keep the core Jobs cancellation authoritative across terminal races."""
-
-    status = str(optimization.get("status") or "").lower()
-    return status in {"pending", "queued", "running", "completed", "failed"}
-
-
 def _optimization_identity_matches(
     optimization: dict[str, Any],
     job: dict[str, Any],
@@ -1077,34 +1067,28 @@ def _converge_terminal_prompt_state(
         return False
     current_status = str(current.get("status") or "").strip().lower()
 
+    # Recovery replays old live and archived attempts. A later job may have
+    # completed this same optimization, even if its Jobs row was already pruned.
+    active = ("pending", "queued", "running")
+    if current_status not in active:
+        return False
     if target == "cancelled":
-        if not _cancelled_job_should_override_prompt(job, current):
-            return False
         if not archived:
             return _sync_live_job_cancellation(
                 processor=processor,
                 optimization_id=optimization_id,
                 job=job,
                 job_manager=job_manager,
+                replay=True,
             )
-        expected_statuses = (
-            "pending",
-            "queued",
-            "running",
-            "completed",
-            "failed",
-        )
         error_message = str(
             job.get("cancellation_reason") or "Jobs runtime cancellation"
         )
     else:
-        if current_status not in {"pending", "queued", "running"}:
-            return False
         if not archived:
             live_job = _read_exact_job_state(job, job_manager)
             if _terminal_prompt_target(live_job) != "failed":
                 return False
-        expected_statuses = ("pending", "queued", "running")
         error_message = (
             "Jobs runtime quarantined repeated failures"
             if str(job.get("status") or "").strip().lower() == "quarantined"
@@ -1117,7 +1101,7 @@ def _converge_terminal_prompt_state(
             "status": target,
             "error_message": error_message,
         },
-        expected_statuses=expected_statuses,
+        expected_statuses=active,
         expected_uuid=(
             str(_normalize_payload(job.get("payload")).get("optimization_uuid") or "").strip()
             or None

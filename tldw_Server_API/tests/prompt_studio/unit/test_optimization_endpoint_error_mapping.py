@@ -686,7 +686,7 @@ async def test_cancel_optimization_accepts_job_cancelled_by_a_concurrent_request
         "job_cancel_attempted",
         "prompt_cancelled",
     ]
-    assert "completed" in (db.update_kwargs or {})["expected_statuses"]
+    assert set((db.update_kwargs or {})["expected_statuses"]) == {"pending", "queued", "running"}  # nosec B101
 
 
 @pytest.mark.asyncio
