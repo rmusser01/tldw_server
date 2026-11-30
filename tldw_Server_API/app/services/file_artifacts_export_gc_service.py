@@ -15,7 +15,8 @@ from sqlite3 import Error as SQLiteError
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -23,6 +24,7 @@ from tldw_Server_API.app.core.testing import env_flag_enabled
 MIN_INTERVAL_SECONDS = 60
 _FILES_EXPORT_GC_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
@@ -63,49 +65,30 @@ def _enumerate_user_ids() -> list[int]:
 async def _purge_expired_exports_for_user(user_id: int, now_iso: str) -> tuple[int, int]:
     """Return (cleared_exports, files_deleted)."""
     with CollectionsDatabase.for_user(user_id=user_id) as cdb:
-        rows = cdb.list_file_artifacts_expired_exports(now_iso=now_iso)
-        if not rows:
-            return 0, 0
-        files_deleted = 0
-        cleared = 0
-        for row in rows:
-            file_id = int(row.get("id"))
-            storage_path = row.get("export_storage_path")
-            if storage_path:
-                try:
-                    relative_name = cdb.resolve_temp_output_storage_path(storage_path)
-                    outputs_dir = DatabasePaths.get_user_temp_outputs_dir(user_id)
-                    path = outputs_dir / relative_name
-                    if path.exists():
-                        path.unlink()
-                        files_deleted += 1
-                except StoragePathValidationError as exc:
-                    logger.bind(error_type=type(exc).__name__).warning(
-                        f"files_export_gc: invalid export path for file {file_id}"
-                    )
-                except (OSError, PermissionError) as exc:
-                    logger.bind(error_type=type(exc).__name__).warning(
-                        f"files_export_gc: failed to delete export file for {file_id}"
-                    )
+        cleared = files_deleted = 0
+        pending = set(cdb.list_pending_export_cleanup(now_iso))
+        for row in cdb.list_file_artifacts_expired_exports(now_iso=now_iso):
+            ref = FileExportRef.from_record(row)
+            cdb.request_export_cleanup(ref)
+            pending.add(ref)
+        for ref in pending:
             try:
-                cdb.update_file_artifact_export(
-                    file_id,
-                    export_status="none",
-                    export_format=row.get("export_format"),
-                    export_storage_path=None,
-                    export_bytes=row.get("export_bytes"),
-                    export_content_type=row.get("export_content_type"),
-                    export_job_id=row.get("export_job_id"),
-                    export_expires_at=None,
-                    export_consumed_at=None,
+                count, deleted = cdb.clean_export_file(ref)
+            except StoragePathValidationError as exc:
+                logger.bind(error_type=type(exc).__name__).warning(
+                    f"files_export_gc: invalid export path for file {ref.file_id}"
                 )
-                cleared += 1
-            except KeyError:
-                logger.debug(f"files_export_gc: file artifact not found for {file_id}")
+            except OSError as exc:
+                logger.bind(error_type=type(exc).__name__).warning(
+                    f"files_export_gc: failed to delete export file for {ref.file_id}"
+                )
             except _FILES_EXPORT_GC_NONCRITICAL_EXCEPTIONS as exc:
                 logger.bind(error_type=type(exc).__name__).warning(
-                    f"files_export_gc: failed to clear export state for {file_id}"
+                    f"files_export_gc: failed to clear export state for {ref.file_id}"
                 )
+            else:
+                cleared += count
+                files_deleted += deleted
         return cleared, files_deleted
 
 

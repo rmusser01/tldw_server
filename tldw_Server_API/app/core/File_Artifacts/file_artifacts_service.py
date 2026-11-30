@@ -9,13 +9,14 @@ import os
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from typing import Any
+from uuid import uuid4
 
 import aiofiles
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.config import get_config_value
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import FileArtifactsError, FileArtifactsValidationError
 from tldw_Server_API.app.core.File_Artifacts.adapter_registry import get_registry
@@ -177,13 +178,13 @@ class FileArtifactsService:
                 export_info, status_code = await self._handle_export(
                     adapter=adapter,
                     structured=structured,
-                    file_id=row.id,
+                    expected=row.export_ref,
                     export_req=request.export,
                     options=options,
                     request_id=request_id,
                 )
             except FileArtifactsError as exc:
-                self._rollback_artifact(row.id)
+                self._rollback_artifact(row.export_ref)
                 self._log_export_failure(request_id, request.file_type, request.export.format, exc.detail or exc.code)
                 self._emit_metric("create", "failure", file_type=request.file_type, reason="export")
                 self._emit_metric(
@@ -194,7 +195,7 @@ class FileArtifactsService:
                 )
                 raise
             except Exception as exc:
-                self._rollback_artifact(row.id)
+                self._rollback_artifact(row.export_ref)
                 self._log_export_failure(request_id, request.file_type, request.export.format, str(exc))
                 self._emit_metric("create", "failure", file_type=request.file_type, reason="export")
                 self._emit_metric(
@@ -223,6 +224,7 @@ class FileArtifactsService:
         file_id: int,
         export_format: str,
         options: FileCreateOptions,
+        expected_generation: str | None = None,
     ) -> FileExportInfo:
         """Export and persist a file artifact for the jobs worker."""
         if export_format not in adapter.export_formats:
@@ -231,18 +233,26 @@ class FileArtifactsService:
         export_result = await self._export_sync(adapter, structured, export_format)
         if adapter.file_type == "image" and structured.get("reference_file_id") is not None:
             self._persist_structured_json(file_id, structured)
-        return await self._finalize_export(file_id, export_req, export_result, options, file_type=adapter.file_type)
+        return await self._finalize_export(
+            file_id,
+            export_req,
+            export_result,
+            options,
+            file_type=adapter.file_type,
+            expected_generation=expected_generation,
+        )
 
     async def _handle_export(
         self,
         *,
         adapter,
         structured: dict[str, Any],
-        file_id: int,
+        expected: FileExportRef,
         export_req: FileExportRequest,
         options: FileCreateOptions,
         request_id: str | None = None,
     ) -> tuple[FileExportInfo, int]:
+        file_id = expected.file_id
         self._validate_export_request(adapter=adapter, export_req=export_req)
         async_mode = export_req.async_mode
 
@@ -274,21 +284,17 @@ class FileArtifactsService:
                 job_id = str(job_row.get("id") or "")
                 if not job_id:
                     raise ValueError("missing_job_id")
-                self._cdb.update_file_artifact_export(
-                    file_id,
-                    export_status="pending",
-                    export_format=export_req.format,
-                    export_job_id=job_id,
-                    export_expires_at=None,
-                    export_consumed_at=None,
-                )
+                queued = self._cdb.mark_file_export_queued(expected, export_req.format, job_id)
             except Exception as exc:
                 logger.error(
                     "file_artifacts: failed to enqueue export job error_type={}",
                     type(exc).__name__,
                 )
                 raise FileArtifactsError("export_job_enqueue_failed") from exc
-            export_info = FileExportInfo(status="pending", format=export_req.format, job_id=job_id or None)
+            if queued:
+                export_info = FileExportInfo(status="pending", format=export_req.format, job_id=job_id)
+            else:
+                export_info = self._build_export_info_from_row(self._cdb.get_file_artifact(file_id))
             self._emit_metric("export", "enqueued", file_type=adapter.file_type, export_format=export_req.format)
             return export_info, HTTPStatus.ACCEPTED
 
@@ -299,7 +305,14 @@ class FileArtifactsService:
             inline_max_bytes = self._resolve_inline_max_bytes_for_file_type(adapter.file_type)
             if len(export_result.content) > inline_max_bytes:
                 raise FileArtifactsValidationError("export_size_exceeded")
-        export_info = await self._finalize_export(file_id, export_req, export_result, options, file_type=adapter.file_type)
+        export_info = await self._finalize_export(
+            file_id,
+            export_req,
+            export_result,
+            options,
+            file_type=adapter.file_type,
+            expected_generation=expected.generation,
+        )
         self._emit_metric("export", "success", file_type=adapter.file_type, export_format=export_req.format)
         return export_info, HTTPStatus.OK
 
@@ -343,6 +356,7 @@ class FileArtifactsService:
         options: FileCreateOptions,
         *,
         file_type: str,
+        expected_generation: str | None = None,
     ) -> FileExportInfo:
         if export_result.status != "ready" or not export_result.content:
             raise FileArtifactsError("export_failed")
@@ -361,40 +375,11 @@ class FileArtifactsService:
         url = None
         expires_at = None
         storage_path: str | None = None
-        export_updated = False
         try:
             if export_req.mode == "url" or not inline_ready:
-                storage_path, _ = await self._write_export_file(file_id, export_req.format, export_result.content)
                 ttl_seconds = self._resolve_export_ttl_seconds(options)
                 expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
-                self._cdb.update_file_artifact_export(
-                    file_id,
-                    export_status="ready",
-                    export_format=export_req.format,
-                    export_storage_path=storage_path,
-                    export_bytes=byte_count,
-                    export_content_type=content_type,
-                    export_job_id=export_result.job_id,
-                    export_expires_at=expires_at.replace(microsecond=0).isoformat(),
-                    export_consumed_at=None,
-                )
-                export_updated = True
-                url = self._build_export_url(file_id, export_req.format)
-            else:
-                consumed_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-                self._cdb.update_file_artifact_export(
-                    file_id,
-                    export_status="none",
-                    export_format=export_req.format,
-                    export_storage_path=None,
-                    export_bytes=byte_count,
-                    export_content_type=content_type,
-                    export_job_id=export_result.job_id,
-                    export_expires_at=None,
-                    export_consumed_at=consumed_at,
-                )
-                export_updated = True
-            if export_req.mode == "url" or not inline_ready:
+                storage_path, _ = await self._write_export_file(file_id, export_req.format, export_result.content)
                 # Register generated files for storage/quota tracking.
                 await self._register_generated_file_export(
                     file_id=file_id,
@@ -404,27 +389,36 @@ class FileArtifactsService:
                     content_type=content_type,
                     expires_at=expires_at,
                 )
-        except Exception:
+                self._cdb.update_file_artifact_export(
+                    file_id,
+                    expected_generation=expected_generation,
+                    export_status="ready",
+                    export_format=export_req.format,
+                    export_storage_path=storage_path,
+                    export_bytes=byte_count,
+                    export_content_type=content_type,
+                    export_job_id=export_result.job_id,
+                    export_expires_at=expires_at.replace(microsecond=0).isoformat(),
+                    export_consumed_at=None,
+                )
+                url = self._build_export_url(file_id, export_req.format)
+            else:
+                consumed_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+                self._cdb.update_file_artifact_export(
+                    file_id,
+                    expected_generation=expected_generation,
+                    export_status="none",
+                    export_format=export_req.format,
+                    export_storage_path=None,
+                    export_bytes=byte_count,
+                    export_content_type=content_type,
+                    export_job_id=export_result.job_id,
+                    export_expires_at=None,
+                    export_consumed_at=consumed_at,
+                )
+        except BaseException:
             if storage_path:
-                self._delete_temp_export_file(storage_path)
-            if export_updated:
-                try:
-                    self._cdb.update_file_artifact_export(
-                        file_id,
-                        export_status="none",
-                        export_format=export_req.format,
-                        export_storage_path=None,
-                        export_bytes=byte_count,
-                        export_content_type=content_type,
-                        export_job_id=export_result.job_id,
-                        export_expires_at=None,
-                        export_consumed_at=None,
-                    )
-                except Exception as reset_exc:
-                    logger.warning(
-                        "file_artifacts: failed to reset export state error_type={}",
-                        type(reset_exc).__name__,
-                    )
+                self._delete_temp_export_file(file_id, storage_path)
             raise
         return FileExportInfo(
             status="ready" if export_req.mode == "url" or not inline_ready else "none",
@@ -489,7 +483,7 @@ class FileArtifactsService:
             raise FileArtifactsError("storage_persist_failed", detail=str(exc)) from exc
 
     async def _write_export_file(self, file_id: int, export_format: str, content: bytes) -> tuple[str, int]:
-        filename = f"file_{file_id}.{export_format}"
+        filename = f"file_{file_id}_{uuid4().hex}.{export_format}"
         storage_path = self._cdb.resolve_temp_output_storage_path(filename)
         outputs_dir = DatabasePaths.get_user_temp_outputs_dir(self._user_id_int).resolve(strict=False)
         await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
@@ -498,18 +492,18 @@ class FileArtifactsService:
             file_path.relative_to(outputs_dir)
         except ValueError as exc:
             raise FileArtifactsError("storage_persist_failed", detail="invalid_export_storage_path") from exc
-        async with aiofiles.open(file_path, "wb") as handle:
-            await handle.write(content)
+        async with aiofiles.open(file_path, "xb") as handle:
+            try:
+                await handle.write(content)
+            except BaseException:
+                self._delete_temp_export_file(file_id, storage_path)
+                raise
         return storage_path, len(content)
 
-    def _delete_temp_export_file(self, storage_path: str) -> None:
+    def _delete_temp_export_file(self, file_id: int, storage_path: str) -> None:
         try:
-            safe_name = self._cdb.resolve_temp_output_storage_path(storage_path)
-            outputs_dir = DatabasePaths.get_user_temp_outputs_dir(self._user_id_int).resolve(strict=False)
-            file_path = (outputs_dir / safe_name).resolve(strict=False)
-            file_path.relative_to(outputs_dir)
-            if file_path.exists():
-                file_path.unlink()
+            ref = self._cdb.track_detached_export(file_id, storage_path, due_at=datetime.now(timezone.utc).isoformat())
+            self._cdb.clean_export_file(ref)
         except Exception as exc:
             logger.warning("file_artifacts: failed to delete export file error_type={}", type(exc).__name__)
 
@@ -567,15 +561,9 @@ class FileArtifactsService:
         except Exception:
             logger.debug("metrics increment failed for file_artifacts_operations_total")
 
-    def _rollback_artifact(self, file_id: int) -> None:
+    def _rollback_artifact(self, ref: FileExportRef) -> None:
         try:
-            row = self._cdb.get_file_artifact(file_id, include_deleted=True)
-        except KeyError:
-            return
-        if getattr(row, "export_storage_path", None):
-            self._delete_temp_export_file(row.export_storage_path)
-        try:
-            self._cdb.delete_file_artifact(file_id, hard=True)
+            self._cdb.retire_file_artifact(ref)
         except Exception as exc:
             logger.warning("file_artifacts: failed to rollback file artifact error_type={}", type(exc).__name__)
 

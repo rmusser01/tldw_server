@@ -11,9 +11,9 @@ import contextlib
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,6 +21,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 
 from .backends.base import (
@@ -1794,13 +1795,12 @@ class WorkflowsDatabase:
     # ---------- Definitions ----------
 
     # SQLite write helpers with backoff to mitigate 'database is locked' under bursts
-    def _sqlite_retry_execute(self, query: str, params: Any | None = None, *, max_tries: int = 5) -> None:
+    def _sqlite_retry_execute(self, query: str, params: Any | None = None, *, max_tries: int = 5) -> sqlite3.Cursor:
         import time as _time
         tries = 0
         while True:
             try:
-                self._conn.execute(query, params or ())
-                return
+                return self._conn.execute(query, params or ())
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower() and tries < max_tries - 1:
                     # Shared schedule; jitter=False preserves existing timing.
@@ -3437,14 +3437,30 @@ class WorkflowsDatabase:
             else:
                 raise
 
+    @staticmethod
+    def artifact_retention_cutoff(retention_days: int, now: datetime | None = None) -> str:
+        """Earliest visible creation time under the active retention policy."""
+        return ((now or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat()
+
+    def _artifact_read_cutoff(self) -> str | None:
+        if env_flag_enabled("WORKFLOWS_ARTIFACT_GC_ENABLED"):
+            return self.artifact_retention_cutoff(int(os.getenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "30")))
+        return None
+
     def list_artifacts_for_run(self, run_id: str) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM workflow_artifacts WHERE run_id = ? ORDER BY created_at ASC"
+        sql = "SELECT * FROM workflow_artifacts WHERE run_id = ?"
+        cutoff = self._artifact_read_cutoff()
+        params = (run_id,)
+        if cutoff is not None:
+            sql += " AND created_at >= ?"
+            params += (cutoff,)
+        sql += " ORDER BY created_at ASC"
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(sql, (run_id,), connection=conn)
+                result = self._execute_backend(sql, params, connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, (run_id,)).fetchall()
+            rows = self._conn.cursor().execute(sql, params).fetchall()
 
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -3472,15 +3488,20 @@ class WorkflowsDatabase:
 
     def get_artifact(self, artifact_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM workflow_artifacts WHERE artifact_id = ?"
+        cutoff = self._artifact_read_cutoff()
+        params = (artifact_id,)
+        if cutoff is not None:
+            query += " AND created_at >= ?"
+            params += (cutoff,)
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(query, (artifact_id,), connection=conn)
+                result = self._execute_backend(query, params, connection=conn)
             row = self._row_from_result(result)
             if not row:
                 return None
             data = row.to_dict()
         else:
-            row = self._conn.cursor().execute(query, (artifact_id,)).fetchone()
+            row = self._conn.cursor().execute(query, params).fetchone()
             if not row:
                 return None
             data = dict(row)
@@ -3514,6 +3535,30 @@ class WorkflowsDatabase:
                 self._sqlite_retry_commit()
             else:
                 raise
+
+    def clean_expired_artifact(
+        self,
+        artifact_id: str,
+        cutoff: str,
+        uri: str,
+        unlink: Callable[[], None] | None,
+    ) -> tuple[bool, bool]:
+        """Hold the matching row until local removal succeeds or confirms absence."""
+        sql = "DELETE FROM workflow_artifacts WHERE artifact_id = ? AND created_at < ? AND COALESCE(uri, '') = ?"
+        params = (artifact_id, cutoff, uri)
+        use_backend = self._using_backend()
+        with self.backend.transaction() if use_backend else self._conn as conn:
+            if use_backend:
+                removed = self._execute_backend(sql, params, connection=conn).rowcount
+            else:
+                removed = self._sqlite_retry_execute(sql, params).rowcount
+            if not removed or unlink is None:
+                return bool(removed), False
+            try:
+                unlink()
+            except FileNotFoundError:
+                return True, False
+            return True, True
 
     def list_artifacts_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
         sql = "SELECT * FROM workflow_artifacts WHERE created_at < ?"

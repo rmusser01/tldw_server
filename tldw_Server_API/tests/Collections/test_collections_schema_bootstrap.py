@@ -70,6 +70,7 @@ def test_schema_memo_verifier_accepts_sqlite_mapping_rows(
         "outputs",
         "reminder_tasks",
         "file_artifacts",
+        "file_artifact_export_cleanup",
         "audio_studio_idempotency_keys",
         "quick_ingest_plans",
         "quick_ingest_plan_sources",

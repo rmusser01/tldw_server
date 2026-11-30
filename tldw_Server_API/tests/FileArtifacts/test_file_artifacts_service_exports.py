@@ -6,24 +6,23 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tldw_Server_API.app.core.File_Artifacts import file_artifacts_service as service_mod
 from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
     FileCreateOptions,
     FileCreateRequest,
     FileExportRequest,
 )
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult
-from tldw_Server_API.app.core.File_Artifacts.adapters.data_table_adapter import DataTableAdapter
-from tldw_Server_API.app.core.File_Artifacts.adapters.xlsx_adapter import XlsxAdapter
-from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
 from tldw_Server_API.app.core.exceptions import (
     FileArtifactsError,
     FileArtifactsJobError,
     FileArtifactsValidationError,
 )
-
+from tldw_Server_API.app.core.File_Artifacts import file_artifacts_service as service_mod
+from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult
+from tldw_Server_API.app.core.File_Artifacts.adapters.data_table_adapter import DataTableAdapter
+from tldw_Server_API.app.core.File_Artifacts.adapters.xlsx_adapter import XlsxAdapter
+from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
 
 pytestmark = pytest.mark.unit
 
@@ -177,10 +176,10 @@ def test_delete_temp_export_file_failure_log_omits_raw_path_and_error(monkeypatc
     logger_mock = MagicMock()
     monkeypatch.setattr(service_mod, "logger", logger_mock)
     cdb = MagicMock()
-    cdb.resolve_temp_output_storage_path.side_effect = RuntimeError("delete leaked /private/delete-token")
+    cdb.track_detached_export.side_effect = RuntimeError("delete leaked /private/delete-token")
     service = FileArtifactsService(cdb, user_id=1)
 
-    service._delete_temp_export_file("tenant/path/raw-delete-token.csv")
+    service._delete_temp_export_file(1, "tenant/path/raw-delete-token.csv")
 
     logger_mock.warning.assert_called_once_with(
         "file_artifacts: failed to delete export file error_type={}",
@@ -195,16 +194,11 @@ def test_rollback_failure_log_omits_raw_file_id_and_error(monkeypatch: pytest.Mo
     logger_mock = MagicMock()
     monkeypatch.setattr(service_mod, "logger", logger_mock)
     cdb = MagicMock()
-    cdb.get_file_artifact.return_value = SimpleNamespace(export_storage_path="existing-export.csv")
-    cdb.delete_file_artifact.side_effect = RuntimeError("rollback leaked /private/rollback-token")
+    ref = FileExportRef(987654321, "existing-export.csv", "generation")
+    cdb.retire_file_artifact.side_effect = RuntimeError("rollback leaked /private/rollback-token")
     service = FileArtifactsService(cdb, user_id=1)
-    delete_mock = MagicMock()
-    monkeypatch.setattr(service, "_delete_temp_export_file", delete_mock)
-
-    service._rollback_artifact(987654321)
-
-    delete_mock.assert_called_once_with("existing-export.csv")
-    cdb.delete_file_artifact.assert_called_once_with(987654321, hard=True)
+    service._rollback_artifact(ref)
+    cdb.retire_file_artifact.assert_called_once_with(ref)
     logger_mock.warning.assert_called_once_with(
         "file_artifacts: failed to rollback file artifact error_type={}",
         "RuntimeError",
@@ -228,7 +222,7 @@ async def test_enqueue_export_job_failure_log_omits_raw_ids_and_error(monkeypatc
         await service._handle_export(
             adapter=adapter,
             structured={"columns": ["Name"], "rows": [["Ada"]]},
-            file_id=24681357,
+            expected=FileExportRef(24681357, None, "generation"),
             export_req=FileExportRequest(format="csv", mode="url", async_mode="async"),
             options=FileCreateOptions(persist=True),
             request_id="request-raw-token",
@@ -245,14 +239,10 @@ async def test_enqueue_export_job_failure_log_omits_raw_ids_and_error(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_reset_export_state_failure_log_omits_raw_file_id_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_registration_failure_discards_only_unpublished_file(monkeypatch: pytest.MonkeyPatch) -> None:
     logger_mock = MagicMock()
     monkeypatch.setattr(service_mod, "logger", logger_mock)
     cdb = MagicMock()
-    cdb.update_file_artifact_export.side_effect = [
-        None,
-        RuntimeError("reset leaked /private/raw-reset-token"),
-    ]
     service = FileArtifactsService(cdb, user_id=1)
     monkeypatch.setattr(
         service,
@@ -275,13 +265,9 @@ async def test_reset_export_state_failure_log_omits_raw_file_id_and_error(monkey
             file_type="data_table",
         )
 
-    logger_mock.warning.assert_called_once_with(
-        "file_artifacts: failed to reset export state error_type={}",
-        "RuntimeError",
-    )
-    rendered_log_call = str(logger_mock.warning.call_args)
-    assert "135792468" not in rendered_log_call
-    assert "/private/raw-reset-token" not in rendered_log_call
+    cdb.update_file_artifact_export.assert_not_called()
+    service._delete_temp_export_file.assert_called_once_with(135792468, "tenant/path/raw-storage-token.csv")
+    logger_mock.warning.assert_not_called()
 
 
 def test_validation_failure_log_omits_raw_request_id_and_detail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -334,6 +320,7 @@ async def test_jobs_worker_failure_logs_omit_raw_file_id_and_errors(monkeypatch:
     monkeypatch.setattr(worker_mod, "logger", logger_mock)
     row = SimpleNamespace(
         export_status="pending",
+        export_generation="generation",
         export_storage_path=None,
         export_format="csv",
         export_bytes=None,
@@ -399,6 +386,7 @@ async def test_jobs_worker_marks_runtime_export_failures_retryable(monkeypatch: 
 
     row = SimpleNamespace(
         export_status="pending",
+        export_generation="generation",
         export_storage_path=None,
         export_format="csv",
         export_bytes=None,
@@ -450,6 +438,7 @@ async def test_jobs_worker_keeps_validation_failures_terminal(monkeypatch: pytes
 
     row = SimpleNamespace(
         export_status="pending",
+        export_generation="generation",
         export_storage_path=None,
         export_format="csv",
         export_bytes=None,
