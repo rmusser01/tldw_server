@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-30
 **Task:** TASK-15788
-**ADR:** [ADR-110](../../ADR/110-single-required-check.md)
+**ADR:** [ADR-115](../../ADR/115-single-required-check.md)
 **Builds on:** TASK-15735 (the license wait inside the first job), ADR-063 (merge queue), ADR-106 (dev PRs run sanity checks)
 
 ## 1. Why

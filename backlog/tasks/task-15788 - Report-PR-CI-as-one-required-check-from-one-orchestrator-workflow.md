@@ -2,10 +2,14 @@
 id: TASK-15788
 title: Report PR CI as one required check from one orchestrator workflow
 status: In Progress
+assignee: []
+created_date: ''
+updated_date: '2026-11-30 20:17'
 labels:
-- ci
-- merge-queue
-- performance
+  - ci
+  - merge-queue
+  - performance
+dependencies: []
 ---
 
 ## Description
@@ -86,7 +90,7 @@ Seven transition jobs report the legacy names (skipped when their lane passed), 
 
 PRs restore caches and never save; pushes save. Heavy E2E left required dev-PR CI: on dev it runs nightly (all browser tiers) and for a PR labelled run-e2e, which it then gates, never on push; main PRs keep full E2E.
 
-Docs: the design spec, ADR-110, CI_REQUIRED_GATES.md (one check, transition steps, queue) and notes in the merge-queue specs. land_required_gates.sh now judges the aggregate.
+Docs: the design spec, ADR-115, CI_REQUIRED_GATES.md (one check, transition steps, queue) and notes in the merge-queue specs. land_required_gates.sh now judges the aggregate.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

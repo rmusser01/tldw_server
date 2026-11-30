@@ -1,4 +1,4 @@
-# ADR-110: Report PR CI as one required check from one orchestrator
+# ADR-115: Report PR CI as one required check from one orchestrator
 
 **Status:** Proposed
 **Date:** 2026-11-30

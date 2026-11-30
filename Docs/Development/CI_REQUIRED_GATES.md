@@ -27,7 +27,7 @@ When retargeting a PR, update its branch against the new base to trigger that ba
 
 Since TASK-15788 one workflow, `.github/workflows/required-checks.yml` ("Required Checks"), runs every
 required gate on pull requests to `dev` and `main`. Design: `Docs/superpowers/specs/2026-11-30-single-required-check-design.md`;
-decision: [ADR-110](../ADR/110-single-required-check.md).
+decision: [ADR-115](../ADR/115-single-required-check.md).
 
 **It runs for pull requests only.**
 - A push or dispatch run would report `All required checks pass (v1)` and the legacy names on the commit it ran
