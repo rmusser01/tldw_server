@@ -120,6 +120,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         include_deleted: bool = False,
         include_trash: bool = False,
+        *,
+        limit: int | None = None,
     ) -> list[str]:
         """Return distinct media type values."""
 

@@ -1201,6 +1201,7 @@ const MediaPageContent: React.FC = () => {
     selection.bulkSelectedItems.length === 0 &&
     search.activeTotalCount === 0 &&
     displayResults.length === 0 &&
+    !search.availableMediaTypes?.length &&
     !nav.selected &&
     !nav.pendingInitialMediaId &&
     !getMediaPermalinkIdFromSearch(location.search) &&

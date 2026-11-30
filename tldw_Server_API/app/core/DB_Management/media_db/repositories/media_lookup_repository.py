@@ -514,6 +514,7 @@ class MediaLookupRepository:
         *,
         include_deleted: bool = False,
         include_trash: bool = False,
+        limit: int | None = None,
     ) -> list[str]:
         conditions = ["system_operation_id IS NULL", "type IS NOT NULL AND type != ''"]
         if not include_deleted:
@@ -522,10 +523,14 @@ class MediaLookupRepository:
             conditions.append("is_trash = 0")
 
         query = f"SELECT DISTINCT type FROM Media WHERE {' AND '.join(conditions)} ORDER BY type ASC"  # nosec B608
+        if limit is not None:
+            if limit < 1:
+                raise InputError("Media type limit must be positive.")
+            query += " LIMIT ?"
 
         db = self.session
         try:
-            cursor = db.execute_query(query)
+            cursor = db.execute_query(query, (limit,) if limit is not None else ())
             return [row["type"] for row in cursor.fetchall() if row["type"]]
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Error fetching distinct media types: {}", exc, exc_info=True)
