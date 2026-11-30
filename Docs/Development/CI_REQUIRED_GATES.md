@@ -503,6 +503,32 @@ The queue deletes held runs for supplemental workflows. pre-commit is a lane now
   finish and then runs the queue. Nothing wakes it on a timer. If the line looks stuck, arming or disarming a PR moves
   it.
 
+### Batching (`MERGE_QUEUE_BATCH`)
+
+Tracked as TASK-15790, decided in [ADR-111](../ADR/111-merge-queue-batching.md), designed in
+`Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md`. Owner steps:
+`Docs/Development/Merge_Queue_Batching_Runbook.md`.
+
+With `MERGE_QUEUE_BATCH=on` (and `MERGE_QUEUE=on`), the queue tests up to `MERGE_QUEUE_BATCH_MAX` (default 4) armed PRs
+on one CI cycle and lands them together:
+
+- **Who is batched.** The front PR, when it is behind `dev`, plus the next armed PRs that are green on their own head.
+  A PR is never batched if it touches `.github/workflows/`, has `ci:full` or `run-e2e`, or carries a `batch-solo`
+  comment.
+- **Candidate.** The queue merges each member's current head (not rebased) onto `dev`'s tip on `queue/batch`. A draft
+  PR, `[merge-queue batch] #a #b ...`, runs the required CI on it. The queue approves its held gate runs and dispatches
+  `frontend-license-gate.yml` in batch mode, which judges each member's paths with that member's own author.
+- **Green.** The queue kick's `queue-land` job fast-forwards `dev` to the candidate with the merge queue App's token,
+  never forced. GitHub checks dev's required statuses on that update and marks every member (and the batch PR) merged.
+- **Red.** Every member gets one `batch-solo` comment and goes through the one-at-a-time path, which retries a failure
+  once and evicts on the second.
+- **Waking.** A passing required run wakes nothing, so watch kicks (`wait_run=watch-<run id>`) follow a candidate, one
+  at a time.
+
+Required contexts on `dev` are unchanged. With batching unset or `off`, the queue is exactly the one-at-a-time queue
+described above. While `MERGE_QUEUE=on`, agent sessions land PRs only by arming them: never a direct, `--admin` or hand
+merge into `dev`. Only the owner bypasses, and only to fix something broken.
+
 ### Switching it on (owner)
 
 1. Enable **Allow auto-merge** in repository settings.

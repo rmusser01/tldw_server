@@ -507,6 +507,8 @@ When multiple valid approaches exist, choose based on:
 `dev` requires seven statuses on a head that is up to date with `dev`, so merges are serial. Check the merge queue's mode first: `gh variable get MERGE_QUEUE`.
 
 - **`on`:** arm auto-merge when reviews are settled (`gh pr merge <n> --auto --merge`) and leave the PR alone. Never rebase, update or hand-merge an armed PR. Disarm (`gh pr merge <n> --disable-auto`) before pushing more work, then arm again. The queue approves a rebased PR's gate runs itself; never dispatch a required gate by hand to unblock a PR (a dispatched check does not count).
+- **Agent sessions, while `MERGE_QUEUE=on`:** land a PR only by arming it (`gh pr merge <n> --auto --merge`). Never merge directly, never `--admin`, and never hand-merge into dev. Only the owner bypasses, and only to fix something broken. A merge outside the queue moves dev under the PR (or batch) being tested, and that whole CI cycle is wasted.
+- **Batching (`gh variable get MERGE_QUEUE_BATCH` is `on`):** the queue may test several armed PRs together on a draft batch PR from `queue/batch` and land them with one fast-forward of dev. Never push to, rebase, merge, close or mark ready the batch PR or any `queue/` branch. A batched PR is merged indirectly: GitHub marks it merged when dev reaches the candidate, with no merge button pressed. A `batch-solo` comment means its batch went red and it now goes through the queue alone; nothing to do.
 - **unset, `off` or `dry`:** rebase only the PR that is about to merge, wait for the required statuses, then merge. Do not keep every open PR rebased.
 
 Details: `Docs/Development/CI_REQUIRED_GATES.md`, "Merge Queue".
