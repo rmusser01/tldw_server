@@ -19,6 +19,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 
 import { TldwAuthService } from "@/services/tldw/TldwAuth"
 import {
+  clearRuntimeAuthOverride,
+  setRuntimeSingleUserApiKeyOverride
+} from "@/services/tldw/runtime-auth-override"
+import {
   bindVerifiedPrincipalGeneration,
   VERIFIED_PRINCIPAL_REUSE_MS
 } from "@/services/tldw/verified-principal-reuse"
@@ -59,6 +63,7 @@ describe("TldwAuthService verified principal reuse", () => {
 
   afterEach(() => {
     bindVerifiedPrincipalGeneration(null)
+    clearRuntimeAuthOverride()
     vi.useRealTimers()
   })
 
@@ -93,6 +98,43 @@ describe("TldwAuthService verified principal reuse", () => {
       auth.getCurrentUser({ reuseRecentVerification: true })
     ).resolves.toMatchObject({ id: 8 })
     expect(authMeCalls()).toBe(2)
+  })
+
+  it.each([
+    ["an organization", { orgId: 1 }, { orgId: 2 }],
+    ["a server", {}, { serverUrl: "https://other-notes.example.test" }]
+  ])("does not reuse a principal across %s change", async (_boundary, before, after) => {
+    mocks.getConfig.mockResolvedValue({ ...multiUser("token-a"), ...before })
+    const auth = new TldwAuthService()
+    await auth.getCurrentUser()
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(1)
+
+    mocks.getConfig.mockResolvedValue({ ...multiUser("token-a"), ...before, ...after })
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
+  it("does not reuse a principal across a runtime API key change", async () => {
+    mocks.getConfig.mockResolvedValue({
+      serverUrl: "https://notes.example.test",
+      authMode: "single-user" as const,
+      apiKey: "configured-key"
+    })
+    setRuntimeSingleUserApiKeyOverride("runtime-key-a")
+    const auth = new TldwAuthService()
+    await auth.getCurrentUser()
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(1)
+
+    setRuntimeSingleUserApiKeyOverride("runtime-key-b")
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+
+    clearRuntimeAuthOverride()
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(3)
   })
 
   it("does not reuse a principal after the stored-auth generation changes", async () => {
