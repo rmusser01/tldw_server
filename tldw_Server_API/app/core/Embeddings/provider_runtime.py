@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import functools
 import hashlib
 import json
@@ -523,6 +524,27 @@ def get_or_create_circuit_breaker(provider: str) -> CircuitBreaker:
 
 embedding_cache = TTLCache()
 connection_manager = ConnectionPoolManager()
+
+
+# Register cleanup on process exit
+def cleanup_on_exit():
+    """Synchronous cleanup for process exit"""
+    # Avoid logging in atexit, as sinks may already be closed.
+    # Prefer asyncio.run to avoid relying on a possibly-missing current loop in 3.11+.
+    try:
+        try:
+            asyncio.run(embedding_cache.stop_cleanup_task())
+        except RuntimeError:
+            # If a running loop prevents asyncio.run, fall back to best-effort
+            pass
+        with suppress(RuntimeError):
+            asyncio.run(connection_manager.close_all())
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        # Swallow any errors during interpreter teardown
+        pass
+
+atexit.register(cleanup_on_exit)
+
 _EMBEDDING_CACHE_KEY_PBKDF2_ITERATIONS = 10_000
 
 

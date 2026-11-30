@@ -81,6 +81,8 @@ def _names_endpoint(tree: ast.Module) -> bool:
         elif isinstance(node, ast.ImportFrom):
             base = node.module or ""
             names = [base] + [f"{base}.{a.name}" for a in node.names]
+            if node.level and "embeddings_v5_production_enhanced" in {*base.split("."), *(a.name for a in node.names)}:
+                return True  # a relative import never spells the dotted path
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             names = [node.value]
         else:
@@ -105,6 +107,8 @@ def test_only_the_router_assembly_names_the_embeddings_endpoint() -> None:
         f"from {ENDPOINT_DOTTED} import f\n",
         "from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced\n",
         f"X = '{ENDPOINT_DOTTED}.f'\n",
+        "from .embeddings_v5_production_enhanced import f\n",
+        "from . import embeddings_v5_production_enhanced\n",
     ],
 )
 def test_the_endpoint_scan_sees_each_form(tmp_path: Path, source: str) -> None:

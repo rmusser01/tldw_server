@@ -13,7 +13,6 @@ Key enhancements over v5:
 from __future__ import annotations
 
 import asyncio
-import atexit
 import base64
 import copy
 import hashlib
@@ -806,26 +805,6 @@ router = APIRouter(
     },
     lifespan=_embeddings_router_lifespan,
 )
-
-
-# Register cleanup on process exit
-def cleanup_on_exit():
-    """Synchronous cleanup for process exit"""
-    # Avoid logging in atexit, as sinks may already be closed.
-    # Prefer asyncio.run to avoid relying on a possibly-missing current loop in 3.11+.
-    try:
-        try:
-            asyncio.run(_runtime.embedding_cache.stop_cleanup_task())
-        except RuntimeError:
-            # If a running loop prevents asyncio.run, fall back to best-effort
-            pass
-        with suppress(RuntimeError):
-            asyncio.run(_runtime.connection_manager.close_all())
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Swallow any errors during interpreter teardown
-        pass
-
-atexit.register(cleanup_on_exit)
 
 # ============================================================================
 # Helper Functions
