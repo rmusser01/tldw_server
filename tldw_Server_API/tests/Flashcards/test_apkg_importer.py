@@ -248,3 +248,107 @@ def test_import_rows_from_apkg_bytes_does_not_import_media_for_skipped_row() -> 
     assert parsed == []
     assert any("Field too long:" in err.get("error", "") for err in errors)
     assert imported_assets == []
+
+
+@pytest.mark.parametrize("limit", [1, 64])
+def test_apkg_materializes_only_selected_fields_and_media(monkeypatch, limit):
+    import sqlite3
+
+    rows = [
+        {"front": f'F{i} <img src="{i}.png">', "back": f'<img src="{i}.png">', "deck_name": "Batch"}
+        for i in range(70)
+    ]
+    source = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(export_apkg_from_rows(rows))) as original, zipfile.ZipFile(source, "w") as pkg:
+        pkg.writestr("collection.anki2", original.read("collection.anki2"))
+        pkg.writestr("media", json.dumps({str(i): f"{i}.png" for i in range(len(rows))}))
+        for i in range(len(rows)):
+            pkg.writestr(str(i), b"image")
+
+    member_reads = []
+    real_read = zipfile.ZipExtFile.read
+
+    def record_read(member, size=-1):
+        member_reads.append((member.name, size))
+        return real_read(member, size)
+
+    note_fields = []
+    card_queries = []
+    row_factory = sqlite3.Row
+    connect = sqlite3.connect
+
+    def observe_row(cursor, values):
+        row = row_factory(cursor, values)
+        if any(column[0] == "flds" for column in cursor.description):
+            note_fields.append(row["flds"].split(" ", 1)[0])
+        return row
+
+    def observe_connect(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(lambda sql: card_queries.append(sql) if "from cards" in sql.lower() else None)
+        return conn
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", record_read)
+    monkeypatch.setattr(sqlite3, "Row", observe_row)
+    monkeypatch.setattr(sqlite3, "connect", observe_connect)
+    registered = []
+
+    def import_asset(content, mime_type, name):
+        registered.append(name)
+        return f"uuid-{name}"
+
+    parsed, errors = import_rows_from_apkg_bytes(
+        source.getvalue(), max_notes=limit, max_field_length=8192, asset_importer=import_asset,
+    )
+    assert [item["front"].split(" ", 1)[0] for item in parsed] == [f"F{i}" for i in range(limit)]  # nosec B101
+    assert errors == [{"index": limit + 1, "error": f"Maximum import item limit reached ({limit})"}]  # nosec B101
+    assert note_fields == [f"F{i}" for i in range(limit)]  # nosec B101
+    assert [member for member, _ in member_reads if member.isdecimal()] == [str(i) for i in range(limit)]  # nosec B101
+    assert registered == [f"{i}.png" for i in range(limit)]  # nosec B101
+    assert all(0 < size <= 1024 * 1024 for member, size in member_reads if member == "collection.anki2")  # nosec B101
+    assert 1 <= len(card_queries) <= 2  # nosec B101
+
+
+@pytest.mark.parametrize("fronts, accepted", [
+    (["", "First valid", "Later"], ["First valid"]),
+    (["", "", "Later"], []),
+])
+def test_apkg_reports_unread_notes_after_skipped_candidates(fronts, accepted):
+    archive = export_apkg_from_rows([{"deck_name": "Skipped", "front": front, "back": "answer"} for front in fronts])
+    rows, errors = import_rows_from_apkg_bytes(archive, max_notes=1, max_field_length=8192)
+    assert [row["front"] for row in rows] == accepted  # nosec B101
+    assert errors == [  # nosec B101
+        *({"index": idx, "error": "Missing required field: Front"} for idx, front in enumerate(fronts[:2], 1) if not front),
+        {"index": 3, "error": "Maximum import item limit reached (1)"},
+    ]
+
+
+@pytest.mark.parametrize(("limits", "message", "unread"), [
+    ({"max_archive_members": 1}, "entry count", {"collection.anki2", "media", "0"}),
+    ({"max_archive_bytes": 5}, "archive exceeds max size", {"collection.anki2", "media", "0"}),
+    ({"max_collection_bytes": 5}, "collection database exceeds", {"collection.anki2", "0"}),
+    ({"max_media_mapping_bytes": 1}, "media mapping exceeds", {"media", "0"}),
+    ({"max_total_media_bytes": 4}, "media exceeds max total", {"collection.anki2", "0"}),
+    ({"max_media_file_bytes": 4}, "Image exceeds max size", {"0"}),
+])
+def test_apkg_enforces_size_limits_before_reading_members(monkeypatch, limits, message, unread):
+    rows = [{"deck_name": "Limits", "front": '<img src="a.png">', "back": "A"}]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(export_apkg_from_rows(rows))) as base, zipfile.ZipFile(archive, "w") as result:
+        result.writestr("collection.anki2", base.read("collection.anki2"))
+        result.writestr("media", json.dumps({"0": "a.png"}))
+        result.writestr("0", b"image")
+    reads = set()
+    original_read = zipfile.ZipExtFile.read
+
+    def record_read(member, size=-1):
+        reads.add(member.name)
+        return original_read(member, size)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", record_read)
+    with pytest.raises(APKGImportError, match=message):
+        import_rows_from_apkg_bytes(
+            archive.getvalue(), max_notes=1, max_field_length=8192,
+            asset_importer=lambda *_: "asset", **limits,
+        )
+    assert reads.isdisjoint(unread)  # nosec B101

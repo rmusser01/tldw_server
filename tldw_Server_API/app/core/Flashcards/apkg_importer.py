@@ -8,11 +8,13 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, BinaryIO
 
 from tldw_Server_API.app.core.Flashcards.asset_refs import build_flashcard_asset_markdown
 
@@ -21,6 +23,7 @@ class APKGImportError(ValueError):
     """Raised when APKG content cannot be parsed into importable rows."""
 
 
+DEFAULT_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 DEFAULT_MAX_ARCHIVE_MEMBERS = 100_000
 DEFAULT_MAX_COLLECTION_BYTES = 128 * 1024 * 1024
 DEFAULT_MAX_MEDIA_MAPPING_BYTES = 5 * 1024 * 1024
@@ -53,7 +56,7 @@ def _to_iso_utc(seconds: int) -> str:
 
 
 def _day_index_to_epoch_seconds(day_value: int, col_crt_days: int) -> int | None:
-    if day_value <= 0:
+    if col_crt_days <= 0 and day_value <= 0:
         return None
     # In Anki exports, review due may be absolute day index or days offset.
     if col_crt_days > 0 and day_value < col_crt_days:
@@ -77,22 +80,31 @@ def _derive_due_at(
     due: int,
     col_crt_days: int,
 ) -> str | None:
-    if due <= 0:
+    # A new card's due is its queue position. Review and day-learning cards
+    # use collection-relative days, including today (zero) and overdue days.
+    if queue == 0 or (queue < 0 and card_type == 0):
         return None
-
-    # Learning cards often store due as epoch seconds.
-    if queue in (1, 3) or card_type == 1:
-        if due > 1_000_000_000:
-            return _to_iso_utc(due)
-        day_due = _day_index_to_epoch_seconds(due, col_crt_days)
-        return _to_iso_utc(day_due) if day_due else None
-
-    # Review cards typically store day index.
-    if queue == 2 or card_type == 2:
-        day_due = _day_index_to_epoch_seconds(due, col_crt_days)
-        return _to_iso_utc(day_due) if day_due else None
-
+    if (queue in (1, 3) or card_type in (1, 3)) and due > 1_000_000_000:
+        return _to_iso_utc(due)
+    if queue == 1 and due <= 0:
+        return None
+    if queue in (2, 3) or card_type in (1, 2, 3):
+        seconds = _day_index_to_epoch_seconds(due, col_crt_days)
+        return _to_iso_utc(seconds) if seconds is not None else None
     return None
+
+
+def _queue_state(card_type: int, queue: int) -> str:
+    if queue == -1:
+        return "suspended"
+    if queue in (1, 3):
+        return "relearning" if card_type == 3 else "learning"
+    if queue == 0:
+        return "new"
+    if queue == 2:
+        return "review"
+    # Buried cards retain their underlying schedule once their temporary burial expires.
+    return {0: "new", 1: "learning", 2: "review", 3: "relearning"}.get(card_type, "new")
 
 
 def _parse_note_tags(tags_raw: Any) -> list[str]:
@@ -156,45 +168,50 @@ def _read_zip_info_with_limit(
     """Read one zip member after verifying its declared uncompressed size is bounded."""
     if info.file_size > max_bytes:
         raise APKGImportError(f"APKG {label} exceeds max size of {max_bytes} bytes")
-    return zf.read(info)
+    with zf.open(info) as member:
+        return member.read(info.file_size)
 
 
 def _rewrite_media_html_to_markdown(
     value: str | None,
-    *,
-    media_files: dict[str, bytes],
-    asset_importer,
-    seen_media_names: set[str],
-    total_media_bytes: list[int],
-    max_total_media_bytes: int | None,
+    resolve_asset: Callable[[str], str | None],
 ) -> str | None:
-    if not value or asset_importer is None:
+    if not value:
         return value
-
-    per_note_asset_cache: dict[str, str] = {}
 
     def repl(match: re.Match[str]) -> str:
         src = match.group("src").strip()
-        if src not in media_files:
+        asset_uuid = resolve_asset(src)
+        if asset_uuid is None:
             return match.group(0)
-
-        if src not in seen_media_names:
-            total_media_bytes[0] += len(media_files[src])
-            if max_total_media_bytes is not None and total_media_bytes[0] > max_total_media_bytes:
-                raise APKGImportError(
-                    f"APKG media exceeds max total size of {max_total_media_bytes} bytes"
-                )
-            seen_media_names.add(src)
-
-        if src not in per_note_asset_cache:
-            asset_uuid = asset_importer(media_files[src], _guess_media_mime(src, media_files[src]), src)
-            per_note_asset_cache[src] = str(asset_uuid)
 
         alt_match = _ALT_ATTR_RE.search(match.group(0))
         alt_text = alt_match.group("alt") if alt_match else os.path.splitext(src)[0]
-        return build_flashcard_asset_markdown(per_note_asset_cache[src], alt_text)
+        return build_flashcard_asset_markdown(asset_uuid, alt_text)
 
     return _IMG_TAG_RE.sub(repl, value)
+
+
+def _read_note_batch(
+    conn: sqlite3.Connection, first_id: int, last_id: int,
+) -> Iterator[tuple[sqlite3.Row, sqlite3.Row | None, bool]]:
+    """Read fields only for selected IDs; keep one primary card and reverse flag per note."""
+    primary_cards = {}
+    reverse_ids = set()
+    for card in conn.execute(
+        """SELECT nid, did, ord, type, queue, due, ivl, factor, reps, lapses
+           FROM cards WHERE nid IN (SELECT id FROM notes WHERE id BETWEEN ? AND ?)
+           ORDER BY nid, (ord = 0) DESC, ord, id""",
+        (first_id, last_id),
+    ):
+        primary_cards.setdefault(card["nid"], card)
+        if card["ord"] == 1:
+            reverse_ids.add(card["nid"])
+    for note in conn.execute(
+        "SELECT id, mid, tags, flds FROM notes WHERE id BETWEEN ? AND ? ORDER BY id",
+        (first_id, last_id),
+    ):
+        yield note, primary_cards.get(note["id"]), note["id"] in reverse_ids
 
 
 def import_rows_from_apkg_bytes(
@@ -207,24 +224,45 @@ def import_rows_from_apkg_bytes(
     max_collection_bytes: int = DEFAULT_MAX_COLLECTION_BYTES,
     max_archive_members: int = DEFAULT_MAX_ARCHIVE_MEMBERS,
     max_media_mapping_bytes: int = DEFAULT_MAX_MEDIA_MAPPING_BYTES,
+    max_archive_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
+    max_media_file_bytes: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """
-    Parse APKG bytes into normalized flashcard rows.
+    """Parse an in-memory APKG using the same limits as a spooled upload."""
+    return import_rows_from_apkg_file(
+        io.BytesIO(apkg_bytes), max_notes=max_notes, max_field_length=max_field_length,
+        asset_importer=asset_importer, max_total_media_bytes=max_total_media_bytes,
+        max_collection_bytes=max_collection_bytes, max_archive_members=max_archive_members,
+        max_media_mapping_bytes=max_media_mapping_bytes, max_archive_bytes=max_archive_bytes,
+        max_media_file_bytes=max_media_file_bytes,
+    )
 
-    Returns `(rows, errors)` where each row includes:
-    `deck_name, front, back, extra, tags, model_type, reverse, is_cloze,
-    ef, interval_days, repetitions, lapses, due_at`.
-    """
-    errors: list[dict[str, Any]] = []
-    if not apkg_bytes:
+
+def import_rows_from_apkg_file(
+    source: BinaryIO,
+    *,
+    max_notes: int,
+    max_field_length: int,
+    max_total_media_bytes: int | None = DEFAULT_MAX_TOTAL_MEDIA_BYTES,
+    asset_importer=None,
+    max_collection_bytes: int = DEFAULT_MAX_COLLECTION_BYTES,
+    max_archive_members: int = DEFAULT_MAX_ARCHIVE_MEMBERS,
+    max_media_mapping_bytes: int = DEFAULT_MAX_MEDIA_MAPPING_BYTES,
+    max_archive_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
+    max_media_file_bytes: int | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read a seekable package into ordered, validated flashcard rows and indexed errors."""
+    size = source.seek(0, os.SEEK_END)
+    if not size:
         raise APKGImportError("Empty APKG upload")
-
+    if size > max_archive_bytes:
+        raise APKGImportError(f"APKG archive exceeds max size of {max_archive_bytes} bytes")
+    source.seek(0)
     try:
-        zf = zipfile.ZipFile(io.BytesIO(apkg_bytes))
+        zf = zipfile.ZipFile(source)
     except zipfile.BadZipFile as exc:
         raise APKGImportError("Invalid APKG archive") from exc
 
-    with zf:
+    with zf, tempfile.TemporaryDirectory() as tmp_dir:
         archive_members = zf.infolist()
         if len(archive_members) > max_archive_members:
             raise APKGImportError(f"APKG archive exceeds max entry count of {max_archive_members}")
@@ -239,13 +277,9 @@ def import_rows_from_apkg_bytes(
         )
         if not collection_info:
             raise APKGImportError("APKG is missing collection database")
-        collection_bytes = _read_zip_info_with_limit(
-            zf,
-            collection_info,
-            max_bytes=max_collection_bytes,
-            label="collection database",
-        )
-        media_files: dict[str, bytes] = {}
+        if collection_info.file_size > max_collection_bytes:
+            raise APKGImportError(f"APKG collection database exceeds max size of {max_collection_bytes} bytes")
+        media_files: dict[str, zipfile.ZipInfo] = {}
         media_infos = {info.filename: info for info in archive_members}
         with contextlib.suppress(KeyError, json.JSONDecodeError):
             media_index_info = media_infos["media"]
@@ -268,200 +302,190 @@ def import_rows_from_apkg_bytes(
                         raise APKGImportError(
                             f"APKG media exceeds max total size of {max_total_media_bytes} bytes"
                         )
-                    media_files[str(original_name)] = zf.read(media_info)
+                    media_files[str(original_name)] = media_info
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
         collection_path = os.path.join(tmp_dir, "collection.anki2")
-        with open(collection_path, "wb") as f:
-            f.write(collection_bytes)
+        with zf.open(collection_info) as member, open(collection_path, "wb") as dest:
+            shutil.copyfileobj(member, dest, length=64 * 1024)
 
         try:
-            conn = sqlite3.connect(collection_path)
-            conn.row_factory = sqlite3.Row
-        except sqlite3.Error as exc:
-            raise APKGImportError("Failed to open APKG collection database") from exc
-        try:
-            with conn:
-                col_row = conn.execute("SELECT crt, models, decks FROM col LIMIT 1").fetchone()
-                if not col_row:
-                    raise APKGImportError("APKG collection metadata is missing")
-
-                col_crt_days = _normalize_col_crt_days(_to_int(col_row["crt"], 0))
-                try:
-                    models = json.loads(col_row["models"] or "{}")
-                except json.JSONDecodeError:
-                    models = {}
-                try:
-                    decks = json.loads(col_row["decks"] or "{}")
-                except json.JSONDecodeError:
-                    decks = {}
-
-                mid_to_model = {
-                    _to_int(mid): model
-                    for mid, model in (models.items() if isinstance(models, dict) else [])
-                    if isinstance(model, dict)
-                }
-                did_to_name = {
-                    _to_int(did): str(deck.get("name") or "Default")
-                    for did, deck in (decks.items() if isinstance(decks, dict) else [])
-                    if isinstance(deck, dict)
-                }
-
-                safe_max_notes = max(0, int(max_notes))
-                note_rows = conn.execute(
-                    "SELECT id, mid, tags, flds FROM notes ORDER BY id ASC LIMIT ?",
-                    (safe_max_notes + 1,),
-                ).fetchall()
-                parsed_rows: list[dict[str, Any]] = []
-                processed = 0
-                seen_media_names: set[str] = set()
-                total_media_bytes = [0]
-
-                for note_index, note_row in enumerate(note_rows, start=1):
-                    if processed >= safe_max_notes:
-                        errors.append(
-                            {
-                                "index": note_index,
-                                "error": f"Maximum import item limit reached ({max_notes})",
-                            }
-                        )
-                        break
-
-                    nid = _to_int(note_row["id"], 0)
-                    mid = _to_int(note_row["mid"], 0)
-                    tags = _parse_note_tags(note_row["tags"])
-                    raw_fields = str(note_row["flds"] or "")
-                    fields = raw_fields.split("\x1f")
-
-                    card_rows = conn.execute(
-                        """
-                        SELECT did, ord, type, queue, due, ivl, factor, reps, lapses
-                        FROM cards
-                        WHERE nid = ?
-                        ORDER BY ord ASC, id ASC
-                        """,
-                        (nid,),
-                    ).fetchall()
-                    if not card_rows:
-                        errors.append({"index": note_index, "error": "Skipped note without cards"})
-                        continue
-
-                    primary_card = next(
-                        (row for row in card_rows if _to_int(row["ord"], -1) == 0),
-                        card_rows[0],
-                    )
-                    deck_name = did_to_name.get(_to_int(primary_card["did"], 0), "Default")
-
-                    model = mid_to_model.get(mid, {})
-                    model_name = str(model.get("name") or "").lower()
-                    model_is_cloze = bool(_to_int(model.get("type"), 0) == 1 or "cloze" in model_name)
-
-                    if model_is_cloze:
-                        front = fields[0] if len(fields) > 0 else ""
-                        back = ""
-                        extra = fields[1] if len(fields) > 1 else None
-                        notes = fields[2] if len(fields) > 2 else None
-                        model_type = "cloze"
-                        reverse = False
-                    else:
-                        front = fields[0] if len(fields) > 0 else ""
-                        back = fields[1] if len(fields) > 1 else ""
-                        extra = fields[2] if len(fields) > 2 else None
-                        notes = fields[3] if len(fields) > 3 else None
-                        reverse = any(_to_int(row["ord"], -1) == 1 for row in card_rows)
-                        model_type = "basic_reverse" if reverse else "basic"
-
-                    front = str(front or "").strip()
-                    back = str(back or "").strip()
-                    extra = str(extra or "").strip() or None
-                    notes = str(notes or "").strip() or None
-                    if not front:
-                        errors.append({"index": note_index, "error": "Missing required field: Front"})
-                        continue
-
-                    if not _validate_field_lengths(
-                        index=note_index,
-                        deck_name=deck_name,
-                        front=front,
-                        back=back,
-                        notes=notes,
-                        extra=extra,
-                        tags=tags,
-                        max_field_length=max_field_length,
-                        errors=errors,
-                    ):
-                        continue
-
-                    front = _rewrite_media_html_to_markdown(
-                        front,
-                        media_files=media_files,
-                        asset_importer=asset_importer,
-                        seen_media_names=seen_media_names,
-                        total_media_bytes=total_media_bytes,
-                        max_total_media_bytes=max_total_media_bytes,
-                    ) or ""
-                    back = _rewrite_media_html_to_markdown(
-                        back,
-                        media_files=media_files,
-                        asset_importer=asset_importer,
-                        seen_media_names=seen_media_names,
-                        total_media_bytes=total_media_bytes,
-                        max_total_media_bytes=max_total_media_bytes,
-                    ) or ""
-                    extra = _rewrite_media_html_to_markdown(
-                        extra,
-                        media_files=media_files,
-                        asset_importer=asset_importer,
-                        seen_media_names=seen_media_names,
-                        total_media_bytes=total_media_bytes,
-                        max_total_media_bytes=max_total_media_bytes,
-                    )
-                    notes = _rewrite_media_html_to_markdown(
-                        notes,
-                        media_files=media_files,
-                        asset_importer=asset_importer,
-                        seen_media_names=seen_media_names,
-                        total_media_bytes=total_media_bytes,
-                        max_total_media_bytes=max_total_media_bytes,
-                    )
-
-                    card_type = _to_int(primary_card["type"], 0)
-                    queue = _to_int(primary_card["queue"], 0)
-                    due = _to_int(primary_card["due"], 0)
-                    interval_days = max(0, _to_int(primary_card["ivl"], 0))
-                    repetitions = max(0, _to_int(primary_card["reps"], 0))
-                    lapses = max(0, _to_int(primary_card["lapses"], 0))
-                    factor = _to_int(primary_card["factor"], 0)
-                    ef = _to_float(factor / 1000.0, 2.5) if factor > 0 else 2.5
-                    due_at = _derive_due_at(
-                        card_type=card_type,
-                        queue=queue,
-                        due=due,
-                        col_crt_days=col_crt_days,
-                    )
-
-                    parsed_rows.append(
-                        {
-                            "deck_name": deck_name,
-                            "front": front,
-                            "back": back,
-                            "notes": notes,
-                            "extra": extra,
-                            "tags": tags,
-                            "model_type": model_type,
-                            "reverse": reverse,
-                            "is_cloze": model_type == "cloze",
-                            "ef": ef,
-                            "interval_days": interval_days,
-                            "repetitions": repetitions,
-                            "lapses": lapses,
-                            "due_at": due_at,
-                        }
-                    )
-                    processed += 1
-
-                return parsed_rows, errors
+            with contextlib.closing(sqlite3.connect(collection_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                rows, errors = _read_collection_rows(conn, max_notes, max_field_length)
         except sqlite3.Error as exc:
             raise APKGImportError("Invalid APKG collection schema") from exc
-        finally:
-            conn.close()
+
+        if media_files and asset_importer is not None:
+            _import_referenced_media(rows, zf, media_files, asset_importer, max_media_file_bytes)
+        return rows, errors
+
+
+def _import_referenced_media(
+    rows: list[dict[str, Any]], zf: zipfile.ZipFile, media: dict[str, zipfile.ZipInfo],
+    asset_importer: Callable[[bytes, str, str], str], max_file_bytes: int | None,
+) -> None:
+    """Inflate a referenced image once and register one asset per accepting card."""
+    fields = ("front", "back", "extra", "notes")
+    referenced_by: dict[str, list[int]] = {}
+    for index, row in enumerate(rows):
+        # Preserve reference order and collapse duplicates within the same note.
+        names = dict.fromkeys(
+            match.group("src").strip()
+            for field in fields
+            for match in _IMG_TAG_RE.finditer(row[field] or "")
+        )
+        for name in names:
+            if name in media:
+                referenced_by.setdefault(name, []).append(index)
+
+    asset_ids_by_note: dict[int, dict[str, str]] = {}
+    for name, indices in referenced_by.items():
+        info = media[name]
+        if max_file_bytes is not None and info.file_size > max_file_bytes:
+            raise APKGImportError(f"Image exceeds max size of {max_file_bytes} bytes")
+        with zf.open(info) as member:
+            content = member.read(info.file_size)
+        mime_type = _guess_media_mime(name, content)
+        for index in indices:
+            asset_ids_by_note.setdefault(index, {})[name] = str(asset_importer(content, mime_type, name))
+        del content
+
+    for index, asset_ids in asset_ids_by_note.items():
+        for field in fields:
+            rows[index][field] = _rewrite_media_html_to_markdown(rows[index][field], asset_ids.get)
+
+
+def _read_collection_rows(
+    conn: sqlite3.Connection, max_notes: int, max_field_length: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply model and schedule metadata to the candidate notes in archive order."""
+    col_row = conn.execute("SELECT crt, models, decks FROM col LIMIT 1").fetchone()
+    if not col_row:
+        raise APKGImportError("APKG collection metadata is missing")
+
+    col_crt_days = _normalize_col_crt_days(_to_int(col_row["crt"], 0))
+    try:
+        models = json.loads(col_row["models"] or "{}")
+    except json.JSONDecodeError:
+        models = {}
+    try:
+        decks = json.loads(col_row["decks"] or "{}")
+    except json.JSONDecodeError:
+        decks = {}
+
+    mid_to_model = {
+        _to_int(mid): model
+        for mid, model in (models.items() if isinstance(models, dict) else [])
+        if isinstance(model, dict)
+    }
+    did_to_name = {
+        _to_int(did): str(deck.get("name") or "Default")
+        for did, deck in (decks.items() if isinstance(decks, dict) else [])
+        if isinstance(deck, dict)
+    }
+
+    safe_max_notes = max(0, int(max_notes))
+    # Preserve the historical candidate allowance for skips. The extra ID
+    # reports truncation without ever selecting its note fields or cards.
+    candidate_limit = safe_max_notes + 1
+    note_ids = conn.execute("SELECT id FROM notes ORDER BY id LIMIT ?", (candidate_limit + 1,))
+    parsed_rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    note_index = 0
+    while len(parsed_rows) < safe_max_notes and note_index < candidate_limit:
+        batch_size = min(64, safe_max_notes - len(parsed_rows), candidate_limit - note_index)
+        ids = note_ids.fetchmany(batch_size)
+        if not ids:
+            break
+        for note_row, primary_card, reverse in _read_note_batch(conn, ids[0][0], ids[-1][0]):
+            note_index += 1
+            mid = _to_int(note_row["mid"], 0)
+            tags = _parse_note_tags(note_row["tags"])
+            raw_fields = str(note_row["flds"] or "")
+            fields = raw_fields.split("\x1f")
+
+            if primary_card is None:
+                errors.append({"index": note_index, "error": "Skipped note without cards"})
+                continue
+            deck_name = did_to_name.get(_to_int(primary_card["did"], 0), "Default")
+
+            model = mid_to_model.get(mid, {})
+            model_name = str(model.get("name") or "").lower()
+            model_is_cloze = bool(_to_int(model.get("type"), 0) == 1 or "cloze" in model_name)
+
+            if model_is_cloze:
+                front = fields[0] if len(fields) > 0 else ""
+                back = ""
+                extra = fields[1] if len(fields) > 1 else None
+                notes = fields[2] if len(fields) > 2 else None
+                model_type = "cloze"
+                reverse = False
+            else:
+                front = fields[0] if len(fields) > 0 else ""
+                back = fields[1] if len(fields) > 1 else ""
+                extra = fields[2] if len(fields) > 2 else None
+                notes = fields[3] if len(fields) > 3 else None
+                model_type = "basic_reverse" if reverse else "basic"
+
+            front = str(front or "").strip()
+            back = str(back or "").strip()
+            extra = str(extra or "").strip() or None
+            notes = str(notes or "").strip() or None
+            if not front:
+                errors.append({"index": note_index, "error": "Missing required field: Front"})
+                continue
+
+            if not _validate_field_lengths(
+                index=note_index,
+                deck_name=deck_name,
+                front=front,
+                back=back,
+                notes=notes,
+                extra=extra,
+                tags=tags,
+                max_field_length=max_field_length,
+                errors=errors,
+            ):
+                continue
+
+            card_type = _to_int(primary_card["type"], 0)
+            queue = _to_int(primary_card["queue"], 0)
+            due = _to_int(primary_card["due"], 0)
+            interval_days = max(0, _to_int(primary_card["ivl"], 0))
+            repetitions = max(0, _to_int(primary_card["reps"], 0))
+            lapses = max(0, _to_int(primary_card["lapses"], 0))
+            factor = _to_int(primary_card["factor"], 0)
+            ef = _to_float(factor / 1000.0, 2.5) if factor > 0 else 2.5
+            due_at = _derive_due_at(
+                card_type=card_type,
+                queue=queue,
+                due=due,
+                col_crt_days=col_crt_days,
+            )
+
+            parsed_rows.append(
+                {
+                    "deck_name": deck_name,
+                    "front": front,
+                    "back": back,
+                    "notes": notes,
+                    "extra": extra,
+                    "tags": tags,
+                    "model_type": model_type,
+                    "reverse": reverse,
+                    "is_cloze": model_type == "cloze",
+                    "ef": ef,
+                    "interval_days": interval_days,
+                    "repetitions": repetitions,
+                    "lapses": lapses,
+                    "due_at": due_at,
+                    "queue_state": _queue_state(card_type, queue),
+                }
+            )
+    if note_ids.fetchone() is not None:
+        errors.append({
+            "index": note_index + 1,
+            "error": f"Maximum import item limit reached ({max_notes})",
+        })
+
+    return parsed_rows, errors
