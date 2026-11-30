@@ -727,21 +727,16 @@ class ACPSessionStore:
     ) -> SessionRecord | None:
         """Fork a session, copying messages up to message_index."""
         async with self._lock:
-            d = self._db.fork_session(
+            with self._db.fork_session_transaction(
                 source_session_id, new_session_id, message_index, user_id, name,
-            )
-            if d is None:
-                return None
-
-            db_messages = self._db.get_messages(new_session_id)
-            messages = self._db_messages_to_record_messages(db_messages)
-
-            # Check bootstrap readiness based on message content
-            if not _messages_bootstrap_ready(messages):
-                self._db.set_bootstrap_ready(new_session_id, False)
-                d["bootstrap_ready"] = False
-
-            return self._dict_to_record(d, messages)
+            ) as child:
+                if child is None:
+                    return None
+                messages = self._db_messages_to_record_messages(self._db.get_messages(new_session_id))
+                if not _messages_bootstrap_ready(messages):
+                    self._db.set_bootstrap_ready(new_session_id, False)
+                    child["bootstrap_ready"] = False
+                return self._dict_to_record(child, messages)
 
     # -- Aggregation --------------------------------------------------------
 

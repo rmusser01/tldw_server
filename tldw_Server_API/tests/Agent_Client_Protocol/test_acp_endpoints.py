@@ -1,5 +1,7 @@
+import asyncio
 import importlib.machinery
 import json
+import sqlite3
 import sys
 import types
 from collections.abc import Callable
@@ -1119,6 +1121,77 @@ def test_acp_session_fork_rejects_non_bootstrappable_source(client_user_only, mo
     assert fork_resp.status_code == 409
     assert fork_resp.json()["detail"] == "fork_not_resumable"
     assert runner.create_session_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["insert", "decode"])
+async def test_session_fork_storage_error_closes_allocated_runtime(stub_runner_client, failure):
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
+
+    store = await acp.get_acp_session_store()
+    db = store.get_db()
+    db.register_session("source", user_id=1, cwd="/workspace")
+    db.record_prompt("source", [], {"content": "seed"})
+    conn = db._get_conn()
+    if failure == "insert":
+        conn.execute("""
+            CREATE TEMP TRIGGER fail_message_copy BEFORE INSERT ON session_messages
+            WHEN NEW.session_id != 'source' BEGIN SELECT RAISE(ABORT, 'copy failed'); END
+        """)
+        error = sqlite3.IntegrityError
+    else:
+        conn.execute("""
+            CREATE TEMP TRIGGER fail_message_copy AFTER INSERT ON session_messages
+            WHEN NEW.session_id != 'source'
+            BEGIN UPDATE session_messages SET raw_data = X'FF' WHERE id = NEW.id; END
+        """)
+        error = UnicodeDecodeError
+    with pytest.raises(error):
+        await acp.acp_session_fork(
+            "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+        )
+    assert stub_runner_client.closed == ["session-123"]
+    assert db.get_session("session-123") is None
+    assert await store.get_session("session-123") is None
+    assert not conn.in_transaction
+    conn.execute("DROP TRIGGER fail_message_copy")
+    retry = await acp.acp_session_fork(
+        "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+    )
+    assert retry.message_count == 1
+    assert db.get_messages(retry.session_id) == db.get_messages("source")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_session_fork_closes_allocated_runtime(stub_runner_client, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
+
+    store = await acp.get_acp_session_store()
+    db = store.get_db()
+    db.register_session("source", user_id=1, cwd="/workspace")
+    db.record_prompt("source", [], {"content": "seed"})
+    allocated = asyncio.Event()
+    create = stub_runner_client.create_session
+
+    async def create_while_store_is_busy(cwd, mcp_servers, user_id):
+        child = await create(cwd, mcp_servers, user_id=user_id)
+        await store._lock.acquire()
+        allocated.set()
+        return child
+
+    monkeypatch.setattr(stub_runner_client, "create_session", create_while_store_is_busy)
+    request = asyncio.create_task(acp.acp_session_fork(
+        "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+    ))
+    await asyncio.wait_for(allocated.wait(), timeout=5)
+    try:
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    finally:
+        store._lock.release()
+    assert stub_runner_client.closed == ["session-123"]
+    assert await store.get_session("session-123") is None
 
 
 def test_acp_session_fork_sanitizes_create_session_errors(client_user_only, monkeypatch, tmp_path):
