@@ -2586,234 +2586,97 @@ async def replay_webhook_dlq(
     without network. Access is gated via claim-first dependencies (admin role
     + WORKFLOWS_RUNS_CONTROL) consistent with other admin endpoints.
     """
-    # Find the entry
-    rows = db.list_webhook_dlq_all(limit=1, offset=0)
-    target = None
-    for r in rows:
-        if int(r.get("id")) == int(dlq_id):
-            target = r
-            break
-    if not target:
-        # Slow path: scan in batches (SQLite-friendly)
-        off = 0
-        while True:
-            batch = db.list_webhook_dlq_all(limit=200, offset=off)
-            if not batch:
-                break
-            for r in batch:
-                if int(r.get("id")) == int(dlq_id):
-                    target = r
-                    break
-            if target:
-                break
-            off += len(batch)
-    if not target:
+    target = db.get_webhook_dlq(dlq_id=dlq_id)
+    if target is None:
         raise HTTPException(status_code=404, detail="DLQ item not found")
 
-    url = str(target.get("url") or "")
-    tenant_id = str(target.get("tenant_id") or "default")
-    run_id_str = str(target.get("run_id") or "")
-    try:
-        body = json.loads(target.get("body_json") or "{}")
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        logger.debug(
-            "Workflows DLQ replay: failed to parse body_json for dlq_id={}: {} - {}",
-            dlq_id,
-            type(exc).__name__,
-            exc,
-        )
-        body = {}
-
-    # Test-mode short-circuit
-    import os as _os
-    if is_test_mode() and is_truthy(_os.getenv("WORKFLOWS_TEST_REPLAY_SUCCESS", "")):
+    url = str(target["url"])
+    tenant_id = str(target["tenant_id"])
+    simulated = is_test_mode() and is_truthy(os.getenv("WORKFLOWS_TEST_REPLAY_SUCCESS", ""))
+    if not simulated:
         try:
-            record_webhook_delivery_event(
-                db,
-                tenant_id=tenant_id,
-                run_id=run_id_str,
-                url=url,
-                status="delivered",
-                source="dlq_replay",
-            )
-            db.delete_webhook_dlq(dlq_id=dlq_id)
-        except sqlite3.Error as exc:
-            logger.debug(
-                "Workflows DLQ replay: failed to delete dlq_id={} in test mode: {} - {}",
-                dlq_id,
-                type(exc).__name__,
-                exc,
-            )
+            from tldw_Server_API.app.core.Security.egress import is_webhook_url_allowed_for_tenant
+            if not is_webhook_url_allowed_for_tenant(url, tenant_id):
+                raise HTTPException(status_code=400, detail="Denied by egress policy")
+        except HTTPException:
+            raise
         except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(
-                "Workflows DLQ replay: failed to delete dlq_id={} in test mode: {} - {}",
-                dlq_id,
-                type(exc).__name__,
-                exc,
-            )
-        return {"ok": True, "simulated": True}
+            logger.debug("Workflows DLQ replay egress check failed for id={}: {}", dlq_id, exc)
 
-    # Policy
-    try:
-        from tldw_Server_API.app.core.Security.egress import is_webhook_url_allowed_for_tenant as _allow_webhook
-        if not _allow_webhook(url, tenant_id):
-            raise HTTPException(status_code=400, detail="Denied by egress policy")
-    except HTTPException:
-        raise
-    except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug(
-            "Workflows DLQ replay: egress policy check failed for dlq_id={}: {} - {}",
-            dlq_id,
-            type(exc).__name__,
-            exc,
-        )
+    timeout = float(os.getenv("WORKFLOWS_WEBHOOK_TIMEOUT", "10"))
+    attempts = int(target["attempts"])
+    token = db.claim_webhook_dlq(dlq_id=dlq_id, attempts=attempts, timeout=timeout, replay=True)
+    if token is None:
+        raise HTTPException(status_code=409, detail="DLQ item has already been claimed or delivered")
 
-    # Attempt delivery with the same headers/signing as engine
-    try:
+    reason, code = None, None
+    if simulated:
+        result = {"ok": True, "simulated": True}
+    else:
         import hashlib
         import hmac
-        import time as _time
-        secret = _os.getenv("WORKFLOWS_WEBHOOK_SECRET", "")
-        ts = str(int(_time.time()))
+
+        try:
+            body = json.loads(target.get("body_json") or "{}")
+        except (TypeError, ValueError):
+            body = {}
+        raw = json.dumps(body)
+        ts = str(int(time.time()))
         headers = {
             "content-type": "application/json",
             "X-Signature-Timestamp": ts,
             "X-Webhook-ID": f"wf-dlq-{dlq_id}-{ts}",
             "X-Workflows-Signature-Version": "v1",
         }
-        raw = json.dumps(body)
+        secret = os.getenv("WORKFLOWS_WEBHOOK_SECRET", "")
         if secret:
             sig = hmac.new(secret.encode("utf-8"), f"{ts}.{raw}".encode(), hashlib.sha256).hexdigest()
             headers["X-Workflows-Signature"] = sig
             headers["X-Hub-Signature-256"] = f"sha256={sig}"
-        timeout = float(_os.getenv("WORKFLOWS_WEBHOOK_TIMEOUT", "10"))
-        resp = await _http_client.afetch(
-            method="POST",
-            url=url,
-            data=raw,
-            headers=headers,
-            timeout=timeout,
-            retry=_RetryPolicy(attempts=1),
-        )
         try:
-            status_code = int(getattr(resp, "status_code", 0) or 0)
-            logger.debug("DLQ replay POST to {} -> {}", url, status_code)
-            if 200 <= status_code < 400:
-                try:
-                    record_webhook_delivery_event(
-                        db,
-                        tenant_id=tenant_id,
-                        run_id=run_id_str,
-                        url=url,
-                        status="delivered",
-                        code=status_code,
-                        source="dlq_replay",
-                    )
-                    db.delete_webhook_dlq(dlq_id=dlq_id)
-                except sqlite3.Error as exc:
-                    logger.debug(
-                        "Workflows DLQ replay: failed to delete dlq_id={}: {} - {}",
-                        dlq_id,
-                        type(exc).__name__,
-                        exc,
-                    )
-                except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(
-                        "Workflows DLQ replay: failed to delete dlq_id={}: {} - {}",
-                        dlq_id,
-                        type(exc).__name__,
-                        exc,
-                    )
-                return {"ok": True, "status_code": status_code}
-            else:
-                # Update attempts/backoff minimally
-                error_category = _classify_webhook_status(status_code)
-                try:
-                    record_webhook_delivery_event(
-                        db,
-                        tenant_id=tenant_id,
-                        run_id=run_id_str,
-                        url=url,
-                        status="failed",
-                        code=status_code,
-                        reason=f"status={status_code}",
-                        source="dlq_replay",
-                    )
-                    db.update_webhook_dlq_failure(
-                        dlq_id=dlq_id,
-                        last_error=f"status={status_code}",
-                        next_attempt_at_iso=None,
-                    )
-                except sqlite3.Error as exc:
-                    logger.debug(
-                        "Workflows DLQ replay: failed to update failure record for dlq_id={}: {} - {}",
-                        dlq_id,
-                        type(exc).__name__,
-                        exc,
-                    )
-                except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(
-                        "Workflows DLQ replay: failed to update failure record for dlq_id={}: {} - {}",
-                        dlq_id,
-                        type(exc).__name__,
-                        exc,
-                    )
-                return {
-                    "ok": False,
-                    "status_code": status_code,
-                    "error": "delivery_failed",
-                    "error_category": error_category,
-                }
-        finally:
-            close = getattr(resp, "aclose", None)
-            if callable(close):
-                await close()
-            else:
-                close = getattr(resp, "close", None)
+            resp = await asyncio.wait_for(
+                _http_client.afetch(
+                    method="POST", url=url, data=raw, headers=headers, timeout=timeout, retry=_RetryPolicy(attempts=1),
+                ),
+                timeout=timeout,
+            )
+            try:
+                code = int(getattr(resp, "status_code", 0) or 0)
+            finally:
+                close = getattr(resp, "aclose", None)
                 if callable(close):
-                    close()
-    except HTTPException:
-        raise
-    except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
-        error_category = _classify_webhook_exception(e)
-        logger.debug(
-            "Workflows DLQ replay: delivery failed for dlq_id={}: {} - {}",
-            dlq_id,
-            type(e).__name__,
-            e,
-        )
-        try:
-            error_detail = f"{type(e).__name__}: {e}"
-            record_webhook_delivery_event(
-                db,
-                tenant_id=tenant_id,
-                run_id=run_id_str,
-                url=url,
-                status="failed",
-                reason=error_detail,
-                source="dlq_replay",
-            )
-            db.update_webhook_dlq_failure(dlq_id=dlq_id, last_error=error_detail, next_attempt_at_iso=None)
-        except sqlite3.Error as exc:
-            logger.debug(
-                "Workflows DLQ replay: failed to update failure record for dlq_id={}: {} - {}",
-                dlq_id,
-                type(exc).__name__,
-                exc,
-            )
+                    await close()
+                else:
+                    close = getattr(resp, "close", None)
+                    if callable(close):
+                        close()
+            result = {"ok": 200 <= code < 400, "status_code": code}
+            if not result["ok"]:
+                reason = f"status={code}"
+                result.update(error="delivery_failed", error_category=_classify_webhook_status(code))
+        except HTTPException:
+            raise
         except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(
-                "Workflows DLQ replay: failed to update failure record for dlq_id={}: {} - {}",
-                dlq_id,
-                type(exc).__name__,
-                exc,
-            )
-        return {
-            "ok": False,
-            "error": "delivery_failed",
-            "error_type": type(e).__name__,
-            "error_category": error_category,
-        }
+            reason = f"{type(exc).__name__}: {exc}"
+            result = {
+                "ok": False, "error": "delivery_failed", "error_type": type(exc).__name__,
+                "error_category": _classify_webhook_exception(exc),
+            }
+
+    if result["ok"]:
+        recorded = db.delete_webhook_dlq(dlq_id=dlq_id, lease_token=token)
+    else:
+        recorded = db.update_webhook_dlq_failure(
+            dlq_id=dlq_id, attempts=attempts + 1, last_error=reason or "delivery_failed",
+            next_attempt_at_iso=None, lease_token=token,
+        )
+    if not recorded:
+        raise HTTPException(status_code=409, detail="DLQ replay lease expired")
+    record_webhook_delivery_event(
+        db, tenant_id=tenant_id, run_id=target["run_id"], url=url,
+        status="delivered" if result["ok"] else "failed", code=code, reason=reason, source="dlq_replay",
+    )
+    return result
 
 
 def _artifact_validation_strict(validation_mode: Optional[str]) -> bool:
