@@ -119,7 +119,7 @@ class _FakeMediaAuxDb:
     def fetch_all_keywords(self) -> list[str]:
         return list(self._keywords)
 
-    def get_media_by_id(self, media_id: int, include_deleted: bool = False, include_trash: bool = False):
+    def get_media_status_by_id(self, media_id: int, include_deleted: bool = False, include_trash: bool = False):
         if not self._media_exists:
             return None
         return {
