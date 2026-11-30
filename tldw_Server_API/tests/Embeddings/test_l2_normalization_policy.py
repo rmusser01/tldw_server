@@ -2,9 +2,7 @@ import os
 import numpy as np
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
-    decide_and_apply_l2,
-)
+from tldw_Server_API.app.core.Embeddings.request_policy import decide_and_apply_l2
 
 
 @pytest.mark.unit

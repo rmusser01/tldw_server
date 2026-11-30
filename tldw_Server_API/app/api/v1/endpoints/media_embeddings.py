@@ -404,7 +404,7 @@ async def search_embeddings(
     _refuse_unimplemented_provider(embedding_provider)
 
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_batch_async
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
         query_metadata = {"user_id": user_id}
 
         query_embeddings = await create_embeddings_batch_async(

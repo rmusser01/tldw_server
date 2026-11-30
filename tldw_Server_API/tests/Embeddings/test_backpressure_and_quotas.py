@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from fastapi.routing import APIRoute
 
+import tldw_Server_API.app.core.config as _config
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
@@ -66,8 +67,8 @@ async def test_backpressure_ignores_default_local_redis_when_redis_disabled(monk
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.delenv("EMBEDDINGS_REDIS_URL", raising=False)
     monkeypatch.setenv("EMB_BACKPRESSURE_MAX_AGE_SECONDS", "0.1")
-    monkeypatch.setitem(ep.settings, "REDIS_ENABLED", False)
-    monkeypatch.setitem(ep.settings, "REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setitem(_config.settings, "REDIS_ENABLED", False)
+    monkeypatch.setitem(_config.settings, "REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.setattr(aioredis, "from_url", fake_from_url)
 
     user = User(id="u1", username="u1", email="u1@example.test", is_active=True, is_admin=False)
@@ -93,7 +94,7 @@ async def test_backpressure_respects_settings_redis_disabled_when_env_url_exists
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.delenv("EMBEDDINGS_REDIS_URL", raising=False)
     monkeypatch.setenv("EMB_BACKPRESSURE_MAX_AGE_SECONDS", "0.1")
-    monkeypatch.setitem(ep.settings, "REDIS_ENABLED", False)
+    monkeypatch.setitem(_config.settings, "REDIS_ENABLED", False)
     monkeypatch.setattr(aioredis, "from_url", fake_from_url)
 
     user = User(id="u1", username="u1", email="u1@example.test", is_active=True, is_admin=False)

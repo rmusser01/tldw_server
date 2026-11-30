@@ -151,7 +151,7 @@ def test_warmup_requires_admin_and_invokes_backend(restore_embedding_settings):
         app.dependency_overrides[auth_deps.get_auth_principal] = _principal_override(2, True)
         client = _client()
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async',
             new=AsyncMock(return_value=[[0.1, 0.2]])
         ):
             r = client.post(
@@ -180,7 +180,7 @@ def test_download_requires_admin_and_invokes_backend(restore_embedding_settings)
         app.dependency_overrides[auth_deps.get_auth_principal] = _principal_override(2, True)
         client = _client()
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async',
             new=AsyncMock(return_value=[[0.3, 0.4]])
         ):
             r = client.post("/api/v1/embeddings/models/download", json={"model": "sentence-transformers/all-MiniLM-L6-v2"}, headers=_csrf_headers())
@@ -203,7 +203,7 @@ def test_warmup_sanitizes_unexpected_backend_error(restore_embedding_settings):
         client = _client()
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async',
             new=AsyncMock(side_effect=RuntimeError("backend leaked /private/model-cache path"))
         ):
             r = client.post(
@@ -231,7 +231,7 @@ def test_download_sanitizes_unexpected_backend_error(restore_embedding_settings)
         client = _client()
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async',
             new=AsyncMock(side_effect=RuntimeError("backend leaked /private/model-cache path"))
         ):
             r = client.post(

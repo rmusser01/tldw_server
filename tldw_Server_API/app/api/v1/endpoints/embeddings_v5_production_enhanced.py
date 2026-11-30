@@ -16,39 +16,39 @@ import asyncio
 import atexit
 import base64
 import copy
-import functools
 import hashlib
 import json
 import os
-import threading
 import time
 import uuid
-from asyncio import Lock
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
-from fnmatch import fnmatch
-from functools import lru_cache
-from typing import Any, NoReturn
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from typing import Any
 
 import numpy as np
 import redis.asyncio as aioredis
-import tiktoken
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
-
-# Rate limiting
-# Monitoring
-# ============================================================================
-# Metrics and Monitoring
-# ============================================================================
-from prometheus_client import REGISTRY, Counter, Gauge, Histogram
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
+import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
+import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
+import tldw_Server_API.app.core.Embeddings.request_policy as _policy
+import tldw_Server_API.app.core.Embeddings.result_mapping as _result_mapping
+import tldw_Server_API.app.core.Embeddings.workflow_runner as _workflow_runner
+import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry as _embeddings_adapter_registry
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Streaming.streams as _streams
+import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -58,8 +58,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     resolve_user_id_for_request,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
-
-# Schemas
 from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     CreateEmbeddingRequest,
     CreateEmbeddingResponse,
@@ -68,16 +66,10 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal, is_single_user_principal
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_profile_mode
-from tldw_Server_API.app.core.config_sections.redis import redis_url_env
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    SYNC_ADAPTER_CALL_POOL,
-    DaemonCapacityError,
-    await_owned_worker,
-)
+from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
     ChatAuthenticationError,
@@ -85,17 +77,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatConfigurationError,
     ChatProviderError,
 )
-
-# Authentication
-# Configuration
-from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config_sections.redis import redis_url_env
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Embeddings import embedding_policy as embedding_policy_core
-from tldw_Server_API.app.core.Embeddings.async_embeddings import (
-    EmbeddingProviderError as RuntimeEmbeddingProviderError,
-)
-
-# Audit logging: unify later via unified audit DI; legacy import removed (unused here)
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.dlq_crypto import decrypt_payload_if_present
 from tldw_Server_API.app.core.Embeddings.messages import validate_schema
@@ -104,56 +87,41 @@ from tldw_Server_API.app.core.Embeddings.orchestrator import (
     EmbeddingRequestOrchestrator,
     PreparedEmbeddingRequest,
 )
-from tldw_Server_API.app.core.Embeddings.provider_resolution import (
-    resolve_provider_model,
-    split_provider_model,
+from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
+from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+    _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
+    EmbeddingProvider,
+    _cfg_int,
+    get_or_create_counter,
+    get_or_create_gauge,
+    get_or_create_histogram,
 )
-from tldw_Server_API.app.core.Embeddings.request_batching import (
-    EmbeddingsRateLimitError,
-)
+from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
     EmbeddingExecutionError,
     EmbeddingExecutionOutcome,
     EmbeddingInputError,
-    EmbeddingPolicyDecision,
     EmbeddingPolicyError,
     EmbeddingProviderError,
     EmbeddingRateLimitError,
     EmbeddingRequestContext,
-    ProviderModelIntent,
 )
 from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
     validated_indexed_embedding_data,
 )
-from tldw_Server_API.app.core.Embeddings.workflow_runner import (
-    EmbeddingInlineWorkflowRunner,
-    PreExecuteHook,
-)
-from tldw_Server_API.app.core.exceptions import (
-    NetworkError,
-    RetryExhaustedError,
-    raise_detached_error,
-)
-from tldw_Server_API.app.core.http_client import (
-    create_async_client as _create_async_client,
-)
-
-# Circuit Breaker
+from tldw_Server_API.app.core.Embeddings.workflow_runner import EmbeddingInlineWorkflowRunner, PreExecuteHook
+from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
-    CircuitBreaker,
     CircuitBreakerOpenError as CircuitBreakerError,
+)
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     registry as circuit_breaker_registry,
 )
-from tldw_Server_API.app.core.Infrastructure.redis_factory import (
-    create_async_redis_client,
-)
+from tldw_Server_API.app.core.Infrastructure.redis_factory import create_async_redis_client
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
-from tldw_Server_API.app.core.LLM_Calls.providers.base import (
-    EmbeddingsAdapterUnavailableError,
-    EmbeddingsUpstreamError,
-)
+from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsAdapterUnavailableError
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     PROVIDER_APP_CONFIG_KEYS,
@@ -165,128 +133,26 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     record_byok_missing_credentials,
     resolve_static_server_fallback_from_snapshot,
 )
-from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
-    capture_provider_override_call_snapshot,
-)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
 from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
 from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode, is_truthy
-from tldw_Server_API.app.core.Usage.usage_tracker import (
-    backfill_legacy_tokens_to_ledger,
-    log_llm_usage,
-)
-import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
-import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
-import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
-import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
-import tldw_Server_API.app.core.Embeddings.result_mapping as _result_mapping
-import tldw_Server_API.app.core.Embeddings.workflow_runner as _workflow_runner
-import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry as _embeddings_adapter_registry
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.Streaming.streams as _streams
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger, log_llm_usage
 
-# Exception buckets to replace broad Exception catches while preserving behavior.
-try:
-    from redis import exceptions as _redis_exceptions
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_redis_exceptions.RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
-
-_EMBEDDINGS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
-    HTTPException,
-    CircuitBreakerError,
-    EmbeddingsRateLimitError,
-    NetworkError,
-    RetryExhaustedError,
-    AttributeError,
-    ConnectionError,
-    IndexError,
-    KeyError,
-    OSError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    UnicodeDecodeError,
-    ValueError,
-    json.JSONDecodeError,
-    *_REDIS_ERRORS,
-)
-_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
+# Rate limiting
+# Monitoring
+# ============================================================================
+# Metrics and Monitoring
+# ============================================================================
 
 
-# Safely get or create metrics
-def get_or_create_counter(name, description, labelnames):
-    """Get existing counter or create new one"""
-    try:
-        # Check if metric already exists
-        if name in REGISTRY._names_to_collectors:
-            collector = REGISTRY._names_to_collectors[name]
-            # Verify it's a Counter with matching labels
-            if hasattr(collector, '_labelnames') and set(collector._labelnames) == set(labelnames):
-                return collector
-            # If labels don't match, unregister the old one
-            REGISTRY.unregister(collector)
-        return Counter(name, description, labelnames)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Try to create new counter, handling any registration issues
-        try:
-            return Counter(name, description, labelnames)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            # Return existing if we can't create new
-            if name in REGISTRY._names_to_collectors:
-                return REGISTRY._names_to_collectors[name]
-            raise
+# Schemas
 
-def get_or_create_histogram(name, description, labelnames):
-    """Get existing histogram or create new one"""
-    try:
-        if name in REGISTRY._names_to_collectors:
-            collector = REGISTRY._names_to_collectors[name]
-            # Verify it's a Histogram with matching labels
-            if hasattr(collector, '_labelnames') and set(collector._labelnames) == set(labelnames):
-                return collector
-            # If labels don't match, unregister the old one
-            REGISTRY.unregister(collector)
-        return Histogram(name, description, labelnames)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Try to create new, or return existing
-        try:
-            return Histogram(name, description, labelnames)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            if name in REGISTRY._names_to_collectors:
-                return REGISTRY._names_to_collectors[name]
-            raise
+# Authentication
+# Configuration
 
-def get_or_create_gauge(name, description, labelnames=None):
-    """Get existing gauge or create new one"""
-    try:
-        if name in REGISTRY._names_to_collectors:
-            collector = REGISTRY._names_to_collectors[name]
-            expected_labels = set(labelnames) if labelnames else set()
-            existing_labels = set(collector._labelnames) if hasattr(collector, '_labelnames') else set()
-            if expected_labels == existing_labels:
-                return collector
-            # If labels don't match, unregister the old one
-            REGISTRY.unregister(collector)
-        if labelnames:
-            return Gauge(name, description, labelnames)
-        return Gauge(name, description)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Try to create new, or return existing
-        try:
-            if labelnames:
-                return Gauge(name, description, labelnames)
-            return Gauge(name, description)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            if name in REGISTRY._names_to_collectors:
-                return REGISTRY._names_to_collectors[name]
-            raise
+# Audit logging: unify later via unified audit DI; legacy import removed (unused here)
+
 
 # Create metrics using safe getters
 embedding_requests_total = get_or_create_counter(
@@ -301,16 +167,6 @@ embedding_request_duration = get_or_create_histogram(
     ['provider', 'model']
 )
 
-embedding_cache_hits = get_or_create_counter(
-    'embedding_cache_hits_total',
-    'Number of cache hits',
-    ['provider', 'model']
-)
-
-embedding_cache_size = get_or_create_gauge(
-    'embedding_cache_size',
-    'Current size of embedding cache'
-)
 
 active_embedding_requests = get_or_create_gauge(
     'active_embedding_requests',
@@ -330,17 +186,6 @@ embedding_fallbacks_total = get_or_create_counter(
     ['from_provider', 'to_provider']
 )
 
-embedding_policy_denied_total = get_or_create_counter(
-    'embedding_policy_denied_total',
-    'Requests denied by policy',
-    ['provider', 'model', 'policy_type']
-)
-
-embedding_dimension_adjustments_total = get_or_create_counter(
-    'embedding_dimension_adjustments_total',
-    'Count of dimension adjustments performed',
-    ['provider', 'model', 'method']
-)
 
 embedding_token_inputs_total = get_or_create_counter(
     'embedding_token_inputs_total',
@@ -403,46 +248,11 @@ embedding_stage_flag = get_or_create_gauge(
 # Configuration and Constants
 # ============================================================================
 
-class EmbeddingProvider(str, Enum):
-    OPENAI = "openai"
-    HUGGINGFACE = "huggingface"
-    ONNX = "onnx"
-    LOCAL_API = "local_api"
-    COHERE = "cohere"
-    VOYAGE = "voyage"
-    GOOGLE = "google"
-    MISTRAL = "mistral"
-    MLX = "mlx"
 
-# Production configuration
-DEFAULT_MAX_BATCH_SIZE = 100
-DEFAULT_MAX_CACHE_SIZE = 5000
-DEFAULT_CACHE_TTL_SECONDS = 3600
-DEFAULT_CACHE_CLEANUP_INTERVAL = 300
-DEFAULT_CONNECTION_POOL_SIZE = 20
-DEFAULT_REQUEST_TIMEOUT = 30
-DEFAULT_MAX_RETRIES = 3
-EMBEDDING_SERVICE_FAILED_DETAIL = "Embedding service error"
 EMBEDDING_MODEL_WARMUP_FAILED_DETAIL = "Warmup failed"
 EMBEDDING_MODEL_DOWNLOAD_FAILED_DETAIL = "Download failed"
 _AUTHORITATIVE_SYNC_EMBEDDING_PROVIDERS = frozenset({"openai", "local_api"})
 
-# Allow overriding via settings/env
-def _cfg_int(name: str, default_val: int) -> int:
-    try:
-        from tldw_Server_API.app.core.config import settings as _settings
-        val = _settings.get(name, None)
-        if isinstance(val, (int, float)):
-            return int(val)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    try:
-        env = os.getenv(name)
-        if env is not None and str(env).strip() != "":
-            return int(env)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return default_val
 
 # Backpressure and quotas configuration
 def _cfg_float(name: str, default_val: float) -> float:
@@ -495,7 +305,6 @@ def _tenant_rps_runtime() -> int:
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         pass
     return TENANT_RPS
-
 
 
 async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
@@ -682,13 +491,6 @@ def _live_stream_name(stage: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
     return f"embeddings:{stage}"
 
-MAX_BATCH_SIZE = _cfg_int("EMBEDDINGS_MAX_BATCH_SIZE", DEFAULT_MAX_BATCH_SIZE)
-MAX_CACHE_SIZE = _cfg_int("EMBEDDINGS_CACHE_MAX_SIZE", DEFAULT_MAX_CACHE_SIZE)
-CACHE_TTL_SECONDS = _cfg_int("EMBEDDINGS_CACHE_TTL_SECONDS", DEFAULT_CACHE_TTL_SECONDS)
-CACHE_CLEANUP_INTERVAL = _cfg_int("EMBEDDINGS_CACHE_CLEANUP_INTERVAL", DEFAULT_CACHE_CLEANUP_INTERVAL)
-CONNECTION_POOL_SIZE = _cfg_int("EMBEDDINGS_CONNECTION_POOL_SIZE", DEFAULT_CONNECTION_POOL_SIZE)
-REQUEST_TIMEOUT = _cfg_int("EMBEDDINGS_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
-MAX_RETRIES = _cfg_int("EMBEDDINGS_MAX_RETRIES", DEFAULT_MAX_RETRIES)
 
 EMBEDDINGS_PROVIDERS_REQUIRE_KEY = {
     "openai",
@@ -707,41 +509,6 @@ _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
 _EMBEDDINGS_CREDENTIAL_ERROR_CODES = frozenset(
     {"missing_provider_credentials", *_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES}
 )
-
-
-class _EmbeddingProviderAuthenticationHTTPException(HTTPException):
-    """Bounded upstream-auth marker that preserves retry semantics internally."""
-
-    def __init__(self, upstream_status_code: int | None) -> None:
-        self.upstream_status_code = (
-            status.HTTP_403_FORBIDDEN
-            if upstream_status_code == status.HTTP_403_FORBIDDEN
-            else status.HTTP_401_UNAUTHORIZED
-        )
-        super().__init__(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Embedding provider authentication failed",
-        )
-
-
-def _provider_auth_status_code(exc: BaseException) -> int | None:
-    """Return a downstream provider auth status without inspecting its message."""
-    if isinstance(exc, _EmbeddingProviderAuthenticationHTTPException):
-        return exc.upstream_status_code
-    try:
-        status_code = int(getattr(exc, "status_code", 0) or 0)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return None
-    return status_code if status_code in {401, 403} else None
-
-
-def _raise_provider_auth_http_exception(
-    upstream_status_code: int | None,
-) -> NoReturn:
-    """Raise a detached 502 while retaining only the status needed for OAuth retry."""
-    raise_detached_error(
-        _EmbeddingProviderAuthenticationHTTPException(upstream_status_code)
-    )
 
 
 def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
@@ -867,7 +634,7 @@ def _raise_missing_embeddings_key(provider: str) -> None:
 
 
 def _is_http_401_error(exc: BaseException) -> bool:
-    return _provider_auth_status_code(exc) == status.HTTP_401_UNAUTHORIZED
+    return _runtime._provider_auth_status_code(exc) == status.HTTP_401_UNAUTHORIZED
 
 
 def _record_oauth_401_retry(provider: str, outcome: str) -> None:
@@ -888,10 +655,6 @@ def _should_skip_missing_key(
     source = getattr(credentials, "source", None)
     return not source or source == "none"
 
-# Circuit breaker configuration
-CIRCUIT_BREAKER_FAILURE_THRESHOLD = 5
-CIRCUIT_BREAKER_RECOVERY_TIMEOUT = 60
-CIRCUIT_BREAKER_SUCCESS_THRESHOLD = 2
 
 # Provider models configuration
 PROVIDER_MODELS = {
@@ -922,16 +685,6 @@ PROVIDER_MODELS = {
     EmbeddingProvider.MLX: [],
 }
 
-# Optional allowlists and per-model token limits (override via settings)
-def _get_allowed_providers() -> list[str] | None:
-    try:
-        vals = _config.settings.get("ALLOWED_EMBEDDING_PROVIDERS", [])
-        if isinstance(vals, list) and vals:
-            return [str(v).lower() for v in vals]
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return None
-
 
 def _chroma_manager_for_user(user: User) -> ChromaDBManager:
     cfg = _config.settings.get("EMBEDDING_CONFIG", {}).copy()
@@ -946,55 +699,6 @@ def _chroma_manager_for_user(user: User) -> ChromaDBManager:
     cfg["USER_DB_BASE_DIR"] = user_db_base_dir
     user_id = getattr(user, "id", None) or _config.settings.get("SINGLE_USER_FIXED_ID", "1")
     return _ChromaDB_Library.ChromaDBManager(user_id=str(user_id), user_embedding_config=cfg)
-
-
-def _split_provider_model(model: str) -> tuple[str | None, str]:
-    """Split provider/model while preserving the legacy helper API."""
-    # Compatibility shim: provider_resolution owns parsing once endpoint callers migrate.
-    return split_provider_model(model)
-
-
-def _resolve_model_and_provider(model: str | None, provider: str | None) -> tuple[str, str]:
-    # Compatibility shim: provider_resolution owns this once endpoint callers migrate.
-    cfg = _config.settings.get("EMBEDDING_CONFIG", {}) or {}
-    try:
-        intent = resolve_provider_model(
-            model,
-            provider,
-            settings_config=cfg,
-            require_model=False,
-            guess_provider=guess_provider_for_model,
-        )
-    except EmbeddingPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
-    return intent.model, intent.provider
-
-
-def _get_allowed_models() -> list[str] | None:
-    try:
-        vals = _config.settings.get("ALLOWED_EMBEDDING_MODELS", [])
-        if isinstance(vals, list) and vals:
-            return [str(v) for v in vals]
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return None
-
-def _get_model_max_tokens(provider: str, model: str) -> int:
-    # Settings-driven override map: {"provider:model": max_tokens} or {"model": max_tokens}
-    try:
-        mapping = _config.settings.get("EMBEDDING_MODEL_MAX_TOKENS", {}) or {}
-        key1 = f"{provider}:{model}"
-        if key1 in mapping:
-            return int(mapping[key1])
-        if model in mapping:
-            return int(mapping[model])
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    # Reasonable defaults
-    if provider == "openai":
-        return 8192
-    # Default for HF/local_api/others if not configured
-    return 8192
 
 
 def _build_user_metadata(user: User | None) -> dict[str, Any] | None:
@@ -1016,283 +720,12 @@ def _build_user_metadata(user: User | None) -> dict[str, Any] | None:
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         return None
 
-# ============================================================================
-# Enhanced TTL Cache with Better Cleanup
-# ============================================================================
-
-class TTLCache:
-    """Thread-safe cache with TTL support and automatic cleanup"""
-
-    def __init__(self, max_size: int = MAX_CACHE_SIZE, ttl_seconds: int = CACHE_TTL_SECONDS):
-        self.max_size = max_size
-        self.ttl_seconds = ttl_seconds
-        self.cache: dict[str, dict[str, Any]] = {}
-        self._lock = threading.RLock()
-        self.cleanup_task = None
-        # Optional daemon-thread cleanup to decouple from app loop
-        self._cleanup_thread: threading.Thread | None = None
-        self._cleanup_stop: threading.Event | None = None
-        try:
-            self._use_thread = is_truthy(os.getenv("EMBEDDINGS_TTLCACHE_DAEMON", "true"))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            self._use_thread = True
-        self._access_sequence = 0
-        self.hits = 0
-        self.misses = 0
-
-    def _mark_access_locked(self, entry: dict[str, Any], current_time: float) -> None:
-        """Record a deterministic recency order for LRU eviction."""
-        self._access_sequence += 1
-        entry['last_access'] = current_time
-        entry['last_access_order'] = self._access_sequence
-
-    async def start_cleanup_task(self):
-        """Start background cleanup task"""
-        if self._use_thread:
-            # Start daemon thread once
-            if self._cleanup_thread is None or not self._cleanup_thread.is_alive():
-                self._cleanup_stop = threading.Event()
-
-                def _runner():
-                    try:
-                        while self._cleanup_stop and not self._cleanup_stop.is_set():
-                            with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                                self._cleanup_expired_locked()
-                            if self._cleanup_stop:
-                                self._cleanup_stop.wait(CACHE_CLEANUP_INTERVAL)
-                            else:
-                                time.sleep(CACHE_CLEANUP_INTERVAL)
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        pass
-
-                self._cleanup_thread = threading.Thread(
-                    target=_runner,
-                    name="embeddings-ttlcache",
-                    daemon=True,
-                )
-                self._cleanup_thread.start()
-        else:
-            if self.cleanup_task is None:
-                self.cleanup_task = asyncio.create_task(self._cleanup_loop())
-
-    async def stop_cleanup_task(self):
-        """Stop background cleanup task"""
-        if self._use_thread:
-            try:
-                if self._cleanup_stop:
-                    self._cleanup_stop.set()
-                # No need to join daemon thread during interpreter teardown, but attempt a brief join
-                if self._cleanup_thread and self._cleanup_thread.is_alive():
-                    self._cleanup_thread.join(timeout=0.5)
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
-            finally:
-                self._cleanup_thread = None
-                self._cleanup_stop = None
-        else:
-            if self.cleanup_task:
-                self.cleanup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await self.cleanup_task
-                self.cleanup_task = None
-
-    async def _cleanup_loop(self):
-        """Background task to clean up expired entries"""
-        while True:
-            try:
-                await asyncio.sleep(CACHE_CLEANUP_INTERVAL)
-                self._cleanup_expired_locked()
-            except asyncio.CancelledError:
-                break
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Error in cache cleanup: {e}")
-
-    def _cleanup_expired_locked(self):
-        """Remove expired entries under the cache lock."""
-        with self._lock:
-            current_time = time.time()
-            expired_keys = [
-                key for key, value in self.cache.items()
-                if current_time - value['timestamp'] > self.ttl_seconds
-            ]
-
-            for key in expired_keys:
-                del self.cache[key]
-
-            if expired_keys:
-                logger.info(f"Cleaned up {len(expired_keys)} expired cache entries")
-                embedding_cache_size.set(len(self.cache))
-
-    async def cleanup_expired(self):
-        """Async wrapper for cache cleanup."""
-        self._cleanup_expired_locked()
-
-    async def get(self, key: str) -> Any | None:
-        """Get value from cache if not expired"""
-        with self._lock:
-            entry = self.cache.get(key)
-            if entry is None:
-                self.misses += 1
-                return None
-
-            current_time = time.time()
-            if current_time - entry['timestamp'] <= self.ttl_seconds:
-                self._mark_access_locked(entry, current_time)
-                self.hits += 1
-                return entry['value']
-
-            # Entry expired; remove and count as miss
-            del self.cache[key]
-            embedding_cache_size.set(len(self.cache))
-            self.misses += 1
-            return None
-
-    async def set(self, key: str, value: Any):
-        """Set value in cache with TTL"""
-        with self._lock:
-            if key not in self.cache and len(self.cache) >= self.max_size:
-                lru_key = min(
-                    self.cache.keys(),
-                    key=lambda k: self.cache[k].get('last_access_order', 0)
-                )
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(f"Embeddings TTLCache evict LRU key={lru_key[:8]}..., size={len(self.cache)}")
-                del self.cache[lru_key]
-
-            current_time = time.time()
-            self.cache[key] = {
-                'value': value,
-                'timestamp': current_time,
-            }
-            self._mark_access_locked(self.cache[key], current_time)
-            embedding_cache_size.set(len(self.cache))
-
-    async def clear(self):
-        """Clear all cache entries"""
-        with self._lock:
-            self.cache.clear()
-            embedding_cache_size.set(0)
-            self.hits = 0
-            self.misses = 0
-
-    def stats(self) -> dict[str, Any]:
-        """Get cache statistics"""
-        with self._lock:
-            total_requests = self.hits + self.misses
-            return {
-                'size': len(self.cache),
-                'max_size': self.max_size,
-                'ttl_seconds': self.ttl_seconds,
-                'hits': self.hits,
-                'misses': self.misses,
-                'hit_rate': (self.hits / total_requests) if total_requests else 0.0
-            }
-
-# ============================================================================
-# Enhanced Connection Pool Manager with Cleanup
-# ============================================================================
-
-class ConnectionPoolManager:
-    """Manages connection pools with proper cleanup"""
-
-    def __init__(self):
-        self.pools: dict[str, Any] = {}
-        self.lock = Lock()
-        self._closed = False
-
-    async def get_session(self, provider: str) -> Any:
-        """Get or create session for provider"""
-        async with self.lock:
-            if self._closed:
-                # Service is spinning back up; allow sessions to be recreated.
-                self._closed = False
-
-            existing = self.pools.get(provider)
-            if existing is not None and getattr(existing, "is_closed", False):
-                # Drop stale client so a fresh one can be created.
-                try:
-                    close = getattr(existing, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(existing, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                existing = None
-                self.pools.pop(provider, None)
-
-            if provider not in self.pools:
-                self.pools[provider] = _create_async_client(timeout=REQUEST_TIMEOUT)
-            return self.pools[provider]
-
-    async def close_all(self):
-        """Close all connection pools"""
-        async with self.lock:
-            self._closed = True
-            for session in self.pools.values():
-                try:
-                    close = getattr(session, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(session, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            self.pools.clear()
-
-    async def remove_provider(self, provider: str):
-        """Remove and close specific provider's session"""
-        async with self.lock:
-            if provider in self.pools:
-                try:
-                    close = getattr(self.pools[provider], "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(self.pools[provider], "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                del self.pools[provider]
-
-# ============================================================================
-# Initialize Circuit Breakers for Each Provider
-# ============================================================================
-
-def get_or_create_circuit_breaker(provider: str) -> CircuitBreaker:
-    """Get or create circuit breaker for provider"""
-    breaker_name = f"embeddings_{provider}"
-    breaker = circuit_breaker_registry.get(breaker_name)
-
-    if not breaker:
-        breaker = CircuitBreaker(
-            name=breaker_name,
-            failure_threshold=CIRCUIT_BREAKER_FAILURE_THRESHOLD,
-            recovery_timeout=CIRCUIT_BREAKER_RECOVERY_TIMEOUT,
-            expected_exception=(ConnectionError, TimeoutError, NetworkError, RetryExhaustedError),
-            success_threshold=CIRCUIT_BREAKER_SUCCESS_THRESHOLD
-        )
-        circuit_breaker_registry.register(breaker)
-
-    return breaker
-
-# ============================================================================
-# Global Instances
-# ============================================================================
-
-embedding_cache = TTLCache()
-connection_manager = ConnectionPoolManager()
 
 @asynccontextmanager
 async def _embeddings_router_lifespan(app):
     # Startup
     logger.info("Starting embeddings service v5 enhanced (with circuit breaker)")
-    await embedding_cache.start_cleanup_task()
+    await _runtime.embedding_cache.start_cleanup_task()
     if not _engine_execution.EMBEDDINGS_AVAILABLE:
         logger.error("Embeddings implementation not available - service will not function")
     try:
@@ -1335,14 +768,14 @@ async def _embeddings_router_lifespan(app):
                                     model = mdl.strip()
                                 else:
                                     model = full.strip()
-                                    provider = guess_provider_for_model(model)
-                                if not is_model_allowed(provider, model):
+                                    provider = _policy.guess_provider_for_model(model)
+                                if not _policy.is_model_allowed(provider, model):
                                     logger.warning(f"Skipping preload for disallowed model {provider}:{model}")
                                     continue
                                 if provider == "openai" and not _config.settings.get("OPENAI_API_KEY"):
                                     logger.info("Skipping OpenAI preload due to missing OPENAI_API_KEY")
                                     continue
-                                await create_embeddings_batch_async(texts=["ci preload"], provider=provider, model_id=model)
+                                await _runtime.create_embeddings_batch_async(texts=["ci preload"], provider=provider, model_id=model)
                                 logger.info(f"Preloaded model {provider}:{model}")
                             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
                                 logger.warning(f"Failed to preload model {full}: {e}")
@@ -1358,8 +791,8 @@ async def _embeddings_router_lifespan(app):
     finally:
         # Shutdown
         logger.info("Shutting down embeddings service")
-        await embedding_cache.stop_cleanup_task()
-        await connection_manager.close_all()
+        await _runtime.embedding_cache.stop_cleanup_task()
+        await _runtime.connection_manager.close_all()
         logger.info("Embeddings service shutdown complete")
 
 router = APIRouter(
@@ -1375,10 +808,6 @@ router = APIRouter(
 )
 
 
-# Implemented provider set for the "not implemented" guard
-IMPLEMENTED_PROVIDERS = {"openai", "huggingface", "onnx", "local_api", "cohere", "google"}
-
-
 # Register cleanup on process exit
 def cleanup_on_exit():
     """Synchronous cleanup for process exit"""
@@ -1386,12 +815,12 @@ def cleanup_on_exit():
     # Prefer asyncio.run to avoid relying on a possibly-missing current loop in 3.11+.
     try:
         try:
-            asyncio.run(embedding_cache.stop_cleanup_task())
+            asyncio.run(_runtime.embedding_cache.stop_cleanup_task())
         except RuntimeError:
             # If a running loop prevents asyncio.run, fall back to best-effort
             pass
         with suppress(RuntimeError):
-            asyncio.run(connection_manager.close_all())
+            asyncio.run(_runtime.connection_manager.close_all())
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         # Swallow any errors during interpreter teardown
         pass
@@ -1402,99 +831,6 @@ atexit.register(cleanup_on_exit)
 # Helper Functions
 # ============================================================================
 
-@lru_cache(maxsize=128)
-def get_tokenizer(model_name: str):
-    """Get or create a tokenizer for the model"""
-    try:
-        return tiktoken.encoding_for_model(model_name)
-    except KeyError:
-        logger.warning(f"No tokenizer for model '{model_name}', using cl100k_base")
-        return tiktoken.get_encoding("cl100k_base")
-
-def count_tokens(text: str, model_name: str) -> int:
-    """Count tokens in a string"""
-    try:
-        encoding = get_tokenizer(model_name)
-        return len(encoding.encode(text))
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-        logger.warning(f"Token counting failed: {e}, estimating")
-        return len(text) // 4
-
-
-_EMBEDDING_CACHE_KEY_PBKDF2_ITERATIONS = 10_000
-
-
-def get_cache_key(
-    text: str,
-    provider: str,
-    model: str,
-    dimensions: int | None = None,
-    backend_identity: str | None = None,
-) -> str:
-    """Generate cache key for embedding"""
-    key_parts = [text, provider, model]
-    if dimensions:
-        key_parts.append(str(dimensions))
-    if backend_identity:
-        key_parts.append(backend_identity)
-    key_string = "|".join(key_parts)
-    # Cache inputs may contain low-entropy secrets (for example pasted passwords), so
-    # derive the deterministic cache key with a password-safe KDF rather than a direct digest.
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        key_string.encode("utf-8"),
-        _embedding_cache_key_secret(),
-        _EMBEDDING_CACHE_KEY_PBKDF2_ITERATIONS,
-        dklen=32,
-    ).hex()
-
-
-@lru_cache(maxsize=1)
-def _embedding_cache_key_secret() -> bytes:
-    """Return a stable keyed-hash secret for embedding cache partitioning."""
-    try:
-        return _crypto_utils.derive_hmac_key()
-    except ValueError:
-        if _testing.is_test_context():
-            # Keep cache keys deterministic in test contexts when AuthNZ secrets are absent.
-            return b"tldw_embeddings_cache_hmac_fallback"
-        raise
-
-
-_SENSITIVE_QUERY_KEYS = frozenset({
-    "access_token", "api_key", "apikey", "auth", "bearer",
-    "credential", "key", "passwd", "password", "secret", "token",
-})
-
-
-def _sanitize_query(query: str) -> str:
-    """Remove known sensitive query params, keep the rest sorted for determinism."""
-    params = parse_qs(query, keep_blank_values=True)
-    filtered = {
-        k: v for k, v in params.items()
-        if k.lower() not in _SENSITIVE_QUERY_KEYS
-    }
-    if not filtered:
-        return ""
-    return urlencode(sorted(filtered.items()), doseq=True)
-
-
-def _normalize_cache_backend_identity(config: dict[str, Any], provider: str) -> str | None:
-    """Derive stable backend identity for cache partitioning."""
-    _ = provider
-    api_url = str(config.get("api_url") or "").strip()
-    if not api_url:
-        return None
-
-    parsed = urlsplit(api_url)
-    if parsed.scheme and parsed.hostname:
-        host = parsed.hostname
-        if parsed.port is not None:
-            host = f"{host}:{parsed.port}"
-        sanitized_query = _sanitize_query(parsed.query)
-        return urlunsplit((parsed.scheme, host, parsed.path.rstrip("/"), sanitized_query, ""))
-    return api_url.rstrip("/")
-
 
 _BYOK_API_URL_FIELD_CANDIDATES = (
     "base_url",
@@ -1504,12 +840,6 @@ _BYOK_API_URL_FIELD_CANDIDATES = (
     "endpoint_url",
     "endpoint",
 )
-
-_EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS: dict[str, str] = {
-    "openai": "https://api.openai.com/v1",
-    "google": "https://generativelanguage.googleapis.com/v1",
-    "huggingface": "https://api-inference.huggingface.co/models",
-}
 
 
 def _first_config_url_value(values: Mapping[str, object] | None) -> str | None:
@@ -1576,7 +906,7 @@ def _resolve_embeddings_adapter_base_url(
         return selected.rstrip("/")
 
     provider_key = (provider or "").strip().lower()
-    default_endpoint = _EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS.get(provider_key)
+    default_endpoint = _runtime._EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS.get(provider_key)
     if default_endpoint is None:
         return None
     if provider_key == "huggingface" and not (
@@ -1624,7 +954,7 @@ def _build_embeddings_adapter_request(
     if (
         dimensions is not None
         and (provider or "").strip().lower() == "openai"
-        and _supports_openai_dimensions(model)
+        and _policy._supports_openai_dimensions(model)
     ):
         request["dimensions"] = dimensions
     return request
@@ -1692,10 +1022,10 @@ async def _create_owned_provider_batches(
             await await_owned_worker(result)
 
     all_vectors: list[list[float]] = []
-    for batch_start in range(0, len(texts), MAX_BATCH_SIZE):
-        batch_texts = texts[batch_start:batch_start + MAX_BATCH_SIZE]
+    for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
+        batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
         batch_vectors = await _await_explicit_sync_embeddings(
-            create_embeddings_batch_async(
+            _runtime.create_embeddings_batch_async(
                 texts=batch_texts,
                 provider=provider,
                 model_id=model,
@@ -1936,272 +1266,6 @@ async def run_compactor_once(
         raise HTTPException(status_code=500, detail="Compactor run failed") from e
 
 # ============================================================================
-# Token-array handling and dimension adjustment helpers
-# ============================================================================
-
-def tokens_to_texts(
-    tokens_input: list[int] | list[list[int]],
-    model_name: str
-) -> tuple[list[str], int, list[int]]:
-    """Convert token arrays to text using model tokenizer when possible.
-
-    Returns (texts, total_token_count, per_input_token_counts).
-    Uses tiktoken encoding_for_model or cl100k_base fallback.
-    """
-    try:
-        enc = get_tokenizer(model_name)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        enc = tiktoken.get_encoding("cl100k_base")
-
-    texts: list[str] = []
-    total_tokens = 0
-    token_counts: list[int] = []
-    # Single token array
-    if tokens_input and isinstance(tokens_input, list) and tokens_input and isinstance(tokens_input[0], int):
-        arr = tokens_input  # type: ignore[assignment]
-        total_tokens += len(arr)
-        token_counts.append(len(arr))
-        try:
-            texts.append(enc.decode(arr))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                "Failed to decode token array for model '{}' (index 0, tokens={}): {}",
-                model_name,
-                len(arr),
-                exc,
-            )
-            raise ValueError("Invalid token array input") from exc
-        return texts, total_tokens, token_counts
-
-    # Batch of token arrays
-    if tokens_input and isinstance(tokens_input, list):
-        for idx, arr in enumerate(tokens_input):  # type: ignore[assignment]
-            if not isinstance(arr, list) or not all(isinstance(x, int) for x in arr):
-                raise ValueError("Invalid token array format")
-            total_tokens += len(arr)
-            token_counts.append(len(arr))
-            try:
-                texts.append(enc.decode(arr))
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Failed to decode token array for model '{}' (index {}, tokens={}): {}",
-                    model_name,
-                    idx,
-                    len(arr),
-                    exc,
-                )
-                raise ValueError("Invalid token array input") from exc
-        return texts, total_tokens, token_counts
-
-    raise ValueError("Invalid token array input")
-
-def _dimension_policy() -> str:
-    return embedding_policy_core.dimension_policy(os.getenv, default="reduce")
-
-
-def _supports_openai_dimensions(model: str) -> bool:
-    """Return True when OpenAI model supports dimensions parameter."""
-    return embedding_policy_core.supports_openai_dimensions(model)
-
-def _validate_dimensions_request(provider: str, model: str, dimensions: int | None) -> int | None:
-    """Validate requested dimensions for the provider/model pair."""
-    # Compatibility shim: embedding_policy owns this after endpoint helper migration.
-    try:
-        return embedding_policy_core.validate_dimensions_request(provider, model, dimensions)
-    except EmbeddingPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
-
-def adjust_dimensions(
-    vectors: list[list[float]],
-    target_dim: int | None,
-    provider: str,
-    model: str
-) -> list[list[float]]:
-    # Compatibility shim: embedding_policy owns vector resizing once legacy tests migrate.
-    def _record_adjustment(metric_provider: str, metric_model: str, method: str) -> None:
-        embedding_dimension_adjustments_total.labels(
-            provider=metric_provider,
-            model=metric_model,
-            method=method,
-        ).inc()
-
-    return embedding_policy_core.adjust_dimensions(
-        vectors,
-        target_dim,
-        provider,
-        model,
-        dimension_policy=_dimension_policy(),
-        record_adjustment=_record_adjustment,
-    )
-
-def decide_and_apply_l2(
-    embedding: list[float] | np.ndarray,
-    encoding_format: str,
-    embeddings_from_adapter: bool,
-) -> tuple[np.ndarray, bool]:
-    """Decide and apply L2-normalization policy.
-
-    Policy:
-    - Base64 outputs: never L2-normalize (numeric representation is not returned).
-    - Numeric outputs: L2-normalize by default.
-    - Adapter-supplied vectors are preserved as-is unless LLM_EMBEDDINGS_L2_NORMALIZE is truthy.
-
-    Returns (arr, did_l2) where arr is a float32 numpy array (possibly normalized).
-    If an unexpected error occurs while reading env vars or applying L2, logs with context
-    and preserves default behavior (numeric outputs normalized; adapter vectors preserved
-    unless normalization is explicitly requested via env flag).
-    """
-    # Compatibility shim: embedding_policy owns L2 decisions after endpoint formatting migrates.
-    normalize_requested: bool | None = None
-    try:
-        env_val = os.getenv("LLM_EMBEDDINGS_L2_NORMALIZE", "")
-        normalize_requested = is_truthy(env_val)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-        # Preserve default behavior on error; log with context
-        logger.warning(
-            "Error reading env var LLM_EMBEDDINGS_L2_NORMALIZE in decide_and_apply_l2; "
-            f"encoding_format={encoding_format}, embeddings_from_adapter={embeddings_from_adapter}: {e}"
-        )
-        normalize_requested = None
-
-    return embedding_policy_core.decide_and_apply_l2(
-        embedding,
-        encoding_format,
-        embeddings_from_adapter,
-        normalize_requested=normalize_requested,
-    )
-
-def _resolve_auth_principal_from_request(request: Request | None) -> AuthPrincipal | None:
-    """Best-effort extraction of AuthPrincipal from request state."""
-    if request is None:
-        return None
-    try:
-        ctx = getattr(request.state, "auth", None)
-        if isinstance(ctx, AuthContext):
-            return ctx.principal
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return None
-    return None
-
-
-def _is_policy_bypass_admin(principal: AuthPrincipal | None, user: User | None) -> bool:
-    """
-    Determine whether policy checks should allow admin bypass.
-
-    Claim-first behavior:
-    - Trust only principal role/permission claims (`admin`, `*`, `system.configure`).
-    - Absence of a principal means no bypass.
-    """
-    _ = user
-    if principal is None:
-        return False
-    try:
-        roles = {str(role).strip().lower() for role in (principal.roles or [])}
-        permissions = {
-            str(permission).strip().lower()
-            for permission in (principal.permissions or [])
-            if str(permission).strip()
-        }
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        roles = set()
-        permissions = set()
-    return bool(("admin" in roles) or (permissions & _ADMIN_CLAIM_PERMISSIONS))
-
-
-def _should_enforce_policy(user: User | None = None, principal: AuthPrincipal | None = None) -> bool:
-    # 1) Explicit env override takes highest precedence
-    env_val = os.getenv("EMBEDDINGS_ENFORCE_POLICY")
-    if env_val is not None:
-        return is_truthy(env_val)
-    # 2) In TESTING, always enforce (even for admin) for deterministic behavior
-    if env_flag_enabled("TESTING"):
-        return True
-    # 3) Settings-level boolean if provided
-    try:
-        cfg_val = _config.settings.get("EMBEDDINGS_ENFORCE_POLICY", None)
-        if isinstance(cfg_val, bool):
-            return cfg_val
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    # 4) Admin bypass unless strict enforcement requested
-    try:
-        if (
-            _is_policy_bypass_admin(principal=principal, user=user)
-            and not is_truthy(os.getenv("EMBEDDINGS_ENFORCE_POLICY_STRICT", "false"))
-        ):
-            return False
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    # Default: do not enforce
-    return False
-
-
-def _should_enforce_policy_for_request(
-    request: Request | None,
-    user: User | None = None,
-) -> bool:
-    """
-    Request-aware policy enforcement with claim-first principal handling.
-
-    Includes a compatibility fallback for tests that monkeypatch
-    `_should_enforce_policy` with a single-argument callable.
-    """
-    principal = _resolve_auth_principal_from_request(request)
-    try:
-        return _should_enforce_policy(user, principal)
-    except TypeError:
-        return _should_enforce_policy(user)
-
-def resolve_fallback_chain(primary_provider: str) -> list[str]:
-    # Compatibility shim: embedding_policy owns fallback-chain resolution after callers migrate.
-    mapping = None
-    try:
-        mapping = _config.settings.get("EMBEDDINGS_FALLBACK_CHAIN", {}) or {}
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return embedding_policy_core.resolve_fallback_chain(
-        primary_provider,
-        settings_fallback_chain=mapping if isinstance(mapping, dict) else None,
-    )
-
-def _fallback_model_map() -> dict[str, dict[str, str]]:
-    """Return mapping for provider-specific model fallbacks.
-
-    Shape: {"<src_provider>:<src_model>": {"<dst_provider>": "<dst_model>"}}
-    """
-    configured_map = None
-    try:
-        configured_map = _config.settings.get("EMBEDDINGS_FALLBACK_MODEL_MAP", None)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return embedding_policy_core.fallback_model_map(
-        configured_map if isinstance(configured_map, dict) else None,
-    )
-
-def map_model_for_provider(src_provider: str, dst_provider: str, model_id: str) -> str:
-    """Map a model id to the destination provider if a mapping exists."""
-    # Compatibility shim: embedding_policy owns fallback model mapping after callers migrate.
-    return embedding_policy_core.map_model_for_provider(
-        src_provider,
-        dst_provider,
-        model_id,
-        settings_fallback_model_map=_fallback_model_map(),
-    )
-
-# Models that require trust_remote_code=True for HuggingFace loading
-def _hf_trusts_remote_code(model_name: str) -> bool:
-    try:
-        patterns = _config.settings.get("TRUSTED_HF_REMOTE_CODE_MODELS", []) or []
-        for pat in patterns:
-            if fnmatch(model_name, pat) or fnmatch(model_name.lower(), pat.lower()):
-                logger.info(f"HF trust_remote_code enabled for model '{model_name}' (matched '{pat}')")
-                return True
-        return False
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-        logger.warning(f"Failed to evaluate TRUSTED_HF_REMOTE_CODE_MODELS for '{model_name}': {e}")
-        return False
-
-# ============================================================================
 # Public Configuration Endpoint
 # ============================================================================
 
@@ -2235,527 +1299,8 @@ async def get_embeddings_providers_config(current_user: User = Depends(get_reque
         raise HTTPException(status_code=500, detail="Failed to load embeddings configuration") from e
 
 # ============================================================================
-# Models and Warmup/Download Utilities
-# ============================================================================
-
-def is_model_allowed(provider: str, model: str) -> bool:
-    return embedding_policy_core.is_model_allowed(
-        provider,
-        model,
-        allowed_providers=_get_allowed_providers(),
-        allowed_models=_get_allowed_models(),
-    )
-
-
-def _allow_fallback_with_header() -> bool:
-    try:
-        return is_truthy(os.getenv("EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER"))
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return False
-
-
-def _policy_error_to_http(exc: EmbeddingPolicyError) -> HTTPException:
-    if exc.code in {"provider_denied", "model_denied"}:
-        policy_type = "provider" if exc.code == "provider_denied" else "model"
-        try:
-            embedding_policy_denied_total.labels(
-                provider=exc.provider or "unknown",
-                model=exc.model or "unknown",
-                policy_type=policy_type,
-            ).inc()
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
-        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message)
-    if exc.code == "provider_unsupported":
-        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
-    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
-
-
-def _embedding_policy_setting(name: str, default: Any) -> Any:
-    try:
-        return _config.settings.get(name, default)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return default
-
-
-def _enforce_embedding_policy_decision(
-    *,
-    provider: str,
-    model: str,
-    provider_header: str | None,
-    dimensions: int | None,
-    encoding_format: str | None,
-    enforce_policy: bool,
-    allowed_providers: list[str] | None,
-    allowed_models: list[str] | None,
-) -> EmbeddingPolicyDecision:
-    intent = ProviderModelIntent(
-        provider=provider,
-        model=model,
-        requested_provider=provider_header,
-        requested_model=model,
-        provider_was_explicit=provider_header is not None,
-        model_was_provider_qualified=False,
-    )
-    context = EmbeddingRequestContext(
-        user_id=None,
-        model_field=model,
-        provider_header=provider_header,
-        dimensions=dimensions,
-        encoding_format=encoding_format,
-    )
-    try:
-        return embedding_policy_core.enforce_embedding_policy(
-            intent,
-            context,
-            allowed_providers=allowed_providers,
-            allowed_models=allowed_models,
-            implemented_providers=IMPLEMENTED_PROVIDERS,
-            enforce_policy=enforce_policy,
-            allow_fallback_with_header=_allow_fallback_with_header(),
-            settings_fallback_chain=_embedding_policy_setting("EMBEDDINGS_FALLBACK_CHAIN", {}) or {},
-            settings_fallback_model_map=_embedding_policy_setting("EMBEDDINGS_FALLBACK_MODEL_MAP", None),
-        )
-    except EmbeddingPolicyError as exc:
-        raise _policy_error_to_http(exc) from exc
-
-def guess_provider_for_model(model: str, explicit_provider: str | None = None) -> str:
-    if explicit_provider:
-        return explicit_provider.lower()
-    if ":" in model:
-        p, _ = model.split(":", 1)
-        return p.lower()
-    # Heuristic for HF-style ids
-    if ("/" in model or model.startswith((
-        "sentence-transformers/","BAAI/","thenlper/","intfloat/","hkunlp/","Qwen/","microsoft/",
-        "google/","facebook/","all-MiniLM-","all-mpnet-","bert-","roberta-","xlm-","distilbert-"
-    ))) and model not in ["text-embedding-3-small","text-embedding-3-large","text-embedding-ada-002"]:
-        return "huggingface"
-    return "openai"
-
-# ============================================================================
-# Provider Configuration Builders
-# ============================================================================
-
-def build_provider_config(
-    provider: EmbeddingProvider,
-    model: str | None,
-    api_key: str | None = None,
-    api_url: str | None = None,
-    dimensions: int | None = None
-) -> dict[str, Any]:
-    """Build provider-specific configuration"""
-    if not model:
-        raise ValueError(f"model is required for provider {provider.value}")
-
-    if provider == EmbeddingProvider.OPENAI:
-        if dimensions is not None:
-            if dimensions <= 0:
-                raise ValueError(f"dimensions must be positive, got {dimensions}")
-            max_dims = {"text-embedding-3-small": 1536, "text-embedding-3-large": 3072}
-            model_key = (model or "").split(":", 1)[-1]
-            max_dim = max_dims.get(model_key)
-            if max_dim is not None and dimensions > max_dim:
-                raise ValueError(f"dimensions {dimensions} exceeds maximum {max_dim} for model {model_key}")
-        config = {
-            "provider": "openai",
-            "model_name_or_path": model,
-            "api_key": api_key or _config.settings.get("OPENAI_API_KEY"),
-        }
-        if api_url:
-            config["api_url"] = api_url
-            config["api_base_url"] = api_url
-        if dimensions is not None:
-            config["dimensions"] = dimensions
-        return config
-    elif provider == EmbeddingProvider.HUGGINGFACE:
-        config = {
-            "provider": "huggingface",
-            "model_name_or_path": model,
-            "trust_remote_code": _hf_trusts_remote_code(model),
-            "hf_cache_dir_subpath": "huggingface_cache",
-        }
-        if api_key:
-            config["api_key"] = api_key
-        resolved_api_url = api_url or (
-            _EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS["huggingface"] if api_key else None
-        )
-        if resolved_api_url:
-            config["api_url"] = resolved_api_url
-        return config
-    elif provider == EmbeddingProvider.COHERE:
-        config = {
-            "provider": "cohere",
-            "model_name_or_path": model,
-            "api_key": api_key or _config.settings.get("COHERE_API_KEY"),
-        }
-        if api_url:
-            config["api_url"] = api_url
-        return config
-    elif provider == EmbeddingProvider.GOOGLE:
-        configured_key = api_key or _config.settings.get("GOOGLE_API_KEY")
-        config = {
-            "provider": "google",
-            "model_name_or_path": model,
-            "api_key": configured_key,
-        }
-        resolved_api_url = api_url or (
-            _EMBEDDINGS_ADAPTER_DEFAULT_ENDPOINTS["google"] if configured_key else None
-        )
-        if resolved_api_url:
-            config["api_url"] = resolved_api_url
-        return config
-    elif provider == EmbeddingProvider.ONNX:
-        return {
-            "provider": "onnx",
-            "model_name_or_path": model,
-        }
-    elif provider == EmbeddingProvider.LOCAL_API:
-        config = {
-            "provider": "local_api",
-            "model_name_or_path": model,
-            "api_url": api_url or _config.settings.get("LOCAL_API_URL"),
-        }
-        if api_key:
-            config["api_key"] = api_key
-        return config
-    elif provider == EmbeddingProvider.MLX:
-        return {
-            "provider": "mlx",
-            "model_name_or_path": model,
-        }
-    else:
-        raise ValueError(f"Unknown provider: {provider}")
-
-# ============================================================================
 # Enhanced Embedding Function with Circuit Breaker
 # ============================================================================
-
-def _adapter_execution_request(
-    texts: list[str],
-    *,
-    provider: str,
-    model_id: str | None,
-    config: dict[str, Any],
-    metadata: dict[str, Any] | None,
-    dimensions: int | None,
-) -> dict[str, Any]:
-    """Build the request an adapter's ``aembed`` runs: wire fields, session factory, engine runner."""
-    return {
-        "input": texts,
-        "model": config.get("model_name_or_path", model_id),
-        "api_key": config.get("api_key"),
-        "base_url": config.get("api_url"),
-        "timeout": REQUEST_TIMEOUT,
-        "http_client": functools.partial(connection_manager.get_session, provider),
-        "run_engine": functools.partial(_engine_execution.run_engine_embeddings, provider),
-        "model_id": model_id,
-        "dimensions": dimensions,
-        "metadata": metadata,
-        "provider_config": config,
-    }
-
-
-async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
-    """Run one batch through the registered adapter and return its unvalidated rows."""
-    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
-    if adapter is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"{provider.upper()} embeddings adapter unavailable",
-        )
-    failure: tuple[int, str] | None = None
-    rows: Any = None
-    try:
-        rows = (await adapter.aembed(request)).get("data")
-    except EmbeddingsUpstreamError as exc:
-        failure = (exc.status_code, exc.message)
-    if failure is not None:
-        raise HTTPException(status_code=failure[0], detail=failure[1])
-    return rows
-
-
-async def create_embeddings_with_circuit_breaker(
-    texts: list[str],
-    provider: str,
-    model_id: str,
-    config: dict[str, Any],
-    metadata: dict[str, Any] | None = None,
-    dimensions: int | None = None,
-) -> list[list[float]]:
-    """Create embeddings with circuit breaker protection"""
-    private_runtime_credentials = config.get("_runtime_credentials_private") is True
-    breaker = None if private_runtime_credentials else get_or_create_circuit_breaker(provider)
-
-    try:
-        # Use circuit breaker to protect the call
-        async def _create():
-            return await _embed_with_adapter(
-                provider,
-                _adapter_execution_request(
-                    texts,
-                    provider=provider,
-                    model_id=model_id,
-                    config=config,
-                    metadata=metadata,
-                    dimensions=dimensions,
-                ),
-            )
-
-        rows = await _create() if breaker is None else await breaker.call_async(_create)
-        # Validation stays outside the breaker: a malformed reply is a breaker success.
-        validated = validated_indexed_embedding_data(rows, expected=len(texts))
-        if validated is None:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Embedding provider returned invalid embedding vectors",
-            )
-        return validated
-
-    except RuntimeEmbeddingProviderError as e:
-        logger.warning(
-            "Embedding runtime provider failure provider={} code={} error_type={}",
-            provider,
-            e.code,
-            type(e).__name__,
-        )
-        if e.code == "malformed_response":
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Embedding provider returned invalid embedding vectors",
-            ) from None
-        if e.code == "authentication":
-            _raise_provider_auth_http_exception(e.status_code)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=EMBEDDING_SERVICE_FAILED_DETAIL,
-        ) from None
-    except HTTPException as e:
-        provider_auth_status = _provider_auth_status_code(e)
-        if provider_auth_status is not None:
-            _raise_provider_auth_http_exception(provider_auth_status)
-        raise
-    except CircuitBreakerError as e:
-        logger.warning(
-            "Embedding circuit breaker open provider={} error_type={}",
-            provider,
-            type(e).__name__,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Service temporarily unavailable for provider {provider}. Please try again later."
-        ) from e
-    except DaemonCapacityError:
-        logger.warning("Embedding provider capacity exhausted provider={}", provider)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=EMBEDDING_SERVICE_FAILED_DETAIL,
-        ) from None
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(
-            "Failed to create embeddings provider={} error_type={}",
-            provider,
-            type(e).__name__,
-        )
-        raise
-
-def _refuse_unimplemented_provider(provider: str) -> None:
-    message = embedding_policy_core.unimplemented_provider_message(provider)
-    if message:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
-
-
-async def create_embeddings_batch_async(
-    texts: list[str],
-    provider: str,
-    model_id: str | None = None,
-    dimensions: int | None = None,
-    api_key: str | None = None,
-    api_url: str | None = None,
-    metadata: dict[str, Any] | None = None,
-    cache_scope_sensitive: bool = False,
-) -> list[list[float]]:
-    """Async wrapper for embeddings with caching and circuit breaker"""
-    # Compatibility shim: orchestrator owns request execution after legacy path removal.
-    provider = (provider or "").strip().lower()
-
-    if model_id:
-        prefix_provider, stripped_model = _split_provider_model(model_id)
-        if prefix_provider:
-            if provider and prefix_provider != provider.lower():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Model provider prefix '{prefix_provider}' does not match provider '{provider}'"
-                    ),
-                )
-            provider = prefix_provider
-            model_id = stripped_model
-
-    embeddings = []
-    uncached_texts = []
-    uncached_indices = []
-
-    try:
-        provider_enum = EmbeddingProvider(provider)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown provider: {provider}"
-        ) from None
-    _refuse_unimplemented_provider(provider)
-
-    try:
-        _validate_dimensions_request(provider, model_id or "", dimensions)
-        config = build_provider_config(
-            provider_enum,
-            model_id,
-            api_key,
-            api_url,
-            dimensions,
-        )
-        if cache_scope_sensitive:
-            config["_runtime_credentials_resolved"] = True
-            config["_runtime_credentials_private"] = True
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid embedding provider configuration",
-        ) from exc
-
-    cache_enabled = cache_scope_sensitive is not True
-    backend_identity = _normalize_cache_backend_identity(config, provider)
-
-    # Check cache
-    for i, text in enumerate(texts):
-        cache_key = get_cache_key(
-            text,
-            provider,
-            model_id or "default",
-            dimensions,
-            backend_identity=backend_identity,
-        )
-        cached = await embedding_cache.get(cache_key) if cache_enabled else None
-        validated_cached = (
-            validated_embedding_vectors([cached], expected=1)
-            if cached is not None
-            else None
-        )
-
-        if validated_cached is not None:
-            embeddings.append(validated_cached[0])
-            # Ensure Prometheus labels are always strings
-            embedding_cache_hits.labels(provider=provider, model=(model_id or "default")).inc()
-        else:
-            embeddings.append(None)
-            uncached_texts.append(text)
-            uncached_indices.append(i)
-
-    # Process uncached texts
-    if uncached_texts:
-        # Process in batches with circuit breaker (or synthesize in test mode for OpenAI)
-        all_new_embeddings = []
-        if (
-            provider == "openai"
-            and env_flag_enabled("TESTING")
-            and not env_flag_enabled("USE_REAL_OPENAI_IN_TESTS")
-        ):
-            import numpy as _np
-            mdl = (model_id or "text-embedding-3-small").lower()
-            dim = 1536
-            if "3-large" in mdl:
-                dim = 3072
-            for t in uncached_texts:
-                seed = int(hashlib.sha256(((model_id or "") + "|" + t).encode("utf-8")).hexdigest()[:16], 16)
-                rng = _np.random.default_rng(seed)
-                vec = rng.standard_normal(dim, dtype=_np.float32)
-                nrm = _np.linalg.norm(vec)
-                if nrm > 0:
-                    vec = vec / nrm
-                all_new_embeddings.append(vec.tolist())
-        else:
-            for batch_start in range(0, len(uncached_texts), MAX_BATCH_SIZE):
-                batch_end = min(batch_start + MAX_BATCH_SIZE, len(uncached_texts))
-                batch_texts = uncached_texts[batch_start:batch_end]
-
-                try:
-                    batch_embeddings = await create_embeddings_with_circuit_breaker(
-                        batch_texts,
-                        provider,
-                        model_id,
-                        config,
-                        metadata=metadata,
-                        dimensions=dimensions,
-                    )
-                    validated_batch = validated_embedding_vectors(
-                        batch_embeddings,
-                        expected=len(batch_texts),
-                    )
-                    if validated_batch is None:
-                        batch_count = len(batch_embeddings) if isinstance(batch_embeddings, list) else "invalid"
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail=(
-                                f"Embedding provider returned {batch_count} embeddings, "
-                                f"expected {len(batch_texts)} for batch"
-                            ),
-                        )
-                    all_new_embeddings.extend(validated_batch)
-                except EmbeddingsRateLimitError as e:
-                    headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail="Rate limit exceeded",
-                        headers=headers,
-                    ) from e
-                except HTTPException:
-                    raise
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(
-                        "Failed to create embeddings batch provider={} error_type={}",
-                        provider,
-                        type(e).__name__,
-                    )
-
-                    # Try to close and recreate connection for this provider
-                    await connection_manager.remove_provider(provider)
-
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail=EMBEDDING_SERVICE_FAILED_DETAIL,
-                    ) from e
-
-        if len(all_new_embeddings) != len(uncached_texts):
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=(
-                    f"Embedding provider returned {len(all_new_embeddings)} total embeddings, "
-                    f"expected {len(uncached_texts)}"
-                ),
-            )
-
-        # Update results and cache
-        for i, (idx, text) in enumerate(zip(uncached_indices, uncached_texts)):
-            embedding = all_new_embeddings[i]
-            embeddings[idx] = embedding
-
-            cache_key = get_cache_key(
-                text,
-                provider,
-                model_id or "default",
-                dimensions,
-                backend_identity=backend_identity,
-            )
-            if cache_enabled:
-                await embedding_cache.set(cache_key, embedding)
-
-    validated = validated_embedding_vectors(embeddings, expected=len(texts))
-    if validated is None:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Embedding provider returned invalid embedding vectors",
-        )
-    return validated
 
 
 class _EndpointEmbeddingCache:
@@ -2765,12 +1310,12 @@ class _EndpointEmbeddingCache:
     async def get(self, key: str) -> list[float] | None:
         if self._should_bypass():
             return None
-        return await embedding_cache.get(key)
+        return await _runtime.embedding_cache.get(key)
 
     async def set(self, key: str, value: list[float]) -> object:
         if self._should_bypass():
             return None
-        return await embedding_cache.set(key, value)
+        return await _runtime.embedding_cache.set(key, value)
 
 
 class _EndpointEmbeddingExecutor:
@@ -2824,9 +1369,9 @@ class _EndpointEmbeddingExecutor:
                 and getattr(credentials, "auth_source", None) == "oauth"
                 and _is_http_401_error(exc)
             ):
-                provider_auth_status = _provider_auth_status_code(exc)
+                provider_auth_status = _runtime._provider_auth_status_code(exc)
                 if provider_auth_status is not None:
-                    _raise_provider_auth_http_exception(provider_auth_status)
+                    _runtime._raise_provider_auth_http_exception(provider_auth_status)
                 if _is_nonretryable_provider_http_error(exc):
                     raise
                 raise _http_exception_to_embedding_domain_error(exc, provider, model) from exc
@@ -2841,13 +1386,13 @@ class _EndpointEmbeddingExecutor:
                 raise
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 _record_oauth_401_retry(provider, "refresh_failed")
-                _raise_provider_auth_http_exception(
-                    _provider_auth_status_code(exc)
+                _runtime._raise_provider_auth_http_exception(
+                    _runtime._provider_auth_status_code(exc)
                 )
             if not getattr(refreshed_credentials, "api_key", None):
                 _record_oauth_401_retry(provider, "refresh_missing_api_key")
-                _raise_provider_auth_http_exception(
-                    _provider_auth_status_code(exc)
+                _runtime._raise_provider_auth_http_exception(
+                    _runtime._provider_auth_status_code(exc)
                 )
             try:
                 vectors = await self._create_provider_batches(
@@ -2859,13 +1404,13 @@ class _EndpointEmbeddingExecutor:
                     credentials=refreshed_credentials,
                 )
             except HTTPException as retry_exc:
-                retry_auth_status = _provider_auth_status_code(retry_exc)
+                retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
                 if retry_auth_status is not None:
                     if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
                         _record_oauth_401_retry(provider, "retry_auth_failed")
                     else:
                         _record_oauth_401_retry(provider, "retry_failed")
-                    _raise_provider_auth_http_exception(retry_auth_status)
+                    _runtime._raise_provider_auth_http_exception(retry_auth_status)
                 _record_oauth_401_retry(provider, "retry_failed")
                 if _is_nonretryable_provider_http_error(retry_exc):
                     raise
@@ -3089,7 +1634,7 @@ class _EndpointEmbeddingExecutor:
             if failure.kind == "unavailable":
                 return None
             if failure.kind == "authentication":
-                _raise_provider_auth_http_exception(failure.status_code)
+                _runtime._raise_provider_auth_http_exception(failure.status_code)
             raise _adapter_failure_to_domain_error(failure, provider, model)
 
         vectors = self._extract_adapter_vectors(result, expected=len(texts))
@@ -3123,7 +1668,7 @@ class _EndpointEmbeddingExecutor:
         ):
             return _synthesize_openai_embeddings(texts, model)
 
-        config = build_provider_config(
+        config = _runtime.build_provider_config(
             provider_enum,
             model,
             credentials.api_key,
@@ -3135,10 +1680,10 @@ class _EndpointEmbeddingExecutor:
             credentials
         )
         all_vectors: list[list[float]] = []
-        for batch_start in range(0, len(texts), MAX_BATCH_SIZE):
-            batch_texts = texts[batch_start:batch_start + MAX_BATCH_SIZE]
+        for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
+            batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
             batch_vectors = await _await_explicit_sync_embeddings(
-                create_embeddings_with_circuit_breaker(
+                _runtime.create_embeddings_with_circuit_breaker(
                     batch_texts,
                     provider,
                     model,
@@ -3357,7 +1902,7 @@ def _is_nonretryable_provider_http_error(exc: HTTPException) -> bool:
 
 
 def _record_orchestrator_dimension_adjustment(provider: str, model: str, method: str) -> None:
-    embedding_dimension_adjustments_total.labels(
+    _policy.embedding_dimension_adjustments_total.labels(
         provider=provider,
         model=model,
         method=method,
@@ -3373,7 +1918,7 @@ def _record_orchestrator_cache_hits(outcome: EmbeddingExecutionOutcome) -> None:
     if cache_hits <= 0:
         return
     try:
-        embedding_cache_hits.labels(
+        _runtime.embedding_cache_hits.labels(
             provider=outcome.provider,
             model=outcome.model,
         ).inc(cache_hits)
@@ -3402,9 +1947,9 @@ def _build_embedding_request_orchestrator(
             context.provider_header,
             settings_config=settings_config,
             require_model=True,
-            guess_provider=guess_provider_for_model,
+            guess_provider=_policy.guess_provider_for_model,
         )
-        max_tokens = _get_model_max_tokens(intent.provider, intent.model)
+        max_tokens = _policy._get_model_max_tokens(intent.provider, intent.model)
     except EmbeddingPolicyError:
         pass
 
@@ -3415,22 +1960,22 @@ def _build_embedding_request_orchestrator(
     )
 
     return EmbeddingRequestOrchestrator(
-        count_tokens=count_tokens,
-        tokens_to_texts=tokens_to_texts,
-        cache_key_fn=get_cache_key,
+        count_tokens=_policy.count_tokens,
+        tokens_to_texts=_policy.tokens_to_texts,
+        cache_key_fn=_runtime.get_cache_key,
         cache=_EndpointEmbeddingCache(endpoint_executor.has_cache_sensitive_credentials),
         executor=endpoint_executor,
         settings_config=settings_config,
         max_tokens=max_tokens,
-        implemented_providers=IMPLEMENTED_PROVIDERS,
-        allowed_providers=_get_allowed_providers(),
-        allowed_models=_get_allowed_models(),
-        enforce_policy=_should_enforce_policy_for_request(request, current_user),
-        allow_fallback_with_header=_allow_fallback_with_header(),
-        settings_fallback_chain=_embedding_policy_setting("EMBEDDINGS_FALLBACK_CHAIN", {}) or {},
-        settings_fallback_model_map=_embedding_policy_setting("EMBEDDINGS_FALLBACK_MODEL_MAP", None),
-        dimension_policy=_dimension_policy(),
-        guess_provider=guess_provider_for_model,
+        implemented_providers=_policy.IMPLEMENTED_PROVIDERS,
+        allowed_providers=_policy._get_allowed_providers(),
+        allowed_models=_policy._get_allowed_models(),
+        enforce_policy=_policy._should_enforce_policy_for_request(request, current_user),
+        allow_fallback_with_header=_policy._allow_fallback_with_header(),
+        settings_fallback_chain=_policy._embedding_policy_setting("EMBEDDINGS_FALLBACK_CHAIN", {}) or {},
+        settings_fallback_model_map=_policy._embedding_policy_setting("EMBEDDINGS_FALLBACK_MODEL_MAP", None),
+        dimension_policy=_policy._dimension_policy(),
+        guess_provider=_policy.guess_provider_for_model,
         backend_identity_resolver=endpoint_executor.backend_identity,
         record_dimension_adjustment=(
             None
@@ -3462,14 +2007,14 @@ def _orchestrator_backend_identity(
 ) -> str | None:
     try:
         provider_enum = EmbeddingProvider(provider)
-        config = build_provider_config(
+        config = _runtime.build_provider_config(
             provider_enum,
             model,
             getattr(credentials, "api_key", None),
             _resolve_credentials_api_url(provider, credentials),
             None,
         )
-        return _normalize_cache_backend_identity(config, provider)
+        return _runtime._normalize_cache_backend_identity(config, provider)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -3670,7 +2215,7 @@ def _format_embedding_result_data(
     fmt = encoding_format or "float"
     for index, embedding in enumerate(vectors):
         embedding_values = list(embedding)
-        arr, did_l2 = decide_and_apply_l2(
+        arr, did_l2 = _policy.decide_and_apply_l2(
             embedding_values,
             fmt,
             embeddings_from_adapter=embeddings_from_adapter,
@@ -4004,7 +2549,7 @@ async def _create_embedding_legacy(
             elif all(isinstance(item, int) for item in embedding_request.input):
                 # Single token array
                 try:
-                    texts_to_embed, provided_token_count, token_lengths = tokens_to_texts(embedding_request.input, model)
+                    texts_to_embed, provided_token_count, token_lengths = _policy.tokens_to_texts(embedding_request.input, model)
                     provided_token_arrays = True
                     embedding_token_inputs_total.labels(mode="single").inc()
                 except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
@@ -4014,7 +2559,7 @@ async def _create_embedding_legacy(
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Maximum 2048 inputs allowed")
                 # Batch of token arrays
                 try:
-                    texts_to_embed, provided_token_count, token_lengths = tokens_to_texts(embedding_request.input, model)
+                    texts_to_embed, provided_token_count, token_lengths = _policy.tokens_to_texts(embedding_request.input, model)
                     provided_token_arrays = True
                     embedding_token_inputs_total.labels(mode="batch").inc()
                 except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
@@ -4025,7 +2570,7 @@ async def _create_embedding_legacy(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid input type")
 
         # Enforce per-model token length limits (fail-fast)
-        max_tokens = _get_model_max_tokens(provider, model)
+        max_tokens = _policy._get_model_max_tokens(provider, model)
         too_long: list[tuple[int, int]] = []  # (index, token_count)
         token_total = 0
         if provided_token_arrays and token_lengths is not None:
@@ -4035,7 +2580,7 @@ async def _create_embedding_legacy(
             token_total = int(provided_token_count or 0)
         else:
             for idx, t in enumerate(texts_to_embed):
-                tok = count_tokens(t, model)
+                tok = _policy.count_tokens(t, model)
                 token_total += int(tok or 0)
                 if tok > max_tokens:
                     too_long.append((idx, tok))
@@ -4052,10 +2597,10 @@ async def _create_embedding_legacy(
 
         # Provider/model policy enforcement (after input validation)
         # Enforce allowlists based on config/env; admin may bypass unless STRICT is set.
-        enforce_policy = _should_enforce_policy_for_request(request, current_user)
-        allowed_providers = _get_allowed_providers()
-        allowed_models = _get_allowed_models()
-        policy_decision = _enforce_embedding_policy_decision(
+        enforce_policy = _policy._should_enforce_policy_for_request(request, current_user)
+        allowed_providers = _policy._get_allowed_providers()
+        allowed_models = _policy._get_allowed_models()
+        policy_decision = _policy._enforce_embedding_policy_decision(
             provider=provider,
             model=model,
             provider_header=x_provider,
@@ -4246,7 +2791,7 @@ async def _create_embedding_legacy(
                     adapter_fallback_allowed = True
                     adapter_failure = None
                 elif adapter_failure.kind == "authentication":
-                    _raise_provider_auth_http_exception(
+                    _runtime._raise_provider_auth_http_exception(
                         adapter_failure.status_code
                     )
                 else:
@@ -4279,7 +2824,7 @@ async def _create_embedding_legacy(
                 if embs is not None:
                     processed: list[list[float]] = []
                     for vector in embs:
-                        arr, did_l2 = decide_and_apply_l2(
+                        arr, did_l2 = _policy.decide_and_apply_l2(
                             vector,
                             embedding_request.encoding_format,
                             embeddings_from_adapter=True,
@@ -4319,7 +2864,7 @@ async def _create_embedding_legacy(
                         embedding_fallbacks_total.labels(from_provider=provider, to_provider=p).inc()
                         fallback_from = provider
                     # Map model id to destination provider if needed
-                    target_model_id = map_model_for_provider(original_provider, p, original_model)
+                    target_model_id = _policy.map_model_for_provider(original_provider, p, original_model)
                     credentials = await _resolve_provider_credentials(p, target_model_id)
                     if p in EMBEDDINGS_PROVIDERS_REQUIRE_KEY and not credentials.api_key:
                         if _should_skip_missing_key(p, credentials):
@@ -4359,8 +2904,8 @@ async def _create_embedding_legacy(
                             raise auth_exc from refresh_exc
                         if not refreshed_credentials.api_key:
                             _record_oauth_401_retry(p, "refresh_missing_api_key")
-                            _raise_provider_auth_http_exception(
-                                _provider_auth_status_code(auth_exc)
+                            _runtime._raise_provider_auth_http_exception(
+                                _runtime._provider_auth_status_code(auth_exc)
                             )
                         try:
                             embeddings = await _create_owned_provider_batches(
@@ -4394,9 +2939,9 @@ async def _create_embedding_legacy(
                 except HTTPException as he:
                     if _is_embeddings_credential_http_exception(he):
                         raise
-                    provider_auth_status = _provider_auth_status_code(he)
+                    provider_auth_status = _runtime._provider_auth_status_code(he)
                     if provider_auth_status is not None:
-                        _raise_provider_auth_http_exception(provider_auth_status)
+                        _runtime._raise_provider_auth_http_exception(provider_auth_status)
                     if he.status_code and 400 <= he.status_code < 500 and he.status_code != 429:
                         embedding_provider_failures.labels(provider=p, model=model, reason=f"http_{he.status_code}").inc()
                         last_error = he
@@ -4455,11 +3000,11 @@ async def _create_embedding_legacy(
                     dims_policy_used = "reduce"
                 except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                     # Fallback to normal policy if anything goes wrong
-                    dims_policy_used = _dimension_policy()
-                    embeddings = adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
+                    dims_policy_used = _policy._dimension_policy()
+                    embeddings = _policy.adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
             else:
-                dims_policy_used = _dimension_policy()
-                embeddings = adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
+                dims_policy_used = _policy._dimension_policy()
+                embeddings = _policy.adjust_dimensions(embeddings, embedding_request.dimensions, provider, model)
             # Add response header for visibility
             try:
                 if response is not None and dims_policy_used:
@@ -4472,7 +3017,7 @@ async def _create_embedding_legacy(
         for i, embedding in enumerate(embeddings):
             # Adapter-provided vectors may already be normalized. Preserve them as-is
             # unless LLM_EMBEDDINGS_L2_NORMALIZE explicitly requests normalization.
-            arr, did_l2 = decide_and_apply_l2(
+            arr, did_l2 = _policy.decide_and_apply_l2(
                 embedding,
                 embedding_request.encoding_format,
                 embeddings_from_adapter=embeddings_from_adapter,
@@ -4623,12 +3168,12 @@ async def create_embeddings_batch_endpoint(
         if not text.strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="texts cannot contain empty strings")
 
-    model, provider = _resolve_model_and_provider(payload.model, payload.provider)
+    model, provider = _policy._resolve_model_and_provider(payload.model, payload.provider)
 
-    enforce_policy = _should_enforce_policy_for_request(request, current_user)
-    allowed_providers = _get_allowed_providers()
-    allowed_models = _get_allowed_models()
-    _enforce_embedding_policy_decision(
+    enforce_policy = _policy._should_enforce_policy_for_request(request, current_user)
+    allowed_providers = _policy._get_allowed_providers()
+    allowed_models = _policy._get_allowed_models()
+    _policy._enforce_embedding_policy_decision(
         provider=provider,
         model=model,
         provider_header=payload.provider,
@@ -4639,10 +3184,10 @@ async def create_embeddings_batch_endpoint(
         allowed_models=allowed_models,
     )
 
-    max_tokens = _get_model_max_tokens(provider, model)
+    max_tokens = _policy._get_model_max_tokens(provider, model)
     too_long = []
     for idx, text in enumerate(texts):
-        tok = count_tokens(text, model)
+        tok = _policy.count_tokens(text, model)
         if tok > max_tokens:
             too_long.append({"index": idx, "tokens": tok})
 
@@ -4694,9 +3239,9 @@ async def create_embeddings_batch_endpoint(
             and getattr(active_credentials, "auth_source", None) == "oauth"
             and _is_http_401_error(auth_exc)
         ):
-            provider_auth_status = _provider_auth_status_code(auth_exc)
+            provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
             if provider_auth_status is not None:
-                _raise_provider_auth_http_exception(provider_auth_status)
+                _runtime._raise_provider_auth_http_exception(provider_auth_status)
             raise
         try:
             active_credentials = await _resolve_embeddings_byok(
@@ -4712,13 +3257,13 @@ async def create_embeddings_batch_endpoint(
             raise
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             _record_oauth_401_retry(provider, "refresh_failed")
-            _raise_provider_auth_http_exception(
-                _provider_auth_status_code(auth_exc)
+            _runtime._raise_provider_auth_http_exception(
+                _runtime._provider_auth_status_code(auth_exc)
             )
         if not active_credentials.api_key:
             _record_oauth_401_retry(provider, "refresh_missing_api_key")
-            _raise_provider_auth_http_exception(
-                _provider_auth_status_code(auth_exc)
+            _runtime._raise_provider_auth_http_exception(
+                _runtime._provider_auth_status_code(auth_exc)
             )
         try:
             embeddings = await _create_owned_provider_batches(
@@ -4730,19 +3275,19 @@ async def create_embeddings_batch_endpoint(
                 metadata=user_metadata,
             )
         except HTTPException as retry_exc:
-            retry_auth_status = _provider_auth_status_code(retry_exc)
+            retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
             if retry_auth_status is not None:
                 if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
                     _record_oauth_401_retry(provider, "retry_auth_failed")
                 else:
                     _record_oauth_401_retry(provider, "retry_failed")
-                _raise_provider_auth_http_exception(retry_auth_status)
+                _runtime._raise_provider_auth_http_exception(retry_auth_status)
             _record_oauth_401_retry(provider, "retry_failed")
             raise
         _record_oauth_401_retry(provider, "success")
 
     if payload.dimensions is not None:
-        embeddings = adjust_dimensions(embeddings, payload.dimensions, provider, model)
+        embeddings = _policy.adjust_dimensions(embeddings, payload.dimensions, provider, model)
 
     # Attach quota headers if present (parity with single-item endpoint)
     try:
@@ -4787,7 +3332,7 @@ async def list_embedding_models():
             if key in seen:
                 continue
             seen.add(key)
-            allowed = is_model_allowed(prov.value, m)
+            allowed = _policy.is_model_allowed(prov.value, m)
             known.append({"provider": prov.value, "model": m, "allowed": allowed, "default": False})
     # add default
     default_marked = False
@@ -4800,11 +3345,11 @@ async def list_embedding_models():
         known.append({
             "provider": default_provider,
             "model": default_model,
-            "allowed": is_model_allowed(default_provider, default_model),
+            "allowed": _policy.is_model_allowed(default_provider, default_model),
             "default": True
         })
 
-    return {"data": known, "allowed_providers": _get_allowed_providers(), "allowed_models": _get_allowed_models()}
+    return {"data": known, "allowed_providers": _policy._get_allowed_providers(), "allowed_models": _policy._get_allowed_models()}
 
 
 @router.get("/embeddings/models/{model_id:path}", summary="Get embedding model metadata")
@@ -4815,11 +3360,11 @@ async def get_embedding_model_info(
     current_user: User = Depends(get_request_user),
 ):
     model = model_id
-    resolved_provider = guess_provider_for_model(model, provider)
+    resolved_provider = _policy.guess_provider_for_model(model, provider)
 
-    if not is_model_allowed(resolved_provider, model):
+    if not _policy.is_model_allowed(resolved_provider, model):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not available")
-    _refuse_unimplemented_provider(resolved_provider)
+    _runtime._refuse_unimplemented_provider(resolved_provider)
 
     user_metadata = _build_user_metadata(current_user)
 
@@ -4848,9 +3393,9 @@ async def get_embedding_model_info(
                 and getattr(active_credentials, "auth_source", None) == "oauth"
                 and _is_http_401_error(auth_exc)
             ):
-                provider_auth_status = _provider_auth_status_code(auth_exc)
+                provider_auth_status = _runtime._provider_auth_status_code(auth_exc)
                 if provider_auth_status is not None:
-                    _raise_provider_auth_http_exception(provider_auth_status)
+                    _runtime._raise_provider_auth_http_exception(provider_auth_status)
                 raise
             try:
                 active_credentials = await _resolve_embeddings_byok(
@@ -4866,13 +3411,13 @@ async def get_embedding_model_info(
                 raise
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 _record_oauth_401_retry(resolved_provider, "refresh_failed")
-                _raise_provider_auth_http_exception(
-                    _provider_auth_status_code(auth_exc)
+                _runtime._raise_provider_auth_http_exception(
+                    _runtime._provider_auth_status_code(auth_exc)
                 )
             if not active_credentials.api_key:
                 _record_oauth_401_retry(resolved_provider, "refresh_missing_api_key")
-                _raise_provider_auth_http_exception(
-                    _provider_auth_status_code(auth_exc)
+                _runtime._raise_provider_auth_http_exception(
+                    _runtime._provider_auth_status_code(auth_exc)
                 )
             try:
                 vectors = await _create_owned_provider_batches(
@@ -4884,7 +3429,7 @@ async def get_embedding_model_info(
                     metadata=user_metadata,
                 )
             except HTTPException as retry_exc:
-                retry_auth_status = _provider_auth_status_code(retry_exc)
+                retry_auth_status = _runtime._provider_auth_status_code(retry_exc)
                 if retry_auth_status is not None:
                     if retry_auth_status == status.HTTP_401_UNAUTHORIZED:
                         _record_oauth_401_retry(
@@ -4893,7 +3438,7 @@ async def get_embedding_model_info(
                         )
                     else:
                         _record_oauth_401_retry(resolved_provider, "retry_failed")
-                    _raise_provider_auth_http_exception(retry_auth_status)
+                    _runtime._raise_provider_auth_http_exception(retry_auth_status)
                 _record_oauth_401_retry(resolved_provider, "retry_failed")
                 raise
             _record_oauth_401_retry(resolved_provider, "success")
@@ -4913,7 +3458,7 @@ async def get_embedding_model_info(
         if isinstance(first, (list, tuple, np.ndarray)):
             dimension = len(first)
 
-    max_tokens = _get_model_max_tokens(resolved_provider, model)
+    max_tokens = _policy._get_model_max_tokens(resolved_provider, model)
 
     return {
         "model": model,
@@ -5061,13 +3606,13 @@ async def warmup_model(
     payload: ModelActionRequest,
     current_user: User = Depends(get_request_user),
 ):
-    provider = guess_provider_for_model(payload.model, payload.provider)
-    if not is_model_allowed(provider, payload.model):
+    provider = _policy.guess_provider_for_model(payload.model, payload.provider)
+    if not _policy.is_model_allowed(provider, payload.model):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Model/provider not allowed")
     user_metadata = _build_user_metadata(current_user)
 
     try:
-        await create_embeddings_batch_async(
+        await _runtime.create_embeddings_batch_async(
             texts=["model warmup test"],
             provider=provider,
             model_id=payload.model,
@@ -5093,14 +3638,14 @@ async def download_model(
     payload: ModelActionRequest,
     current_user: User = Depends(get_request_user),
 ):
-    provider = guess_provider_for_model(payload.model, payload.provider)
-    if not is_model_allowed(provider, payload.model):
+    provider = _policy.guess_provider_for_model(payload.model, payload.provider)
+    if not _policy.is_model_allowed(provider, payload.model):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Model/provider not allowed")
     user_metadata = _build_user_metadata(current_user)
 
     try:
         # Trigger a load without depending on real content by generating a small embedding
-        await create_embeddings_batch_async(
+        await _runtime.create_embeddings_batch_async(
             texts=["download model"],
             provider=provider,
             model_id=payload.model,
@@ -5126,8 +3671,8 @@ async def clear_cache(
 ):
     """Clear the embedding cache - requires admin privileges"""
 
-    cache_stats = embedding_cache.stats()
-    await embedding_cache.clear()
+    cache_stats = _runtime.embedding_cache.stats()
+    await _runtime.embedding_cache.clear()
 
     logger.info(
         "Cache cleared by admin",
@@ -5173,8 +3718,8 @@ async def create_collection(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Collection '{name}' already exists")
 
     metadata = payload.metadata.copy() if isinstance(payload.metadata, dict) else {}
-    model, provider = _resolve_model_and_provider(payload.embedding_model, payload.provider)
-    _refuse_unimplemented_provider(provider)
+    model, provider = _policy._resolve_model_and_provider(payload.embedding_model, payload.provider)
+    _runtime._refuse_unimplemented_provider(provider)
 
     if payload.embedding_model:
         metadata.setdefault("embedding_model", model)
@@ -5182,7 +3727,7 @@ async def create_collection(
 
     dimension = None
     try:
-        vectors = await create_embeddings_batch_async(
+        vectors = await _runtime.create_embeddings_batch_async(
             texts=["collection probe"],
             provider=provider,
             model_id=model,
@@ -5338,7 +3883,7 @@ async def health_check():
         "status": "healthy" if _engine_execution.EMBEDDINGS_AVAILABLE else "degraded",
         "service": "embeddings_v5_production_enhanced",
         "timestamp": datetime.utcnow().isoformat(),
-        "cache_stats": embedding_cache.stats(),
+        "cache_stats": _runtime.embedding_cache.stats(),
         "active_requests": active_embedding_requests._value.get(),
         "circuit_breakers": breaker_status,
         "hyde": hyde_info,
@@ -5442,32 +3987,32 @@ async def get_metrics(
             return []
 
     payload = {
-        "cache": embedding_cache.stats(),
+        "cache": _runtime.embedding_cache.stats(),
         "active_requests": _safe_gauge_value(active_embedding_requests),
         "circuit_breakers": circuit_breaker_registry.get_all_status(),
         "counters": {
             "requests_total": _sum_counter(embedding_requests_total),
             "provider_failures_total": _sum_counter(embedding_provider_failures),
             "fallbacks_total": _sum_counter(embedding_fallbacks_total),
-            "policy_denied_total": _sum_counter(embedding_policy_denied_total),
-            "dimension_adjustments_total": _sum_counter(embedding_dimension_adjustments_total),
+            "policy_denied_total": _sum_counter(_policy.embedding_policy_denied_total),
+            "dimension_adjustments_total": _sum_counter(_policy.embedding_dimension_adjustments_total),
             "token_inputs_total": _sum_counter(embedding_token_inputs_total),
         },
         "details": {
             "requests": _details(embedding_requests_total),
             "provider_failures": _details(embedding_provider_failures),
             "fallbacks": _details(embedding_fallbacks_total),
-            "policy_denied": _details(embedding_policy_denied_total),
-            "dimension_adjustments": _details(embedding_dimension_adjustments_total),
+            "policy_denied": _details(_policy.embedding_policy_denied_total),
+            "dimension_adjustments": _details(_policy.embedding_dimension_adjustments_total),
             "token_inputs": _details(embedding_token_inputs_total),
         },
         "config": {
-            "enforce_policy": _should_enforce_policy_for_request(request, current_user),
-            "dimension_policy": _dimension_policy(),
+            "enforce_policy": _policy._should_enforce_policy_for_request(request, current_user),
+            "dimension_policy": _policy._dimension_policy(),
             "cache": {
-                "ttl_seconds": CACHE_TTL_SECONDS,
-                "max_size": MAX_CACHE_SIZE,
-                "cleanup_interval": CACHE_CLEANUP_INTERVAL,
+                "ttl_seconds": _runtime.CACHE_TTL_SECONDS,
+                "max_size": _runtime.MAX_CACHE_SIZE,
+                "cleanup_interval": _runtime.CACHE_CLEANUP_INTERVAL,
             }
         }
     }

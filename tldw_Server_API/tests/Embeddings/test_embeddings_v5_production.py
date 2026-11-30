@@ -69,7 +69,7 @@ def mock_metrics():
 
     with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_requests_total', mock_counter), \
          patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_request_duration', mock_histogram), \
-         patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.embedding_cache_hits', mock_counter), \
+         patch('tldw_Server_API.app.core.Embeddings.provider_runtime.embedding_cache_hits', mock_counter), \
          patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.active_embedding_requests', mock_gauge):
              yield
 
@@ -185,7 +185,7 @@ class TestTTLCache:
     @pytest.mark.asyncio
     async def test_cache_ttl_expiration(self):
         """Test that cache entries expire after TTL"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=10, ttl_seconds=1)  # 1 second TTL for testing
 
@@ -206,7 +206,7 @@ class TestTTLCache:
     @pytest.mark.asyncio
     async def test_cache_lru_eviction(self):
         """Test LRU eviction when cache is full"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=3, ttl_seconds=3600)
 
@@ -232,10 +232,10 @@ class TestTTLCache:
     @pytest.mark.asyncio
     async def test_cache_lru_eviction_uses_access_order_when_timestamps_tie(self, monkeypatch):
         """Test LRU eviction remains deterministic when timer resolution ties."""
-        from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as embeddings_module
+        import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-        cache = embeddings_module.TTLCache(max_size=3, ttl_seconds=3600)
-        monkeypatch.setattr(embeddings_module.time, "time", lambda: 1000.0)
+        cache = emb_runtime.TTLCache(max_size=3, ttl_seconds=3600)
+        monkeypatch.setattr(emb_runtime.time, "time", lambda: 1000.0)
 
         await cache.set("key1", [1.0])
         await cache.set("key2", [2.0])
@@ -252,7 +252,7 @@ class TestTTLCache:
     @pytest.mark.asyncio
     async def test_cache_cleanup_task(self):
         """Test background cleanup task removes expired entries"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=10, ttl_seconds=1)
 
@@ -284,7 +284,7 @@ class TestTTLCache:
     @pytest.mark.asyncio
     async def test_cache_thread_safety(self):
         """Test cache is thread-safe under concurrent access"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=100, ttl_seconds=3600)
 
@@ -317,7 +317,7 @@ class TestConnectionPooling:
     @pytest.mark.asyncio
     async def test_connection_pool_creation(self):
         """Test connection pools are created per provider"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import ConnectionPoolManager
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import ConnectionPoolManager
 
         manager = ConnectionPoolManager()
 
@@ -342,7 +342,7 @@ class TestConnectionPooling:
     @pytest.mark.asyncio
     async def test_connection_pool_cleanup(self):
         """Test connection pools are properly cleaned up"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import ConnectionPoolManager
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import ConnectionPoolManager
 
         manager = ConnectionPoolManager()
 
@@ -364,7 +364,7 @@ class TestRetryLogic:
     @pytest.mark.asyncio
     async def test_retry_on_connection_error(self):
         """Test that connection errors are handled by circuit breaker"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_with_circuit_breaker
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_with_circuit_breaker
         from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreaker
 
         attempt_count = 0
@@ -406,7 +406,7 @@ class TestRetryLogic:
             config = {"api_key": "test-key"}
 
             # Reset circuit breaker for clean test
-            with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.get_or_create_circuit_breaker') as mock_breaker:
+            with patch('tldw_Server_API.app.core.Embeddings.provider_runtime.get_or_create_circuit_breaker') as mock_breaker:
                 # Create a breaker that allows the call through
                 breaker = CircuitBreaker(
                     name="test_breaker",
@@ -429,7 +429,7 @@ class TestRetryLogic:
     @pytest.mark.asyncio
     async def test_no_retry_on_value_error(self):
         """Test that value errors don't trigger retries"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_with_circuit_breaker
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_with_circuit_breaker
 
         attempt_count = 0
 
@@ -603,7 +603,7 @@ class TestPerformance:
         mock_creator = AsyncMock(side_effect=fake_embeddings)
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_with_circuit_breaker',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker',
             mock_creator
         ):
             response = setup.client.post(
@@ -635,7 +635,7 @@ class TestPerformance:
     @pytest.mark.asyncio
     async def test_cache_performance(self):
         """Test cache improves performance"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache, get_cache_key
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache, get_cache_key
 
         cache = TTLCache(max_size=1000, ttl_seconds=3600)
         miss_keys = [get_cache_key(f"text_{i}", "openai", "model", None) for i in range(10)]
@@ -660,7 +660,7 @@ class TestPerformance:
     @pytest.mark.asyncio
     async def test_memory_usage_bounded(self):
         """Test that memory usage is bounded by cache size"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=100, ttl_seconds=3600)
 
@@ -689,7 +689,7 @@ class TestEndToEnd:
             return [[float(idx), float(idx + 1), float(idx + 2)] for idx, _ in enumerate(batch)]
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_with_circuit_breaker',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker',
             new=AsyncMock(side_effect=fake_embeddings)
         ):
             response = setup.client.post(
@@ -733,7 +733,7 @@ class TestEndToEnd:
             ]
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_with_circuit_breaker',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker',
             new=AsyncMock(side_effect=fake_embeddings)
         ):
             response1 = setup.client.post(
@@ -914,7 +914,7 @@ class TestIntegration:
             return [[0.1, 0.2, 0.3] for _ in batch]
 
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_with_circuit_breaker',
+            'tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker',
             new=AsyncMock(side_effect=fake_embeddings)
         ):
             warmup_response = setup.client.post(

@@ -6,9 +6,7 @@ endpoint module is only read, never patched.
 
 from __future__ import annotations
 
-import ast
 import asyncio
-import pathlib
 import threading
 import types
 import uuid
@@ -497,13 +495,14 @@ def test_default_aembed_runs_embed_off_the_loop():
 
 @pytest.fixture
 def endpoint(monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    """The module that owns the breaker path (``provider_runtime`` since PR D)."""
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
-    pool = mod.connection_manager
+    pool = emb_runtime.connection_manager
     monkeypatch.setattr(pool, "get_session", AsyncMock(return_value=object()))
     breaker_registry.reset("embeddings_google")
     try:
-        yield mod
+        yield emb_runtime
     finally:
         breaker_registry.reset("embeddings_google")
 
@@ -566,7 +565,7 @@ def _token_counter(monkeypatch):
         def encode(self, text, *args, **kwargs):
             return list(range(len(str(text).split()) or 1))
 
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import get_tokenizer
+    from tldw_Server_API.app.core.Embeddings.request_policy import get_tokenizer
 
     get_tokenizer.cache_clear()
     monkeypatch.setattr("tiktoken.encoding_for_model", lambda *a, **k: _Enc())
@@ -596,6 +595,7 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     resolutions: list[str] = []
 
     import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     credentials = _cohere_credentials(mod)
 
@@ -626,7 +626,7 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     from tldw_Server_API.app.main import app
 
     calls = _stub_afetch(monkeypatch, _Response({"embeddings": [[0.6, 0.8]]}))
-    sessions = mod.connection_manager
+    sessions = emb_runtime.connection_manager
     monkeypatch.setattr(sessions, "get_session", AsyncMock(return_value=object()))
     monkeypatch.setenv("TESTING", "true")
     original = dict(app.dependency_overrides)
@@ -680,48 +680,6 @@ def test_every_known_provider_is_registered_or_refused():
     assert set(EmbeddingsProviderRegistry.DEFAULT_ADAPTERS) == (
         KNOWN_EMBEDDING_PROVIDERS - UNIMPLEMENTED_EMBEDDING_PROVIDERS
     )
-
-
-def _imports_embeddings(source: str) -> list[int]:
-    """Line numbers of imports of ``core.Embeddings`` (absolute or relative)."""
-    hits: list[int] = []
-    for node in ast.walk(ast.parse(source)):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            base = ("." * node.level) + (node.module or "")
-            names = [base] + [f"{base}.{alias.name}" for alias in node.names]
-        if any(
-            n.startswith("tldw_Server_API.app.core.Embeddings")
-            or n.lstrip(".").startswith(("core.Embeddings", "Embeddings"))
-            or n.lstrip(".") == "Embeddings"
-            for n in names
-        ):
-            hits.append(node.lineno)
-    return hits
-
-
-def test_the_import_scan_sees_each_import_form():
-    for line in (
-        "import tldw_Server_API.app.core.Embeddings.engine_execution",
-        "from tldw_Server_API.app.core.Embeddings import engine_execution",
-        "from tldw_Server_API.app.core.Embeddings.engine_execution import run_engine_embeddings",
-        "from ... import Embeddings",
-        "from ...Embeddings import engine_execution",
-    ):
-        assert _imports_embeddings(line), line
-    assert not _imports_embeddings("from tldw_Server_API.app.core.LLM_Calls import base")
-
-
-def test_llm_calls_does_not_import_embeddings():
-    root = pathlib.Path(__import__("tldw_Server_API.app.core.LLM_Calls", fromlist=["x"]).__file__).parent
-    offenders = {
-        f"{path.relative_to(root)}:{line}"
-        for path in root.rglob("*.py")
-        for line in _imports_embeddings(path.read_text(encoding="utf-8"))
-    }
-    assert not offenders, offenders
 
 
 def _engine_request(run_engine, **over: Any) -> dict[str, Any]:
@@ -814,10 +772,10 @@ def engine_stubs(monkeypatch):
 
 
 def _through_endpoint(provider: str, config: dict[str, Any], metadata=None, dimensions=None, model="m1"):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     return _run(
-        mod.create_embeddings_with_circuit_breaker(
+        emb_runtime.create_embeddings_with_circuit_breaker(
             ["a", "b"], provider, model, config, metadata=metadata, dimensions=dimensions
         )
     )

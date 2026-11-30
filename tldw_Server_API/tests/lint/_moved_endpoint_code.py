@@ -38,6 +38,8 @@ MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/core/Chat/completion_preparation.py",
     "tldw_Server_API/app/core/Embeddings/engine_execution.py",
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
+    "tldw_Server_API/app/core/Embeddings/provider_runtime.py",
+    "tldw_Server_API/app/core/Embeddings/request_policy.py",
     "tldw_Server_API/app/core/Persona/live_stream_dispatch.py",
     "tldw_Server_API/app/core/Persona/live_stream_events.py",
     "tldw_Server_API/app/core/Persona/live_stream_helpers.py",

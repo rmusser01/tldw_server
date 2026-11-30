@@ -50,10 +50,10 @@ def disable_rate_limiting():
 def mock_embedding_creation():
     """Keep property tests on fake embeddings and away from network/model loading."""
     with patch(
-        "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_with_circuit_breaker",
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker",
         new=AsyncMock(side_effect=fake_embeddings),
     ), patch(
-        "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
         new=AsyncMock(side_effect=fake_embeddings),
     ), patch(
         "tldw_Server_API.app.core.Embeddings.engine_execution.submit_texts",
@@ -103,7 +103,7 @@ class TestCacheProperties:
     @pytest.mark.asyncio
     async def test_cache_never_exceeds_max_size(self, max_size, ttl_seconds, num_items):
         """Property: Cache size never exceeds max_size"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=max_size, ttl_seconds=ttl_seconds)
 
@@ -128,7 +128,7 @@ class TestCacheProperties:
     @pytest.mark.asyncio
     async def test_cache_get_returns_set_value(self, keys):
         """Property: Cache get returns exactly what was set"""
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import TTLCache
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import TTLCache
 
         cache = TTLCache(max_size=100, ttl_seconds=3600)
 
@@ -153,11 +153,11 @@ class TestCacheProperties:
     @pytest.mark.asyncio
     async def test_cache_ttl_expiration_property(self, ttl_seconds, monkeypatch):
         """Property: Items expire after TTL"""
-        from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as embeddings_module
+        import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
         current_time = 1000.0
-        monkeypatch.setattr(embeddings_module.time, "time", lambda: current_time)
-        cache = embeddings_module.TTLCache(max_size=10, ttl_seconds=ttl_seconds)
+        monkeypatch.setattr(emb_runtime.time, "time", lambda: current_time)
+        cache = emb_runtime.TTLCache(max_size=10, ttl_seconds=ttl_seconds)
 
         await cache.set("test_key", [1.0, 2.0, 3.0])
 
@@ -274,7 +274,7 @@ class TestEmbeddingOutputProperties:
             return [[1.0, 2.0, 3.0]] * len(texts)
 
         # Also patch the underlying create_embeddings_batch to avoid config issues
-        with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async', mock_embeddings), \
+        with patch('tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async', mock_embeddings), \
              patch('tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch', mock_embeddings):
             response = setup.client.post(
                 "/api/v1/embeddings",
@@ -307,7 +307,7 @@ class TestEmbeddingOutputProperties:
             return [[1.0, 2.0, 3.0]]
 
         # Also patch the underlying create_embeddings_batch to avoid config issues
-        with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async', mock_embeddings), \
+        with patch('tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async', mock_embeddings), \
              patch('tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch', mock_embeddings):
             request_data = {
                 "input": "test text",
@@ -350,6 +350,7 @@ class EmbeddingStateMachine(RuleBasedStateMachine):
         # Mock metrics to avoid issues
         from unittest.mock import MagicMock
         import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_module
+        import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
         mock_metrics = MagicMock()
         mock_metrics.labels.return_value.inc = MagicMock()
         mock_metrics.labels.return_value.observe = MagicMock()
@@ -357,7 +358,7 @@ class EmbeddingStateMachine(RuleBasedStateMachine):
         mock_metrics.dec = MagicMock()
         emb_module.embedding_requests_total = mock_metrics
         emb_module.embedding_request_duration = mock_metrics
-        emb_module.embedding_cache_hits = mock_metrics
+        emb_runtime.embedding_cache_hits = mock_metrics
         emb_module.active_embedding_requests = mock_metrics
 
         self.client = TestClient(app)
@@ -414,7 +415,7 @@ class EmbeddingStateMachine(RuleBasedStateMachine):
             return [[float(hash(text) % 100), 1.0, 2.0]]
 
         # Also patch the underlying create_embeddings_batch to avoid config issues
-        with patch('tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced.create_embeddings_batch_async', new=AsyncMock(side_effect=mock_embeddings)), \
+        with patch('tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async', new=AsyncMock(side_effect=mock_embeddings)), \
              patch('tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch', side_effect=lambda texts, *args, **kwargs: [[1.0, 2.0, 3.0]] * len(texts)):
             response = self.client.post(
                 "/api/v1/embeddings",

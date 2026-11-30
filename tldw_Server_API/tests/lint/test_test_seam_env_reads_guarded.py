@@ -94,7 +94,10 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "TEST_CHAT_PER_CONVERSATION_RPM": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
     "TEST_CHAT_PER_USER_RPM": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
     "TEST_CHAT_TOKENS_PER_MINUTE": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
-    "USE_REAL_OPENAI_IN_TESTS": (_UNDER_TEST_MODE, ("api/v1/endpoints/embeddings_v5_production_enhanced.py",)),
+    "USE_REAL_OPENAI_IN_TESTS": (
+        _UNDER_TEST_MODE,
+        ("api/v1/endpoints/embeddings_v5_production_enhanced.py", "core/Embeddings/provider_runtime.py"),
+    ),
     "WORKFLOWS_TEST_REPLAY_SUCCESS": (_UNDER_TEST_MODE, ("api/v1/endpoints/workflows.py",)),
     "MINIMAL_TEST_INCLUDE_AUDIO": (_UNDER_PYTEST, ("core/testing.py",)),
     "MINIMAL_TEST_INCLUDE_AUDIO_JOBS": (_UNDER_PYTEST, ("api/v1/router_groups/minimal.py",)),

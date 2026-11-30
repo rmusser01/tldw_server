@@ -381,7 +381,7 @@ async def test_generate_embeddings_batch_returns_partial_when_some_media_ids_mis
 
 @pytest.mark.asyncio
 async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     logger_stub = MagicMock()
 
@@ -391,7 +391,7 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
     monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         _raise_embedding_error,
     )
@@ -409,7 +409,7 @@ async def test_search_embeddings_sanitizes_embedding_failure_log(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     logger_stub = MagicMock()
 
@@ -433,7 +433,7 @@ async def test_search_embeddings_sanitizes_chroma_query_failure_log(monkeypatch)
     monkeypatch.setattr(core_media_embeddings, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         _embedding_result,
     )

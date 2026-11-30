@@ -79,8 +79,8 @@ def test_fallback_model_mapping_openai_to_hf(client, monkeypatch):
         # for HF, return simple vectors
         return [[0.0] * 384 for _ in texts]
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
 
     app.dependency_overrides[get_request_user] = _override_user()
     r = client.post(
@@ -100,6 +100,8 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
     monkeypatch,
 ):
     import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     source_model = "source-embedding-model"
     fallback_model = "text-embedding-3-small"
@@ -169,19 +171,19 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
 
     monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(
-        mod,
+        emb_policy,
         "_enforce_embedding_policy_decision",
         lambda **_kwargs: SimpleNamespace(
             fallback_chain=["huggingface", "openai"]
         ),
     )
     monkeypatch.setattr(
-        mod,
+        emb_policy,
         "map_model_for_provider",
         lambda _src, dst, model: fallback_model if dst == "openai" else model,
     )
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", resolve_credentials)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async)
     app.dependency_overrides[get_request_user] = _override_user()
 
     response = client.post(
@@ -211,7 +213,8 @@ def test_concurrent_fallback_mapping_policy_change_fails_closed_before_dispatch(
     monkeypatch,
 ):
     """A mapped model is checked against the policy current at resolution."""
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     source_model = "source-embedding-model"
     mapped_model = "sentence-transformers/all-MiniLM-L6-v2"
@@ -246,14 +249,14 @@ def test_concurrent_fallback_mapping_policy_change_fails_closed_before_dispatch(
     monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        mod,
+        emb_policy,
         "_enforce_embedding_policy_decision",
         lambda **_kwargs: SimpleNamespace(
             fallback_chain=["openai", "huggingface"]
         ),
     )
-    monkeypatch.setattr(mod, "map_model_for_provider", gated_map)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async)
+    monkeypatch.setattr(emb_policy, "map_model_for_provider", gated_map)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async)
     app.dependency_overrides[get_request_user] = _override_user()
     openai_override = LLMProviderOverride(
         provider="openai",

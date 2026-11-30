@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
@@ -235,7 +235,7 @@ async def test_embeddings_worker_custom_content_stores_in_chroma(monkeypatch, tm
             stored["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
     )

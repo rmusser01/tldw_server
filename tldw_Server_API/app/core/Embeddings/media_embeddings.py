@@ -96,7 +96,7 @@ def _resolve_model_provider(
     embedding_provider: Optional[str],
 ) -> tuple[str, str]:
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.request_policy import (
             _resolve_model_and_provider,
         )
 
@@ -234,7 +234,7 @@ async def generate_embeddings_for_media(
         }
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_batch_async
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
 
         # Extract text content
         allow_zero_embeddings = _allow_zero_embeddings_for_media(media_content.get("media_item", {}))

@@ -17,7 +17,7 @@ RECIPE_ID = "embeddings_model_selection"
 APPLY_AUDIT_METADATA_KEY = "embedding_recipe_apply_audit"
 ConfigUpdater = Callable[..., object]
 _EMBEDDING_POLICY_HELPER_MODULE = (
-    "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced"
+    "tldw_Server_API.app.core.Embeddings.request_policy"
 )
 _EMBEDDING_CONFIG_OVERRIDE_ENV_KEYS = (
     "EMBEDDINGS_DEFAULT_PROVIDER",

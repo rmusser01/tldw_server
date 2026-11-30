@@ -662,7 +662,7 @@ async def _handle_embedding_job(
 
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_async,
         )
 
@@ -999,7 +999,7 @@ async def _handle_custom_content_job(
 
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_async,
         )
 

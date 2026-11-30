@@ -19,6 +19,8 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     EmbeddingData,
     EmbeddingUsage,
 )
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Embeddings.orchestrator import EmbeddingExecutorOutput
@@ -419,10 +421,11 @@ async def test_endpoint_cache_adapter_propagates_dependency_error_unchanged(
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = error_factory()
     dependency = AsyncMock(side_effect=original)
-    monkeypatch.setattr(mod.embedding_cache, method_name, dependency)
+    monkeypatch.setattr(emb_runtime.embedding_cache, method_name, dependency)
     cache = mod._EndpointEmbeddingCache()
 
     with pytest.raises(type(original)) as exc_info:
@@ -444,10 +447,11 @@ def test_orchestrator_backend_identity_collapses_allowlisted_construction_failur
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = RuntimeError("provider configuration unavailable")
     build_config = Mock(side_effect=original)
-    monkeypatch.setattr(mod, "build_provider_config", build_config)
+    monkeypatch.setattr(emb_runtime, "build_provider_config", build_config)
 
     assert (
         mod._orchestrator_backend_identity(
@@ -465,6 +469,7 @@ def test_orchestrator_backend_identity_propagates_domain_construction_failure_un
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = EmbeddingExecutionError(
         "internal_execution_failure",
@@ -472,7 +477,7 @@ def test_orchestrator_backend_identity_propagates_domain_construction_failure_un
         retryable=True,
     )
     build_config = Mock(side_effect=original)
-    monkeypatch.setattr(mod, "build_provider_config", build_config)
+    monkeypatch.setattr(emb_runtime, "build_provider_config", build_config)
 
     with pytest.raises(EmbeddingExecutionError) as exc_info:
         mod._orchestrator_backend_identity(
@@ -505,19 +510,17 @@ def test_get_cache_key_propagates_secret_dependency_failure_unchanged(
     monkeypatch,
     error_factory,
 ):
-    from tldw_Server_API.app.api.v1.endpoints import (
-        embeddings_v5_production_enhanced as mod,
-    )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = error_factory()
 
     def raise_secret():
         raise original
 
-    monkeypatch.setattr(mod, "_embedding_cache_key_secret", raise_secret)
+    monkeypatch.setattr(emb_runtime, "_embedding_cache_key_secret", raise_secret)
 
     with pytest.raises(type(original)) as exc_info:
-        mod.get_cache_key(
+        emb_runtime.get_cache_key(
             "cache boundary",
             "huggingface",
             "sentence-transformers/all-MiniLM-L6-v2",
@@ -557,6 +560,8 @@ def test_orchestrator_endpoint_cache_key_secret_failure_propagates_without_fallb
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = error_factory()
     preflight_providers: list[str] = []
@@ -596,8 +601,8 @@ def test_orchestrator_endpoint_cache_key_secret_failure_propagates_without_fallb
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     monkeypatch.setenv("EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER", "true")
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "false")
-    monkeypatch.setattr(mod, "_embedding_policy_setting", policy_setting)
-    monkeypatch.setattr(mod, "_embedding_cache_key_secret", raise_secret)
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", policy_setting)
+    monkeypatch.setattr(emb_runtime, "_embedding_cache_key_secret", raise_secret)
     monkeypatch.setattr(
         mod._EndpointEmbeddingExecutor,
         "preflight_provider",
@@ -638,6 +643,8 @@ def test_orchestrator_endpoint_fallback_infrastructure_failure_stops_provider_ac
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     original = EmbeddingExecutionError(
         "internal_execution_failure",
@@ -715,10 +722,10 @@ def test_orchestrator_endpoint_fallback_infrastructure_failure_stops_provider_ac
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     monkeypatch.setenv("EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER", "true")
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "false")
-    monkeypatch.setattr(mod, "_embedding_policy_setting", policy_setting)
-    monkeypatch.setattr(mod, "get_cache_key", cache_key)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", policy_setting)
+    monkeypatch.setattr(emb_runtime, "get_cache_key", cache_key)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(mod._EndpointEmbeddingExecutor, "backend_identity", backend_identity)
     monkeypatch.setattr(
         mod._EndpointEmbeddingExecutor,
@@ -840,6 +847,14 @@ def _run_dual_path_embedding_request(
             "dimensions": dimensions,
         }
 
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+
+    metric_homes = {
+        "embedding_cache_hits": emb_runtime,
+        "embedding_dimension_adjustments_total": emb_policy,
+        "embedding_policy_denied_total": emb_policy,
+    }
     compared_metric_names = (
         "active_embedding_requests",
         "embedding_request_duration",
@@ -855,20 +870,21 @@ def _run_dual_path_embedding_request(
         "embedding_token_inputs_total",
         "embedding_policy_denied_total",
     ):
-        if hasattr(mod, metric_name):
-            monkeypatch.setattr(mod, metric_name, _NoopMetric(), raising=False)
+        home = metric_homes.get(metric_name, mod)
+        if hasattr(home, metric_name):
+            monkeypatch.setattr(home, metric_name, _NoopMetric(), raising=False)
 
     monkeypatch.setattr(mod, "_check_backpressure_and_quotas", fake_backpressure)
     monkeypatch.setattr(mod, "log_llm_usage", fake_log_usage)
     monkeypatch.setattr(mod, "backfill_legacy_tokens_to_ledger", fake_backfill)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "get_cache_key", _friendly_cache_key)
+    monkeypatch.setattr(emb_runtime, "get_cache_key", _friendly_cache_key)
     monkeypatch.setattr(mod, "_orchestrator_backend_identity", lambda _provider, _model: None)
-    monkeypatch.setattr(mod, "build_provider_config", fake_build_provider_config)
-    monkeypatch.setattr(mod, "count_tokens", fake_count_tokens)
-    monkeypatch.setattr(mod, "tokens_to_texts", _parity_tokens_to_texts)
-    monkeypatch.setattr(mod, "_embedding_policy_setting", fake_policy_setting)
-    monkeypatch.setattr(mod, "map_model_for_provider", fake_map_model)
+    monkeypatch.setattr(emb_runtime, "build_provider_config", fake_build_provider_config)
+    monkeypatch.setattr(emb_policy, "count_tokens", fake_count_tokens)
+    monkeypatch.setattr(emb_policy, "tokens_to_texts", _parity_tokens_to_texts)
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", fake_policy_setting)
+    monkeypatch.setattr(emb_policy, "map_model_for_provider", fake_map_model)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "true")
     monkeypatch.setenv("EMBEDDINGS_DIMENSION_POLICY", dimensions_policy)
     if allow_fallback_with_header:
@@ -886,15 +902,15 @@ def _run_dual_path_embedding_request(
 
         cache = _ParityCache(cached_vectors)
         provider_call = AsyncMock(side_effect=fake_provider)
-        monkeypatch.setattr(mod.embedding_cache, "get", cache.get)
-        monkeypatch.setattr(mod.embedding_cache, "set", cache.set)
-        monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+        monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache.get)
+        monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache.set)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
         metric_recorders = {
             metric_name: _ParityMetric()
             for metric_name in compared_metric_names
         }
         for metric_name, recorder in metric_recorders.items():
-            monkeypatch.setattr(mod, metric_name, recorder, raising=False)
+            monkeypatch.setattr(metric_homes.get(metric_name, mod), metric_name, recorder, raising=True)
 
         rg_governor = _ParityRGGovernor()
         monkeypatch.setattr(app.state, "rg_governor", rg_governor, raising=False)
@@ -1784,6 +1800,7 @@ def test_orchestrator_missing_credentials_preserves_503_detail_dict(client, monk
 
 def test_orchestrator_full_cache_hit_still_requires_provider_credentials(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
 
@@ -1794,9 +1811,9 @@ def test_orchestrator_full_cache_hit_still_requires_provider_credentials(client,
     cache_set = AsyncMock()
     provider_call = AsyncMock(side_effect=AssertionError("provider path should not be called"))
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -1813,6 +1830,7 @@ def test_orchestrator_full_cache_hit_still_requires_provider_credentials(client,
 
 def test_orchestrator_resolved_credentials_bypass_shared_provider_cache(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     credentials = FakeCredentials(api_key="cohere-key", source="user")
@@ -1824,9 +1842,9 @@ def test_orchestrator_resolved_credentials_bypass_shared_provider_cache(client, 
     cache_set = AsyncMock()
     provider_call = AsyncMock(return_value=[[0.0, 1.0]])
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -1913,6 +1931,7 @@ def test_orchestrator_canonical_outcome_headers_are_mapped_at_endpoint(client, m
 
 def test_orchestrator_cache_hits_increment_legacy_metric(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     cache_hits = _RecordingCounter()
@@ -1933,7 +1952,7 @@ def test_orchestrator_cache_hits_increment_legacy_metric(client, monkeypatch):
         lambda *_args, **_kwargs: fake_orchestrator,
         raising=False,
     )
-    monkeypatch.setattr(mod, "embedding_cache_hits", cache_hits, raising=False)
+    monkeypatch.setattr(emb_runtime, "embedding_cache_hits", cache_hits)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -1963,6 +1982,7 @@ def test_orchestrator_missing_model_policy_error_maps_to_400():
 @pytest.mark.asyncio
 async def test_executor_retries_openai_oauth_401_with_forced_refresh_and_touches_final_credentials(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("TESTING", "true")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "true")
@@ -2015,7 +2035,7 @@ async def test_executor_retries_openai_oauth_401_with_forced_refresh_and_touches
         return [[0.9, 0.1]]
 
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
     monkeypatch.setattr(mod, "_record_oauth_401_retry", lambda *_args, **_kwargs: None)
 
     executor = mod._EndpointEmbeddingExecutor(
@@ -2043,6 +2063,7 @@ async def test_executor_retries_openai_oauth_401_with_forced_refresh_and_touches
 
 def test_orchestrator_openai_oauth_second_401_maps_to_upstream_502(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "true")
@@ -2085,7 +2106,7 @@ def test_orchestrator_openai_oauth_second_401_maps_to_upstream_502(client, monke
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="oauth auth failure")
 
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
     monkeypatch.setattr(mod, "_record_oauth_401_retry", lambda *_args, **_kwargs: None)
 
     response = client.post(
@@ -2131,6 +2152,7 @@ async def test_executor_missing_key_raises_missing_credentials_domain_error(monk
 @pytest.mark.asyncio
 async def test_executor_batches_provider_calls_and_concatenates_vectors(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def fake_resolve(*_args, **_kwargs):
         return FakeCredentials(api_key=None, source="none")
@@ -2143,8 +2165,8 @@ async def test_executor_batches_provider_calls_and_concatenates_vectors(monkeypa
         return [[float(len(provider_batches)), float(index)] for index, _ in enumerate(texts)]
 
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
-    monkeypatch.setattr(mod, "MAX_BATCH_SIZE", 2)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime, "MAX_BATCH_SIZE", 2)
 
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
@@ -2166,6 +2188,7 @@ async def test_executor_batches_provider_calls_and_concatenates_vectors(monkeypa
 @pytest.mark.asyncio
 async def test_executor_forwards_byok_endpoint_config_to_provider_and_cache_identity(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     credentials = FakeCredentials(
         api_key="local-key",
@@ -2197,8 +2220,8 @@ async def test_executor_forwards_byok_endpoint_config_to_provider_and_cache_iden
         return [[0.1, 0.2]]
 
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "build_provider_config", fake_build_provider_config)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime, "build_provider_config", fake_build_provider_config)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
 
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
@@ -2223,6 +2246,7 @@ async def test_executor_forwards_byok_endpoint_config_to_provider_and_cache_iden
 @pytest.mark.asyncio
 async def test_executor_uses_adapter_registry_before_provider_execution(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "true")
     credentials = FakeCredentials(api_key="adapter-key", source="user")
@@ -2250,7 +2274,7 @@ async def test_executor_uses_adapter_registry_before_provider_execution(monkeypa
     provider_call = AsyncMock(side_effect=AssertionError("provider path should not be called"))
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
 
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
@@ -2333,7 +2357,7 @@ async def test_executor_adapter_runs_in_bounded_worker_and_fails_closed_safely(m
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__context__ is None
     assert len(bounded_calls) == 1
-    assert bounded_calls[0][1] is mod.SYNC_ADAPTER_CALL_POOL
+    assert bounded_calls[0][1] is _bounded_daemon.SYNC_ADAPTER_CALL_POOL
     assert bounded_calls[0][2] == "Embeddings adapter capacity is exhausted"
     assert callable(bounded_calls[0][3])
     assert log_messages
@@ -2686,6 +2710,7 @@ async def test_cancelled_oauth_retry_touches_only_valid_refreshed_snapshot(monke
 
 def test_orchestrator_adapter_path_preserves_adapter_vector_scale(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "true")
@@ -2710,9 +2735,9 @@ def test_orchestrator_adapter_path_preserves_adapter_vector_scale(client, monkey
     cache_set = AsyncMock()
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -2810,6 +2835,7 @@ def test_public_google_unsafe_model_is_bounded_before_dispatch_or_fallback(
 ):
     import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as google_module
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -2844,7 +2870,7 @@ def test_public_google_unsafe_model_is_bounded_before_dispatch_or_fallback(
         lambda **_kwargs: pytest.fail("unsafe model must not dispatch HTTP"),
     )
     legacy_fallback = AsyncMock(side_effect=AssertionError("unsafe model must not fall back"))
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", legacy_fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", legacy_fallback)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -2865,6 +2891,7 @@ def test_public_adapter_unavailable_falls_back_once_with_same_key_and_endpoint(
     orchestrator_enabled,
 ):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -2937,10 +2964,10 @@ def test_public_adapter_unavailable_falls_back_once_with_same_key_and_endpoint(
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_legacy_batch)
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_legacy_batch)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
 
     response = client.post(
         "/api/v1/embeddings",
@@ -2980,6 +3007,7 @@ def test_public_key_only_native_unavailable_fallback_keeps_adapter_default_at_ht
 ):
     """Both endpoint engines preserve the exact default chosen before fallback."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -3031,10 +3059,10 @@ def test_public_key_only_native_unavailable_fallback_keeps_adapter_default_at_ht
     monkeypatch.setenv(environment, f"https://late-{provider}-env.invalid")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod.connection_manager, "get_session", AsyncMock(return_value=object()))
+    monkeypatch.setattr(emb_runtime.connection_manager, "get_session", AsyncMock(return_value=object()))
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fake_afetch)
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
 
     model = "text-embedding-004" if provider == "google" else "org/runtime-model"
     response = client.post(
@@ -3066,6 +3094,7 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     """The public adapter boundary keeps local and remote HF execution modes paired."""
     import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as hf_mod
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
@@ -3136,11 +3165,11 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     monkeypatch.delenv("HUGGINGFACE_INFERENCE_BASE_URL", raising=False)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
+    monkeypatch.setattr(emb_runtime, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
     monkeypatch.setattr(emb_engine, "submit_texts", fake_local_batcher)
     monkeypatch.setattr(hf_mod, "create_client", lambda **_kwargs: FakeClient())
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
 
     def post(label):
         return client.post(
@@ -3290,7 +3319,7 @@ def test_concurrent_server_overrides_reach_provider_as_atomic_key_endpoint_snaps
     """The real fallback resolver keeps consolidated server credentials atomic."""
     import tldw_Server_API.app.core.AuthNZ.byok_helpers as byok_helpers
     import tldw_Server_API.app.core.AuthNZ.byok_runtime as byok_runtime
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
         LLMProviderOverride,
         get_llm_provider_overrides_snapshot,
@@ -3342,10 +3371,10 @@ def test_concurrent_server_overrides_reach_provider_as_atomic_key_endpoint_snaps
         "resolve_byok_base_url_allowlist",
         lambda: {"openai", "google"},
     )
-    monkeypatch.setattr(mod, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
+    monkeypatch.setattr(emb_runtime, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
     original_overrides = get_llm_provider_overrides_snapshot()
     set_llm_provider_overrides_cache_for_tests(overrides)
 
@@ -3401,6 +3430,7 @@ def test_resolved_keys_never_share_cached_vectors_sequentially_or_concurrently(
 ):
     """Same endpoint/model/text with different keys must always cross the provider boundary."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     credentials = {
         label: FakeCredentials(
@@ -3461,10 +3491,10 @@ def test_resolved_keys_never_share_cached_vectors_sequentially_or_concurrently(
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "0")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
 
     def post(label):
         return client.post(
@@ -3510,6 +3540,7 @@ def test_public_malformed_cached_vector_is_replaced_from_provider_boundary(
 ):
     """Malformed legacy cache entries are misses and never reach normalization."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     credentials = FakeCredentials(api_key=None, source="none")
     provider_calls = []
@@ -3529,9 +3560,9 @@ def test_public_malformed_cached_vector_is_replaced_from_provider_boundary(
         monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "0")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fake_provider)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -3556,6 +3587,7 @@ def test_public_direct_provider_boundary_rejects_malformed_vectors(
 ):
     """Non-adapter Google and HF responses cross the same strict shape boundary."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     credentials = FakeCredentials(api_key=f"key-{provider}", source="server_default")
 
@@ -3571,7 +3603,7 @@ def test_public_direct_provider_boundary_rejects_malformed_vectors(
         monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "0")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", malformed_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", malformed_provider)
 
     model = "text-embedding-004" if provider == "google" else "org/remote-model"
     response = client.post(
@@ -4091,6 +4123,7 @@ def test_concurrent_none_adapter_result_cannot_borrow_unavailable_fallback_permi
 ):
     """Only the call that raised the pre-dispatch sentinel may enter fallback."""
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -4139,8 +4172,8 @@ def test_concurrent_none_adapter_result_cannot_borrow_unavailable_fallback_permi
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fallback)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fallback)
 
     def post(text):
         return client.post(
@@ -4577,6 +4610,7 @@ def test_public_openai_oauth_adapter_refresh_policy_is_identical_across_endpoint
     from loguru import logger
 
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
 
     sentinel = "public-oauth-raw-provider-body-sentinel"
@@ -4630,8 +4664,8 @@ def test_public_openai_oauth_adapter_refresh_policy_is_identical_across_endpoint
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", fail_fallback)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fail_fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fail_fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fail_fallback)
     sink_id = logger.add(log_records.append, format="{message} {extra}")
     try:
         response = client.post(
@@ -4657,6 +4691,7 @@ def test_public_openai_oauth_adapter_refresh_policy_is_identical_across_endpoint
 
 def test_orchestrator_adapter_miss_with_resolved_key_bypasses_shared_cache(client, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "true")
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "true")
@@ -4676,9 +4711,9 @@ def test_orchestrator_adapter_miss_with_resolved_key_bypasses_shared_cache(clien
     cache_set = AsyncMock()
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
-    monkeypatch.setattr(mod.embedding_cache, "get", cache_get)
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", cache_get)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
 
     response = client.post(
         "/api/v1/embeddings",
@@ -4746,6 +4781,7 @@ async def test_executor_explicit_fallback_owns_late_result_before_cancellation_e
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -4772,7 +4808,7 @@ async def test_executor_explicit_fallback_owns_late_result_before_cancellation_e
 
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", blocking_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", blocking_provider)
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
         current_user=_user(),
@@ -4839,6 +4875,7 @@ async def test_executor_explicit_fallback_capacity_is_canonical_and_predispatch(
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import (
         Embeddings_Create as embeddings_create,
@@ -4900,7 +4937,7 @@ async def test_executor_explicit_fallback_capacity_is_canonical_and_predispatch(
             )
 
         assert exc_info.value.code == "provider_unavailable"
-        assert exc_info.value.message == mod.EMBEDDING_SERVICE_FAILED_DETAIL
+        assert exc_info.value.message == emb_runtime.EMBEDDING_SERVICE_FAILED_DETAIL
         assert "capacity-rejected-secret" not in repr(exc_info.value)
         assert starts == []
         credentials.touch_last_used.assert_not_awaited()
@@ -4921,6 +4958,7 @@ async def test_executor_explicit_fallback_cancelled_oauth_retry_touches_only_ref
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     retry_entered = asyncio.Event()
     retry_release = asyncio.Event()
@@ -4953,7 +4991,7 @@ async def test_executor_explicit_fallback_cancelled_oauth_retry_touches_only_ref
 
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", oauth_provider)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", oauth_provider)
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
         current_user=_user(),
@@ -5003,6 +5041,8 @@ async def test_public_explicit_fallback_cancel_drains_valid_result_and_touch(
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -5035,12 +5075,12 @@ async def test_public_explicit_fallback_cancel_drains_valid_result_and_touch(
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", blocking_fallback)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", blocking_fallback)
     monkeypatch.setattr(mod, "_check_backpressure_and_quotas", no_backpressure)
-    monkeypatch.setattr(mod, "count_tokens", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(mod, "_get_model_max_tokens", lambda *_args, **_kwargs: 100)
+    monkeypatch.setattr(emb_policy, "count_tokens", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(emb_policy, "_get_model_max_tokens", lambda *_args, **_kwargs: 100)
     monkeypatch.setattr(
-        mod,
+        emb_policy,
         "_enforce_embedding_policy_decision",
         lambda **_kwargs: SimpleNamespace(fallback_chain=["openai"]),
     )
@@ -5104,6 +5144,8 @@ def test_public_explicit_fallback_capacity_response_is_sanitized_and_predispatch
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import (
         Embeddings_Create as embeddings_create,
@@ -5130,7 +5172,7 @@ def test_public_explicit_fallback_capacity_response_is_sanitized_and_predispatch
     async def fake_resolve(*_args, **_kwargs):
         return credentials
 
-    original_policy_setting = mod._embedding_policy_setting
+    original_policy_setting = emb_policy._embedding_policy_setting
 
     def single_provider_policy(name, default):
         if name == "EMBEDDINGS_FALLBACK_CHAIN":
@@ -5149,7 +5191,7 @@ def test_public_explicit_fallback_capacity_response_is_sanitized_and_predispatch
     else:
         monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "_embedding_policy_setting", single_provider_policy)
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", single_provider_policy)
     monkeypatch.setattr(
         embeddings_create,
         "_EMBEDDINGS_STORAGE_ALLOWLIST_ROOT",
@@ -5183,7 +5225,7 @@ def test_public_explicit_fallback_capacity_response_is_sanitized_and_predispatch
             )
 
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-        assert response.json() == {"detail": mod.EMBEDDING_SERVICE_FAILED_DETAIL}
+        assert response.json() == {"detail": emb_runtime.EMBEDDING_SERVICE_FAILED_DETAIL}
         assert f"public-capacity-{surface}-secret" not in response.text
         assert starts == []
         credentials.touch_last_used.assert_not_awaited()
@@ -5204,6 +5246,7 @@ async def test_executor_multibatch_marks_first_valid_batch_before_second_error(
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     second_entered = asyncio.Event()
     second_release = asyncio.Event()
@@ -5226,9 +5269,9 @@ async def test_executor_multibatch_marks_first_valid_batch_before_second_error(
         raise RuntimeError("second provider batch failed")
 
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
-    monkeypatch.setattr(mod, "MAX_BATCH_SIZE", 1)
+    monkeypatch.setattr(emb_runtime, "MAX_BATCH_SIZE", 1)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
     executor = mod._EndpointEmbeddingExecutor(
         request=_request(),
         current_user=_user(),
@@ -5265,6 +5308,8 @@ async def test_public_multibatch_marks_first_valid_batch_before_second_cancel(
     from tldw_Server_API.app.api.v1.endpoints import (
         embeddings_v5_production_enhanced as mod,
     )
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     second_entered = asyncio.Event()
     second_release = asyncio.Event()
@@ -5301,20 +5346,20 @@ async def test_public_multibatch_marks_first_valid_batch_before_second_cancel(
     response = SimpleNamespace(headers={})
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
-    monkeypatch.setattr(mod, "MAX_BATCH_SIZE", 1)
+    monkeypatch.setattr(emb_runtime, "MAX_BATCH_SIZE", 1)
     monkeypatch.setattr(mod, "_resolve_embeddings_byok", fake_resolve)
-    monkeypatch.setattr(mod, "create_embeddings_with_circuit_breaker", provider_call)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_call)
     monkeypatch.setattr(mod, "_check_backpressure_and_quotas", no_backpressure)
-    monkeypatch.setattr(mod, "count_tokens", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(mod, "_get_model_max_tokens", lambda *_args, **_kwargs: 100)
+    monkeypatch.setattr(emb_policy, "count_tokens", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(emb_policy, "_get_model_max_tokens", lambda *_args, **_kwargs: 100)
     monkeypatch.setattr(
-        mod,
+        emb_policy,
         "_enforce_embedding_policy_decision",
         lambda **_kwargs: SimpleNamespace(fallback_chain=["openai"]),
     )
 
     # Prepare real settings before timing the provider cancellation rendezvous.
-    mod.settings.get("EMBEDDINGS_ENFORCE_POLICY")
+    _config.settings.get("EMBEDDINGS_ENFORCE_POLICY")
 
     if surface == "batch":
         operation = mod.create_embeddings_batch_endpoint(

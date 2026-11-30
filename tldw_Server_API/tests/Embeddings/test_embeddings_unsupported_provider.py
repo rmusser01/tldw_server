@@ -30,7 +30,7 @@ def _offline_tokenizer(monkeypatch):
         def encode(self, text, *args, **kwargs):
             return list(range(len(str(text).split()) or 1))
 
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import get_tokenizer
+    from tldw_Server_API.app.core.Embeddings.request_policy import get_tokenizer
 
     get_tokenizer.cache_clear()
     monkeypatch.setattr("tiktoken.encoding_for_model", lambda *a, **k: _Enc())
@@ -97,9 +97,7 @@ def test_model_info_for_an_unimplemented_provider_is_a_400(client):
 async def test_batch_function_refuses_an_unimplemented_provider(provider):
     from fastapi import HTTPException
 
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
-        create_embeddings_batch_async,
-    )
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
 
     with pytest.raises(HTTPException) as exc:
         await create_embeddings_batch_async(texts=["x"], provider=provider, model_id="m")
