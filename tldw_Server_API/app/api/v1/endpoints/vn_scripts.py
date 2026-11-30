@@ -407,7 +407,7 @@ async def validate_draft(
 ) -> VNScriptValidationResponse:
     """Validate a supplied preview or refresh diagnostics for the current saved revision.
 
-    A concurrent edit during saved validation returns a revision conflict (409).
+    A change to the saved revision or its script validation inputs returns a conflict (409).
     """
     try:
         script = service.get_script(script_id)
@@ -877,9 +877,9 @@ def _handle_value_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=vn_error_detail(ERROR_INVALID_REQUEST, reason, details={"reason": reason}),
         )
-    if reason in {"draft_revision_conflict", "idempotency_key_conflict"}:
+    if reason in {"draft_revision_conflict", "draft_validation_context_changed", "idempotency_key_conflict"}:
         details: dict[str, Any] = {"reason": reason}
-        if reason == "draft_revision_conflict":
+        if reason != "idempotency_key_conflict":
             current_revision = _current_draft_revision(service, script_id)
             if current_revision is not None:
                 details["current_revision"] = current_revision

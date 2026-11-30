@@ -1587,6 +1587,63 @@ def test_saved_validation_interleaved_with_another_request(
         assert client.post(url + "/validate", json={"draft": original}).status_code == 404
 
 
+@pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
+def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    draft_url = script_url + "/draft"
+    saved = client.put(draft_url, json={"if_revision": 0, "draft": _program(asset)}).json()
+    assert saved["revision"] == 1 and saved["diagnostics"]["valid"]
+    if field == "primary_asset_pack_id":
+        pack = VNAssetPacksRepository.initialized(db).get_pack(asset)
+        value = VNAssetPackService(db, owner_user_id=42).create_pack(
+            VNAssetPackCreate(title="Other pack", primary_character_id=pack["primary_character_id"])
+        ).id
+    else:
+        value = {
+            "generation_profiles": {"voice": "story_default"},
+            "policy_profile_id": "strict_hosted",
+            "content_rating": "teen",
+            "title": "Renamed",
+        }[field]
+
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_first_read(program, **kwargs):
+        if not loaded.is_set():
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_first_read)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(client.post, draft_url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            client.patch(script_url, json={field: value}).raise_for_status()
+            fresh = client.post(draft_url + "/validate", json={}).raise_for_status().json()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+
+    if field == "title":
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {
+            "reason": "draft_validation_context_changed", "current_revision": 1,
+        }
+    if field == "primary_asset_pack_id":
+        assert not fresh["valid"]
+    current = client.get(draft_url).json()
+    assert current["revision"] == 1 and current["diagnostics"] == fresh
+
+
 def test_publish_versions_manifest_snapshot_and_policy_evaluate(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],

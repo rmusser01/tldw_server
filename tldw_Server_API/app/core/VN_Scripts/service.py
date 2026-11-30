@@ -529,7 +529,7 @@ class VNScriptService:
         if saved is not None:
             self.repo.store_diagnostics(
                 int(script["id"]), owner_user_id=self.owner_user_id, if_revision=int(saved["revision"]),
-                diagnostics=validation,
+                validated_script=script, diagnostics=validation,
             )
         return validation
 
