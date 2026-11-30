@@ -4,9 +4,10 @@
 Every enabled or configured automation of the account is paused and every active workflow run cancelled, whatever
 its age; Telegram links, share links, workspace shares and prototype collaborators made in the take-back's window
 are removed or revoked, and the webhook retries the lock held are dropped (queued jobs are left alone). Each kind
-runs on its own, for at most ``SWEEP_STEP_SECONDS``: a store that fails or does not answer in that time is logged
-and named in ``SweepReport.not_checked`` and never fails the take-back. A cancellation is not caught, so the account
-stays locked. The steps that run in a worker thread are given a ``stop`` event, set when their kind is over: a
+runs on its own, for at most ``SWEEP_STEP_SECONDS``: a step that fails, for whatever reason, or does not answer in
+that time is logged and named in ``SweepReport.not_checked`` and never fails the take-back (a take-back that failed
+would leave the owner locked out). A cancellation is not an ``Exception`` and is not caught, so the account stays
+locked. The steps that run in a worker thread are given a ``stop`` event, set when their kind is over: a
 worker that outlives its deadline stops before its next row, so it does not go on pausing after the unlock.
 
 This module must not import ``account_lock`` (which imports it).
@@ -15,32 +16,26 @@ This module must not import ``account_lock`` (which imports it).
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-import asyncpg
-import psycopg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.exceptions import UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
 from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase, MeetingsDatabaseError
+from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-from tldw_Server_API.app.core.exceptions import ServiceInitializationError, StoragePathValidationError
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 TAKE_BACK_ACTOR = "account-take-back"
@@ -57,7 +52,9 @@ ACCOUNT_TAKEN_BACK_KIND = "account_taken_back"
 ACCOUNT_TAKEN_BACK_TITLE = "Your account was taken back"
 _NAME_LIMIT = 60
 _LIST_LIMIT = 10
-_QUOTE_LIKE = str.maketrans(dict.fromkeys('"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02', "'"))
+_QUOTE_LIKE = str.maketrans(
+    dict.fromkeys('"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02\u2033\u02ba\u02dd\u3003\u301d\u301e', "'")
+)
 _REMOVED_WORDS = (
     ("telegram_link", "Telegram link(s)"),
     ("share_link", "public link(s)"),
@@ -79,28 +76,6 @@ _NOT_CHECKED_WORDS = (
     ("workspace_share", "workspace shares"),
     ("shared_actor", "prototype collaborators"),
 )
-
-# A copy of account_lock._ACCOUNT_LOCK_NONCRITICAL_EXCEPTIONS plus what the per-user stores raise; no BaseException
-# member, so a cancellation propagates.
-_SWEEP_NONCRITICAL_EXCEPTIONS = (
-    UserRegistrationException,  # the AuthNZ DatabaseError that get_db_pool() raises
-    ServiceInitializationError,
-    sqlite3.Error,
-    asyncpg.PostgresError,
-    asyncpg.InterfaceError,  # a closed pool; not a PostgresError
-    psycopg.Error,  # the sync PostgreSQL stores: a pool that hands out no connection raises it unwrapped
-    OSError,
-    RuntimeError,
-    ValueError,
-    TimeoutError,
-    BackendDatabaseError,  # the DB_Management backends
-    StoragePathValidationError,  # a per-user path that does not resolve
-    MeetingsDatabaseError,
-    KeyError,
-    TypeError,
-    AttributeError,
-)
-
 
 @dataclass(frozen=True)
 class PausedItem:
@@ -172,11 +147,14 @@ def pause_scheduled_tasks(user_id: int, found: list[PausedItem], stop: threading
             if stop.is_set():
                 return
             done.add(row.id)
-            db.update_definition(
-                owner_id=user_id,
-                definition_id=row.id,
-                patch={"lifecycle": "paused", "updated_by": TAKE_BACK_ACTOR},
-            )
+            try:
+                db.update_definition(
+                    owner_id=user_id,
+                    definition_id=row.id,
+                    patch={"lifecycle": "paused", "updated_by": TAKE_BACK_ACTOR},
+                )
+            except KeyError:  # deleted since the page was read: nothing left to pause
+                continue
             db.create_audit_event(
                 owner_id=user_id,
                 definition_id=row.id,
@@ -221,9 +199,17 @@ def _close_workflows_db(db: Any) -> None:
 def drop_webhook_retries(user_id: int, stop: threading.Event) -> int:
     """Delete the user's pending workflow webhook retries and fail their due meetings dispatches (worker thread).
 
-    Reads every retry row and its run: rows exist only for failed deliveries, so the table is small.
+    The two live in different stores: the dispatches are failed also when the workflows store raises.
     """
-    owner = str(user_id)
+    try:
+        dropped = _drop_workflow_retries(str(user_id), stop)
+    finally:
+        failed = _fail_meetings_dispatches(user_id, stop)
+    return dropped + failed
+
+
+def _drop_workflow_retries(owner: str, stop: threading.Event) -> int:
+    """Reads every retry row and its run: rows exist only for failed deliveries, so the table is small."""
     dropped = 0
     db = _open_workflows_db()
     try:
@@ -249,8 +235,13 @@ def drop_webhook_retries(user_id: int, stop: threading.Event) -> int:
                 break
     finally:
         _close_workflows_db(db)
+    return dropped
+
+
+def _fail_meetings_dispatches(user_id: int, stop: threading.Event) -> int:
     if not DatabasePaths.get_media_db_path(user_id).exists():
-        return dropped
+        return 0
+    total = 0
     meetings = MeetingsDatabase.for_user(user_id)
     try:
         for status in ("queued", "retrying"):  # a "processing" dispatch is claimed by a worker and left alone
@@ -260,7 +251,7 @@ def drop_webhook_retries(user_id: int, stop: threading.Event) -> int:
                 failed = 0
                 for row in rows:
                     if stop.is_set():
-                        return dropped + failed
+                        return total + failed
                     failed += bool(
                         meetings.update_integration_dispatch(
                             dispatch_id=int(row["id"]),
@@ -270,12 +261,12 @@ def drop_webhook_retries(user_id: int, stop: threading.Event) -> int:
                             user_id=user_id,
                         )
                     )
-                dropped += failed
+                total += failed
                 if not failed:
                     break
     finally:
         meetings.close_connection()
-    return dropped
+    return total
 
 
 def cancel_active_workflow_runs(user_id: int, found: list[PausedItem], stop: threading.Event) -> None:
@@ -350,7 +341,7 @@ async def _sweep_kind(user_id: int, report: SweepReport, kind: str, work: Callab
     """
     try:
         await asyncio.wait_for(work(), SWEEP_STEP_SECONDS)
-    except _SWEEP_NONCRITICAL_EXCEPTIONS as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever a store raises, the take-back must not fail on it
         logger.warning("Take-back sweep of user {}: {} not checked ({})", user_id, kind, type(exc).__name__)
         logger.opt(exception=exc).debug("Take-back sweep of user {}: {} failed", user_id, kind)
         report.not_checked.add(kind)
@@ -369,7 +360,8 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
                 await asyncio.to_thread(step, user_id, found, stop)
             finally:
                 stop.set()  # a worker that outlived its deadline stops before its next row
-                report.paused.extend(found)  # also what a step did before it failed or ran out of time
+                # also what a step did before it failed or ran out of time; once, if a later attempt paused it again
+                report.paused.extend(item for item in list(found) if item not in report.paused)
 
         return work
 
@@ -446,6 +438,7 @@ def take_back_notice_message(report: SweepReport) -> str:
     ]
     if removed:
         parts.append(f"Also removed: {', '.join(removed)}.")
+    parts.append("Share links to single conversations are not revoked by a take-back; check them on each conversation.")
     by_kind: dict[str, list[str]] = {}
     for item in report.paused:
         by_kind.setdefault(item.kind, []).append(_clean(item.name or item.item_id))
@@ -488,7 +481,7 @@ async def write_take_back_notice(user_id: int, report: SweepReport, *, valid_aft
     try:
         write = asyncio.to_thread(_write_notice_in_user_db, user_id, take_back_notice_message(report), dedupe_key)
         await asyncio.wait_for(write, SWEEP_STEP_SECONDS)  # the redeemer's tokens wait on this
-    except _SWEEP_NONCRITICAL_EXCEPTIONS as exc:
+    except Exception as exc:  # noqa: BLE001 - the account is taken back already; the redeemer gets their tokens
         logger.warning("Take-back notice of user {} not written ({})", user_id, type(exc).__name__)
         return False
     return True

@@ -360,10 +360,13 @@ async def test_scheduler_start_closes_retired_postgres_pool(pg_temp_db, monkeypa
         scheduler._db.backend.get_pool().close_all()
 
 
-def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_db, monkeypatch):
+def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_db, monkeypatch, tmp_path):
     """TASK-15683: on the shared store the sweep disables one user's schedules and closes only its own pool."""
     from tldw_Server_API.app.core.AuthNZ.take_back_sweep import pause_workflow_schedules
+    from tldw_Server_API.app.core.config import settings as app_settings
 
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))  # the store resolves a per-user path
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
     monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
     db = WorkflowsSchedulerDB()

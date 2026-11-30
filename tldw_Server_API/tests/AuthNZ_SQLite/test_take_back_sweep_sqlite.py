@@ -198,8 +198,12 @@ async def test_owner_resumes_a_paused_definition(lock_db, monkeypatch, tmp_path)
 
 @pytest.mark.parametrize(
     "error",
-    [StoragePathValidationError("bad user path"), psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec")],
-    ids=["path", "postgresql-pool"],
+    [
+        StoragePathValidationError("bad user path"),
+        psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec"),
+        LookupError("unknown encoding"),  # a type no list of expected store errors would name
+    ],
+    ids=["path", "postgresql-pool", "unexpected"],
 )
 async def test_a_store_that_fails_midway_is_reported_with_what_it_had_paused(lock_db, monkeypatch, tmp_path, error):
     _arrange(lock_db.user_id, lock_db.user_id + 1000)
@@ -234,6 +238,57 @@ async def test_a_step_that_hangs_is_reported_after_its_deadline_and_the_take_bac
     assert user["security_locked_at"] is None and user["email"] == OLD
     assert "scheduled_task" in report.not_checked
     assert stops[0].is_set()  # the worker that outlived its deadline was told to stop
+
+
+async def test_an_item_paused_in_two_attempts_is_listed_once(lock_db, monkeypatch):
+    def _same_again(_user_id, found, _stop):
+        found.append(PausedItem("workflow_schedule", "s1", "Nightly"))
+
+    monkeypatch.setattr(take_back_sweep, "pause_workflow_schedules", _same_again)
+    report, since = SweepReport(), datetime.now(timezone.utc) - timedelta(days=7)
+    for _attempt in range(2):
+        await take_back_sweep.sweep_account(lock_db.user_id, since=since, report=report)
+    assert report.paused == [PausedItem("workflow_schedule", "s1", "Nightly")] and report.not_checked == set()
+
+
+async def test_a_definition_deleted_under_the_sweep_does_not_stop_the_rest(lock_db, monkeypatch):
+    _arrange(lock_db.user_id, lock_db.user_id + 1000)
+    _add_definition(ScheduledTasksDatabase.for_user(lock_db.user_id), lock_db.user_id, "two")
+    real_update, gone = ScheduledTasksDatabase.update_definition, []
+
+    def _first_is_gone(self, *, owner_id, definition_id, patch):
+        if not gone:
+            gone.append(definition_id)
+            raise KeyError(f"definition not found: {definition_id}")
+        return real_update(self, owner_id=owner_id, definition_id=definition_id, patch=patch)
+
+    monkeypatch.setattr(ScheduledTasksDatabase, "update_definition", _first_is_gone)
+    report = await _take_back(lock_db)
+    paused = [p.item_id for p in report.paused if p.kind == "scheduled_task"]
+    assert len(paused) == 1 and paused != gone and report.not_checked == set()
+
+
+async def test_meetings_dispatches_are_failed_when_the_workflows_store_cannot_be_opened(lock_db, monkeypatch):
+    meetings = MeetingsDatabase.for_user(lock_db.user_id)
+    try:
+        session_id = meetings.create_session(title="standup", meeting_type="standup")
+        dispatch = meetings.record_integration_dispatch(
+            session_id=session_id, integration_type="webhook", status="queued", payload_json={}
+        )
+    finally:
+        meetings.close_connection()
+
+    def _no_store():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(take_back_sweep, "_open_workflows_db", _no_store)
+    report = await _take_back(lock_db)
+    meetings = MeetingsDatabase.for_user(lock_db.user_id)
+    try:
+        status = meetings.get_integration_dispatch(dispatch_id=dispatch)["status"]
+    finally:
+        meetings.close_connection()
+    assert status == "failed" and report.not_checked == {"webhook_retry", "workflow_run"}
 
 
 async def test_a_step_that_fails_in_a_later_attempt_is_reported(lock_db, monkeypatch):
@@ -628,10 +683,17 @@ def test_notice_names_what_was_paused_and_what_could_not_be_checked():
     )
     text = take_back_notice_message(report)
     assert "since 2026-11-20" in text and "Forgot password" in text
+    assert "Share links to single conversations are not revoked by a take-back" in text
     assert "Also removed: 2 public link(s)." in text and "Telegram" not in text
     assert 'workflow schedules: "Nightly";' in text and '"T9", and 2 more' in text and "scheduled tasks:" not in text
     assert "Change an agent trigger's secret" in text
     assert text.endswith("Could not check scheduled tasks, public links; review them yourself.")
+
+
+def test_audit_metadata_lists_at_most_fifty_ids_per_kind_with_the_full_count():
+    report = SweepReport(paused=[PausedItem("workflow_schedule", f"s{i}", "n") for i in range(60)])
+    metadata = report.audit_metadata()
+    assert (len(metadata["paused"]["workflow_schedule"]), metadata["paused_counts"]) == (50, {"workflow_schedule": 60})
 
 
 def test_notice_cuts_and_cleans_automation_names():
@@ -646,7 +708,7 @@ def test_notice_cuts_and_cleans_automation_names():
 
 def test_notice_keeps_a_name_inside_its_quotes():
     report = SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc),
-                         paused=[PausedItem("agent_trigger", "t1", 'x". Your \u201caccount\u201d is safe. \uff02y')])
+                         paused=[PausedItem("agent_trigger", "t1", 'x\u2033. Your \u201caccount\u201d is safe. \uff02y')])
     assert "agent triggers: \"x'. Your 'account' is safe. 'y\"." in take_back_notice_message(report)
 
 
@@ -691,12 +753,13 @@ async def test_take_back_writes_one_inbox_notice_and_the_audit_lists_it(real_aud
     assert datetime.fromisoformat(metadata[0]["since"]) < datetime.now(timezone.utc) - timedelta(days=7)
 
 
-async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkeypatch, tmp_path):
+@pytest.mark.parametrize("error", [OSError("disk full"), LookupError("unknown encoding")], ids=["disk", "unexpected"])
+async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkeypatch, tmp_path, error):
     await _move_email(lock_db, NEW)
     await lock_user(lock_db.user_id)
 
     def _unwritable(**_kwargs):
-        raise OSError("disk full")
+        raise error
 
     monkeypatch.setattr(take_back_sweep.CollectionsDatabase, "for_user", _unwritable)
     take_back = {"email": OLD, "restore_email": True, "purpose": "account_unlock"}
