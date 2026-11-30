@@ -58,6 +58,7 @@ from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
     StorageUnavailableError,
 )
+from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
@@ -8022,11 +8023,7 @@ class CollectionsDatabase:
         query = "SELECT * FROM reminder_tasks WHERE id = ? AND user_id = ?"
         if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        row = self.backend.execute(
-            query,
-            (task_id, self.user_id),
-            connection=connection,
-        ).first
+        row = self.backend.execute(query, (task_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("reminder_task_not_found")
         return self._reminder_task_row_from_db(row)
@@ -8044,6 +8041,10 @@ class CollectionsDatabase:
     def update_reminder_task(self, task_id: str, patch: dict[str, Any], *, connection: Any = None) -> ReminderTaskRow:
         if not patch:
             return self.get_reminder_task(task_id, connection=connection)
+        public_fields = patch.keys() - {"last_run_at", "next_run_at", "last_status"}
+        disable_only = public_fields == {"enabled"} and patch["enabled"] is False
+        if patch.get("enabled") is False:
+            patch = {**patch, "next_run_at": None}
         fields: list[str] = []
         params: list[Any] = []
         for key in (
@@ -8057,12 +8058,16 @@ class CollectionsDatabase:
             "cron",
             "timezone",
             "last_run_at",
-            "next_run_at",
             "last_status",
         ):
             if key in patch:
                 fields.append(f"{key} = ?")
                 params.append(patch.get(key))
+        if "next_run_at" in patch:
+            # A delayed scheduler write may arrive after another worker disabled the task.
+            assignment = "?" if "enabled" in patch else "CASE WHEN enabled THEN ? ELSE NULL END"
+            fields.append(f"next_run_at = {assignment}")
+            params.append(patch["next_run_at"])
         if "enabled" in patch:
             fields.append("enabled = ?")
             params.append(
@@ -8074,12 +8079,20 @@ class CollectionsDatabase:
         fields.append("updated_at = ?")
         params.append(_utcnow_iso())
         params.extend([task_id, self.user_id])
-        q = f"UPDATE reminder_tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
+        query = f"UPDATE reminder_tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ? RETURNING *"  # nosec B608
         with self.reminder_transaction(connection=connection) as conn:
-            res = self.backend.execute(q, tuple(params), connection=conn)
-            if res.rowcount <= 0:
+            # Owners can disable an invalid schedule saved by an older version.
+            if public_fields and not disable_only:
+                # SQLite begins IMMEDIATE; PostgreSQL locks the owner's row before validating a partial edit.
+                current = self.get_reminder_task(task_id, connection=conn, for_update=True)
+                build_reminder_trigger(
+                    patch.get("schedule_kind", current.schedule_kind), patch.get("run_at", current.run_at),
+                    patch.get("cron", current.cron), patch.get("timezone", current.timezone),
+                )
+            row = self.backend.execute(query, tuple(params), connection=conn).first
+            if not row:
                 raise KeyError("reminder_task_not_found")
-            return self.get_reminder_task(task_id, connection=conn)
+            return self._reminder_task_row_from_db(row)
 
     def delete_reminder_task(self, task_id: str, *, connection: Any = None) -> bool:
         with self.reminder_transaction(connection=connection) as conn:
