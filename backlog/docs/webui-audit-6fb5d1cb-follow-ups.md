@@ -5,7 +5,7 @@ title: WebUI audit findings and their follow-up PRs
 
 The audit covered 3,531 tracked production files and 148 routes at `6fb5d1cb`. It produced 156 findings. Local PostgreSQL verification added the team-list blocker, TASK-15723.554. All 157 findings have a repair or verification PR below. The original report includes workflow traces, measured costs, exclusions and repair order. [Source report](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/docs/webui-audit-6fb5d1cb-report.md) · [Original Backlog PR](https://github.com/rmusser01/tldw_server/pull/3732)
 
-The batch index lists 81 follow-up PRs. Some verify work already on `dev` or identify a superseded workflow. The links also include the changes needed for an end-to-end result when more than one PR contributed. The Related Notes tracker is a supporting batch. [Follow-up PR index](https://github.com/rmusser01/tldw_server/pull/3758)
+The batch index lists 83 follow-up PRs. Some verify work already on `dev` or identify a superseded workflow. The links also include the changes needed for an end-to-end result when more than one PR contributed. The Related Notes tracker is a supporting batch. [Follow-up PR index](https://github.com/rmusser01/tldw_server/pull/3758)
 
 ## Verification boundaries
 
@@ -16,7 +16,7 @@ The batch index lists 81 follow-up PRs. Some verify work already on `dev` or ide
 - The **WebUI Agent entry** reached ACP Playground in Chromium. Extension approval checks used the production adapter with a simulated native host. All six workspace ownership checks passed on a rerun using the repository’s PostgreSQL 18 service and restricted-role fixture. [#3836](https://github.com/rmusser01/tldw_server/pull/3836) · [#3839](https://github.com/rmusser01/tldw_server/pull/3839)
 - **Admin statistics** passed the original Strict Mode replay check on `dev`. The transport used for its separate native browser check belongs to an existing PR. [#3817](https://github.com/rmusser01/tldw_server/pull/3817) · [#3269](https://github.com/rmusser01/tldw_server/pull/3269)
 
-## Findings
+## Findings from the original audit PR
 
 | Source finding | Priority | Original task | Repair or verification |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ The batch index lists 81 follow-up PRs. Some verify work already on `dev` or ide
 | [TASK-15723.11](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.11%20-%20Return-real-Next-navigation-promises-in-router-shim-test-fixtures.md) | Low | Return real Next navigation promises in router-shim test fixtures | [#3758](https://github.com/rmusser01/tldw_server/pull/3758) |
 | [TASK-15723.12](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.12%20-%20Run-the-primary-WebUI-tests-from-its-integration-command.md) | Medium | Run the primary WebUI tests from its integration command | [#3777](https://github.com/rmusser01/tldw_server/pull/3777) |
 | [TASK-15723.13](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.13%20-%20Point-WebUI-route-parity-tests-at-the-wrappers-used-by-both-applications.md) | Medium | Point WebUI route parity tests at the wrappers used by both applications | [#3778](https://github.com/rmusser01/tldw_server/pull/3778) |
-| [TASK-15723.14](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.14%20-%20Let-the-admin-billing-capability-check-settle-after-remounts-and-server-changes.md) | High | Let the admin billing capability check settle after remounts and server changes | [#3751](https://github.com/rmusser01/tldw_server/pull/3751) |
+| [TASK-15723.14](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.14%20-%20Let-the-admin-billing-capability-check-settle-after-remounts-and-server-changes.md) | High | Let the admin billing capability check settle after remounts and server changes | [#3751](https://github.com/rmusser01/tldw_server/pull/3751) · [#3845](https://github.com/rmusser01/tldw_server/pull/3845) · [#3848](https://github.com/rmusser01/tldw_server/pull/3848) |
 | [TASK-15723.101](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.101%20-%20Stop-the-media-inspector-render-loop-while-an-uncached-search-is-pending.md) | High | Stop the media inspector render loop while an uncached search is pending | [#3758](https://github.com/rmusser01/tldw_server/pull/3758) |
 | [TASK-15723.102](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.102%20-%20Protect-persona-state-drafts-and-active-persona-from-delayed-responses.md) | High | Protect persona state drafts and active persona from delayed responses | [#3749](https://github.com/rmusser01/tldw_server/pull/3749) |
 | [TASK-15723.103](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.103%20-%20Release-microphone-streams-when-permission-arrives-after-leaving-recording.md) | High | Release microphone streams when permission arrives after leaving recording | [#3755](https://github.com/rmusser01/tldw_server/pull/3755) |
@@ -177,3 +177,22 @@ The batch index lists 81 follow-up PRs. Some verify work already on `dev` or ide
 | [TASK-15723.552](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.552%20-%20Consume-splash-dismissal-keys-before-they-activate-background-controls.md) | Medium | Consume splash dismissal keys before they activate background controls | [#3816](https://github.com/rmusser01/tldw_server/pull/3816) |
 | [TASK-15723.553](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.553%20-%20Resize-the-running-splash-effect-with-its-canvas.md) | Low | Resize the running splash effect with its canvas | [#3816](https://github.com/rmusser01/tldw_server/pull/3816) |
 | [TASK-15723.554](https://github.com/rmusser01/tldw_server/blob/2bf9862e38ea55a93f2db86ea6df8af6efb74178/backlog/tasks/task-15723.554%20-%20Normalize-PostgreSQL-team-timestamps-for-organization-team-lists.md) | Medium | Normalize PostgreSQL team timestamps for organization team lists | [#3736](https://github.com/rmusser01/tldw_server/pull/3736) |
+
+## Findings added during billing verification
+
+A real admin dashboard check used two database profiles. The OSS profile used the standard AuthNZ migrations. The hosted profile added the repository’s hosted schema fixture and one active $33.25 subscription. These follow-ups were identified while verifying the original billing record.
+
+| Backlog record | Observed behavior and repair | Follow-up |
+| --- | --- | --- |
+| [TASK-15875](https://github.com/rmusser01/tldw_server/blob/d2b51324d9b5a881b23320aaeb310302934bf5a0/backlog/tasks/task-15875%20-%20Report-unavailable-admin-billing-when-the-hosted-schema-is-absent.md) | A migrated OSS installation returned HTTP 500 for Overview, Subscriptions and Events. An authorized administrator now sees the unavailable state when hosted billing is absent. The same running server recognized a subsequently provisioned hosted subscription. | [#3845](https://github.com/rmusser01/tldw_server/pull/3845) |
+| [TASK-15877](https://github.com/rmusser01/tldw_server/blob/4452b40d8e7e73ae0bb08ae7a3778c3d64088b6c/backlog/tasks/task-15877%20-%20Show-hosted-organization-subscriptions-and-target-billing-actions-to-users.md) | The hosted contract returned an organization ID and name. The old subscription table left the identity blank and offered actions with no user target. The follow-up identifies an organization subscription and checks which actions its owner and API support. | [#3848](https://github.com/rmusser01/tldw_server/pull/3848) |
+
+## Combined verification
+
+The production WebUI build generated 156 pages and passed the shared-token and bundle checks. The shared app bundle measured 557.1 KB gzip against a 604.0 KB budget. The full WebUI TypeScript check, repository hooks, Backlog ID check and generated OpenAPI contract check passed. Bandit scanned all 35 changed production Python files. The same single low-severity finding was present on the base.
+
+The combined Media Inspector clears its type cache before an explicit refresh and returns refreshed rows to navigation and undo. Four suites covering both changes passed together. The OpenAPI fingerprint was regenerated from the combined backend. [#3772](https://github.com/rmusser01/tldw_server/pull/3772) · [#3843](https://github.com/rmusser01/tldw_server/pull/3843)
+
+The combined billing dashboard retains its connection-loading and unavailable notices and passes the resolved connection into the subscription tab. This keeps capability checks with the selected connection and lets organization subscriptions render their actual owner. [#3751](https://github.com/rmusser01/tldw_server/pull/3751) · [#3845](https://github.com/rmusser01/tldw_server/pull/3845) · [#3848](https://github.com/rmusser01/tldw_server/pull/3848)
+
+The final single-worker test runs from a frozen dependency install passed all 2,568 tests in 151 changed shared UI suites and all 559 tests in 32 changed WebUI suites.

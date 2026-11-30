@@ -67,12 +67,15 @@ TASK-15723.533 is repaired on dev by c5fbd9854d13. Forty-three existing Writing 
 The user-visible outcomes in TASK-15723.236 are repaired. Chat plain text and rich fallback await the browser from 811c15ba548a. Workspace sharing waits for the clipboard and retains a selectable URL on denial, following 34ba99552742, 0a231f8623e3 and ce138be91731. The related suites and nine delayed controls passed 227 cases in the audit. The link and message still use separate clipboard call sites. A fresh run of the existing combined Writing Agent, clipboard and Workspace ShareDialog suites passed 31 cases.
 Cross-checked the 157 unique finding IDs in the original PR against the follow-up table. A durable finding index will link each original record to its repair or verification PR and preserve qualification of test environments and remaining platform boundaries.
 The permanent [finding-by-finding index](../docs/webui-audit-6fb5d1cb-follow-ups.md) links all 157 original finding IDs to their repair or verification PRs. The titles, priorities and source links resolve to the original audit head. All 165 paths in PR #3732 are Backlog records. Its GitHub checks finished with 14 passing and 41 skipped.
+The hosted and OSS billing checks identified two additional findings, TASK-15875 (#3845) and TASK-15877 (#3848). On the same local FastAPI server a migrated OSS installation returned 404 for all three billing reads. After provisioning the hosted fixture, each returned 200 and Chromium rendered the hosted organization and its $33.25 read-only subscription. The final frozen-install regression run passed 2,568 tests in 151 changed shared UI suites and 559 tests in 32 changed WebUI suites. The production build generated 156 pages with a 557.1 KB shared gzip bundle against a 604.0 KB limit. Full WebUI type checking, generated OpenAPI verification, repository hooks and Backlog ID validation passed. Bandit found the same low-severity result on the base and across the 35 changed production Python files. The index records the behavior preserved when combining the two Media Inspector changes and the two dashboard changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Reconciled repaired, superseded and partially repaired audit cases in Prompt Studio, Settings, Media Analysis, Quick Ingest, Repo2Txt, Notifications, reader chat, Media Inspector, Watchlists, Writing and Data Tables. Added regression coverage for Settings navigation and keyboard entry and the shared notification transport. The dated-group chat deletion helper, previously open Watchlists editor, and notification replay were recorded separately from the repaired behavior. The new reader chat tab preserves previous conversations. TASK-15768 verifies the current canonical dependency graph and snapshot ownership.
+
+The [finding index](../docs/webui-audit-6fb5d1cb-follow-ups.md) now links all 157 original findings and the two additional billing findings to 83 follow-up PRs against dev.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
