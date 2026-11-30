@@ -322,20 +322,32 @@ async def main() -> None:
     stop_event = asyncio.Event()
     stages = ("chunking", "embedding", "storage", "content") if args.stage == "all" else (args.stage,)
 
-    tasks = []
-    for stage in stages:
-        count = _env_int(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", 1)
-        for idx in range(max(1, count)):
-            worker_id = (os.getenv("EMBEDDINGS_REDIS_WORKER_ID") or f"embeddings-redis-{stage}-{os.getpid()}-{idx}").strip()
-            tasks.append(asyncio.create_task(_worker_loop(stage, worker_id, stop_event)))
+    # The embedding and content stages call the batch function, which refuses until the override store is loaded
+    # (ADR-086). Load it before any stage task exists; a store that cannot be read stops the worker.
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    try:
-        await asyncio.gather(*tasks)
-    except asyncio.CancelledError:
-        stop_event.set()
-    except Exception:
-        stop_event.set()
-        raise
+    store = (
+        standalone_llm_provider_overrides()
+        if args.stage in {"embedding", "content", "all"}
+        else contextlib.nullcontext()
+    )
+    async with store:
+        tasks = []
+        for stage in stages:
+            count = _env_int(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", 1)
+            for idx in range(max(1, count)):
+                worker_id = (
+                    os.getenv("EMBEDDINGS_REDIS_WORKER_ID") or f"embeddings-redis-{stage}-{os.getpid()}-{idx}"
+                ).strip()
+                tasks.append(asyncio.create_task(_worker_loop(stage, worker_id, stop_event)))
+
+        try:
+            await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            stop_event.set()
+        except Exception:
+            stop_event.set()
+            raise
 
 
 if __name__ == "__main__":

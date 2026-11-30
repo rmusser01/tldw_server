@@ -37,6 +37,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
@@ -92,6 +93,32 @@ class EmbeddingsJobError(RuntimeError):
         self.retryable = retryable
         if backoff_seconds is not None:
             self.backoff_seconds = backoff_seconds
+
+
+def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
+    """An admin denial fails the job with its code and message; only a store outage (503) is retried (ADR-086)."""
+    return EmbeddingsJobError(
+        f"{exc.detail['error_code']}: {exc.detail['message']}",
+        retryable=exc.status_code >= 500,
+    )
+
+
+def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider as refuse
+
+    try:
+        refuse(provider, model)
+    except HTTPException as exc:
+        raise _policy_job_error(exc) from None
+
+
+def _embedding_failure_job_error(exc: Exception) -> EmbeddingsJobError:
+    """A failed embedding call is retried, unless the admin policy refused it."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _is_embeddings_credential_http_exception
+
+    if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):
+        return _policy_job_error(exc)
+    return EmbeddingsJobError(str(exc), retryable=True)
 
 
 def _jobs_manager() -> JobManager:
@@ -612,6 +639,7 @@ async def _handle_embedding_job(
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
     if unimplemented:
         raise EmbeddingsJobError(unimplemented, retryable=False)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
     chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
@@ -688,14 +716,14 @@ async def _handle_embedding_job(
                     metadata=request_metadata,
                 )
             except Exception as fallback_exc:
-                raise EmbeddingsJobError(str(fallback_exc), retryable=True) from fallback_exc
+                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
             validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
             if validation_error:
                 raise EmbeddingsJobError(validation_error, retryable=False) from exc
             embedding_model = FALLBACK_EMBEDDING_MODEL
             embedding_provider = "huggingface"
         else:
-            raise EmbeddingsJobError(str(exc), retryable=True) from exc
+            raise _embedding_failure_job_error(exc) from exc
 
     embeddings_list = _normalize_embeddings(embeddings)
     payload_to_store = {
@@ -856,6 +884,7 @@ async def _handle_content_job(
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
     if unimplemented:
         raise EmbeddingsJobError(unimplemented, retryable=False)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
     collection_name = payload.get("collection_name")
     document_id = payload.get("document_id")
     has_collection_name = bool(collection_name)
@@ -1025,14 +1054,14 @@ async def _handle_custom_content_job(
                     metadata=request_metadata,
                 )
             except Exception as fallback_exc:
-                raise EmbeddingsJobError(str(fallback_exc), retryable=True) from fallback_exc
+                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
             validation_error = _validate_embeddings_result(embeddings, 1)
             if validation_error:
                 raise EmbeddingsJobError(validation_error, retryable=False) from exc
             embedding_model = FALLBACK_EMBEDDING_MODEL
             embedding_provider = "huggingface"
         else:
-            raise EmbeddingsJobError(str(exc), retryable=True) from exc
+            raise _embedding_failure_job_error(exc) from exc
 
     embeddings_list = _normalize_embeddings(embeddings)
     metadata = dict(meta)
@@ -1248,10 +1277,16 @@ async def main() -> None:
         retry_backoff_seconds=_coerce_int(os.getenv("EMBEDDINGS_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
 
-    jm = _jobs_manager()
-    sdk = WorkerSDK(jm, cfg)
-    logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
-    await sdk.run(handler=_handle_job)
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    # Every embeddings call refuses until the override store is loaded (ADR-086); a store that cannot be read
+    # stops the worker before it takes a job.
+    register_moderation_gateway_hooks()
+    async with standalone_llm_provider_overrides():
+        sdk = WorkerSDK(_jobs_manager(), cfg)
+        logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
+        await sdk.run(handler=_handle_job)
 
 
 if __name__ == "__main__":

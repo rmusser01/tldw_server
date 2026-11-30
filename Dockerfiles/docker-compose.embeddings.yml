@@ -70,6 +70,9 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - LOG_LEVEL=INFO
+      # The admin provider overrides live in the API's AuthNZ database: give this worker the API's DATABASE_URL,
+      # or it enforces another store's policy. The default is the API's SQLite users.db (the ../Databases mount).
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
       - CUDA_VISIBLE_DEVICES=0  # For GPU support
     depends_on:
       redis:
@@ -123,6 +126,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
       - LOG_LEVEL=INFO
+      # Same store as the API (see embedding-workers).
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
     depends_on:
       redis:
         condition: service_healthy
