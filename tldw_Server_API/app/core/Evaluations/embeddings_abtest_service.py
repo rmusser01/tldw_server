@@ -3,15 +3,21 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
+import sys
 import time
-from typing import Any
+from collections import Counter
+from itertools import combinations, groupby
+from operator import itemgetter
+from typing import Any, get_args
 
 import numpy as np
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
+    SignificanceMetric,
 )
 from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
@@ -966,62 +972,77 @@ def cleanup_abtest_resources(
     return {"collections_deleted": deleted, "abtests_deleted": db_deleted}
 
 
+_SIGNIFICANCE_BATCH_SIZE = 512
+
+
 def _sign_test_pvalue(wins: int, losses: int) -> float:
-    """Compute two-sided sign test p-value using exact binomial tail (no SciPy)."""
-    import math
+    """Return the two-sided exact fair-binomial tail, excluding ties."""
     n = wins + losses
-    if n == 0:
+    if abs(wins - losses) <= 1:
         return 1.0
     k = min(wins, losses)
-    # P = 2 * sum_{i=0..k} C(n, i) * (0.5)^n
-    def comb(n, r):
-        return math.comb(n, r)
-    tail = sum(comb(n, i) for i in range(0, k + 1)) / (2 ** n)
-    p = min(1.0, 2.0 * tail)
-    return p
+    if k == 0:
+        return math.ldexp(1.0, 1 - n)
+
+    from scipy.special import betainc
+
+    probability = 2 * float(betainc(n - k, k + 1, 0.5))
+    if probability >= sys.float_info.min:
+        return min(1.0, probability)
+    # Hoeffding's two-sided bound 2 exp(-(n-2k)^2/(2n)) is below half the
+    # smallest float at this threshold. Avoid large integers for certain zeros.
+    if (n - 2 * k) ** 2 >= 1500 * n:
+        return 0.0
+    # Round the combined tail once. A one-sided CDF can already be zero here.
+    denominator = 1 << (n - 1)
+    term = total = math.comb(n, k)
+    while k:
+        # Subsequent ratios decrease; their geometric sum bounds the remainder.
+        upper = total + term * k // (n - 2 * k + 1)
+        if total / denominator == upper / denominator:
+            break
+        term = term * k // (n - k + 1)
+        total += term
+        k -= 1
+    return total / denominator
 
 
-def compute_significance(db: EvaluationsDatabase, test_id: str, metric: str = 'ndcg') -> dict[str, dict[str, float]]:
-    """Compute pairwise significance (sign test) over per-query metrics by arm.
+def _observed_metric(raw: Any, metric: SignificanceMetric) -> float | None:
+    """Read a finite observation from stored JSON text or native PostgreSQL JSONB."""
+    try:
+        metrics = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(metrics, dict) or metric not in metrics:
+            return None
+        value = float(metrics[metric])
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return value if math.isfinite(value) else None
 
-    Returns nested dict {arm_i: {arm_j: p_value}}.
-    """
-    arms = db.get_abtest_arms(test_id)
-    queries = db.get_abtest_queries(test_id)
-    qids = [r['query_id'] for r in queries]
-    # Build per-arm metrics per query
-    per_arm: dict[str, dict[str, float]] = {a['arm_id']: {} for a in arms}
-    # Fetch all results (could paginate if large)
-    rows, _total = db.list_abtest_results(test_id, limit=100000, offset=0)
-    for r in rows:
-        arm_id = r['arm_id']
-        qid = r['query_id']
-        try:
-            m = json.loads(r.get('metrics_json') or '{}')
-            val = float(m.get(metric, 0.0))
-            per_arm.setdefault(arm_id, {})[qid] = val
-        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-            pass
 
-    # Pairwise p-values
-    pvals: dict[str, dict[str, float]] = {}
-    for _i, ai in enumerate(arms):
-        a_id = ai['arm_id']
-        pvals[a_id] = {}
-        for _j, aj in enumerate(arms):
-            b_id = aj['arm_id']
-            if a_id == b_id:
-                pvals[a_id][b_id] = 1.0
-                continue
-            wins = losses = 0
-            for q in qids:
-                va = per_arm.get(a_id, {}).get(q)
-                vb = per_arm.get(b_id, {}).get(q)
-                if va is None or vb is None:
-                    continue
-                if va > vb:
-                    wins += 1
-                elif vb > va:
-                    losses += 1
-            pvals[a_id][b_id] = _sign_test_pvalue(wins, losses)
-    return pvals
+def compute_significance(
+    db: EvaluationsDatabase, test_id: str, metric: SignificanceMetric = "ndcg"
+) -> dict[str, dict[str, float]]:
+    """Compare only paired observations and mirror each exact p-value across the matrix."""
+    if metric not in get_args(SignificanceMetric):
+        raise ValueError(f"Unsupported significance metric: {metric}")
+
+    arms = [arm["arm_id"] for arm in db.get_abtest_arms(test_id)]
+    matrix = {arm: dict.fromkeys(arms, 1.0) for arm in arms}
+    if len(arms) < 2:
+        return matrix
+    wins: Counter[tuple[str, str]] = Counter()
+    rows = db.iter_abtest_result_metrics(test_id, _SIGNIFICANCE_BATCH_SIZE)
+    for _, observations in groupby(rows, key=itemgetter(0)):
+        values = {}
+        for _, arm, raw in observations:
+            if arm in matrix and (value := _observed_metric(raw, metric)) is not None:
+                values[arm] = value
+        for (a, left), (b, right) in combinations(values.items(), 2):
+            if left > right:
+                wins[a, b] += 1
+            elif right > left:
+                wins[b, a] += 1
+
+    for a, b in combinations(arms, 2):
+        matrix[a][b] = matrix[b][a] = _sign_test_pvalue(wins[a, b], wins[b, a])
+    return matrix

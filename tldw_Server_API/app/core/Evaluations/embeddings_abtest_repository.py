@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -24,6 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, selectinload, sessionmaker
+from sqlalchemy.types import UserDefinedType
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
 
@@ -44,6 +45,19 @@ class Base(DeclarativeBase):
     pass
 
 
+class _PostgresJSONText(UserDefinedType):
+    """Let PostgreSQL infer JSONB or TEXT for a serialized document parameter."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kwargs: Any) -> str:
+        # Standalone repository schemas historically create TEXT columns.
+        return "TEXT"
+
+
+_JSON_TEXT = Text().with_variant(_PostgresJSONText(), "postgresql")
+
+
 class EmbeddingABTest(Base):
     __tablename__ = "embedding_abtests"
 
@@ -52,8 +66,8 @@ class EmbeddingABTest(Base):
     created_by: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    config_json: Mapped[str] = mapped_column(Text, nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
+    config_json: Mapped[str] = mapped_column(_JSON_TEXT, nullable=False)
+    stats_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     notes: Mapped[str | None] = mapped_column(Text)
 
     arms: Mapped[list[EmbeddingABTestArm]] = relationship(
@@ -85,8 +99,8 @@ class EmbeddingABTestArm(Base):
     pipeline_hash: Mapped[str | None] = mapped_column(String(128))
     collection_name: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    stats_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metadata_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="arms")
     results: Mapped[list[EmbeddingABTestResult]] = relationship(back_populates="arm", cascade="all, delete-orphan")
@@ -102,8 +116,8 @@ class EmbeddingABTestQuery(Base):
     query_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    ground_truth_ids: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    ground_truth_ids: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metadata_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="queries")
@@ -121,14 +135,14 @@ class EmbeddingABTestResult(Base):
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     arm_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_arms.arm_id"), nullable=False)
     query_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_queries.query_id"), nullable=False)
-    ranked_ids: Mapped[str] = mapped_column(Text, nullable=False)
-    scores: Mapped[str | None] = mapped_column(Text)
-    metrics_json: Mapped[str | None] = mapped_column(Text)
+    ranked_ids: Mapped[str] = mapped_column(_JSON_TEXT, nullable=False)
+    scores: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metrics_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     latency_ms: Mapped[float | None] = mapped_column(Float)
-    ranked_distances: Mapped[str | None] = mapped_column(Text)
-    ranked_metadatas: Mapped[str | None] = mapped_column(Text)
-    ranked_documents: Mapped[str | None] = mapped_column(Text)
-    rerank_scores: Mapped[str | None] = mapped_column(Text)
+    ranked_distances: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    ranked_metadatas: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    ranked_documents: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    rerank_scores: Mapped[str | None] = mapped_column(_JSON_TEXT)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="results")
@@ -419,6 +433,20 @@ class EmbeddingABTestRepository:
                 session.expunge(row)
             return rows, total
 
+    def iter_result_metrics(self, test_id: str, batch_size: int) -> Iterator[tuple[str, str, Any]]:
+        """Stream metrics in query order, with repeated observations oldest first."""
+        result = EmbeddingABTestResult
+        query = EmbeddingABTestQuery
+        statement = (
+            select(result.query_id, result.arm_id, result.metrics_json)
+            .join(query, query.query_id == result.query_id)
+            .where(result.test_id == test_id, query.test_id == test_id)
+            .order_by(result.query_id, result.created_at.asc().nulls_first(), result.result_id)
+            .execution_options(yield_per=batch_size)
+        )
+        with self._session_factory() as session:
+            yield from session.execute(statement).tuples()
+
     def delete_test(self, test_id: str) -> int:
         """Delete an A/B test and cascade to related rows."""
         with self._session_factory() as session:
@@ -653,6 +681,9 @@ class EmbeddingsABTestStore:
             return [], 0
         rows, total = self._repo.list_results(test_id, limit, offset)
         return [serialize_result(r) for r in rows], total
+
+    def iter_abtest_result_metrics(self, test_id: str, batch_size: int) -> Iterator[tuple[str, str, Any]]:
+        return self._repo.iter_result_metrics(test_id, batch_size)
 
     def delete_abtest(self, test_id: str, *, created_by: str | None = None) -> int:
         if not self._authorized(test_id, created_by):
