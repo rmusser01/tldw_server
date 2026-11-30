@@ -10,6 +10,64 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("downtime", [timedelta(minutes=6), timedelta(days=400)])
+async def test_restart_coalesces_overdue_backup_and_rearms_future_slots(backup_scheduler_repo, downtime, monkeypatch):
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+    from tldw_Server_API.app.core.Storage.backup_schedule_jobs import BACKUP_SCHEDULE_DOMAIN, BACKUP_SCHEDULE_JOB_TYPE
+    from tldw_Server_API.app.services.admin_backup_scheduler import _AdminBackupScheduler
+
+    now = datetime.now(timezone.utc)
+    due = now - downtime
+    row = await backup_scheduler_repo.create_schedule(
+        dataset="authnz", target_user_id=None, frequency="daily", time_of_day="02:00", timezone="UTC",
+        anchor_day_of_week=None, anchor_day_of_month=None, retention_count=2, created_by_user_id=1,
+        updated_by_user_id=1, next_run_at=due.isoformat(),
+    )
+    schedulers = [_AdminBackupScheduler(repo=backup_scheduler_repo) for _ in range(2)]
+    try:
+        completed = []
+        for scheduler in schedulers:
+            aps = AsyncIOScheduler(timezone="UTC")
+            scheduler._aps = aps
+            done = asyncio.get_running_loop().create_future()
+            aps.add_listener(lambda event, f=done: f.done() or f.set_result(event.code),
+                             EVENT_JOB_EXECUTED | EVENT_JOB_MISSED | EVENT_JOB_ERROR)
+            aps.start(paused=True)
+            await scheduler._load_all()
+            completed.append(done)
+        for scheduler in schedulers:
+            scheduler._aps.resume()
+        assert await asyncio.wait_for(asyncio.gather(*completed), 5) == [EVENT_JOB_EXECUTED] * 2  # nosec B101
+        updated = await backup_scheduler_repo.get_schedule(row["id"])
+        assert datetime.fromisoformat(updated["next_run_at"]) > now  # nosec B101
+        jobs = schedulers[0]._jobs.list_jobs(domain=BACKUP_SCHEDULE_DOMAIN, job_type=BACKUP_SCHEDULE_JOB_TYPE)
+        assert len(jobs) == 1  # nosec B101
+        await asyncio.gather(*(scheduler._rescan_once() for scheduler in schedulers))
+        assert all(s._aps.get_job(row["id"]).next_run_time > now for s in schedulers)  # nosec B101
+
+        next_slot = datetime.fromisoformat(updated["next_run_at"])
+
+        class NextSlotClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return next_slot.astimezone(tz)
+
+        monkeypatch.setattr("tldw_Server_API.app.services.admin_backup_scheduler.datetime", NextSlotClock)
+        await schedulers[0]._run_schedule(row["id"], expected_slot=due)
+        await asyncio.gather(*(s._run_schedule(row["id"], expected_slot=next_slot) for s in schedulers))
+        jobs = schedulers[0]._jobs.list_jobs(domain=BACKUP_SCHEDULE_DOMAIN, job_type=BACKUP_SCHEDULE_JOB_TYPE)
+        assert len({job["id"] for job in jobs}) == 2  # nosec B101
+        following = await backup_scheduler_repo.get_schedule(row["id"])
+        assert datetime.fromisoformat(following["next_run_at"]) > next_slot  # nosec B101
+    finally:
+        for scheduler in schedulers:
+            if scheduler._aps:
+                scheduler._aps.shutdown(wait=False)
+
+
 @pytest.fixture()
 async def backup_scheduler_repo(tmp_path, monkeypatch: pytest.MonkeyPatch, fresh_services):
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
