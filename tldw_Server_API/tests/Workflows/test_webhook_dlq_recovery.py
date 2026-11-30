@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.endpoints import workflows
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management import Workflows_DB
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.services import workflows_webhook_dlq_service as worker
 
@@ -45,6 +46,20 @@ def admin(db):
         is_admin=True,
     )
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workflow.test")
+
+
+@pytest.fixture
+def worker_stores(workflows_dual_backend_db, request):
+    """Give independent workers separate SQLite connections or PostgreSQL pools."""
+    kind, db = workflows_dual_backend_db
+    backend = None
+    if kind == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    peer = WorkflowsDatabase(db.db_path, backend=backend)
+    try:
+        yield db, peer
+    finally:
+        peer.close()
 
 
 def configure(monkeypatch, *stores):
@@ -145,9 +160,8 @@ def test_sqlite_respects_full_fraction_at_due_boundary(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_two_workers_and_admin_share_one_live_delivery(workflows_dual_backend_db, monkeypatch):
-    _, db = workflows_dual_backend_db
-    peer = WorkflowsDatabase(db.db_path, backend=db.backend)
+async def test_two_workers_and_admin_share_one_live_delivery(worker_stores, monkeypatch):
+    db, peer = worker_stores
     seed(db, "paused")
     [row] = db.list_webhook_dlq_all()
     configure(monkeypatch, db, peer)
@@ -194,9 +208,8 @@ async def test_two_workers_and_admin_share_one_live_delivery(workflows_dual_back
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stale_code", [200, 503])
-async def test_reclaimed_delivery_ignores_late_outcome(workflows_dual_backend_db, monkeypatch, stale_code):
-    _, db = workflows_dual_backend_db
-    peer = WorkflowsDatabase(db.db_path, backend=db.backend)
+async def test_reclaimed_delivery_ignores_late_outcome(worker_stores, monkeypatch, stale_code):
+    db, peer = worker_stores
     db.create_run(run_id="late", tenant_id="tenant-late", user_id="7", inputs={})
     seed(db, "late")
     [row] = db.list_webhook_dlq_all()
@@ -240,9 +253,8 @@ async def test_reclaimed_delivery_ignores_late_outcome(workflows_dual_backend_db
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("max_attempts", [1, 2])
-async def test_cancelled_worker_recovers_within_attempt_budget(workflows_dual_backend_db, monkeypatch, max_attempts):
-    _, db = workflows_dual_backend_db
-    peer = WorkflowsDatabase(db.db_path, backend=db.backend)
+async def test_cancelled_worker_recovers_within_attempt_budget(worker_stores, monkeypatch, max_attempts):
+    db, peer = worker_stores
     seed(db, "cancelled")
     [row] = db.list_webhook_dlq_all()
     configure(monkeypatch, db, peer)
@@ -339,9 +351,8 @@ def test_simultaneous_sqlite_legacy_startup_preserves_waiting_retry(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_workers_compete_after_both_read_the_same_due_snapshot(workflows_dual_backend_db, monkeypatch):
-    _, db = workflows_dual_backend_db
-    peer = WorkflowsDatabase(db.db_path, backend=db.backend)
+async def test_workers_compete_after_both_read_the_same_due_snapshot(worker_stores, monkeypatch):
+    db, peer = worker_stores
     db.create_run(run_id="race", tenant_id="tenant-race", user_id="17", inputs={})
     seed(db, "race")
     configure(monkeypatch, db, peer)
@@ -456,3 +467,31 @@ async def test_unsaved_attempt_cannot_send_and_remains_retryable(workflows_dual_
     await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 3)
     assert sends == [{"name": "write-failure"}]  # nosec B101 -- a healthy restart sends exactly once.
     assert db.list_webhook_dlq_all() == []  # nosec B101 -- committed success retired the delivery.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [0, -1])
+async def test_empty_batch_cannot_select_or_send_the_entire_queue(workflows_dual_backend_db, monkeypatch, batch):
+    _, db = workflows_dual_backend_db
+    seed(db, "disabled")
+    configure(monkeypatch, db)
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_BATCH", str(batch))
+    stop, sends = asyncio.Event(), []
+    real_poll = db.list_webhook_dlq_due
+
+    def poll(**kwargs):
+        rows = real_poll(**kwargs)
+        if not rows:
+            stop.set()
+        return rows
+
+    async def receive(**kwargs):
+        sends.append(kwargs["json"])
+        stop.set()
+        return response(204)
+
+    monkeypatch.setattr(db, "list_webhook_dlq_due", poll)
+    monkeypatch.setattr(worker, "afetch", receive)
+    await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 3)
+    assert not sends  # nosec B101 -- an empty batch must leave the queue alone.
+    assert [row["attempts"] for row in db.list_webhook_dlq_all()] == [0]  # nosec B101 -- no attempt was charged.

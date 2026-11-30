@@ -304,7 +304,7 @@ async def run_workflows_webhook_dlq_worker(stop_event: asyncio.Event) -> None:
     db: WorkflowsDatabase = create_workflows_database(backend=backend)
 
     interval = int(os.getenv("WORKFLOWS_WEBHOOK_DLQ_INTERVAL_SEC", "15"))
-    batch = max(1, int(os.getenv("WORKFLOWS_WEBHOOK_DLQ_BATCH", "25")))
+    batch = max(0, int(os.getenv("WORKFLOWS_WEBHOOK_DLQ_BATCH", "25")))
     timeout_sec = float(os.getenv("WORKFLOWS_WEBHOOK_DLQ_TIMEOUT_SEC", "10"))
     max_attempts = int(os.getenv("WORKFLOWS_WEBHOOK_DLQ_MAX_ATTEMPTS", "8"))
 
