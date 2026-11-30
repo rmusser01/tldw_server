@@ -6,6 +6,8 @@ labels:
 - webui
 - billing
 - accessibility
+references:
+- https://github.com/rmusser01/tldw_server/pull/3848
 ---
 
 ## Description
@@ -28,6 +30,7 @@ Independent follow-up to the WebUI organization audit. PR #3751 covers connectio
 The canonical FastAPI subscription response has id, org_id, org_name and plan data. The OSS route-table contract explicitly excludes per-user override and credit writes. Check each POST capability only for user-identity payloads from compatible deployments. Verify organization, missing identity and positive user-target cases.
 On dev the three initial mounted regressions failed: organization identity was missing, a positive numeric user target had no subscriber label, and a GET-only override path still exposed the override button. Final verification: 42 mounted billing, admin client, row-key and capability tests passed across 7 files. Nine FastAPI hosted billing and OSS route-table contract tests passed. Scoped ESLint, repository pre-commit and git diff --check passed. Bandit applies to Python; the code changes are TypeScript only.
 Authenticated Chromium used an isolated migrated SQLite database and the repository hosted billing fixture. The overview displayed 33.25 USD and one active subscription. The server and UI agreed on Organization 70123, Billing Browser Fixture, plan 92, active, and Read only. The live server advertised neither per-user mutation, the row had zero buttons and an incorrect credential returned 401. Mounted forms verified both writes against a simulated compatible user API. Separate OSS missing-schema fix: https://github.com/rmusser01/tldw_server/pull/3845.
+Published https://github.com/rmusser01/tldw_server/pull/3848 against dev. TypeScript checked the affected page, client domain and mounted test with the workspace ambient declarations and Node types. A second authenticated Chromium run verified the final table and its zero row buttons.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
