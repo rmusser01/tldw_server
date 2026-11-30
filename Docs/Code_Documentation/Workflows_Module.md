@@ -26,7 +26,7 @@ Key Endpoints
 
 DLQ Retry Worker (Webhooks)
 - Purpose: retry webhook deliveries that failed during engine processing.
-- Table: workflow_webhook_dlq (id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, last_error, created_at)
+- Table: workflow_webhook_dlq (id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, lease_token, last_error, created_at)
 - Service: enabled via WORKFLOWS_WEBHOOK_DLQ_ENABLED=true
 - Backoff: exponential with jitter
   - WORKFLOWS_WEBHOOK_DLQ_BASE_SEC (default 30)
@@ -35,6 +35,10 @@ DLQ Retry Worker (Webhooks)
   - WORKFLOWS_WEBHOOK_DLQ_INTERVAL_SEC (default 15)
   - WORKFLOWS_WEBHOOK_DLQ_BATCH (default 25)
   - WORKFLOWS_WEBHOOK_DLQ_TIMEOUT_SEC (default 10)
+
+Each worker claims one due delivery immediately before sending it. The claim commits its attempt count and sets `next_attempt_at` to the lease deadline, 30 seconds or twice the HTTP timeout, whichever is longer. A receiver may see a duplicate if it accepted the POST and the worker stopped before recording success. Handle repeated notifications idempotently. Failed attempts back off. Exhausted rows stay visible for an operator to replay.
+
+The admin replay endpoint returns HTTP 409 when another delivery holds the row or the replay loses its lease. A replay can still send a scheduled or exhausted row immediately. During an upgrade, stop older delivery workers and initialize the Workflow schema as its owner before starting workers or restricted PostgreSQL serving roles on schema version 10.
 
 Tenant Allow/Deny Lists
 - Global defaults:
