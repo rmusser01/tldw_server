@@ -24,6 +24,7 @@ TASK-15723.532 records a column with a blank normalized name entering the genera
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Both TablePreview and EditableDataTable use the shared handler. No open PR changes the modal or either caller. The existing Ant Design form owns validation and the backend schema already requires a nonempty column name. No ADR required.
 The shipping generated preview accepted whitespace and lacked its required-field error on dev. Running the final shared-form regression against unmodified dev independently failed at the same error. The fixed form rejects whitespace including a nonbreaking space, preserves the description and prevents normalized duplicates, including padded existing names. The Data Tables component/store suite passed 55 tests and six backend content API tests passed. In native Chromium the existing-table editor retained the draft, made no failed save request, returned focus to Add Column after keyboard Cancel, reopened, and sent a single column named Reading time in the outgoing PUT. The real Python DataTableContentUpdateRequest accepted that browser payload with both columns and one row. The route used a controlled HTTP fixture. WebUI TypeScript and scoped ESLint passed. No Python code or documentation changes were needed.
+Published the verified fix against dev in https://github.com/rmusser01/tldw_server/pull/3820. All repository pre-commit checks passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
