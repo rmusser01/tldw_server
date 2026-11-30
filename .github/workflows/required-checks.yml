@@ -31,7 +31,7 @@ permissions:
 
 concurrency:
   group: required-checks-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  # A new push supersedes the run for the old head; on dev that cancels superseded E2E runs.
+  # A new push supersedes the run for the old head.
   cancel-in-progress: true
 
 jobs:

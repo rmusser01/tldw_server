@@ -11,7 +11,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The account's hosted-runner pool is capped (about 40 concurrent jobs) and throttled, so every job and serial hop costs queue time. dev requires seven check contexts, each from its own workflow with its own change detection, license wait and gate job: seven checkouts and seven queue slots per PR even when most no-op. Replace them with one orchestrator (detect, then the selected lanes as reusable workflows, then one versioned aggregate, 'All required checks pass (v1)'), move heavy E2E to push-to-dev, nightly and a run-e2e label, make caches restore-only on PRs and saved only on push, and teach the merge queue that one run reports one context. Design: Docs/superpowers/specs/2026-11-30-single-required-check-design.md.
+The account's hosted-runner pool is capped (about 40 concurrent jobs) and throttled, so every job and serial hop costs queue time. dev requires seven check contexts, each from its own workflow with its own change detection, license wait and gate job: seven checkouts and seven queue slots per PR even when most no-op. Replace them with one orchestrator (detect, then the selected lanes as reusable workflows, then one versioned aggregate, 'All required checks pass (v1)'), move heavy E2E off dev PRs to nightly runs and a run-e2e label (never on push), make caches restore-only on PRs and saved only on push, and teach the merge queue that one run reports one context. Design: Docs/superpowers/specs/2026-11-30-single-required-check-design.md.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -20,9 +20,9 @@ The account's hosted-runner pool is capped (about 40 concurrent jobs) and thrott
 - [x] #2 The aggregate fails when a selected lane did not succeed, when an unselected lane did not skip, when detect did not succeed, when the license wait did not pass, and when lanes were cancelled; pinned by tests
 - [x] #3 The legacy seven contexts keep reporting (skipped when green) until the ruleset switch, so the PR is mergeable under today's rulesets
 - [x] #4 merge_queue.py tracks one gate context from one workflow (held-run approval, stand-ins, restarts, retries) and the ruleset transition is documented step by step
-- [x] #5 Heavy E2E runs on push to dev (superseded runs cancelled), nightly and with a run-e2e label; main PRs keep full E2E
-- [x] #6 PR runs restore caches but never save them; push to dev or main saves, where that saves time
-- [x] #7 tldw_Server_API/tests/CI passes, actionlint with shellcheck is clean, and an old-vs-new replay finds only the documented differences
+- [x] #5 PR runs restore caches but never save them; push to dev or main saves, where that saves time
+- [x] #6 tldw_Server_API/tests/CI passes, actionlint with shellcheck is clean, and an old-vs-new replay finds only the documented differences
+- [x] #7 Heavy E2E leaves dev PRs: on dev it runs nightly (all browser tiers) and for a PR labelled run-e2e, which it then gates, never on push; main PRs keep full E2E
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -54,6 +54,7 @@ Replay: the seven gate workflows at 4715e407c3 against required-checks.yml, its 
 Tests: tests/CI, tests/Infrastructure/test_workflow_concurrency_policy.py, tests/Utils/test_release_helper.py and tests/Docs, all green; counts are in the final report. actionlint 1.7.12 with shellcheck 0.11.0 is clean. Bandit is not applicable: the change is CI YAML, a stdlib-only planner script and tests, and the planner reads only env and a file the workflow wrote.
 
 The ruleset switch and the follow-up PR are owner actions; see CI_REQUIRED_GATES.md, Ruleset transition. CLAUDE.md/AGENTS.md still say dev requires seven statuses. Agents may not edit those, so the owner updates that line at the switch.
+Owner decisions, 2026-11-30: (1) main-full-ci (27745295) gets All required checks pass (v1) next to Main PR release qualification, after the dev switch (CI_REQUIRED_GATES.md, Ruleset transition, step 4); (2) coverage and container stay off dev PRs; (3) no E2E on push to dev: removed from the plan, so a push runs pre-commit alone, and dev's E2E is the nightly plus the run-e2e opt-in; (4) a labelled dev PR's E2E blocks it, as built. The push-to-dev E2E cost note is gone; a push now costs about +0.7 runner-min over the old pre-commit-only run (detect and the aggregate).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -67,7 +68,7 @@ required-checks.yml now runs PR CI:
 
 Seven transition jobs report the legacy names (skipped when their lane passed), so the PR satisfies today's dev ruleset. merge_queue.py judges the aggregate from the one orchestrator run: only success passes, and the check name follows the dev ruleset.
 
-PRs restore caches and never save; pushes save. Heavy E2E moved to push-to-dev, nightly (all tiers) and the run-e2e label; main PRs keep it.
+PRs restore caches and never save; pushes save. Heavy E2E left required dev-PR CI: on dev it runs nightly (all browser tiers) and for a PR labelled run-e2e, which it then gates, never on push; main PRs keep full E2E.
 
 Docs: the design spec, ADR-110, CI_REQUIRED_GATES.md (one check, transition steps, queue) and notes in the merge-queue specs. land_required_gates.sh now judges the aggregate.
 <!-- SECTION:FINAL_SUMMARY:END -->

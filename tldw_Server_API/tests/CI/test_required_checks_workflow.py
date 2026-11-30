@@ -251,11 +251,12 @@ def test_the_lane_table_for_pull_requests(flags, dev, main):
     assert _selected(_plan(base="main", **flags)) == main
 
 
-def test_push_runs_pre_commit_and_on_dev_the_relevant_e2e():
-    assert _selected(_plan("push", "", "refs/heads/dev")) == {"pre-commit"}
-    assert _selected(_plan("push", "", "refs/heads/dev", backend_changed=True)) == {"pre-commit", "e2e-critical"}
-    assert _selected(_plan("push", "", "refs/heads/dev", e2e_changed=True)) == {"pre-commit", "e2e", "e2e-critical"}
-    assert _selected(_plan("push", "", "refs/heads/main", backend_changed=True, e2e_changed=True)) == {"pre-commit"}
+@pytest.mark.parametrize("ref", ["refs/heads/dev", "refs/heads/main"])
+def test_a_push_runs_pre_commit_alone_and_never_e2e(ref):
+    """Owner decision, 2026-11-30: heavy E2E on dev is nightly only, never on push, whatever changed."""
+    assert _selected(_plan("push", "", ref)) == {"pre-commit"}
+    assert _selected(_plan("push", "", ref, backend_changed=True, e2e_changed=True)) == {"pre-commit"}
+    assert _selected(_plan("push", "", ref, classified=False)) == {"pre-commit"}, "failing open adds no E2E on push"
 
 
 def test_a_dispatch_selects_like_a_main_pr():

@@ -1,10 +1,11 @@
 name: Frontend E2E Tiers
 
 # A lane of required-checks.yml (TASK-15788). The orchestrator decides when it runs: main PRs whose
-# change can affect E2E, dev PRs labelled `run-e2e`, and pushes to dev that change E2E-relevant
-# paths (heavy E2E left required dev-PR CI). It passes `tier: critical`; `verdict` is the critical
-# job's result. The license wait, change detection, refusal steps and queue-tick live in the
-# orchestrator. A manual or nightly dispatch (server-regression-nightly.yml) picks a tier here.
+# change can affect E2E and dev PRs labelled `run-e2e`. Heavy E2E left required dev-PR CI and runs
+# on dev nightly only, never on push (owner decision, 2026-11-30). It passes `tier: critical`;
+# `verdict` is the critical job's result. The license wait, change detection, refusal steps and
+# queue-tick live in the orchestrator. A manual or nightly dispatch (server-regression-nightly.yml)
+# picks a tier here.
 on:
   workflow_call:
     inputs:

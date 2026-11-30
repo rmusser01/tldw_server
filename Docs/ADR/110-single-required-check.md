@@ -19,8 +19,11 @@ PR CI runs as one workflow, `required-checks.yml`.
   its definition changes.
 - **The merge queue** judges that one context from that one workflow.
 - **Caches:** pull requests restore and never save; pushes to `dev` and `main` save.
-- **Heavy E2E** leaves required `dev`-PR CI. It runs on push to `dev`, nightly, and for a PR labelled `run-e2e`.
-  `main` PRs keep full E2E.
+- **Heavy E2E** leaves required `dev`-PR CI. On `dev` it runs nightly (all browser tiers) and for a PR labelled
+  `run-e2e`, which it then gates, never on push. `main` PRs keep full E2E.
+- **Rulesets:** `dev-core-required-gates` requires the aggregate instead of the seven contexts. After that switch,
+  `main-full-ci` requires it next to `Main PR release qualification`, so the lanes that run on main PRs are required
+  there too.
 
 This changes the required-context part of [ADR-106](106-dev-pr-sanity-only.md): `dev` PRs require one aggregate
 instead of seven contexts, four of which only reported skipped jobs. What each lane runs on `dev` and `main` is
@@ -52,4 +55,7 @@ queue rules stand; one run per head is the gate.
   lane finishes.
 - **The queue retries failed lanes together**, once.
 - **The transition needs a few steps.** The orchestrator PR reports both shapes and is landed with the queue
-  paused; then the owner switches the ruleset, and a follow-up removes the transition jobs.
+  paused. The owner then switches the dev ruleset and adds the aggregate to the main ruleset, and a follow-up
+  removes the transition jobs.
+- **Dev learns of E2E regressions a night late** unless a PR carries `run-e2e`; main PRs still catch them before a
+  release.

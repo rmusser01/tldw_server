@@ -63,18 +63,19 @@ The license audit (`frontend-license-policy/trusted/<base>`, from `pull_request_
 
 ### Lanes and when `detect` selects them
 
-| Lane | Child workflow | Verdict | dev PR | main PR | push to dev |
+| Lane | Child workflow | Verdict | dev PR | main PR | push to dev or main |
 |---|---|---|---|---|---|
 | backend | backend-required.yml | `backend-required` job | backend changed | backend changed | no |
 | frontend | frontend-required.yml | `frontend-required` job | frontend changed | frontend changed | no |
 | security | security-lane.yml | `security-required` job | security-relevant or dependency manifest changed | same | no |
 | coverage | coverage-required.yml | both coverage jobs | no | coverage required | no |
-| e2e | e2e-required.yml | `e2e-required` job | `run-e2e` label | e2e changed or label | e2e changed |
+| e2e | e2e-required.yml | `e2e-required` job | `run-e2e` label | e2e changed or label | no |
 | container | container-build-check.yml | the `build` matrix | no | always | no |
-| e2e-critical | frontend-e2e-tiers.yml | `critical` job | `run-e2e` label | backend or e2e changed, or label | backend or e2e changed |
+| e2e-critical | frontend-e2e-tiers.yml | `critical` job | `run-e2e` label | backend or e2e changed, or label | no |
 | pre-commit | pre-commit.yml | `run-pre-commit` job | always | always | always |
 
-On push to main only pre-commit runs. A dispatch selects like a main PR.
+A push to dev or main runs pre-commit alone, whatever changed and even when the plan fails open; its push run
+saves the hook cache. Heavy E2E never runs on push (owner decision, 2026-11-30). A dispatch selects like a main PR.
 
 The selection matches today's behaviour wherever today's gate would no-op:
 - An unselected backend or frontend lane is one whose gate job would have printed "No-op pass".
@@ -132,10 +133,11 @@ Each child keeps its job ids and step content.
 Today no E2E runs on a dev PR: E2E Critical, e2e-required and every browser workflow are skipped or not triggered for a
 dev base. They run only on main PRs and in main-scheduled nightlies.
 
-- **Push to dev.** The orchestrator runs both E2E lanes when backend or E2E paths changed. The push concurrency group
-  cancels superseded runs, so a burst of merges tests only the latest dev head.
+- **No E2E on push to dev** (owner decision, 2026-11-30). A merge to dev starts no browser or in-process E2E; dev's
+  E2E coverage between releases is the nightly.
 - **Nightly.** `server-regression-nightly.yml` also dispatches `frontend-e2e-tiers.yml` on dev with `tier=all-tiers`.
-  Schedules run from main's copy, so this takes effect after the next release.
+  Schedules run from main's copy, so this takes effect after the next release. It runs the browser tiers only;
+  the in-process suite (`e2e-required.yml`) is a `workflow_call` lane and runs on main PRs and labelled dev PRs.
 - **Opt-in.** The `run-e2e` label on a dev PR selects both E2E lanes, and they then gate that PR.
   - The orchestrator does not trigger on `labeled`: a run for an unrelated label would cancel the real run, and any
     path that skipped the aggregate would read as a pass.
@@ -151,10 +153,10 @@ merge ref: no other PR can read it, and it evicts useful entries under the repos
 
 | Cache | Change | Why |
 |---|---|---|
-| pip (setup-python-deps) | `actions/cache/restore` always; `actions/cache/save` only on push | setup-python's built-in cache saved from every PR run. Under uv it holds little more than the uv wheel, so this is churn removal, not speed. |
+| pip (setup-python-deps) | `actions/cache/restore` always; `actions/cache/save` only on push | setup-python's built-in cache saved from every PR run. Under uv it holds little more than the uv wheel, so this is churn removal, not speed. The orchestrator's push runs start no lane that installs Python dependencies, so the entries the lanes restore (by prefix) are saved by the other push workflows that use the action, such as `onboarding-docs-gate.yml`. |
 | pre-commit hook environments | restore on every run, save on push | Every PR builds the ruff, black and pre-commit-hooks environments. The pre-commit lane runs on push to dev, which saves them. |
 | Docker layers (container lane) | `cache-from: type=gha` only, never `cache-to` | `publish-ghcr-main.yml` already saves the app image's layers on push to main. Main PRs restore them at no save cost. |
-| uv package cache | not added | Python dependencies are installed only off the dev hot path (main PRs and post-merge E2E). The `dev` extra is multi-GB, and saving it per key would churn the 10 GB limit. Revisit with a measured install time. |
+| uv package cache | not added | Python dependencies are installed only off the dev hot path (main PRs, labelled dev PRs and the nightly). The `dev` extra is multi-GB, and saving it per key would churn the 10 GB limit. Revisit with a measured install time. |
 | bun install cache | not added | `bun install` measured 17 s. Restoring a multi-hundred-MB cache costs about the same. |
 | Playwright browsers | not added | E2E-only, and `install --with-deps` is dominated by apt packages, which a browser cache does not cover. |
 
@@ -198,6 +200,9 @@ runner wait.
 - **Docs-only PRs pay for the moved contracts.** The pre-commit lane now carries the CI/backlog contract tests (~40 s)
   that used to run inside backend's change detection.
 - On green, the legacy jobs are skipped and start no runner.
+- **A push to dev or main** went from 1 job (pre-commit, ~1.5 runner-min) to 3 (detect ~0.6, pre-commit ~1.5,
+  the aggregate a few seconds): about +0.7 runner-min, off the PR path. It starts no E2E, so the earlier estimate of
+  about one E2E Critical run per quiet stretch of merges no longer applies. The legacy jobs are pull-request only.
 
 ## 7. Ruleset transition
 
@@ -220,9 +225,9 @@ not report.
    - Steps: set `MERGE_QUEUE=off`, update the branch by hand, wait for the seven legacy checks and the license status,
      merge, then set `MERGE_QUEUE=on`.
    - From then on dev's queue judges the aggregate.
-3. **Switch the dev ruleset any time after step 2** (the exact edit is below). Every PR's `pull_request` run uses its
-   merge commit's workflows, so every open PR runs the orchestrator from step 2 on and reports both names. The switch is
-   reversible at any time.
+3. **Switch the dev ruleset any time after step 2, then add the aggregate to the main ruleset** (the exact edits are
+   below). Every PR's `pull_request` run uses its merge commit's workflows, so every open PR runs the orchestrator from
+   step 2 on and reports both names. Both edits are reversible at any time.
 4. **A follow-up PR removes the legacy jobs** and the doc's legacy list (`Helper_Scripts/release.py` reads it) after the
    switch.
 
@@ -239,10 +244,22 @@ not report.
   - Keep `strict_required_status_checks_policy: true`.
   - Change nothing else.
 - **`frontend-license-gate-dev` (19362594):** unchanged. The license status stays separate.
-- **`main-full-ci` (27745295):** owner decision (section 9). Today it requires only `Main PR release qualification`.
+- **`main-full-ci` (27745295), after the dev switch** (owner decision, 2026-11-30). In its `required_status_checks`
+  rule:
+  - Keep `Main PR release qualification`.
+  - Add `All required checks pass (v1)` with `integration_id` 15368.
+  - Keep `strict_required_status_checks_policy: true`.
+  - Change nothing else.
+
+  Main PRs then also require the lanes that run there (coverage, the image builds, E2E). A release PR from dev reports
+  the aggregate as soon as dev has the orchestrator. A PR into main whose branch does not contain
+  `required-checks.yml` (a hotfix cut from main before the release that carries it) cannot report it. So if a hotfix
+  might be needed first, make this edit when that release has merged.
 - **`safee` (5653432):** unchanged.
 
-**Rollback.** Put the seven contexts back in the dev ruleset. The legacy jobs report them until step 4.
+**Rollback.**
+- Put the seven contexts back in the dev ruleset. The legacy jobs report them until step 4.
+- Remove the aggregate from `main-full-ci`.
 
 ## 8. Differences that remain
 
@@ -259,7 +276,7 @@ of difference remain, both intended:
 **What changes in the work that starts.**
 - A security lane is skipped when no security-relevant path and no dependency manifest changed. Its dependency
   review would have found nothing.
-- E2E runs on push to `dev`.
+- Nothing runs E2E on push to `dev`, as before. Dev's E2E is nightly (all browser tiers) or opt-in by label.
 - A change under `.github/` runs every lane.
 - A docs-only `main` PR no longer starts the ux-regression job, which would have skipped itself.
 
@@ -272,16 +289,14 @@ of difference remain, both intended:
 - **On a negative license verdict, `detect` is green** with the gate's `::error::` and every lane is skipped. The
   aggregate is red. That matches TASK-15735's `changes` job.
 
-## 9. Owner decisions
+## 9. Owner decisions (answered 2026-11-30)
 
-1. **main ruleset.**
-   - Recommendation: add `All required checks pass (v1)` next to `Main PR release qualification`. Then main PRs also
-     require the lanes that run there (coverage, container build, E2E).
-   - Today those run on main PRs but nothing requires them.
-2. **Coverage and container build on dev PRs.** Kept off, as ADR-106 decided and as they are today (skipped).
-3. **E2E on push to dev.** It costs about one E2E Critical run per quiet period of merges.
-4. **A labelled dev PR's E2E gates that PR.** The alternative is advisory; that would need a separately named, non-required
-   check.
+1. **main ruleset: yes.** After the dev switch, `main-full-ci` requires `All required checks pass (v1)` next to
+   `Main PR release qualification` (section 7). Main PRs then also require coverage, the image builds and E2E,
+   which until now ran there without being required.
+2. **Coverage and container build on dev PRs: off**, as ADR-106 decided and as built.
+3. **E2E on push to dev: no.** Dev's E2E is nightly only, plus the `run-e2e` opt-in; main PRs keep full E2E.
+4. **A labelled dev PR's E2E: blocking**, as built. It is part of the aggregate.
 
 ## 10. Tests
 

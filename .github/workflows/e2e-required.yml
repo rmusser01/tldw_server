@@ -1,8 +1,8 @@
 name: e2e-required
 
 # A lane of required-checks.yml (TASK-15788): the in-process critical E2E suite. The orchestrator
-# runs it on main PRs that change an E2E-relevant path, on dev PRs labelled `run-e2e`, and on push
-# to dev when E2E-relevant paths changed. Whenever it is called it runs in full, so its former
+# runs it on main PRs that change an E2E-relevant path and on dev PRs labelled `run-e2e`, never on
+# push (owner decision, 2026-11-30). Whenever it is called it runs in full, so its former
 # no-op step went, as did the license wait, change detection, refusal steps and queue-tick, which
 # live in the orchestrator. `verdict` is the job's result.
 on:

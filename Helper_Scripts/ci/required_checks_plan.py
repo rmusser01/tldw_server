@@ -153,14 +153,16 @@ def plan(
     pull_request = scope in ("dev-pr", "main-pr")
     main = scope == "main-pr"
     e2e_relevant = effective["backend_changed"] or effective["e2e_changed"]
+    # Heavy E2E runs on main PRs and for a labelled dev PR; on dev it otherwise runs nightly only
+    # (server-regression-nightly.yml), never on push (owner decision, 2026-11-30).
     lanes = {
         "backend": pull_request and effective["backend_changed"],
         "frontend": pull_request and effective["frontend_changed"],
         "security": pull_request and (effective["security_relevant_changed"] or dependencies),
         "coverage": main and effective["coverage_required"],
-        "e2e": labelled or (main and effective["e2e_changed"]) or (scope == "dev-push" and effective["e2e_changed"]),
+        "e2e": labelled or (main and effective["e2e_changed"]),
         "container": main,
-        "e2e-critical": labelled or (scope in ("main-pr", "dev-push") and e2e_relevant),
+        "e2e-critical": labelled or (main and e2e_relevant),
         "pre-commit": True,
     }
     if tuple(lanes) != LANES:

@@ -41,7 +41,7 @@ decision: [ADR-110](../ADR/110-single-required-check.md).
   - `dev` PRs never select coverage, the image builds or E2E (ADR-106), except that a `run-e2e` label selects both
     E2E lanes.
   - `main` PRs select everything relevant.
-  - A push to `dev` runs pre-commit and, when relevant, both E2E lanes.
+  - A push to `dev` or `main` runs pre-commit alone, which saves its hook cache. It never runs E2E.
 - **`All required checks pass (v1)`.** The one required check, `if: always()`. It fails when:
   - `detect` did not succeed;
   - the license wait did not pass on a pull request;
@@ -58,11 +58,11 @@ The license status `frontend-license-policy/trusted/dev` stays separate: the `pu
 - pre-commit's hook environments;
 - the container builds' Docker layers, which are restored only from `publish-ghcr-main.yml`'s saves on `main`.
 
-**E2E.** Heavy E2E no longer runs on required `dev`-PR CI. It runs:
-- on a push to `dev` that touches E2E-relevant paths (a newer push cancels the run);
-- every night, all tiers, dispatched by `server-regression-nightly.yml` from `main`'s copy (it takes effect after
-  the next release);
-- on a `dev` PR labelled `run-e2e`, read on the next push.
+**E2E.** Heavy E2E no longer runs on required `dev`-PR CI, and never on a push to `dev` (owner decision,
+2026-11-30). On `dev` it runs:
+- every night, all browser tiers, dispatched by `server-regression-nightly.yml` from `main`'s copy (it takes effect
+  after the next release);
+- on a `dev` PR labelled `run-e2e`, read on the next push. Both E2E lanes then gate that PR.
 
 `main` PRs keep full E2E.
 
@@ -85,12 +85,22 @@ The license status `frontend-license-policy/trusted/dev` stays separate: the `pu
    - add `All required checks pass (v1)` with `integration_id` 15368;
    - keep `strict_required_status_checks_policy: true`.
 
-   Rollback: put the seven back. The transition jobs report them until step 4.
-4. **A follow-up PR removes the transition jobs.** It also replaces the list below, which `Helper_Scripts/release.py`
-   reads, with the aggregate.
+   Rollback: put the seven back. The transition jobs report them until step 5.
+4. **After step 3, the owner edits ruleset `main-full-ci` (27745295)** (owner decision, 2026-11-30). In its
+   `required_status_checks` rule:
+   - keep `Main PR release qualification`;
+   - add `All required checks pass (v1)` with `integration_id` 15368;
+   - keep `strict_required_status_checks_policy: true`.
 
-**`main-full-ci` (27745295) is an owner decision.** It requires only `Main PR release qualification` today, so the
-lanes that run on main PRs are not required there. Recommendation: add `All required checks pass (v1)`.
+   Main PRs then also require the lanes that run there (coverage, the image builds, E2E).
+   - A release PR from `dev` reports the aggregate as soon as `dev` has the orchestrator.
+   - A PR into `main` whose branch lacks `required-checks.yml` cannot report it. That means a hotfix cut from `main`
+     before the release that carries the file. If such a hotfix may come first, make this edit once that release has
+     merged.
+
+   Rollback: remove the aggregate from `main-full-ci`.
+5. **A follow-up PR removes the transition jobs.** It also replaces the list below, which `Helper_Scripts/release.py`
+   reads, with the aggregate.
 
 ## Required Check Names
 
