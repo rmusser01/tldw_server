@@ -228,7 +228,9 @@ async def test_shared_transport_failure_settles_and_next_dispatch_runs(
 
     def policy(url, **_kwargs):
         if failure == "policy" and url == first_url:
-            return egress.URLPolicyResult(False, f"denied destination {private_marker}", reason_code="address_forbidden")
+            return egress.URLPolicyResult(
+                False, f"denied destination {private_marker}", reason_code="address_forbidden"
+            )
         return egress.URLPolicyResult(True)
 
     async def send(*, method, url, **_kwargs):
