@@ -25,6 +25,7 @@ TASK-15723.8 documented an active configuration toggle with a permanently hidden
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The input controls and preference already exist. Reuse the shared configuration panel and Ant Design drawer below the existing desktop breakpoint. This change follows the current responsive shell design and adds no architecture rule.
 At dev c5549047dd, Chromium activated the toggle twice at 390 px, returned to its expanded state and still found Configuration hidden. On the corrected shared panel, three real Chromium workflows passed at 390, 640 and 1280 px. Light and dark emulation covered keyboard editing of Temperature, Escape, trigger focus, reopening and retention. Desktop reload and resizing preserved the stored preference. An additional focus trace confirmed correct return when dismissing during and after the opening animation. The browser used the WebUI test session and no model invocation. All 31 Model Playground component tests, full WebUI TypeScript, scoped ESLint and git diff --check passed. Bandit scanned zero Python lines in the TypeScript scope.
+Published against dev in https://github.com/rmusser01/tldw_server/pull/3825. Product commit 7fc0878855.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
