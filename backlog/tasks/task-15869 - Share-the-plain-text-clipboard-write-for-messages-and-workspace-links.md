@@ -25,6 +25,7 @@ TASK-15723.236. Both callers already await the browser on dev. Share their suppo
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Reconcile the remaining shared implementation after 811c15ba548a fixed message outcomes and 34ba99552742 fixed workspace outcomes. Existing platform and feedback contracts apply. No new ADR is required.
 On dev the message fallback threw a generic TypeError when the clipboard was absent. After the change all 30 cases in six clipboard and share suites pass, including a literal generated link, an outstanding write, unavailable clipboard, and refused rich and plain writes. The WebUI TypeScript check passed. ESLint reported only the existing any in the message formatter. The changed implementation is TypeScript and Bandit has no Python code to analyze.
+Review https://github.com/rmusser01/tldw_server/pull/3838 targets dev. Two native Chromium checks passed on the integrated WebUI with controlled API responses and real clipboard permission. Enter copied the generated workspace URL exactly and the UI confirmed it. Space and pointer copied the second evaluation and run IDs without changing the selected first records.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
