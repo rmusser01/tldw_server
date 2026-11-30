@@ -367,7 +367,7 @@ Rate limiting is disabled by default. When enabled via RG policies, the create-e
 
 The current engine implements OpenAI, HuggingFace, ONNX, and Local API. Cohere and Google are also supported. Mistral and Voyage are listed but not implemented: an embeddings request for them is refused with a 400 ("Provider '<name>' not implemented"), and a media embedding job for them fails without retry.
 
-To add a new provider end-to-end:
+To add a new provider end-to-end, follow the seven steps in ADR-110 (adapter, registry entry, enum, provider lists, config builder, keys, models). For an engine-served provider the engine side is:
 
 1. Extend the model config types in `Embeddings_Create.py` (add a new `BaseModelCfg` subclass if needed).
 2. Add a provider branch in `create_embeddings_batch(...)` to call the new backend and return `List[List[float]]`.
