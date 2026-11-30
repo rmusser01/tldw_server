@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     STORY_DEFAULT_GENERATION_DEFINITION,
     VNPolicyProfileStore,
 )
+from tldw_Server_API.app.services import admin_data_ops_service
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -232,6 +233,57 @@ async def test_reused_store_initializes_replaced_sqlite_file(tmp_path, close_poo
             assert transactions == 1
     finally:
         await pool.close()
+
+
+@pytest.mark.parametrize("missing", ["tables", "builtins"])
+@pytest.mark.parametrize("first_reader", ["policy", "scripts"])
+async def test_warm_workers_reinitialize_profiles_after_in_place_sqlite_restore(
+    tmp_path, monkeypatch, missing, first_reader,
+):
+    target = tmp_path / "live.db"
+    settings = Settings(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{target}")
+    monkeypatch.setattr(admin_data_ops_service, "get_settings", lambda: settings)
+    monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path / "backups"))
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    first, second = DatabasePool(settings), DatabasePool(settings)
+    try:
+        await first.initialize()
+        if missing == "builtins":
+            store = VNPolicyProfileStore(first)
+            await store.create_policy_profile(
+                profile_id="legacy", display_name="Old policy", definition=LOCAL_DEFAULT_POLICY_DEFINITION,
+                created_by_user_id=42,
+            )
+            await first.execute("DELETE FROM vn_policy_profile_versions WHERE profile_id='local_default'")
+            await first.execute("DELETE FROM vn_policy_profiles WHERE profile_id='local_default'")
+            await first.execute("DELETE FROM vn_generation_profile_versions WHERE profile_id='story_default'")
+            await first.execute("DELETE FROM vn_generation_profiles WHERE profile_id='story_default'")
+        snapshot = admin_data_ops_service.create_backup_snapshot(
+            dataset="authnz", user_id=None, backup_type="full", max_backups=None,
+        )
+
+        async with api_client(tmp_path, first) as (policy, _), api_client(tmp_path, second) as (scripts, _):
+            script = {"title": "Restored profiles", "primary_asset_pack_id": 1}
+            (await policy.get("/vn-policy/profiles/local_default")).raise_for_status()
+            (await scripts.post("/vn-scripts/scripts", json=script)).raise_for_status()
+            inode = target.stat().st_ino
+            admin_data_ops_service.restore_backup_snapshot(dataset="authnz", user_id=None, backup_id=snapshot.filename)
+            assert target.stat().st_ino == inode
+            if first_reader == "policy":
+                assert (await policy.get("/vn-policy/profiles/local_default")).status_code == 200
+            else:
+                assert (await scripts.post("/vn-scripts/scripts", json=script)).status_code == 201
+            assert await first.fetchval("SELECT COUNT(*) FROM vn_generation_profile_versions") == 1
+            assert await first.fetchval(
+                "SELECT COUNT(*) FROM vn_policy_profile_versions WHERE profile_id='local_default'"
+            ) == 1
+            if missing == "builtins":
+                assert await first.fetchval(
+                    "SELECT display_name FROM vn_policy_profile_versions WHERE profile_id='legacy'"
+                ) == "Old policy"
+    finally:
+        await first.close()
+        await second.close()
 
 
 @pytest.mark.postgres

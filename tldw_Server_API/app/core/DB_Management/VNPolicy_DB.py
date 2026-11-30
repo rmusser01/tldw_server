@@ -458,8 +458,8 @@ class VNPolicyProfileStore:
         return store
 
     @staticmethod
-    def _database_identity(pool: DatabasePool) -> object | None:
-        """Track native pool replacement and SQLite files restored at the same path."""
+    async def _database_identity(pool: DatabasePool, conn: Any = None) -> object | None:
+        """Identify the native pool or the current SQLite file and schema generation."""
         if pool.pool is not None:
             return pool.pool
         path = pool._sqlite_fs_path
@@ -468,7 +468,15 @@ class VNPolicyProfileStore:
                 info = os.stat(path)
             except FileNotFoundError:
                 return None
-            return info.st_dev, info.st_ino
+            # SQLite backup increments the destination schema cookie even when restoring
+            # the same schema into the same inode. Read through SQLite to include WAL pages.
+            query = "PRAGMA main.schema_version"
+            if conn is None:
+                schema_version = await pool.fetchval(query)
+            else:
+                rows = await conn.execute_fetchall(query)
+                schema_version = rows[0][0]
+            return info.st_dev, info.st_ino, schema_version
         return pool.db_path
 
     async def initialize(self) -> None:
@@ -476,11 +484,10 @@ class VNPolicyProfileStore:
         if self.db_pool is None:
             self.db_pool = await get_db_pool()
         await self.db_pool.initialize()
-        database = self._database_identity(self.db_pool)
-        if database is not None and database == self._ready_database:
+        if self._ready_database is not None and self._ready_database == await self._database_identity(self.db_pool):
             return
         async with self._initialize_lock:
-            if database is not None and database == self._ready_database:
+            if self._ready_database is not None and self._ready_database == await self._database_identity(self.db_pool):
                 return
             postgres = self._is_postgres_backend()
             statements = (
@@ -489,8 +496,6 @@ class VNPolicyProfileStore:
                 else VN_PROFILE_DEFINITION_SCHEMA_SQLITE_STATEMENTS
             )
             async with self.db_pool.transaction() as conn:
-                # Opening the transaction can recreate a removed SQLite file.
-                database = self._database_identity(self.db_pool)
                 if postgres:
                     # Independent workers may create the same catalog entries on a cold database.
                     # AuthNZ already begins an immediate write transaction on SQLite.
@@ -498,6 +503,8 @@ class VNPolicyProfileStore:
                 for statement in statements:
                     await conn.execute(statement)
                 await self._seed_builtin_profiles(conn)
+                # Capture the post-DDL generation while the initialization transaction still owns it.
+                database = await self._database_identity(self.db_pool, conn)
             self._ready_database = database
 
     async def list_policy_profiles(
