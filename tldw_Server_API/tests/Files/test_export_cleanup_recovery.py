@@ -231,7 +231,7 @@ async def test_stale_one_time_claim_cannot_consume_same_path_replacement(stores,
 
 async def test_absent_export_and_historical_offset(stores):
     db, outputs = stores
-    expires = (NOW + timedelta(minutes=1)).astimezone(timezone(-timedelta(hours=8))).isoformat()
+    expires = (datetime.now(timezone(-timedelta(hours=8))) + timedelta(hours=1)).isoformat()
     row, path = create_export(db, outputs, expires=expires)
     assert await collect() == (0, 0)
     assert db.get_file_artifact(row.id).export_status == "ready"
@@ -429,7 +429,7 @@ async def test_interrupted_historical_download_without_expiry_can_be_collected(s
 
 async def test_historical_offset_does_not_collect_an_active_response(stores):
     db, outputs = stores
-    deadline = (NOW + timedelta(hours=2)).astimezone(timezone(-timedelta(hours=8))).isoformat()
+    deadline = (datetime.now(timezone(-timedelta(hours=8))) + timedelta(hours=2)).isoformat()
     row, path = create_export(db, outputs, expires=deadline)
     response = await download(db, row)
     assert await collect() == (0, 0)
