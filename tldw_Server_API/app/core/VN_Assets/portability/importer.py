@@ -98,6 +98,7 @@ class VNPackImporter:
         )
         created_generated_file_ids: list[int] = []
         created_pack_id: int | None = None
+        imported_pack_id: int | None = None
         id_maps: dict[str, Any] = {"packs": {}, "slots": {}, "items": {}, "characters": {}}
         created_records: dict[str, Any] = {
             "pack_id": None,
@@ -124,56 +125,11 @@ class VNPackImporter:
                     progress=progress,
                 )
                 imported_pack_id = int(update_result["pack_id"])
-            else:
-                await self._preflight_quota(archive_data["items"])
-                character_id = self._resolve_character(
-                    action=character_action,
-                    target_character_id=target_character_id,
-                    pack=archive_data["pack"],
-                    character=archive_data.get("character"),
-                    id_maps=id_maps,
-                )
-                self._progress(progress, "creating_pack", {})
-                pack = self._create_pack(archive_data["pack"], primary_character_id=character_id)
-                created_pack_id = int(pack["id"])
-                imported_pack_id = created_pack_id
-                created_records["pack_id"] = created_pack_id
-                if archive_data["pack"].get("source_pack_id") not in (None, ""):
-                    id_maps["packs"][str(archive_data["pack"]["source_pack_id"])] = created_pack_id
-
-                self.repo.update_import_journal(
-                    int(journal["id"]),
-                    {
-                        "status": "processing",
-                        "stage": "creating_slots",
-                        "id_maps": id_maps,
-                        "created_records": created_records,
-                    },
-                    owner_user_id=self.owner_user_id,
-                )
-                slot_by_source_id = self._create_slots(
-                    pack_id=created_pack_id,
-                    slots=archive_data["slots"],
-                    id_maps=id_maps,
-                    created_records=created_records,
-                )
-                self._progress(progress, "creating_items", {"slot_count": len(slot_by_source_id)})
-                self.repo.update_import_journal(
-                    int(journal["id"]),
-                    {
-                        "status": "processing",
-                        "stage": "creating_items",
-                        "id_maps": id_maps,
-                        "created_records": created_records,
-                    },
-                    owner_user_id=self.owner_user_id,
-                )
-                await self._create_items(
-                    archive_path=archive_path,
-                    pack_id=created_pack_id,
-                    slots=archive_data["slots"],
+                return await self._complete_import(
+                    journal=journal,
+                    preview_id=preview_id,
+                    pack_id=imported_pack_id,
                     items=archive_data["items"],
-                    slot_by_source_id=slot_by_source_id,
                     trust_mode=trust_mode,
                     id_maps=id_maps,
                     created_records=created_records,
@@ -181,14 +137,71 @@ class VNPackImporter:
                     progress=progress,
                 )
 
-            result = self._complete_import(
+            await self._preflight_quota(archive_data["items"])
+            character_id = self._resolve_character(
+                action=character_action,
+                target_character_id=target_character_id,
+                pack=archive_data["pack"],
+                character=archive_data.get("character"),
+                id_maps=id_maps,
+            )
+            self._progress(progress, "creating_pack", {})
+            pack = self._create_pack(archive_data["pack"], primary_character_id=character_id)
+            created_pack_id = int(pack["id"])
+            imported_pack_id = created_pack_id
+            created_records["pack_id"] = created_pack_id
+            if archive_data["pack"].get("source_pack_id") not in (None, ""):
+                id_maps["packs"][str(archive_data["pack"]["source_pack_id"])] = created_pack_id
+
+            self.repo.update_import_journal(
+                int(journal["id"]),
+                {
+                    "status": "processing",
+                    "stage": "creating_slots",
+                    "id_maps": id_maps,
+                    "created_records": created_records,
+                },
+                owner_user_id=self.owner_user_id,
+            )
+            slot_by_source_id = self._create_slots(
+                pack_id=created_pack_id,
+                slots=archive_data["slots"],
+                id_maps=id_maps,
+                created_records=created_records,
+            )
+            self._progress(progress, "creating_items", {"slot_count": len(slot_by_source_id)})
+            self.repo.update_import_journal(
+                int(journal["id"]),
+                {
+                    "status": "processing",
+                    "stage": "creating_items",
+                    "id_maps": id_maps,
+                    "created_records": created_records,
+                },
+                owner_user_id=self.owner_user_id,
+            )
+            await self._create_items(
+                archive_path=archive_path,
+                pack_id=created_pack_id,
+                slots=archive_data["slots"],
+                items=archive_data["items"],
+                slot_by_source_id=slot_by_source_id,
+                trust_mode=trust_mode,
+                id_maps=id_maps,
+                created_records=created_records,
+                created_generated_file_ids=created_generated_file_ids,
+                progress=progress,
+            )
+            result = await self._complete_import(
                 journal=journal,
                 preview_id=preview_id,
-                pack_id=imported_pack_id,
+                pack_id=created_pack_id,
                 items=archive_data["items"],
                 trust_mode=trust_mode,
                 id_maps=id_maps,
                 created_records=created_records,
+                created_generated_file_ids=created_generated_file_ids,
+                progress=None,
             )
         except Exception as exc:
             cleanup_status = await self._cleanup_after_failure(
@@ -211,7 +224,8 @@ class VNPackImporter:
             raise
 
         self._progress(
-            progress, "completed",
+            progress,
+            "completed",
             {"pack_id": imported_pack_id, "generated_file_count": len(created_generated_file_ids)},
         )
         return result
@@ -659,7 +673,7 @@ class VNPackImporter:
             existing_slots=slot_by_source_id,
         )
 
-    def _complete_import(
+    async def _complete_import(
         self,
         *,
         journal: Mapping[str, Any],
@@ -669,6 +683,8 @@ class VNPackImporter:
         trust_mode: str,
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
+        created_generated_file_ids: list[int],
+        progress: Callable[[str, dict[str, Any]], None] | None,
     ) -> dict[str, Any]:
         parents = local_item_parents(
             items, id_maps["items"], created_ids=set(created_records["item_ids"]),
@@ -690,6 +706,10 @@ class VNPackImporter:
                 },
                 owner_user_id=self.owner_user_id,
             )
+        self._progress(
+            progress, "completed",
+            {"pack_id": int(pack_id), "generated_file_count": len(created_generated_file_ids)},
+        )
         return {
             "status": "imported",
             "import_id": int(journal["id"]),

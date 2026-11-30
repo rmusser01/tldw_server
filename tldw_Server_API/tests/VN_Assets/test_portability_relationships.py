@@ -62,6 +62,7 @@ def _file_record(path: Path, item_id: int) -> dict:
         "filename": path.name,
         "original_filename": path.name,
         "storage_path": str(path),
+        "file_size_bytes": path.stat().st_size,
         "mime_type": "image/png",
         "source_feature": "vn_assets",
         "source_ref": f"vn_asset_item:{item_id}",
