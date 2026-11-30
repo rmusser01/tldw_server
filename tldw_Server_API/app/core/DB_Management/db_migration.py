@@ -9,14 +9,15 @@ This module provides:
 - Rollback capabilities
 - Migration history tracking
 
-Based on ADR-002: Alembic-style migrations within SQLite constraints.
+See Docs/Database_Migrations.md for SQLite upgrade and recovery support.
 """
 
 import json
 import os
 import re
 import sqlite3
-from contextlib import contextmanager
+import tempfile
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -98,6 +99,26 @@ class Migration:
 class DatabaseMigrator:
     """Handles database migrations for on-disk SQLite databases"""
 
+    # Prompt Studio owns the other SQL files in this packaged directory.
+    _MEDIA_CATALOG = (
+        "023_transcript_run_history.sql",
+        "024_claims_analytics_export_jobs.sql",
+        "025_operation_owned_clone_media.sql",
+        "026_finalize_staged_clone_persistence.sql",
+        "027_claims_cluster_rebuild_publication.sql",
+    )
+    _MIGRATION_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TIMESTAMP NOT NULL,
+            execution_time REAL NOT NULL,
+            success BOOLEAN NOT NULL DEFAULT 1,
+            error_message TEXT
+        )
+    """
+
     _ADD_COLUMN_RE = re.compile(
         r"^\s*ALTER\s+TABLE\s+(?P<table>[A-Za-z0-9_]+)\s+ADD\s+COLUMN\s+(?P<column>[A-Za-z0-9_]+)\b",
         re.IGNORECASE,
@@ -138,10 +159,10 @@ class DatabaseMigrator:
             chosen_dir = fallback_dir
 
         self.migrations_dir = str(chosen_dir)
+        self._packaged_media = chosen_dir == package_migrations_dir
 
         # Backup directory
         self.backup_dir = str(self._db_dir / "backups")
-        os.makedirs(self.backup_dir, exist_ok=True)
 
     @staticmethod
     def _allow_redis_file_lock_fallback() -> bool:
@@ -164,7 +185,7 @@ class DatabaseMigrator:
     def _sqlite_table_exists(conn: sqlite3.Connection, table: str) -> bool:
         """Check optional schema metadata without suppressing database errors."""
         row = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE",
             (table,),
         ).fetchone()
         return row is not None
@@ -216,9 +237,13 @@ class DatabaseMigrator:
         return resolved
 
     @contextmanager
-    def _get_connection(self):
+    def _get_connection(self, *, read_only: bool = False):
         """Get database connection with proper error handling"""
-        conn = sqlite3.connect(self.db_path)
+        if read_only:
+            conn = sqlite3.connect(Path(self.db_path).as_uri() + "?mode=ro", uri=True)
+        else:
+            self._db_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         try:
             yield conn
@@ -228,52 +253,47 @@ class DatabaseMigrator:
     def initialize_migration_table(self):
         """Create migration tracking table if it doesn't exist"""
         with self._get_connection() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS schema_migrations (
-                    version INTEGER PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    checksum TEXT NOT NULL,
-                    applied_at TIMESTAMP NOT NULL,
-                    execution_time REAL NOT NULL,
-                    success BOOLEAN NOT NULL DEFAULT 1,
-                    error_message TEXT
-                )
-            """)
+            conn.execute(self._MIGRATION_TABLE_SQL)
             conn.commit()
             logger.info("Migration tracking table initialized")
 
-    def get_current_version(self) -> int:
-        """Get current schema version from database"""
-        self.initialize_migration_table()
-
-        with self._get_connection() as conn:
-            # Try new migration table first
+    def _read_current_version(self, conn: sqlite3.Connection) -> int:
+        """Read either supported version registry on this connection's snapshot."""
+        if self._sqlite_table_exists(conn, "schema_migrations"):
             result = conn.execute("""
                 SELECT MAX(version) as version
                 FROM schema_migrations
                 WHERE success = 1
             """).fetchone()
+            if result[0] is not None:
+                return result[0]
+        if self._sqlite_table_exists(conn, "schema_version"):
+            result = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+            if result:
+                return result[0]
+        return 0
 
-            if result and result["version"] is not None:
-                return result["version"]
-
-            # Fall back to old schema_version table if exists
-            try:
-                result = conn.execute("""
-                    SELECT version FROM schema_version LIMIT 1
-                """).fetchone()
-                if result:
-                    return result["version"]
-            except sqlite3.OperationalError:
-                pass
-
+    def get_current_version(self, *, validate_catalog: bool = False) -> int:
+        """Read the current version without adding migration state to the database."""
+        if not Path(self.db_path).exists():
             return 0
+        try:
+            with self._get_connection(read_only=True) as conn:
+                conn.execute("BEGIN")
+                version = self._read_current_version(conn)
+                if validate_catalog and self._packaged_media:
+                    self._validate_media_source(conn, version)
+                return version
+        except sqlite3.Error as exc:
+            raise MigrationError(f"Cannot read SQLite migration metadata: {exc}") from exc
 
     def get_applied_migrations(self) -> list[dict[str, Any]]:
         """Get list of applied migrations"""
-        self.initialize_migration_table()
-
-        with self._get_connection() as conn:
+        if not Path(self.db_path).exists():
+            return []
+        with self._get_connection(read_only=True) as conn:
+            if not self._sqlite_table_exists(conn, "schema_migrations"):
+                return []
             cursor = conn.execute("""
                 SELECT version, name, checksum, applied_at, execution_time
                 FROM schema_migrations
@@ -296,7 +316,12 @@ class DatabaseMigrator:
 
         seen_versions: dict[int, Path] = {}
 
-        for filepath in sorted(Path(self.migrations_dir).glob("*")):
+        directory = Path(self.migrations_dir)
+        files = (
+            [directory / name for name in self._MEDIA_CATALOG]
+            if self._packaged_media else sorted(directory.iterdir())
+        )
+        for filepath in files:
             suffix = filepath.suffix.lower()
             try:
                 if suffix == ".json":
@@ -515,44 +540,39 @@ class DatabaseMigrator:
         )
 
     def create_backup(self, description: str = "") -> str:
-        """Create a backup of the database before migration"""
+        """Reserve a unique snapshot and record its source before returning it."""
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        version = self.get_current_version()
-
-        backup_filename = f"backup_v{version}_{timestamp}.db"
-        if description:
-            safe_desc = "".join(c for c in description if c.isalnum() or c in "-_")[:50]
-            backup_filename = f"backup_v{version}_{timestamp}_{safe_desc}.db"
-
-        backup_path = os.path.join(self.backup_dir, backup_filename)
-
-        # Create a consistent snapshot even when WAL journaling is enabled.
+        source_name = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(self.db_path).name)[:40]
+        safe_desc = re.sub(r"[^a-zA-Z0-9_-]", "", description)[:50]
         try:
-            with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as target:
-                try:
-                    source.execute("PRAGMA wal_checkpoint(PASSIVE)")
-                except sqlite3.OperationalError:
-                    # Likely not in WAL mode; ignore.
-                    pass
-                source.backup(target)
-        except sqlite3.Error as exc:
+            with self._get_connection() as source, ExitStack() as cleanup:
+                source.execute("BEGIN")
+                version = self._read_current_version(source)
+                prefix = f"backup_{source_name}_v{version}_{timestamp}_{safe_desc}_"
+                Path(self.backup_dir).mkdir(parents=True, exist_ok=True)
+                fd, backup_path = tempfile.mkstemp(prefix=prefix, suffix=".db", dir=self.backup_dir)
+                cleanup.callback(Path(backup_path).unlink, missing_ok=True)
+                os.close(fd)
+                # SQLite's online backup API includes committed WAL data.
+                with closing(sqlite3.connect(backup_path)) as target:
+                    source.backup(target)
+                metadata = {
+                    "original_path": self.db_path,
+                    "backup_path": backup_path,
+                    "timestamp": timestamp,
+                    "version": version,
+                    "description": description,
+                    "size": os.path.getsize(backup_path),
+                }
+                sidecar = Path(backup_path + ".json")
+                with sidecar.open("x", encoding="utf-8") as f:
+                    cleanup.callback(sidecar.unlink, missing_ok=True)
+                    json.dump(metadata, f, indent=2)
+                cleanup.pop_all()
+        except (sqlite3.Error, OSError) as exc:
             raise MigrationError(f"Failed to create SQLite backup: {exc}") from exc
 
-        # Create backup metadata
-        metadata = {
-            "original_path": self.db_path,
-            "backup_path": backup_path,
-            "timestamp": timestamp,
-            "version": version,
-            "description": description,
-            "size": os.path.getsize(backup_path)
-        }
-
-        metadata_path = backup_path + ".json"
-        with open(metadata_path, 'w') as f:
-            json.dump(metadata, f, indent=2)
-
-        logger.info(f"Created backup: {backup_filename}")
+        logger.info("Created backup: {}", backup_path)
         return backup_path
 
     def execute_migration(self, migration: Migration, direction: str = "up") -> float:
@@ -572,6 +592,7 @@ class DatabaseMigrator:
 
         with self._get_connection() as conn:
             try:
+                conn.execute(self._MIGRATION_TABLE_SQL)
                 pre_transaction, statements, post_transaction = self._prepare_migration_statements(sql)
 
                 for statement in pre_transaction:
@@ -661,10 +682,15 @@ class DatabaseMigrator:
                     try:
                         with conn:
                             conn.execute("""
-                                INSERT OR REPLACE INTO schema_migrations
+                                INSERT INTO schema_migrations
                                 (version, name, checksum, applied_at, execution_time,
                                  success, error_message)
                                 VALUES (?, ?, ?, ?, ?, 0, ?)
+                                ON CONFLICT(version) DO UPDATE SET
+                                    name = excluded.name, checksum = excluded.checksum,
+                                    applied_at = excluded.applied_at, execution_time = excluded.execution_time,
+                                    error_message = excluded.error_message
+                                WHERE schema_migrations.success = 0
                             """, (
                                 migration.version,
                                 migration.name,
@@ -683,9 +709,11 @@ class DatabaseMigrator:
     def migrate_to_version(
         self,
         target_version: Optional[int] = None,
-        create_backup: bool = True
+        create_backup: bool = True,
+        *,
+        complete_media_schema: bool = False,
     ) -> dict[str, Any]:
-        """Migrate database to target version"""
+        """Migrate to a version and optionally run Media's current-schema startup checks."""
         redis_url = redis_url_env()
         lock_dir = str(Path(self.db_path).parent)
 
@@ -696,7 +724,13 @@ class DatabaseMigrator:
             timeout=60,
             allow_file_fallback_on_redis_error=self._allow_redis_file_lock_fallback(),
         ):
-            return self._migrate_to_version_locked(target_version, create_backup)
+            result = self._migrate_to_version_locked(target_version, create_backup)
+            if complete_media_schema and self._packaged_media and result.get("previous_version") != 0:
+                from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+                if result["current_version"] == MediaDatabase._CURRENT_SCHEMA_VERSION:
+                    self._ensure_native_media_schema()
+            return result
 
     def _migrate_to_version_locked(
         self,
@@ -704,13 +738,16 @@ class DatabaseMigrator:
         create_backup: bool = True,
     ) -> dict[str, Any]:
         """Inner migration logic, called while holding the distributed lock."""
-        current_version = self.get_current_version()
+        current_version = self.get_current_version(validate_catalog=True)
         migrations = self.load_migrations()
         available_versions = [migration.version for migration in migrations]
 
         if target_version is None:
             # Migrate to latest
             target_version = migrations[-1].version if migrations else 0
+
+        if self._packaged_media and current_version == 0 and target_version > 0:
+            return self._bootstrap_media(target_version, create_backup)
 
         logger.info(
             f"Migrating from version {current_version} to {target_version}"
@@ -815,6 +852,73 @@ class DatabaseMigrator:
             if version not in available_set
         ]
 
+    def _validate_media_source(self, conn: sqlite3.Connection, current_version: int) -> None:
+        """Recognize an empty file or a versioned Media database before upgrades."""
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+        from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.sqlite_helpers import (
+            MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION,
+        )
+
+        if current_version == 0:
+            existing = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' "
+                "AND name NOT IN ('schema_version', 'schema_migrations') LIMIT 1"
+            ).fetchone()
+            if existing:
+                raise MigrationError("Cannot initialize a non-empty, unversioned file as a Media database.")
+            return
+        if not self._sqlite_table_exists(conn, "Media") or not self._sqlite_table_exists(conn, "schema_version"):
+            raise MigrationError("The packaged migrations require a versioned Media database.")
+        # A successful migration ledger can predate a newer runtime's native schema.
+        native = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        for version in (current_version, native[0] if native else None):
+            if not isinstance(version, int):
+                raise MigrationError(f"Invalid Media schema version: {version!r}")
+            if version > MediaDatabase._CURRENT_SCHEMA_VERSION:
+                raise MigrationError(
+                    f"Media database version {version} is newer than supported ({MediaDatabase._CURRENT_SCHEMA_VERSION})."
+                )
+            if version < MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION:
+                raise MigrationError(
+                    f"Unsupported legacy Media schema version {version}. "
+                    "See Docs/Database_Migrations.md for recovery."
+                )
+
+    def _bootstrap_media(self, target_version: int, create_backup: bool) -> dict[str, Any]:
+        """Create the current schema through the same file-backed SQLite owner as startup."""
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+        current = MediaDatabase._CURRENT_SCHEMA_VERSION
+        if target_version != current:
+            raise MigrationError(f"A fresh Media database can only be initialized at the current version ({current}).")
+        backup_path = self.create_backup(f"before_initialization_to_v{current}") if create_backup else None
+        start = datetime.now(timezone.utc)
+        self._ensure_native_media_schema()
+        return {
+            "status": "success",
+            "previous_version": 0,
+            "current_version": current,
+            "target_version": target_version,
+            "migrations_applied": [],
+            "total_execution_time": (datetime.now(timezone.utc) - start).total_seconds(),
+            "backup_path": backup_path,
+        }
+
+    def _ensure_native_media_schema(self) -> None:
+        """Apply the current SQLite runtime schema, including the post-migration structures."""
+        from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+        from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+        from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=self.db_path))
+        try:
+            MediaDatabase(self.db_path, client_id="sqlite-migrator", backend=backend)
+        except DatabaseError as exc:
+            raise MigrationError(f"Media database initialization failed: {exc}") from exc
+        finally:
+            backend.get_pool().close_all()
+
     def _validate_migration_plan(
         self,
         *,
@@ -853,9 +957,21 @@ class DatabaseMigrator:
                 )
 
     def rollback_to_backup(self, backup_path: str):
-        """Restore database from backup"""
+        """Restore a snapshot whose sidecar identifies this database as its source."""
         backup_path_resolved = self._validate_backup_path(backup_path)
         backup_path_str = str(backup_path_resolved)
+        sidecar = Path(backup_path_str + ".json")
+        try:
+            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+            original = metadata["original_path"]
+            if not isinstance(original, str) or not Path(original).is_absolute():
+                raise ValueError("original_path must be an absolute path")
+            # The writer already stored the canonical source. Resolving that old
+            # path again would reinterpret a symlink created after the backup.
+            if Path(original) != Path(self.db_path):
+                raise MigrationError("Backup belongs to a different source database.")
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise MigrationError(f"Cannot verify backup source from {sidecar.name}: {exc}") from exc
 
         # Create a safety backup of current state
         safety_backup = self.create_backup("before_rollback")
