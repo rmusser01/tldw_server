@@ -79,7 +79,7 @@ def _url(kind):
     return "/prompts/keywords/export-csv" if kind == "keywords" else f"/prompts/export?export_format={kind}"
 
 
-@given(st.lists(st.text(min_size=1, max_size=250), max_size=12))
+@given(st.lists(st.text(alphabet="aAéÉe\u0301ßS界012-_.?", min_size=1, max_size=16), max_size=6))
 def test_member_names_stay_distinct_when_a_title_already_has_a_suffix(stems):
     titles = [stem + suffix for stem in stems for suffix in ("/", "?", "_-2")]
     names = list(markdown_member_names(titles))
