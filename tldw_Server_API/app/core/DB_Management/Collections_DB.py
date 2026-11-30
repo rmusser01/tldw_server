@@ -5542,11 +5542,13 @@ class CollectionsDatabase:
         return HighlightRow(**row)
 
     def update_highlight(self, highlight_id: int, patch: dict[str, Any]) -> HighlightRow:
-        if not patch:
-            return self.get_highlight(highlight_id)
-        fields = []
-        params: list[Any] = []
-        for key in (
+        """Apply a patch and return the current highlight to existing storage callers."""
+        row, _ = self.update_highlight_with_change(highlight_id, patch)
+        return row
+
+    def update_highlight_with_change(self, highlight_id: int, patch: dict[str, Any]) -> tuple[HighlightRow, bool]:
+        """Return the owned row and whether this patch changed it, for activity capture."""
+        writable = (
             "quote",
             "start_offset",
             "end_offset",
@@ -5557,18 +5559,24 @@ class CollectionsDatabase:
             "context_before",
             "context_after",
             "state",
-        ):
-            if key in patch and patch[key] is not None:
-                fields.append(f"{key} = ?")
-                params.append(patch[key])
-        if not fields:
-            return self.get_highlight(highlight_id)
-        params.extend([highlight_id, self.user_id])
-        q = f"UPDATE reading_highlights SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
-        if res.rowcount <= 0:
-            raise KeyError("highlight_not_found")
-        return self.get_highlight(highlight_id)
+        )
+        keys = [key for key in writable if key in patch and (patch[key] is not None or key in ("color", "note"))]
+        if keys:
+            backend = self.backend
+            # SQLite's null-safe comparison works on versions predating IS DISTINCT FROM.
+            distinct = "IS NOT" if backend.backend_type == BackendType.SQLITE else "IS DISTINCT FROM"
+            assignments = ", ".join(f"{key} = ?" for key in keys)
+            differences = " OR ".join(f"{key} {distinct} ?" for key in keys)
+            values = tuple(patch[key] for key in keys)
+            query = (
+                f"UPDATE reading_highlights SET {assignments} WHERE id = ? AND user_id = ? AND ({differences}) "  # nosec B608 -- fixed column and operator allowlists.
+                "RETURNING id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
+                "anchor_strategy, content_hash_ref, context_before, context_after, state"
+            )
+            updated = backend.execute(query, (*values, highlight_id, self.user_id, *values)).first
+            if updated:
+                return HighlightRow(**updated), True
+        return self.get_highlight(highlight_id), False
 
     def delete_highlight(self, highlight_id: int) -> bool:
         q = "DELETE FROM reading_highlights WHERE id = ? AND user_id = ?"
