@@ -14,10 +14,13 @@ from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
+from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.core.exceptions import DatabaseError as AuthnzDatabaseError
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services.scheduled_task_automation_service import ScheduledTaskAutomationService
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - fixtures
@@ -240,3 +243,75 @@ async def test_a_take_back_that_gives_up_leaves_the_automations_paused(lock_db, 
     assert [s.enabled for s in _schedules(lock_db.user_id)] == [False, False, False]
     assert _definition(lock_db.user_id).lifecycle == "paused"
     assert _triggers(lock_db.user_id)[0]["enabled"] == 0
+
+
+def _workflows_db():
+    """The workflows database as the sweep and the retry worker open it."""
+    return create_workflows_database(backend=get_content_backend_instance())
+
+
+async def test_take_back_drops_webhook_retries_and_keeps_queued_jobs(lock_db, monkeypatch, tmp_path):
+    uid, other = lock_db.user_id, lock_db.user_id + 1000
+    jobs = JobManager()  # JOBS_DB_PATH from take_back_stores_in_tmp
+    queued = jobs.create_job(domain="chatbooks", queue="default", job_type="export", payload={}, owner_user_id=str(uid))
+    wf = _workflows_db()
+    try:
+        for run_id, owner in (("mine", uid), ("theirs", other)):
+            wf.create_run(run_id=run_id, tenant_id="default", user_id=str(owner), inputs={})
+            wf.enqueue_webhook_dlq(tenant_id="default", run_id=run_id, url="https://hooks.example.test/x", body={})
+    finally:
+        wf.close()
+    meetings = MeetingsDatabase.for_user(uid)
+    try:
+        session_id = meetings.create_session(title="standup", meeting_type="standup")
+        dispatch_ids = [
+            meetings.record_integration_dispatch(
+                session_id=session_id, integration_type="webhook", status=status, payload_json={}
+            )
+            for status in ("queued", "retrying")
+        ]
+    finally:
+        meetings.close_connection()
+
+    report = await _take_back(lock_db)
+
+    assert report.removed["webhook_retry"] == 3 and report.not_checked == set()
+    assert jobs.get_job(queued["id"])["status"] == "queued"
+    wf = _workflows_db()
+    try:
+        assert [row["run_id"] for row in wf.list_webhook_dlq_all()] == ["theirs"]
+    finally:
+        wf.close()
+    meetings = MeetingsDatabase.for_user(uid)
+    try:
+        rows = [meetings.get_integration_dispatch(dispatch_id=dispatch_id) for dispatch_id in dispatch_ids]
+    finally:
+        meetings.close_connection()
+    assert [(row["status"], row["last_error"]) for row in rows] == [("failed", "account_taken_back")] * 2
+
+
+async def test_take_back_cancels_the_accounts_active_workflow_runs(lock_db, monkeypatch, tmp_path):
+    uid, other = str(lock_db.user_id), str(lock_db.user_id + 1000)
+    arranged = (("running", uid, "running"), ("waiting", uid, "waiting_human"), ("done", uid, "succeeded"),
+                ("theirs", other, "running"))
+    wf = _workflows_db()
+    try:
+        for run_id, owner, status in arranged:
+            wf.create_run(run_id=run_id, tenant_id="default", user_id=owner, inputs={})
+            wf.update_run_status(run_id, status=status)
+    finally:
+        wf.close()
+
+    report = await _take_back(lock_db)
+
+    assert sorted(p.item_id for p in report.paused if p.kind == "workflow_run") == ["running", "waiting"]
+    assert report.not_checked == set()
+    wf = _workflows_db()
+    try:
+        runs = {run_id: wf.get_run(run_id) for run_id, _owner, _status in arranged}
+    finally:
+        wf.close()
+    assert [(runs[r].status, runs[r].status_reason) for r in ("running", "waiting")] == [
+        ("cancelled", "owner_blocked")
+    ] * 2
+    assert (runs["done"].status, runs["theirs"].status) == ("succeeded", "running")

@@ -1,8 +1,9 @@
 """What a take-back undoes besides the address (TASK-15683): the automations and links an intruder set up.
 
 ``sweep_account`` runs inside the take-back, under its fresh security lock and before the address is restored.
-Every enabled or configured automation of the account is paused, whatever its age; Telegram links made in the
-take-back's window are removed. Each kind runs on its own: a store that cannot be reached is logged and named in
+Every enabled or configured automation of the account is paused and every active workflow run cancelled, whatever
+its age; Telegram links made in the take-back's window are removed and the webhook retries the lock held are
+dropped (queued jobs are left alone). Each kind runs on its own: a store that cannot be reached is logged and named in
 ``SweepReport.not_checked`` and never fails the take-back. A cancellation is not caught, so the account stays
 locked and the next take-back sweeps again.
 
@@ -21,19 +22,24 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import UserRegistrationException
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
-from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabaseError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase, MeetingsDatabaseError
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError, StoragePathValidationError
 
 TAKE_BACK_ACTOR = "account-take-back"
+TAKEN_BACK_ERROR = "account_taken_back"  # the last_error of a meetings dispatch the sweep failed
 _PAGE = 200
+_RETRY_PAGE = 100
+_ACTIVE_RUN_STATUSES = ("queued", "running", "paused", "waiting_human", "waiting_approval")
 
 # A copy of account_lock._ACCOUNT_LOCK_NONCRITICAL_EXCEPTIONS plus what the per-user stores raise; no BaseException
 # member, so a cancellation propagates.
@@ -147,6 +153,104 @@ def disable_agent_triggers(user_id: int) -> list[PausedItem]:
         db.close()  # its thread-local connection is otherwise never closed
 
 
+def _open_workflows_db() -> Any:
+    """The workflows database as the webhook retry worker opens it (imported here: DB_Manager is heavy)."""
+    from tldw_Server_API.app.core.DB_Management.DB_Manager import (
+        create_workflows_database,
+        get_content_backend_instance,
+    )
+
+    return create_workflows_database(backend=get_content_backend_instance())
+
+
+def _close_workflows_db(db: Any) -> None:
+    # On PostgreSQL close() closes the shared content pool; only a SQLite handle is this call's own.
+    if db.backend_type != BackendType.POSTGRESQL:
+        db.close()
+
+
+def drop_webhook_retries(user_id: int) -> int:
+    """Delete the user's pending workflow webhook retries and fail their due meetings dispatches (worker thread).
+
+    Reads every retry row and its run: rows exist only for failed deliveries, so the table is small.
+    """
+    owner = str(user_id)
+    dropped = 0
+    db = _open_workflows_db()
+    try:
+        offset = 0  # advances by the rows kept: a deleted row shifts the ones after it
+        while True:
+            page = db.list_webhook_dlq_all(limit=_RETRY_PAGE, offset=offset)
+            for row in page:
+                run = db.get_run(str(row.get("run_id") or ""))
+                if run is not None and str(run.user_id) == owner:
+                    db.delete_webhook_dlq(dlq_id=int(row["id"]))
+                    dropped += 1
+                else:
+                    offset += 1
+            if len(page) < _RETRY_PAGE:
+                break
+    finally:
+        _close_workflows_db(db)
+    if not DatabasePaths.get_media_db_path(user_id).exists():
+        return dropped
+    meetings = MeetingsDatabase.for_user(user_id)
+    try:
+        for status in ("queued", "retrying"):  # a "processing" dispatch is claimed by a worker and left alone
+            while True:
+                rows = meetings.list_integration_dispatches(status=status, user_id=user_id, limit=_PAGE, offset=0)
+                failed = sum(
+                    1
+                    for row in rows
+                    if meetings.update_integration_dispatch(
+                        dispatch_id=int(row["id"]),
+                        status="failed",
+                        attempts=int(row.get("attempts") or 0),
+                        last_error=TAKEN_BACK_ERROR,
+                        user_id=user_id,
+                    )
+                )
+                dropped += failed
+                if len(rows) < _PAGE or not failed:  # a failed row leaves the filter, so the offset stays 0
+                    break
+    finally:
+        meetings.close_connection()
+    return dropped
+
+
+def cancel_active_workflow_runs(user_id: int) -> list[PausedItem]:
+    """Cancel the user's workflow runs that are still active (worker thread).
+
+    A blocked owner's run is otherwise cancelled only at its next start, resume or step attempt, so a run that is
+    mid-step or waiting would go on after the unlock. The reason is the lock's: the engine sends no completion
+    webhook for a run cancelled with it. Only tenant "default" is read: the users table holds no tenant claim.
+    """
+    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
+
+    db = _open_workflows_db()
+    try:
+        engine = WorkflowEngine(db=db)
+        cancelled: list[PausedItem] = []
+        offset = 0  # advances by the runs kept: a cancelled run leaves the status filter
+        while True:
+            runs = db.list_runs(
+                tenant_id="default",
+                user_id=str(user_id),
+                statuses=list(_ACTIVE_RUN_STATUSES),
+                limit=_RETRY_PAGE,
+                offset=offset,
+            )
+            for run in runs:
+                if engine.cancel(run.run_id, reason=blocked_owners.OWNER_BLOCKED_REASON) == "applied":
+                    cancelled.append(PausedItem("workflow_run", run.run_id, run.run_id))
+                else:
+                    offset += 1
+            if len(runs) < _RETRY_PAGE:
+                return cancelled
+    finally:
+        _close_workflows_db(db)
+
+
 async def _sweep_kind(user_id: int, report: SweepReport, kind: str, work: Callable[[], Awaitable[None]]) -> None:
     """Run one kind; a store error is logged and, unless an earlier attempt completed the kind, reported."""
     try:
@@ -175,7 +279,14 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
         if count:
             report.removed["telegram_link"] = report.removed.get("telegram_link", 0) + count
 
+    async def retries() -> None:
+        count = await asyncio.to_thread(drop_webhook_retries, user_id)
+        if count:
+            report.removed["webhook_retry"] = report.removed.get("webhook_retry", 0) + count
+
     await _sweep_kind(user_id, report, "workflow_schedule", _paused(pause_workflow_schedules))
     await _sweep_kind(user_id, report, "scheduled_task", _paused(pause_scheduled_tasks))
     await _sweep_kind(user_id, report, "agent_trigger", _paused(disable_agent_triggers))
     await _sweep_kind(user_id, report, "telegram_link", telegram)
+    await _sweep_kind(user_id, report, "webhook_retry", retries)
+    await _sweep_kind(user_id, report, "workflow_run", _paused(cancel_active_workflow_runs))
