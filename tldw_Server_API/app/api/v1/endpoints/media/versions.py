@@ -18,6 +18,7 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
@@ -42,12 +43,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
-    update_version_safe_metadata_in_transaction,
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    DocumentVersionsRepository,
 )
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(tags=["Media Versioning"])
 
@@ -72,6 +72,53 @@ _MEDIA_VERSIONS_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     json.JSONDecodeError,
 )
+
+
+def _normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Validate public identifiers before mutating any version or index row."""
+    try:
+        return normalize_safe_metadata(metadata)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+def _apply_version_metadata(
+    db: Any,
+    media_id: int,
+    body: MetadataPatchRequest | AdvancedVersionUpsertRequest,
+    *,
+    version_number: int | None = None,
+) -> MediaDetailResponse:
+    """Apply a metadata request and return the usual rich Media detail response."""
+    advanced = isinstance(body, AdvancedVersionUpsertRequest)
+    metadata = _normalized_metadata(body.safe_metadata) if body.safe_metadata is not None else None
+    try:
+        found = DocumentVersionsRepository.from_legacy_db(db).update_metadata(
+            media_id,
+            metadata,
+            version_number=version_number,
+            merge=body.merge,
+            new_version=version_number is None and body.new_version,
+            content=body.content if advanced else None,
+            prompt=body.prompt if advanced else None,
+            analysis_content=body.analysis_content if advanced else None,
+            null_if_empty=advanced,
+        )
+    except InputError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Document version changed during update") from exc
+    if not found:
+        detail = "No active version found for this media." if version_number is None else "Version not found"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+
+    details = get_full_media_details_rich(
+        db=db, media_id=media_id, include_content=True, include_versions=True, include_version_content=False
+    )
+    if not details:
+        detail = "Media not found after version upsert" if advanced else "Media not found after metadata update"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+    return MediaDetailResponse(**details)
 
 
 @router.get(
@@ -332,24 +379,17 @@ async def create_version(
                 detail="Media not found or deleted",
             )
 
+        normalized = _normalized_metadata(request_body.safe_metadata) if request_body.safe_metadata is not None else None
         with db.transaction():
             safe_metadata_json: str | None = None
-            if request_body.safe_metadata is not None:
+            if normalized is not None:
                 try:
                     safe_metadata_json = _json.dumps(
-                        request_body.safe_metadata,
+                        normalized,
                         ensure_ascii=False,
                     )
-                except Exception as exc:
-                    logger.warning(
-                        "Invalid safe_metadata for media {} on create_version: {}",
-                        media_id,
-                        exc,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="safe_metadata is not JSON-serializable",
-                    ) from exc
+                except (TypeError, ValueError) as exc:
+                    raise InputError("safe_metadata is not JSON-serializable") from exc
 
             result_dict = db.create_document_version(
                 media_id=media_id,
@@ -647,6 +687,7 @@ async def rollback_version(
     "/{media_id:int}/metadata",
     tags=["Media Management"],
     summary="Update safe metadata for the latest version",
+    responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
 )
 async def patch_metadata(
@@ -657,90 +698,8 @@ async def patch_metadata(
     """
     Update safe_metadata on the latest active version or create a new version.
     """
-    import json as _json
-
     try:
-        try:
-            normalized = normalize_safe_metadata(body.safe_metadata or {})
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-
-        latest = get_document_version(
-            db,
-            media_id=media_id,
-            version_number=None,
-            include_content=True,
-        )
-        if not latest:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No active version found for this media.",
-            )
-
-        existing = latest.get("safe_metadata")
-        if isinstance(existing, str):
-            try:
-                existing = _json.loads(existing)
-            except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-                existing = None
-        if not isinstance(existing, dict):
-            existing = {}
-
-        new_meta: dict[str, Any] = dict(existing)
-        if body.merge:
-            new_meta.update(normalized)
-        else:
-            new_meta = dict(normalized)
-
-        try:
-            new_meta_json = _json.dumps(new_meta, ensure_ascii=False)
-        except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="safe_metadata is not JSON-serializable",
-            ) from None
-
-        if body.new_version:
-            with db.transaction():
-                db.create_document_version(
-                    media_id=media_id,
-                    content=latest.get("content") or "",
-                    prompt=latest.get("prompt"),
-                    analysis_content=latest.get("analysis_content"),
-                    safe_metadata=new_meta_json,
-                )
-        else:
-            dv_id = latest.get("id")
-            if not dv_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Latest version record missing identifier",
-                )
-            with db.transaction() as conn:
-                update_version_safe_metadata_in_transaction(
-                    db=db,
-                    dv_id=dv_id,
-                    safe_metadata_json=new_meta_json,
-                    merged_metadata=new_meta,
-                    connection=conn,
-                )
-
-        details = get_full_media_details_rich(
-            db=db,
-            media_id=media_id,
-            include_content=True,
-            include_versions=True,
-            include_version_content=False,
-        )
-        if not details:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Media not found after metadata update",
-            )
-        return MediaDetailResponse(**details)
+        return _apply_version_metadata(db, media_id, body)
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive
@@ -757,6 +716,7 @@ async def patch_metadata(
 @router.put(
     "/{media_id:int}/versions/{version_number:int}/metadata",
     summary="Set safe metadata for a specific version",
+    responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
 )
 async def put_version_metadata(
@@ -768,80 +728,8 @@ async def put_version_metadata(
     """
     Set or merge safe_metadata JSON on a specific active version.
     """
-    import json as _json
-
     try:
-        try:
-            normalized = normalize_safe_metadata(body.safe_metadata or {})
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
-
-        version_dict = get_document_version(
-            db,
-            media_id=media_id,
-            version_number=version_number,
-            include_content=False,
-        )
-        if not version_dict:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Version not found",
-            )
-
-        dv_id = version_dict.get("id")
-        if not dv_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Version ID missing for metadata update",
-            )
-        existing = version_dict.get("safe_metadata")
-        if isinstance(existing, str):
-            try:
-                existing = _json.loads(existing)
-            except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-                existing = None
-        if not isinstance(existing, dict):
-            existing = {}
-
-        new_meta: dict[str, Any] = dict(existing)
-        if body.merge:
-            new_meta.update(normalized)
-        else:
-            new_meta = dict(normalized)
-
-        try:
-            smj = _json.dumps(new_meta, ensure_ascii=False)
-        except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="safe_metadata is not JSON-serializable",
-            ) from None
-
-        with db.transaction() as conn:
-            update_version_safe_metadata_in_transaction(
-                db=db,
-                dv_id=dv_id,
-                safe_metadata_json=smj,
-                merged_metadata=new_meta,
-                connection=conn,
-            )
-
-        details = get_full_media_details_rich(
-            db=db,
-            media_id=media_id,
-            include_content=True,
-            include_versions=True,
-            include_version_content=False,
-        )
-        if not details:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Media not found after metadata update",
-            )
-        return MediaDetailResponse(**details)
+        return _apply_version_metadata(db, media_id, body, version_number=version_number)
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive
@@ -859,6 +747,7 @@ async def put_version_metadata(
 @router.post(
     "/{media_id:int}/versions/advanced",
     summary="Create or update version with content + safe metadata",
+    responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
 )
 async def create_or_update_version_advanced(
@@ -869,111 +758,8 @@ async def create_or_update_version_advanced(
     """
     Convenience endpoint to create a new version or update latest metadata.
     """
-    import json as _json
-
     try:
-        normalized: dict[str, Any] | None = None
-        if body.safe_metadata is not None:
-            try:
-                normalized = normalize_safe_metadata(body.safe_metadata)
-            except ValueError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(exc),
-                ) from exc
-
-        latest = get_document_version(
-            db,
-            media_id=media_id,
-            version_number=None,
-            include_content=True,
-        )
-        if not latest:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No active version found for this media.",
-            )
-
-        if not body.new_version and (
-            body.content is not None or body.prompt is not None or body.analysis_content is not None
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="When new_version=false, only safe_metadata updates are allowed",
-            )
-
-        latest_sm = latest.get("safe_metadata")
-        if isinstance(latest_sm, str):
-            try:
-                latest_sm = _json.loads(latest_sm)
-            except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-                latest_sm = None
-        if not isinstance(latest_sm, dict):
-            latest_sm = {}
-
-        if body.safe_metadata is not None:
-            if normalized is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="safe_metadata normalization failed",
-                )
-            if body.merge:
-                merged_sm = dict(latest_sm)
-                merged_sm.update(normalized)
-            else:
-                merged_sm = dict(normalized)
-        else:
-            merged_sm = dict(latest_sm)
-
-        try:
-            smj = _json.dumps(merged_sm, ensure_ascii=False) if merged_sm else None
-        except _MEDIA_VERSIONS_COERCE_EXCEPTIONS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="safe_metadata is not JSON-serializable",
-            ) from None
-
-        if body.new_version:
-            content = body.content if body.content is not None else (latest.get("content") or "")
-            prompt = body.prompt if body.prompt is not None else latest.get("prompt")
-            analysis = body.analysis_content if body.analysis_content is not None else latest.get("analysis_content")
-            with db.transaction():
-                db.create_document_version(
-                    media_id=media_id,
-                    content=content,
-                    prompt=prompt,
-                    analysis_content=analysis,
-                    safe_metadata=smj,
-                )
-        else:
-            dv_id = latest.get("id")
-            if not dv_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Latest version record missing identifier",
-                )
-            with db.transaction() as conn:
-                update_version_safe_metadata_in_transaction(
-                    db=db,
-                    dv_id=dv_id,
-                    safe_metadata_json=smj,
-                    merged_metadata=merged_sm,
-                    connection=conn,
-                )
-
-        details = get_full_media_details_rich(
-            db=db,
-            media_id=media_id,
-            include_content=True,
-            include_versions=True,
-            include_version_content=False,
-        )
-        if not details:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Media not found after version upsert",
-            )
-        return MediaDetailResponse(**details)
+        return _apply_version_metadata(db, media_id, body)
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive

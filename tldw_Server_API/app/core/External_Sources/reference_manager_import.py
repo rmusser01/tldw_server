@@ -10,13 +10,16 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    get_document_version,
     get_media_by_hash,
     get_media_repository,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    DocumentVersionsRepository,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
     update_version_safe_metadata_in_transaction,
 )
+from tldw_Server_API.app.core.exceptions import ReferenceImportError
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     get_reference_item_binding,
     upsert_reference_item_binding,
@@ -30,7 +33,6 @@ from tldw_Server_API.app.core.External_Sources.reference_manager_types import (
     ReferenceAttachmentCandidate,
 )
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
-from tldw_Server_API.app.core.exceptions import ReferenceImportError
 
 _REFERENCE_CANONICAL_FIELDS = (
     "provider",
@@ -288,27 +290,25 @@ def _merge_missing_reference_metadata(
     media_id: int,
     incoming_safe_metadata: dict[str, Any],
 ) -> None:
-    latest_version = get_document_version(media_db, media_id=media_id)
-    if not latest_version or latest_version.get("id") is None:
-        return
-    existing_safe_metadata = _load_safe_metadata(latest_version.get("safe_metadata"))
-    normalized_existing_safe_metadata = _normalize_existing_safe_metadata_for_merge(existing_safe_metadata)
-    normalized_incoming_safe_metadata = normalize_safe_metadata(dict(incoming_safe_metadata or {}))
-    merged_safe_metadata = dict(normalized_existing_safe_metadata)
-    for key, value in normalized_incoming_safe_metadata.items():
-        if value in (None, ""):
-            continue
-        if merged_safe_metadata.get(key) in (None, ""):
-            merged_safe_metadata[key] = value
-    if merged_safe_metadata == normalized_existing_safe_metadata:
-        return
-    with media_db.transaction() as connection:
+    repository = DocumentVersionsRepository.from_legacy_db(media_db)
+    with repository.active_version_for_update(media_id) as (connection, latest_version):
+        if not latest_version:
+            return
+        existing = _normalize_existing_safe_metadata_for_merge(_load_safe_metadata(latest_version.get("safe_metadata")))
+        incoming = normalize_safe_metadata(incoming_safe_metadata)
+        merged_safe_metadata = dict(existing)
+        for key, value in incoming.items():
+            if value not in (None, "") and existing.get(key) in (None, ""):
+                merged_safe_metadata[key] = value
+        if merged_safe_metadata == existing:
+            return
         update_version_safe_metadata_in_transaction(
             db=media_db,
             dv_id=int(latest_version["id"]),
             safe_metadata_json=json.dumps(merged_safe_metadata, ensure_ascii=False),
             merged_metadata=merged_safe_metadata,
             connection=connection,
+            expected_version=latest_version["version"],
         )
 
 

@@ -1,16 +1,30 @@
-"""Package-owned helper for safe-metadata writes (moved from core/Utils/metadata_utils.py, TASK-13950.12)."""
+"""Transaction-local document version metadata and identifier index writes."""
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
-from datetime import datetime
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError
+
+
+@contextmanager
+def version_write_savepoint(db: Any, connection: Any) -> Iterator[None]:
+    """Keep a failed version and identifier write out of the caller's transaction."""
+    db.execute_query("SAVEPOINT document_version_write", (), connection=connection)
+    try:
+        yield
+    except BaseException:
+        db.execute_query("ROLLBACK TO SAVEPOINT document_version_write", (), connection=connection)
+        raise
+    finally:
+        db.execute_query("RELEASE SAVEPOINT document_version_write", (), connection=connection)
 
 
 def update_version_safe_metadata_in_transaction(
@@ -19,88 +33,63 @@ def update_version_safe_metadata_in_transaction(
     safe_metadata_json: str | None,
     merged_metadata: Mapping[str, Any],
     connection: Any,
+    *,
+    expected_version: int | None = None,
 ) -> None:
+    """Update one live version and index its metadata on the caller's transaction."""
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    query = """
+        UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=?
+        WHERE id=? AND deleted=0 AND EXISTS (
+            SELECT 1 FROM Media m WHERE m.id=DocumentVersions.media_id
+            AND m.deleted=0 AND m.is_trash=0 AND m.system_operation_id IS NULL
+        )
     """
-    Update DocumentVersions.safe_metadata (and bump version/last_modified)
-    for a specific version and keep the identifier index in sync.
+    params = [safe_metadata_json, now, dv_id]
+    if expected_version is not None:
+        query += " AND version=?"
+        params.append(expected_version)
+    with version_write_savepoint(db, connection):
+        cursor = db.execute_query(query, tuple(params), connection=connection)
+        if cursor.rowcount != 1:
+            raise ConflictError(entity="DocumentVersions", identifier=dv_id)
+        write_version_identifiers(db, dv_id, merged_metadata, connection)
 
-    This helper encapsulates the repeated SQL + identifier upsert logic used
-    by the safe-metadata write endpoints.
+
+def write_version_identifiers(db: Any, dv_id: int, metadata: Mapping[str, Any], connection: Any) -> None:
+    """Persist identifiers with the version, tolerating historical stores without this index."""
+    backend = db.backend_type() if callable(db.backend_type) else db.backend_type
+    postgres = backend == BackendType.POSTGRESQL
+    sql = """
+        INSERT INTO DocumentVersionIdentifiers (dv_id, doi, pmid, pmcid, arxiv_id, s2_paper_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (dv_id) DO UPDATE SET doi=EXCLUDED.doi, pmid=EXCLUDED.pmid, pmcid=EXCLUDED.pmcid,
+            arxiv_id=EXCLUDED.arxiv_id, s2_paper_id=EXCLUDED.s2_paper_id
     """
+    params = (
+        dv_id,
+        metadata.get("doi") or metadata.get("DOI"),
+        metadata.get("pmid") or metadata.get("PMID"),
+        metadata.get("pmcid") or metadata.get("PMCID"),
+        metadata.get("arxiv_id") or metadata.get("arxiv") or metadata.get("arXiv") or metadata.get("ArXiv"),
+        metadata.get("s2_paper_id") or metadata.get("paperId"),
+    )
+    # PostgreSQL needs a savepoint to continue the version write after a missing legacy index.
     try:
-        now_ts = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    except Exception:  # pragma: no cover - extremely unlikely
-        now_ts = None
-
-    if now_ts is not None:
-        db.execute_query(
-            "UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=? WHERE id=? AND deleted=0",
-            (safe_metadata_json, now_ts, dv_id),
-            connection=connection,
-        )
-    else:
-        db.execute_query(
-            "UPDATE DocumentVersions SET safe_metadata=?, version=version+1 WHERE id=? AND deleted=0",
-            (safe_metadata_json, dv_id),
-            connection=connection,
-        )
-
-    def _identifier_index_failure_is_compatible(exc: Exception) -> bool:
-        """Return whether an identifier index error matches legacy-compatible failures."""
-        message = str(exc or "").lower()
-        compatible_markers = (
-            "no such table",
-            "does not exist",
-            "undefined table",
-            "unsupported upsert",
-        )
-        return any(marker in message for marker in compatible_markers)
-
-    # Maintain identifier index using backend-specific upsert.
-    # Accept both canonical and legacy key variants for robustness.
-    try:
-        doi = merged_metadata.get("doi") or merged_metadata.get("DOI")
-        pmid = merged_metadata.get("pmid") or merged_metadata.get("PMID")
-        pmcid = merged_metadata.get("pmcid") or merged_metadata.get("PMCID")
-        arxiv = (
-            merged_metadata.get("arxiv_id")
-            or merged_metadata.get("arxiv")
-            or merged_metadata.get("ArXiv")
-        )
-        s2id = merged_metadata.get("s2_paper_id") or merged_metadata.get("paperId")
-        backend = db.backend_type() if callable(db.backend_type) else db.backend_type
-        if backend == BackendType.POSTGRESQL:
-            ident_sql = (
-                "INSERT INTO DocumentVersionIdentifiers (dv_id, doi, pmid, pmcid, arxiv_id, s2_paper_id) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT (dv_id) DO UPDATE SET "
-                "doi = EXCLUDED.doi, pmid = EXCLUDED.pmid, pmcid = EXCLUDED.pmcid, "
-                "arxiv_id = EXCLUDED.arxiv_id, s2_paper_id = EXCLUDED.s2_paper_id"
-            )
-        else:
-            ident_sql = (
-                "INSERT OR REPLACE INTO DocumentVersionIdentifiers (dv_id, doi, pmid, pmcid, arxiv_id, s2_paper_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)"
-            )
-        db.execute_query(
-            ident_sql,
-            (dv_id, doi, pmid, pmcid, arxiv, s2id),
-            connection=connection,
-        )
+        with connection.transaction() if postgres else nullcontext():
+            result = db.execute_query(sql, params, connection=connection)
+            if result.rowcount != 1:
+                raise DatabaseError("Document version identifier write did not affect one row")
     except (sqlite3.OperationalError, DatabaseError) as exc:
-        # Missing identifier table or unsupported upsert is not fatal.
-        if not _identifier_index_failure_is_compatible(exc):
+        message = str(exc).lower()
+        missing_index = "documentversionidentifiers" in message and (
+            "no such table" in message or "does not exist" in message or "undefined table" in message
+        )
+        if postgres:
+            # The native backend redacts driver errors. Verify the relation after the savepoint rollback.
+            missing_index = db.execute_query(
+                "SELECT to_regclass('documentversionidentifiers') IS NULL AS absent", connection=connection
+            ).fetchone()["absent"]
+        if not missing_index and "unsupported upsert" not in message:
             raise
-        logger.debug(
-            'Identifier index update skipped (missing table/unsupported upsert) for dv_id={}: {}',
-            dv_id,
-            exc,
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.error(
-            'Identifier index update failed for dv_id={}: {}',
-            dv_id,
-            exc,
-            exc_info=True,
-        )
-        raise
+        logger.debug("Identifier index unavailable on legacy store for document version {}", dv_id)
