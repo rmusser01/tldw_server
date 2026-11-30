@@ -9,6 +9,7 @@ labels:
 references:
 - TASK-15723.415
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3828
 ---
 
 ## Description
@@ -29,6 +30,7 @@ TASK-15723.415 persists on dev. With the real appearance controls at 1.5, a nest
 ADR assessment: the shared existing preference and renderer continue to own typography. Fixing how descendant em units inherit the preference introduces no new API, persistence, design-system rule or ADR. Stages: reproduce native scaling in the real control and renderer, cover the inheritance contract, then verify both client styles and phone/desktop metrics.
 Red native receipt on c5549047dd: canonical compiled WebUI Tailwind CSS and actual SystemSettings + Markdown, at 390px. The default chain is 16/16/16/14px; five clicks yield 24/36/54/70.875px and a nested list grows to 54px. The public provider is mounted by both WebUI AppProviders and the shared extension AppShell.
 Changed only descendant em declarations; the proportional root, variants, text utilities and storage controls are unchanged. The permanent mounted regression failed on the old quote size and now passes with live change, persisted value and remount checks. Chromium exercised actual SystemSettings buttons, both Safe and compatibility Markdown renderers, the real web storage shim and separately compiled production WebUI/extension Tailwind configurations in a small isolated document. At widths 390/1440, scale 1.5 yielded 24/24/24/21 CSS px; at 1.0 returned to 16/16/16/14; at 0.8 and 2.0 code measured 11.2/28px. Verified all heading levels, nested ordered/unordered lists, six prose variants, figcaption, ordinary text-sm utility, full document navigation and reload. Each stylesheet recorded 28 measurements of 12 elements plus variants. The browser fixture used shared components and synthetic content; it did not launch an installed extension. 40 WebUI tests across eight suites and 63 shared tests across eleven suites passed, plus scoped TypeScript and ESLint. Bandit is inapplicable to the TypeScript-only diff.
+Review PR #3828 against dev contains the verified typography correction and mounted preference tests at a23fac8ccc642659c4a152f1e128756f6c7a9529.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
