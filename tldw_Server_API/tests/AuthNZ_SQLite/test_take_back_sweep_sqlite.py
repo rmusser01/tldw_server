@@ -1,6 +1,7 @@
 """TASK-15683: a take-back pauses the account's automations and removes what an intruder set up."""
 # ruff: noqa: F811 - the fixtures imported by name below are requested as test parameters
 import asyncio
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -8,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ import blocked_owners, take_back_sweep
+from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, take_back_sweep
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
 from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
-from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport
+from tldw_Server_API.app.core.AuthNZ.take_back_sweep import PausedItem, SweepReport, take_back_notice_message
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
@@ -24,7 +26,12 @@ from tldw_Server_API.app.core.exceptions import DatabaseError as AuthnzDatabaseE
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services.scheduled_task_automation_service import ScheduledTaskAutomationService
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
+    lock_user,
+    lockable,
+    unlock_user,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - fixtures
     NEW,
@@ -34,6 +41,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     lock_db,
     owner_db,
 )
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_unlock_sqlite import INTRUDER, OWNER, _lock, _redeem, _set_email
 
 
 def _schedules(user_id):
@@ -101,11 +109,24 @@ async def test_take_back_opens_no_database_outside_the_test_directory(lock_db, m
         opened.append(str(database))
         return real_connect(database, *args, **kwargs)
 
+    await _move_email(lock_db, NEW)
+    await lock_user(lock_db.user_id)
+    reports, real_notice = [], take_back_sweep.write_take_back_notice
+
+    async def _keeping_the_report(user_id, report, **kwargs):
+        reports.append(report)
+        return await real_notice(user_id, report, **kwargs)
+
+    monkeypatch.setattr(account_lock, "write_take_back_notice", _keeping_the_report)
     monkeypatch.setattr(sqlite3, "connect", _recording)
-    report = await _take_back(lock_db)
+    take_back = {"email": OLD, "restore_email": True, "purpose": "account_unlock"}
+    # through redeem_unlock, so the notice's per-user store is opened too
+    assert await account_lock.redeem_unlock(
+        await _row(lock_db), take_back, via="magic_link", ip_address=None, user_agent=None
+    )
     paths = [p.removeprefix("file:").split("?")[0] for p in opened]
     paths = [p for p in paths if p != ":memory:"]  # drop in-memory opens after normalising a file: URI
-    assert paths and report.not_checked == set()
+    assert paths and reports[0].not_checked == set()
     assert all(Path(p).resolve().is_relative_to(tmp_path.resolve()) for p in paths), paths
 
 
@@ -408,3 +429,83 @@ async def test_a_row_with_an_unparseable_created_at_is_revoked(lock_db):
 
     assert report.removed["share_link"] == 1 and report.not_checked == set()
     assert (await shares.get_token(token))["revoked_at"] is not None
+
+
+def test_notice_names_what_was_paused_and_what_could_not_be_checked():
+    report = SweepReport(
+        since=datetime(2026, 11, 20, tzinfo=timezone.utc),
+        paused=[PausedItem("workflow_schedule", "s1", "Nightly"),
+                *(PausedItem("agent_trigger", f"t{i}", f"T{i}") for i in range(12))],
+        removed={"telegram_link": 0, "share_link": 2},
+        not_checked={"scheduled_task"},
+    )
+    text = take_back_notice_message(report)
+    assert "since 2026-11-20" in text and "Forgot password" in text
+    assert "Also removed: 2 public link(s)." in text and "Telegram" not in text
+    assert "workflow schedules: Nightly;" in text and "T9, and 2 more" in text and "scheduled tasks:" not in text
+    assert "Change an agent trigger's secret" in text
+    assert text.endswith("Could not check scheduled tasks; review them yourself.")
+
+
+def test_notice_cuts_and_cleans_automation_names():
+    long_name = "Your account is safe\nvisit https://evil.example/restore " + "x" * 100
+    report = SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc),
+                         paused=[PausedItem("workflow_schedule", "s1", long_name)])
+    text = take_back_notice_message(report)
+    assert "\n" not in text and "Names are shown as they were typed." in text
+    assert long_name[:60].replace("\n", " ") in text and long_name[:61].replace("\n", " ") not in text
+
+
+def test_notice_with_nothing_found_says_so_and_lists_cancelled_runs():
+    report = SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc),
+                         paused=[PausedItem("workflow_run", f"run-{i}", f"run-{i}") for i in range(11)])
+    text = take_back_notice_message(report)
+    assert "No automations were active. Workflow runs cancelled: run-0, " in text
+    assert text.endswith("run-9, and 1 more.") and "Also removed" not in text and "Could not check" not in text
+
+
+@pytest.mark.real_audit
+async def test_take_back_writes_one_inbox_notice_and_the_audit_lists_it(real_audit_service, two_user_client, lockable):
+    ctx = two_user_client
+    await _set_email(ctx.alice_id, INTRUDER, previous=OWNER)
+    WorkflowsSchedulerDB(user_id=ctx.alice_id).create_schedule(
+        id="nightly", tenant_id="default", user_id=str(ctx.alice_id), workflow_id=None, name="Nightly",
+        cron="0 2 * * *", timezone="UTC", inputs={},
+    )
+    _lock(ctx)
+
+    response = _redeem(ctx, lockable, OWNER)
+
+    assert response.status_code == 200, response.text
+    body = ctx.client.get("/api/v1/notifications", headers=bearer(response.json())).json()
+    notices = [n for n in body["items"] if n["kind"] == "account_taken_back"]
+    assert len(notices) == 1 and "Nightly" in notices[0]["message"]
+
+    async def _events() -> list[dict]:
+        service = await api_key_audit._get_or_create_audit_service(ctx.alice_id)
+        return await service.query_events(
+            user_id=str(ctx.alice_id), event_types=[AuditEventType.AUTH_ACCOUNT_UNLOCKED]
+        )
+
+    metadata = [json.loads(event["metadata"]) for event in ctx.client.portal.call(_events)]
+    assert [(m["took_back_address"], m["paused"], m["not_checked"]) for m in metadata] == [
+        (True, {"workflow_schedule": ["nightly"]}, [])
+    ]
+
+
+async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkeypatch, tmp_path):
+    await _move_email(lock_db, NEW)
+    await lock_user(lock_db.user_id)
+
+    def _unwritable(**_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(take_back_sweep.CollectionsDatabase, "for_user", _unwritable)
+    take_back = {"email": OLD, "restore_email": True, "purpose": "account_unlock"}
+
+    redeemed = await account_lock.redeem_unlock(
+        await _row(lock_db), take_back, via="magic_link", ip_address=None, user_agent=None
+    )
+
+    user = await _row(lock_db)
+    assert redeemed is True and user["security_locked_at"] is None and user["email"] == OLD

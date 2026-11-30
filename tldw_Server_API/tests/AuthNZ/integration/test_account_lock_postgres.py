@@ -415,7 +415,10 @@ async def test_link_to_previous_address_takes_the_account_back_pg(lock_db, unloc
     assert await magic_link_email_allowed(row, intruder) is False  # the newer address's link is dead
     assert await magic_link_email_current(lock_db.user_id, owner) is True
     assert await magic_link_email_current(lock_db.user_id, intruder) is False
-    assert unlock_audit == [("auth.account.unlocked", {"via": "magic_link", "took_back_address": True})]
+    swept_nothing = {"paused": {}, "removed": {}, "not_checked": []}  # the take-back's sweep found nothing to pause
+    assert unlock_audit == [
+        ("auth.account.unlocked", {"via": "magic_link", "took_back_address": True, **swept_nothing})
+    ]
 
 
 async def test_take_back_after_the_newer_address_unlocked_first_leaves_the_intruder_nothing_pg(

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import Telegram
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase, MeetingsDatabaseError
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
@@ -44,6 +45,33 @@ TAKEN_BACK_ERROR = "account_taken_back"  # the last_error of a meetings dispatch
 _PAGE = 200
 _RETRY_PAGE = 100
 _ACTIVE_RUN_STATUSES = ("queued", "running", "paused", "waiting_human", "waiting_approval")
+
+# The inbox notice (NotificationKind "account_taken_back" in api/v1/schemas/reminders_schemas.py).
+ACCOUNT_TAKEN_BACK_KIND = "account_taken_back"
+ACCOUNT_TAKEN_BACK_TITLE = "Your account was taken back"
+_NAME_LIMIT = 60
+_LIST_LIMIT = 10
+_REMOVED_WORDS = (
+    ("telegram_link", "Telegram link(s)"),
+    ("share_link", "public link(s)"),
+    ("workspace_share", "workspace share(s)"),
+    ("shared_actor", "prototype collaborator(s)"),
+    ("webhook_retry", "pending webhook retry(ies)"),
+)
+_PAUSED_WORDS = (
+    ("workflow_schedule", "workflow schedules"),
+    ("scheduled_task", "scheduled tasks"),
+    ("agent_trigger", "agent triggers"),
+)
+_NOT_CHECKED_WORDS = (
+    *_PAUSED_WORDS,
+    ("telegram_link", "Telegram links"),
+    ("workflow_run", "workflow runs"),
+    ("webhook_retry", "webhook retries"),
+    ("share_link", "public links"),
+    ("workspace_share", "workspace shares"),
+    ("shared_actor", "prototype collaborators"),
+)
 
 # A copy of account_lock._ACCOUNT_LOCK_NONCRITICAL_EXCEPTIONS plus what the per-user stores raise; no BaseException
 # member, so a cancellation propagates.
@@ -336,3 +364,76 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
     await _sweep_kind(user_id, report, "share_link", share_links)
     await _sweep_kind(user_id, report, "workspace_share", workspace_shares)
     await _sweep_kind(user_id, report, "shared_actor", shared_actors)
+
+
+def _clean(name: str) -> str:
+    """A name as the notice shows it: control characters and line breaks become spaces, cut to 60 characters."""
+    return "".join(ch if ch.isprintable() else " " for ch in name)[:_NAME_LIMIT]
+
+
+def _listed(names: list[str]) -> str:
+    """At most ten names, then how many more there are."""
+    more = len(names) - _LIST_LIMIT
+    shown = ", ".join(names[:_LIST_LIMIT])
+    return f"{shown}, and {more} more" if more > 0 else shown
+
+
+def take_back_notice_message(report: SweepReport) -> str:
+    """The inbox text that tells the owner what the take-back did. Names in it were chosen by whoever made them."""
+    when = f"since {report.since:%Y-%m-%d}" if report.since is not None else "recently"
+    parts = [
+        "Your sessions were ended, your password was replaced (set a new one with Forgot password), and API keys "
+        f"created {when} were suspended. SSO links added since then were removed."
+    ]
+    removed = [
+        f"{report.removed[kind]} {words}"
+        for kind, words in _REMOVED_WORDS
+        if report.removed.get(kind) and kind not in report.not_checked
+    ]
+    if removed:
+        parts.append(f"Also removed: {', '.join(removed)}.")
+    by_kind: dict[str, list[str]] = {}
+    for item in report.paused:
+        by_kind.setdefault(item.kind, []).append(_clean(item.name or item.item_id))
+    automations = [f"{words}: {_listed(by_kind[kind])}" for kind, words in _PAUSED_WORDS if by_kind.get(kind)]
+    if automations:
+        parts.append(
+            f"These automations were paused; review each before you turn it back on: {'; '.join(automations)}."
+        )
+    else:
+        parts.append("No automations were active.")
+    if by_kind.get("workflow_run"):
+        parts.append(f"Workflow runs cancelled: {_listed(by_kind['workflow_run'])}.")
+    if automations:
+        parts.append("Names are shown as they were typed.")
+    if by_kind.get("agent_trigger"):
+        parts.append("Change an agent trigger's secret before you turn it back on.")
+    unchecked = [words for kind, words in _NOT_CHECKED_WORDS if kind in report.not_checked]
+    if unchecked:
+        parts.append(f"Could not check {', '.join(unchecked)}; review them yourself.")
+    return " ".join(parts)
+
+
+def _write_notice_in_user_db(user_id: int, message: str, dedupe_key: str) -> None:
+    with CollectionsDatabase.for_user(user_id=user_id) as db:
+        db.create_user_notification(
+            kind=ACCOUNT_TAKEN_BACK_KIND,
+            title=ACCOUNT_TAKEN_BACK_TITLE,
+            message=message,
+            severity="warning",
+            source_domain="auth_session",
+            link_type="settings_route",
+            link_url="/settings/sessions",
+            dedupe_key=dedupe_key,
+        )
+
+
+async def write_take_back_notice(user_id: int, report: SweepReport, *, valid_after: datetime) -> bool:
+    """Put the notice in the owner's inbox; False, logged, when it could not be written (the take-back stands)."""
+    dedupe_key = f"{ACCOUNT_TAKEN_BACK_KIND}:{user_id}:{int(valid_after.timestamp())}"
+    try:
+        await asyncio.to_thread(_write_notice_in_user_db, user_id, take_back_notice_message(report), dedupe_key)
+    except _SWEEP_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Take-back notice of user {} not written ({})", user_id, type(exc).__name__)
+        return False
+    return True

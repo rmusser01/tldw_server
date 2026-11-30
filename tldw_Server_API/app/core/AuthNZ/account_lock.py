@@ -41,7 +41,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRep
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account
+from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account, write_take_back_notice
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
     read_lock_state_for_identity_write,
     restore_previous_email,
@@ -417,15 +417,22 @@ async def redeem_unlock(
         # second link after a completed take-back unlocks plainly.
         logger.info("Take-back link of user {} is past its window; nothing unlocked", user_id)
         return False
-    if await clear_lock(user_id, take_back=take_back) is None:
+    report = SweepReport() if take_back is not None else None  # a take-back also sweeps the account's automations
+    valid_after = await clear_lock(user_id, take_back=take_back, sweep=report)
+    if valid_after is None:
         return False
+    metadata: dict[str, Any] = {"via": via, "took_back_address": take_back is not None}
+    if report is not None:
+        metadata.update(report.audit_metadata())
     await write_account_audit(
         AuditEventType.AUTH_ACCOUNT_UNLOCKED,
         user_id=user_id,
         ip_address=ip_address,
         user_agent=user_agent,
-        metadata={"via": via, "took_back_address": take_back is not None},
+        metadata=metadata,
     )
+    if report is not None:
+        await write_take_back_notice(user_id, report, valid_after=valid_after)
     return True
 
 
