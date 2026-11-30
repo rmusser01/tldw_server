@@ -25,7 +25,9 @@ Key Adaptations from Single-User:
 import asyncio
 import base64
 import json
+import sqlite3
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional, Union
@@ -35,6 +37,8 @@ from loguru import logger
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as chat_api_call
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.document_generation_store import DocumentGenerationStore
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
@@ -55,6 +59,8 @@ _DOCGEN_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
     ChatAPIError,
     CharactersRAGDBError,
+    DatabaseError,
+    sqlite3.Error,
 )
 
 
@@ -155,7 +161,7 @@ class DocumentGeneratorService:
         except _DOCGEN_NONCRITICAL_EXCEPTIONS:
             pass
         self.user_id = user_id or "unknown"
-        self._init_tables()
+        self.store = DocumentGenerationStore(db)
 
         # Request-scoped cache for prompts
         self._prompt_cache: dict[DocumentType, dict[str, Any]] = {}
@@ -178,172 +184,6 @@ class DocumentGeneratorService:
             return None
         return str(numeric)
 
-    def _init_tables(self):
-        """Initialize document generation tables in the user's database if they don't exist."""
-        try:
-            with self.db.get_connection() as conn:
-                # Create generation_jobs table for tracking async jobs
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS generation_jobs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        job_id TEXT NOT NULL UNIQUE,
-                        conversation_id TEXT,
-                        document_type TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        provider TEXT,
-                        model TEXT,
-                        prompt_config TEXT,
-                        result_content TEXT,
-                        error_message TEXT,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        started_at TIMESTAMP,
-                        completed_at TIMESTAMP,
-                        metadata TEXT DEFAULT '{}'
-                    )
-                """)
-
-                # Create user_prompts table for custom prompts
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS user_prompts (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        document_type TEXT NOT NULL,
-                        system_prompt TEXT NOT NULL,
-                        user_prompt TEXT NOT NULL,
-                        temperature REAL DEFAULT 0.7,
-                        max_tokens INTEGER DEFAULT 2000,
-                        is_active BOOLEAN DEFAULT 1,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    )
-                """)
-                self._repair_user_prompts_schema(conn)
-
-                # Create legacy custom prompt table used by save_prompt_config/get_prompt_config.
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS user_prompt_configs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        user_id TEXT NOT NULL,
-                        document_type TEXT NOT NULL,
-                        custom_prompt TEXT NOT NULL,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        UNIQUE(user_id, document_type)
-                    )
-                """)
-
-                # Create generated_documents table for storing results
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS generated_documents (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        conversation_id TEXT,
-                        document_type TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        content TEXT NOT NULL,
-                        provider TEXT NOT NULL,
-                        model TEXT NOT NULL,
-                        generation_time_ms INTEGER,
-                        token_count INTEGER,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        metadata TEXT DEFAULT '{}'
-                    )
-                """)
-
-                # Create indexes
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_gen_jobs_status ON generation_jobs(status)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_gen_jobs_job_id ON generation_jobs(job_id)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_gen_docs_conv_id ON generated_documents(conversation_id)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_gen_docs_type ON generated_documents(document_type)")
-
-                conn.commit()
-                logger.info("Document generator tables initialized")
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to initialize document generator tables: {e}")
-            raise CharactersRAGDBError(f"Failed to initialize document generator tables: {e}") from e
-
-    def _repair_user_prompts_schema(self, conn) -> None:
-        """Migrate legacy prompt tables so inactive prompt history is not unique-limited."""
-        cursor = conn.execute(
-            """
-            SELECT sql
-            FROM sqlite_master
-            WHERE type = 'table' AND name = 'user_prompts'
-            """
-        )
-        row = cursor.fetchone()
-        table_sql = row[0] if row else ""
-        compact_sql = "".join(str(table_sql).lower().split())
-
-        if "unique(document_type,is_active)" in compact_sql:
-            logger.info("Repairing legacy user_prompts uniqueness constraint")
-            conn.execute("DROP TABLE IF EXISTS user_prompts_new")
-            conn.execute("""
-                CREATE TABLE user_prompts_new (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    document_type TEXT NOT NULL,
-                    system_prompt TEXT NOT NULL,
-                    user_prompt TEXT NOT NULL,
-                    temperature REAL DEFAULT 0.7,
-                    max_tokens INTEGER DEFAULT 2000,
-                    is_active BOOLEAN DEFAULT 1,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            conn.execute("""
-                INSERT INTO user_prompts_new (
-                    id,
-                    document_type,
-                    system_prompt,
-                    user_prompt,
-                    temperature,
-                    max_tokens,
-                    is_active,
-                    created_at,
-                    updated_at
-                )
-                SELECT
-                    id,
-                    document_type,
-                    system_prompt,
-                    user_prompt,
-                    temperature,
-                    max_tokens,
-                    is_active,
-                    created_at,
-                    updated_at
-                FROM user_prompts
-            """)
-            conn.execute("""
-                UPDATE user_prompts_new
-                SET is_active = 0
-                WHERE is_active = 1
-                  AND id NOT IN (
-                      SELECT MAX(id)
-                      FROM user_prompts_new
-                      WHERE is_active = 1
-                      GROUP BY document_type
-                  )
-            """)
-            conn.execute("DROP TABLE user_prompts")
-            conn.execute("ALTER TABLE user_prompts_new RENAME TO user_prompts")
-
-        conn.execute("""
-            UPDATE user_prompts
-            SET is_active = 0
-            WHERE is_active = 1
-              AND id NOT IN (
-                  SELECT MAX(id)
-                  FROM user_prompts
-                  WHERE is_active = 1
-                  GROUP BY document_type
-              )
-        """)
-        conn.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_prompts_active_document_type
-            ON user_prompts(document_type)
-            WHERE is_active = 1
-        """)
-
     def get_conversation_context(
         self,
         conversation_id: str,
@@ -362,12 +202,14 @@ class DocumentGeneratorService:
             List of message dictionaries suitable for prompt construction.
         """
         try:
-            raw_history = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit,
-                0,
-                "DESC",
+            # A standalone PostgreSQL history read must finish before generation. Join an explicit caller transaction.
+            scope = (
+                self.db.transaction(preserve_existing=True)
+                if self.db.backend_type == BackendType.POSTGRESQL
+                else nullcontext()
             )
+            with scope:
+                raw_history = self.db.get_messages_for_conversation(conversation_id, limit, 0, "DESC")
             raw_history = list(reversed(raw_history))
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Failed to get conversation context: {exc}")
@@ -500,12 +342,7 @@ class DocumentGeneratorService:
 
     def has_custom_prompt(self, document_type: DocumentType) -> bool:
         """Whether the user saved an active custom prompt for this document type."""
-        with self.db.get_connection() as conn:
-            cursor = conn.execute(
-                "SELECT 1 FROM user_prompts WHERE document_type = ? AND is_active = 1",
-                (document_type.value,),
-            )
-            return cursor.fetchone() is not None
+        return self.store.active_prompt(document_type.value) is not None
 
     def get_user_prompt_config(self, document_type: DocumentType) -> dict[str, Any]:
         """
@@ -517,39 +354,22 @@ class DocumentGeneratorService:
         Returns:
             Prompt configuration dictionary
         """
-        # Check cache first
         if document_type in self._prompt_cache:
             return self._prompt_cache[document_type]
-
+        config = self.DEFAULT_PROMPTS.get(document_type, self.DEFAULT_PROMPTS[DocumentType.SUMMARY])
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    SELECT system_prompt, user_prompt, temperature, max_tokens
-                    FROM user_prompts
-                    WHERE document_type = ? AND is_active = 1
-                    """,
-                    (document_type.value,)
-                )
-                row = cursor.fetchone()
-
-                if row:
-                    config = {
-                        "system": row[0],
-                        "user": row[1],
-                        "temperature": row[2],
-                        "max_tokens": row[3]
-                    }
-                    self._prompt_cache[document_type] = config
-                    return config
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Failed to get user prompt config: {e}")
-
-        # Return default
-        default_config = self.DEFAULT_PROMPTS.get(document_type, self.DEFAULT_PROMPTS[DocumentType.SUMMARY])
-        self._prompt_cache[document_type] = default_config
-        return default_config
+            row = self.store.active_prompt(document_type.value)
+            if row:
+                config = {
+                    "system": row["system_prompt"],
+                    "user": row["user_prompt"],
+                    "temperature": row["temperature"],
+                    "max_tokens": row["max_tokens"],
+                }
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Failed to get user prompt config: {}", type(exc).__name__)
+        self._prompt_cache[document_type] = config
+        return config
 
     def save_user_prompt_config(
         self,
@@ -573,33 +393,11 @@ class DocumentGeneratorService:
             True if saved successfully
         """
         try:
-            with self.db.get_connection() as conn:
-                # Deactivate existing active prompt
-                conn.execute(
-                    "UPDATE user_prompts SET is_active = 0 WHERE document_type = ? AND is_active = 1",
-                    (document_type.value,)
-                )
-
-                # Insert new prompt
-                conn.execute(
-                    """
-                    INSERT INTO user_prompts
-                    (document_type, system_prompt, user_prompt, temperature, max_tokens, is_active)
-                    VALUES (?, ?, ?, ?, ?, 1)
-                    """,
-                    (document_type.value, system_prompt, user_prompt, temperature, max_tokens)
-                )
-                conn.commit()
-
-                # Clear cache
-                if document_type in self._prompt_cache:
-                    del self._prompt_cache[document_type]
-
-                logger.info(f"Saved user prompt config for {document_type.value}")
-                return True
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to save user prompt config: {e}")
+            self.store.replace_prompt(document_type.value, system_prompt, user_prompt, temperature, max_tokens)
+            self._prompt_cache.pop(document_type, None)
+            return True
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to save user prompt config: {}", type(exc).__name__)
             return False
 
     def generate_document(
@@ -615,6 +413,7 @@ class DocumentGeneratorService:
         stream: bool = False,
         credentials_resolved: bool = False,
         provider_credentials: Optional[ProviderCallCredentials] = None,
+        return_record: bool = False,
     ) -> Union[str, dict[str, Any]]:
         """
         Generate a document from conversation.
@@ -630,6 +429,7 @@ class DocumentGeneratorService:
             stream: Whether to stream the response
             credentials_resolved: Whether the supplied key/config snapshot is authoritative
             provider_credentials: Opaque in-memory credential snapshot for this call
+            return_record: Return the exact saved row for a non-streaming request
 
         Returns:
             Generated document content or job info for async generation
@@ -703,17 +503,20 @@ class DocumentGeneratorService:
             if not stream:
                 # Save the generated document
                 generation_time_ms = int((time.time() - start_time) * 1000)
-                self._save_generated_document(
+                record = self._save_generated_document(
                     conversation_id=normalized_conversation_id,
                     document_type=document_type,
                     title=f"{document_type.value.replace('_', ' ').title()} - {datetime.now().strftime('%Y-%m-%d %H:%M')}",
                     content=result,
                     provider=provider,
                     model=model,
-                    generation_time_ms=generation_time_ms
+                    generation_time_ms=generation_time_ms,
+                    return_record=return_record,
                 )
 
                 logger.info(f"Generated {document_type.value} in {generation_time_ms}ms")
+                if return_record:
+                    return record
 
             return result
 
@@ -792,8 +595,11 @@ class DocumentGeneratorService:
         provider: str,
         model: str,
         generation_time_ms: int,
-        token_count: Optional[int] = None
-    ) -> int:
+        token_count: Optional[int] = None,
+        *,
+        metadata: Optional[dict[str, Any]] = None,
+        return_record: bool = False,
+    ) -> int | dict[str, Any]:
         """
         Save a generated document to the database.
 
@@ -808,31 +614,24 @@ class DocumentGeneratorService:
             token_count: Optional token count
 
         Returns:
-            Document ID
+            Native document ID by default, or the corresponding persisted record when requested.
         """
-        normalized_conversation_id = self._normalize_conversation_id(conversation_id)
-
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO generated_documents
-                    (conversation_id, document_type, title, content, provider, model,
-                     generation_time_ms, token_count)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (normalized_conversation_id, document_type.value, title, content, provider,
-                     model, generation_time_ms, token_count)
-                )
-                document_id = cursor.lastrowid
-                conn.commit()
-
-                logger.info(f"Saved generated document {document_id}")
-                return document_id
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to save generated document: {e}")
-            raise CharactersRAGDBError(f"Failed to save document: {e}") from e
+            record = self.store.insert_document(
+                conversation_id=self._normalize_conversation_id(conversation_id),
+                document_type=document_type.value,
+                title=title,
+                content=content,
+                provider=provider,
+                model=model,
+                generation_time_ms=generation_time_ms,
+                token_count=token_count,
+                metadata=metadata,
+            )
+            return self._public_document(record) if return_record else record["id"]
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to save generated document: {}", type(exc).__name__)
+            raise CharactersRAGDBError("Failed to save generated document.") from exc
 
     def record_streamed_document(
         self,
@@ -865,7 +664,7 @@ class DocumentGeneratorService:
             return None
 
         try:
-            document_id = self._save_generated_document(
+            return self._save_generated_document(
                 conversation_id=conversation_id,
                 document_type=document_type,
                 title=f"{document_type.value.replace('_', ' ').title()} - {datetime.now().strftime('%Y-%m-%d %H:%M')}",
@@ -875,7 +674,6 @@ class DocumentGeneratorService:
                 generation_time_ms=generation_time_ms,
                 token_count=token_count
             )
-            return document_id
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(
                 'Failed to persist streamed document for conversation {}: {}',
@@ -899,7 +697,7 @@ class DocumentGeneratorService:
         """
         Persist an externally generated document (e.g., watchlist output) into the user's Chatbook DB.
         """
-        doc_id = self._save_generated_document(
+        return self._save_generated_document(
             conversation_id,
             document_type,
             title,
@@ -908,18 +706,8 @@ class DocumentGeneratorService:
             model,
             generation_time_ms=0,
             token_count=token_count,
+            metadata=metadata,
         )
-        if metadata:
-            try:
-                with self.db.get_connection() as conn:
-                    conn.execute(
-                        "UPDATE generated_documents SET metadata = ? WHERE id = ?",
-                        (json.dumps(metadata), doc_id),
-                    )
-                    conn.commit()
-            except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Failed to store metadata for generated document {doc_id}: {exc}")
-        return doc_id
 
     def get_generated_documents(
         self,
@@ -941,49 +729,25 @@ class DocumentGeneratorService:
             List of document dictionaries
         """
         try:
-            with self.db.get_connection() as conn:
-                query = "SELECT * FROM generated_documents WHERE 1=1"
-                params = []
-
-                normalized_conversation_id = self._normalize_conversation_id(conversation_id)
-                if normalized_conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(normalized_conversation_id)
-
-                if document_type:
-                    query += " AND document_type = ?"
-                    params.append(document_type.value)
-
-                normalized_limit = max(1, int(limit))
-                normalized_offset = max(0, int(offset))
-                query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-                params.extend([normalized_limit, normalized_offset])
-
-                cursor = conn.execute(query, params)
-                documents = []
-
-                for row in cursor.fetchall():
-                    conv_id = row[1]
-                    conv_id_str = str(conv_id) if conv_id is not None else ""
-                    documents.append({
-                        'id': row[0],
-                        'conversation_id': conv_id_str,
-                        'document_type': row[2],
-                        'title': row[3],
-                        'content': row[4],
-                        'provider': row[5],
-                        'model': row[6],
-                        'generation_time_ms': row[7],
-                        'token_count': row[8],
-                        'created_at': row[9],
-                        'metadata': json.loads(row[10]) if row[10] else {}
-                    })
-
-                return documents
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get generated documents: {e}")
+            rows = self.store.documents(
+                self._normalize_conversation_id(conversation_id),
+                document_type.value if document_type else None,
+                max(1, int(limit)),
+                max(0, int(offset)),
+            )
+            return [self._public_document(row) for row in rows]
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get generated documents: {}", type(exc).__name__)
             return []
+
+    @staticmethod
+    def _public_document(row: dict[str, Any]) -> dict[str, Any]:
+        """Decode optional metadata and normalize legacy conversation IDs for the API."""
+        return {
+            **row,
+            "conversation_id": str(row["conversation_id"]) if row["conversation_id"] is not None else "",
+            "metadata": json.loads(row["metadata"]) if row["metadata"] else {},
+        }
 
     def count_generated_documents(
         self,
@@ -1001,24 +765,11 @@ class DocumentGeneratorService:
             Total number of matching generated documents
         """
         try:
-            with self.db.get_connection() as conn:
-                query = "SELECT COUNT(*) FROM generated_documents WHERE 1=1"
-                params = []
-
-                normalized_conversation_id = self._normalize_conversation_id(conversation_id)
-                if normalized_conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(normalized_conversation_id)
-
-                if document_type:
-                    query += " AND document_type = ?"
-                    params.append(document_type.value)
-
-                cursor = conn.execute(query, params)
-                return int(cursor.fetchone()[0])
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to count generated documents: {e}")
+            return self.store.document_count(
+                self._normalize_conversation_id(conversation_id), document_type.value if document_type else None
+            )
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to count generated documents: {}", type(exc).__name__)
             return 0
 
     def get_generated_document_by_id(self, document_id: int) -> Optional[dict[str, Any]]:
@@ -1032,33 +783,10 @@ class DocumentGeneratorService:
             Document dictionary if found, otherwise None
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    "SELECT * FROM generated_documents WHERE id = ?",
-                    (document_id,)
-                )
-                row = cursor.fetchone()
-
-                if not row:
-                    return None
-
-                conv_id = row[1]
-                conv_id_str = str(conv_id) if conv_id is not None else ""
-                return {
-                    'id': row[0],
-                    'conversation_id': conv_id_str,
-                    'document_type': row[2],
-                    'title': row[3],
-                    'content': row[4],
-                    'provider': row[5],
-                    'model': row[6],
-                    'generation_time_ms': row[7],
-                    'token_count': row[8],
-                    'created_at': row[9],
-                    'metadata': json.loads(row[10]) if row[10] else {}
-                }
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get generated document {document_id}: {e}")
+            row = self.store.document(document_id)
+            return self._public_document(row) if row else None
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get generated document {}: {}", document_id, type(exc).__name__)
             return None
 
     def delete_generated_document(self, document_id: int) -> bool:
@@ -1072,20 +800,9 @@ class DocumentGeneratorService:
             True if deleted successfully
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    "DELETE FROM generated_documents WHERE id = ?",
-                    (document_id,)
-                )
-                conn.commit()
-
-                if cursor.rowcount > 0:
-                    logger.info(f"Deleted generated document {document_id}")
-                    return True
-                return False
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to delete generated document: {e}")
+            return self.store.delete(document_id)
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to delete generated document {}: {}", document_id, type(exc).__name__)
             return False
 
     # --- Job Management for Async Generation ---
@@ -1111,29 +828,21 @@ class DocumentGeneratorService:
         Returns:
             Job ID
         """
-        import uuid
-        job_id = str(uuid.uuid4())
-        normalized_conversation_id = self._normalize_conversation_id(conversation_id)
+        from uuid import uuid4
 
+        job_id=str(uuid4())
         try:
-            with self.db.get_connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO generation_jobs
-                    (job_id, conversation_id, document_type, status, provider, model, prompt_config)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (job_id, normalized_conversation_id, document_type.value, GenerationStatus.PENDING.value,
-                     provider, model, json.dumps(prompt_config))
-                )
-                conn.commit()
-
-                logger.info(f"Created generation job {job_id}")
-                return job_id
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to create generation job: {e}")
-            raise CharactersRAGDBError(f"Failed to create job: {e}") from e
+            self.store.create_job(
+                job_id,
+                self._normalize_conversation_id(conversation_id),
+                document_type.value,
+                provider,
+                model,
+                prompt_config,
+            )
+            return job_id
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Failed to create document generation job.") from exc
 
     def get_job_status(self, job_id: str) -> Optional[dict[str, Any]]:
         """
@@ -1146,38 +855,12 @@ class DocumentGeneratorService:
             Job status dictionary or None if not found
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    SELECT job_id, conversation_id, document_type, status, provider, model,
-                           result_content, error_message, created_at, started_at, completed_at
-                    FROM generation_jobs
-                    WHERE job_id = ?
-                    """,
-                    (job_id,)
-                )
-                row = cursor.fetchone()
-
-                if row:
-                    conv_id = row[1]
-                    conv_id_str = str(conv_id) if conv_id is not None else ""
-                    return {
-                        'job_id': row[0],
-                        'conversation_id': conv_id_str,
-                        'document_type': row[2],
-                        'status': row[3],
-                        'provider': row[4],
-                        'model': row[5],
-                        'result_content': row[6],
-                        'error_message': row[7],
-                        'created_at': row[8],
-                        'started_at': row[9],
-                        'completed_at': row[10]
-                    }
-                return None
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get job status: {e}")
+            row = self.store.job(job_id)
+            if row is not None:
+                row["conversation_id"] = str(row["conversation_id"]) if row["conversation_id"] is not None else ""
+            return row
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get job status: {}", type(exc).__name__)
             return None
 
     def update_job_status(
@@ -1200,41 +883,9 @@ class DocumentGeneratorService:
             True if updated successfully
         """
         try:
-            with self.db.get_connection() as conn:
-                updates = ["status = ?"]
-                params = [status.value]
-
-                if status == GenerationStatus.IN_PROGRESS:
-                    updates.append("started_at = CURRENT_TIMESTAMP")
-                elif status in [GenerationStatus.COMPLETED, GenerationStatus.FAILED, GenerationStatus.CANCELLED]:
-                    updates.append("completed_at = CURRENT_TIMESTAMP")
-
-                if result_content:
-                    updates.append("result_content = ?")
-                    params.append(result_content)
-
-                if error_message:
-                    updates.append("error_message = ?")
-                    params.append(error_message)
-
-                params.append(job_id)
-
-                set_clause = ", ".join(updates)
-                update_job_sql_template = "UPDATE generation_jobs SET {set_clause} WHERE job_id = ?"
-                update_job_sql = update_job_sql_template.format_map(locals())  # nosec B608
-                cursor = conn.execute(
-                    update_job_sql,
-                    params
-                )
-                conn.commit()
-
-                if cursor.rowcount > 0:
-                    logger.info(f"Updated job {job_id} status to {status.value}")
-                    return True
-                return False
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to update job status: {e}")
+            return self.store.update_job(job_id, status.value, result_content, error_message)
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to update job status: {}", type(exc).__name__)
             return False
 
     def cancel_job(self, job_id: str) -> bool:
@@ -1248,20 +899,9 @@ class DocumentGeneratorService:
             True if cancelled successfully
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    UPDATE generation_jobs
-                    SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP
-                    WHERE job_id = ? AND status IN ('pending', 'in_progress')
-                    """,
-                    (job_id,)
-                )
-                conn.commit()
-                return cursor.rowcount > 0
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error cancelling job: {e}")
+            return self.store.cancel_job(job_id)
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to cancel job: {}", type(exc).__name__)
             return False
 
     def get_document(self, document_id: str) -> Optional[dict[str, Any]]:
@@ -1275,25 +915,15 @@ class DocumentGeneratorService:
             Document data or None if not found
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    "SELECT * FROM generated_documents WHERE id = ?",
-                    (document_id,)
-                )
-                row = cursor.fetchone()
-                if row:
-                    result = dict(row)
-                    # Parse metadata if it's JSON
-                    if result.get('metadata'):
-                        try:
-                            result['metadata'] = json.loads(result['metadata'])
-                        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug(f"Failed to parse document metadata JSON: id={document_id}, error={e}")
-                    return result
-                return None
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error getting document: {e}")
+            row = self.store.document(document_id)
+            if row and row.get("metadata"):
+                try:
+                    row["metadata"] = json.loads(row["metadata"])
+                except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.debug("Could not decode historical document metadata: {}", type(exc).__name__)
+            return row
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get document {}: {}", document_id, type(exc).__name__)
             return None
 
     def list_documents(
@@ -1312,25 +942,11 @@ class DocumentGeneratorService:
             List of document summaries
         """
         try:
-            with self.db.get_connection() as conn:
-                query = "SELECT * FROM generated_documents WHERE 1=1"
-                params = []
-
-                if conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(conversation_id)
-
-                if document_type:
-                    query += " AND document_type = ?"
-                    params.append(document_type.value if isinstance(document_type, DocumentType) else document_type)
-
-                query += " ORDER BY created_at DESC"
-
-                cursor = conn.execute(query, params)
-                return [dict(row) for row in cursor.fetchall()]
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error listing documents: {e}")
+            return self.store.documents(
+                conversation_id, document_type.value if isinstance(document_type, DocumentType) else document_type
+            )
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to list documents: {}", type(exc).__name__)
             return []
 
     def delete_document(self, document_id: str) -> bool:
@@ -1356,21 +972,10 @@ class DocumentGeneratorService:
             True if saved successfully
         """
         try:
-            with self.db.get_connection() as conn:
-                for doc_type, prompt in config.items():
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO user_prompt_configs
-                        (user_id, document_type, custom_prompt, updated_at)
-                        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                        """,
-                        (self.user_id, doc_type.value, prompt)
-                    )
-                conn.commit()
-                return True
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error saving prompt config: {e}")
+            self.store.save_prompt_config(self.user_id, {kind.value: prompt for kind, prompt in config.items()})
+            return True
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to save prompt configuration: {}", type(exc).__name__)
             return False
 
     def get_prompt_config(self, document_type: DocumentType) -> Optional[str]:
@@ -1384,21 +989,9 @@ class DocumentGeneratorService:
             Custom prompt or None if not configured
         """
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    SELECT custom_prompt FROM user_prompt_configs
-                    WHERE user_id = ? AND document_type = ?
-                    """,
-                    (self.user_id, document_type.value)
-                )
-                row = cursor.fetchone()
-                if row:
-                    return row['custom_prompt']
-                return None
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error getting prompt config: {e}")
+            return self.store.custom_prompt(self.user_id, document_type.value)
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get prompt configuration: {}", type(exc).__name__)
             return None
 
     async def bulk_generate(
@@ -1452,57 +1045,16 @@ class DocumentGeneratorService:
             Statistics dictionary
         """
         try:
-            with self.db.get_connection() as conn:
-                # Get total documents
-                cursor = conn.execute(
-                    "SELECT COUNT(*) as total_documents FROM generated_documents"
-                )
-                total_docs = cursor.fetchone()['total_documents']
-
-                # Get documents by type
-                cursor = conn.execute(
-                    """
-                    SELECT document_type, COUNT(*) as count
-                    FROM generated_documents
-                    GROUP BY document_type
-                    """
-                )
-                docs_by_type = {row['document_type']: row['count'] for row in cursor.fetchall()}
-
-                # Get job statistics
-                cursor = conn.execute(
-                    """
-                    SELECT
-                        COUNT(*) as total_jobs,
-                        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed_jobs,
-                        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_jobs
-                    FROM generation_jobs
-                    """
-                )
-                job_stats = dict(cursor.fetchone())
-
-                success_rate = 0
-                if job_stats['total_jobs'] > 0:
-                    success_rate = job_stats['completed_jobs'] / job_stats['total_jobs']
-
-                return {
-                    "total_documents": total_docs,
-                    "documents_by_type": docs_by_type,
-                    "total_jobs": job_stats['total_jobs'],
-                    "completed_jobs": job_stats['completed_jobs'],
-                    "failed_jobs": job_stats['failed_jobs'],
-                    "success_rate": success_rate
-                }
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error getting statistics: {e}")
+            return self.store.statistics()
+        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to get document statistics: {}", type(exc).__name__)
             return {
                 "total_documents": 0,
                 "documents_by_type": {},
                 "total_jobs": 0,
                 "completed_jobs": 0,
                 "failed_jobs": 0,
-                "success_rate": 0
+                "success_rate": 0,
             }
 
 

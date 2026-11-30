@@ -3054,23 +3054,21 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
+        from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
+
         if self.backend_type == BackendType.SQLITE:
             if self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
-            return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
-            return
         else:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
-        self.ensure_message_metadata_table()
-        self._ensure_persona_live_voice_session_summaries_table()
-        self._ensure_conversation_settings_table()
+        ensure_document_schema(self)
 
     @classmethod
     def _sqlite_schema_init_lock_for_path(cls, db_path_str: str) -> threading.RLock:

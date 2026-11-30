@@ -808,9 +808,6 @@ def test_document_generator_accepts_string_ids(tmp_path):
     service_db = CharactersRAGDB(db_path=str(db_path), client_id="client")
     generator = DocumentGeneratorService(service_db, user_id="user")
 
-    # Force table initialization
-    generator._init_tables()
-
     # Insert with UUID conversation id
     conv_id = "550e8400-e29b-41d4-a716-446655440000"
     job_id = generator.create_generation_job(

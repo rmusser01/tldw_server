@@ -107,6 +107,8 @@ def _document_nonstream_result_is_successful(value: Any) -> bool:
 
     if _is_lazy_document_stream(value) or normalize_provider_stream_error(value) is not None:
         return False
+    if isinstance(value, dict) and isinstance(value.get("id"), int):
+        value = value.get("content")
     if isinstance(value, (bytes, bytearray)):
         value = value.decode("utf-8", errors="replace")
     if isinstance(value, str):
@@ -422,6 +424,7 @@ async def generate_document(
                 specific_message=request.specific_message,
                 custom_prompt=request.custom_prompt,
                 stream=stream,
+                **({"return_record": True} if not stream else {}),
             )
 
         async def _execute_generation() -> Any:
@@ -457,6 +460,10 @@ async def generate_document(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=detail,
                 )
+            if not request.stream and isinstance(content.get("id"), int):
+                response = GenerateDocumentResponse(document_id=content["id"], **content)
+                await credential_runtime.mark_used(provider_credentials)
+                return response
             logger.error(
                 'Unexpected document generation payload for conversation {}: {}',
                 request.conversation_id,
@@ -702,29 +709,9 @@ async def generate_document(
             credential_runtime_transferred = True
             return response
 
-        docs = service.get_generated_documents(
-            conversation_id=request.conversation_id,
-            document_type=doc_type,
-            limit=1,
-        )
-        if not docs:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Document generated but could not be retrieved",
-            )
-
-        doc = docs[0]
-        await credential_runtime.mark_used(provider_credentials)
-        return GenerateDocumentResponse(
-            document_id=doc["id"],
-            conversation_id=doc["conversation_id"],
-            document_type=request.document_type,
-            title=doc["title"],
-            content=doc["content"],
-            provider=doc["provider"],
-            model=doc["model"],
-            generation_time_ms=doc["generation_time_ms"],
-            created_at=doc["created_at"],
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Document generation returned no saved record",
         )
 
     except asyncio.CancelledError:

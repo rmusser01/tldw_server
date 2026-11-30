@@ -459,6 +459,8 @@ class TestDocumentGeneratorService:
     def test_init_repairs_legacy_user_prompt_unique_constraint(self, real_db):
         """Existing prompt tables with legacy uniqueness are repaired in place."""
         with real_db.get_connection() as conn:
+            conn.execute("DELETE FROM db_schema_version WHERE schema_name = ?", ("chat_document_generator",))
+            conn.execute("DROP TABLE user_prompts")
             conn.execute("""
                 CREATE TABLE user_prompts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -489,8 +491,10 @@ class TestDocumentGeneratorService:
                 """,
                 (DocumentType.SUMMARY.value, "System v2", "User v2")
             )
+            conn.execute("UPDATE sqlite_sequence SET seq=100 WHERE name='user_prompts'")
             conn.commit()
 
+        real_db._initialize_schema()
         service = DocumentGeneratorService(real_db, user_id="test_user")
 
         assert service.save_user_prompt_config(
@@ -502,7 +506,7 @@ class TestDocumentGeneratorService:
         with real_db.get_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT user_prompt, is_active
+                SELECT id, user_prompt, is_active
                 FROM user_prompts
                 WHERE document_type = ?
                 ORDER BY id
@@ -520,7 +524,15 @@ class TestDocumentGeneratorService:
 
         assert [row["user_prompt"] for row in rows] == ["User v1", "User v2", "User v3"]
         assert [row["is_active"] for row in rows] == [0, 0, 1]
+        assert rows[-1]["id"] == 101  # nosec B101
         assert index_row is not None
+
+    def test_manual_document_with_unserializable_optional_metadata_keeps_content(self, service):
+        document_id = service.create_manual_document(
+            title="legacy publisher", content="valid content", metadata={"opaque": object()}
+        )
+        document = service.get_generated_document_by_id(document_id)
+        assert (document["content"], document["metadata"]) == ("valid content", {})  # nosec B101
 
     @pytest.mark.asyncio
     async def test_bulk_generation(

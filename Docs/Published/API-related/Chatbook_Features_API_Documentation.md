@@ -592,6 +592,8 @@ Request body (GenerateDocumentRequest):
 }
 ```
 
+A synchronous response identifies the row saved by that request, including its provider, model and creation time. Document history lists newer timestamps first and breaks ties by descending document ID.
+
 Response (synchronous):
 ```json
 {

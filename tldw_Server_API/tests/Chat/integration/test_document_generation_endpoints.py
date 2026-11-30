@@ -25,6 +25,14 @@ def _ensure_openai_key(monkeypatch):
     yield
 
 
+def _saved_document(request, content):
+    return {
+        'id': 1, 'conversation_id': request['conversation_id'], 'document_type': request['document_type'].value,
+        'title': 'Doc', 'content': content, 'provider': request['provider'], 'model': request['model'],
+        'generation_time_ms': 1, 'created_at': datetime.datetime.now(datetime.timezone.utc),
+    }
+
+
 def _make_payload(**overrides):
 
 
@@ -1143,24 +1151,9 @@ async def test_document_bedrock_auth_contract_distinguishes_default_chain_from_a
         def __init__(self, _db):
             return None
 
-        def generate_document(self, **_kwargs):
+        def generate_document(self, **kwargs):
             lifecycle.append("adapter_call")
-            return "generated"
-
-        def get_generated_documents(self, conversation_id=None, document_type=None, **_kwargs):
-            return [
-                {
-                    "id": 1,
-                    "conversation_id": conversation_id,
-                    "document_type": document_type.value,
-                    "title": "Doc",
-                    "content": "generated",
-                    "provider": "bedrock",
-                    "model": "model-a",
-                    "generation_time_ms": 1,
-                    "created_at": datetime.datetime.now(datetime.timezone.utc),
-                }
-            ]
+            return _saved_document(kwargs, 'generated')
 
     monkeypatch.setattr(chat_docs, "ProviderCredentialRuntime", BedrockRuntime)
     monkeypatch.setattr(
@@ -1395,21 +1388,7 @@ def test_document_generate_admits_an_over_limit_user_whose_provider_runs_on_thei
 
         def generate_document(self, *args, **kwargs):
             marked.append(current_llm_call_context().prechecked)
-            return "Generated on your own key."
-
-        def get_generated_documents(self, conversation_id=None, document_type=None, **_kwargs):
-            return [
-                {
-                    "id": 1,
-                    "conversation_id": conversation_id,
-                    "title": "Doc",
-                    "content": "Generated on your own key.",
-                    "provider": "openai",
-                    "model": "gpt-4o-mini",
-                    "generation_time_ms": 1,
-                    "created_at": datetime.datetime.now(datetime.timezone.utc),
-                }
-            ]
+            return _saved_document(kwargs, 'Generated on your own key.')
 
     from tldw_Server_API.app.api.v1.endpoints import chat_documents as chat_docs
 
@@ -1818,23 +1797,9 @@ def test_document_generate_uses_configured_api_key(monkeypatch, authenticated_cl
 
             captured["api_key"] = kwargs.get("api_key")
             captured["provider"] = kwargs.get("provider")
-            return "Generated content"
-
-        def get_generated_documents(self, conversation_id=None, document_type=None, limit=50, offset=0):
-
-            return [
-                {
-                    "id": 101,
-                    "conversation_id": conversation_id,
-                    "document_type": document_type.value if hasattr(document_type, "value") else document_type,
-                    "title": "Doc",
-                    "content": "Generated content",
-                    "provider": "openai",
-                    "model": "gpt-4o-mini",
-                    "generation_time_ms": 123,
-                    "created_at": datetime.datetime.utcnow(),
-                }
-            ]
+            if stream:
+                return 'Generated content'
+            return _saved_document(kwargs, 'Generated content')
 
     from tldw_Server_API.app.core.AuthNZ import provider_credential_runtime
 
@@ -1880,22 +1845,9 @@ def test_document_generate_keeps_static_snapshot_at_service_boundary(
 
         def generate_document(self, *, stream, **kwargs):
             captured.update(kwargs)
-            return "Generated content"
-
-        def get_generated_documents(self, conversation_id=None, document_type=None, **_kwargs):
-            return [
-                {
-                    "id": 101,
-                    "conversation_id": conversation_id,
-                    "document_type": document_type.value,
-                    "title": "Doc",
-                    "content": "Generated content",
-                    "provider": "ollama",
-                    "model": "model-a",
-                    "generation_time_ms": 1,
-                    "created_at": datetime.datetime.utcnow(),
-                }
-            ]
+            if stream:
+                return 'Generated content'
+            return _saved_document(kwargs, 'Generated content')
 
         def record_streamed_document(self, **_kwargs):
             return 101
