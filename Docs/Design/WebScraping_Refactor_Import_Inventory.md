@@ -142,6 +142,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py` | 306 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py` | 355 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py` | 391 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
+| `tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py` | 12 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/WebSearch/test_search_result_budget.py` | 9 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/WebSearch/test_websearch_core.py` | 8 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/WebSearch/unit/test_aggregate_results_schema.py` | 8 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
