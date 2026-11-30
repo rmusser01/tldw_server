@@ -229,17 +229,12 @@ def _derive_sync_state(sync_state: dict[str, Any] | None, active_job: dict[str, 
 def _summarize_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
     if not job:
         return None
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "type": str(job.get("job_type") or "import"),
         "status": str(job.get("status") or "queued"),
         "progress_pct": int(job.get("progress_percent") or 0),
-        "counts": {
-            "processed": int((result or {}).get("processed") or 0),
-            "skipped": int((result or {}).get("skipped") or 0),
-            "failed": int((result or {}).get("failed") or 0),
-        },
+        "counts": _connectors_service.connector_job_counts(job),
     }
 
 
@@ -1143,6 +1138,8 @@ async def get_job_status(
             raise HTTPException(status_code=404, detail="Job not found")
         # Trim payload if large
         job.pop("payload", None)
+        if job.get("error_code") == "gmail_sync_failed":
+            job["result"] = _connectors_service.connector_job_result(job)
         return job
     except HTTPException:
         raise

@@ -258,6 +258,23 @@ If source state remains `retrying` or jobs report `backoff_active` or
 the auth/provider problem before retrying. Review `EMAIL_SYNC_RETRY_MAX_ATTEMPTS`,
 `EMAIL_SYNC_RETRY_BASE_SECONDS` and `EMAIL_SYNC_RETRY_MAX_BACKOFF_SECONDS`.
 
+A failed Gmail sync exposes `result.processed`, `result.failed`, `result.total`
+and `result.reason` on `GET /api/v1/connectors/jobs/{job_id}`. A partial run
+also identifies the failed stages in `result.item_errors`. The failed count
+counts messages. A checkpoint failure can show every message processed and
+zero failed messages. A job skipped during backoff or after its retry budget
+is exhausted returns the skip reason and preserves the source's recovery state.
+
+Media, native email graphs and connector revision markers can already contain
+successful items from a failed run. Retry the same source after the recorded
+backoff. The worker checks the same provider revision, repairs missing native
+rows when native persistence is enabled, and advances the mailbox cursor after
+the enumerated changes have been applied. The source database commits its
+acknowledgement separately from the per-user mailbox checkpoint. If that final
+source commit fails after the mailbox commit, the failed job can have a cursor
+that already covers the completed items. The next run can acknowledge that
+work without a new Gmail revision.
+
 ### Invalid cursor / replay recovery
 
 Inspect cursor errors and bounded-replay/full-backfill-required state. Review
