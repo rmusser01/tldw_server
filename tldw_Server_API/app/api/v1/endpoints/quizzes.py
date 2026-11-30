@@ -803,8 +803,7 @@ async def respond_quiz_attempt_question_assistant(
             guidance=guidance,
             provider_credentials=own_key,
         )
-        return _study_assistant.save_study_assistant_turn(
-            db,
+        return db.append_study_assistant_turn(
             thread_id=int(thread["id"]),
             action=payload.action,
             input_modality=payload.input_modality,

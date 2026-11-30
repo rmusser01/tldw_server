@@ -45,7 +45,7 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 
 Flashcard and quiz-question contexts read the newest eight messages by default and present them in chronological order. In the Python context builders, zero requests an empty history and a negative limit requests the complete thread. The ordinary storage pagination method starts at the oldest message.
 
-Both response routes generate the reply before opening the turn's write transaction. The user message, assistant message and updated thread are published together. Each successful pair increases the thread's message count and version by two. A stale expected version produces HTTP 409. A failure to save either message keeps the prior thread intact so the client can retry with its original version.
+Both response routes generate the reply before opening the turn's write transaction. The user message, assistant message and updated thread are published together. Each successful pair increases the thread's message count and version by two. Concurrent requests may generate replies from the same history. An expected version lets only the matching turn publish and produces HTTP 409 when another writer has advanced the thread. A failure to save either message keeps the prior thread intact so the client can retry with its original version.
 
 ## Extension Points
 

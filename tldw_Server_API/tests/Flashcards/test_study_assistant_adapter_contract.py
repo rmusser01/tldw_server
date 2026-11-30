@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from configparser import ConfigParser
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +22,7 @@ from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat import chat_target_resolution as targets
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
     ChatBadRequestError,
@@ -596,3 +598,62 @@ def test_quiz_attempt_read_preserves_a_caller_owned_transaction(study_database):
             assert db.get_attempt(attempt_id)["score"] == 37
             raise ValueError("roll back the caller")
     assert db.get_attempt(attempt_id) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("study_database", ["sqlite"], indirect=True)
+def test_busy_writer_keeps_the_study_error_contract(study_route, monkeypatch):
+    route = study_route
+    original_generate = study_assistant.generate_study_assistant_reply
+
+    async def limit_lock_wait(**kwargs):
+        result = await original_generate(**kwargs)
+        route.db.get_connection().execute("PRAGMA busy_timeout = 10")
+        return result
+
+    monkeypatch.setattr(study_assistant, "generate_study_assistant_reply", limit_lock_wait)
+    with closing(sqlite3.connect(route.db.db_path_str)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        result = route.client.post(route.path + "/respond", json={"action": "freeform", "message": "New question"})
+    assert result.status_code == 500
+    assert result.headers["content-type"].startswith("application/json")
+    assert result.json()["detail"] == "Failed to generate study assistant response"
+    unchanged = route.client.get(route.path).json()
+    assert (unchanged["messages"], unchanged["thread"]) == ([], route.initial["thread"])
+
+
+@pytest.mark.integration
+def test_failed_nested_turn_preserves_surrounding_caller_work(study_database):
+    db = study_database
+    card = db.flashcard_store.add_flashcard({"front": "First?", "back": "Previous answer"})
+    thread_id = db.get_or_create_study_assistant_thread(context_type="flashcard", flashcard_uuid=card)["id"]
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE UNIQUE INDEX test_one_answer ON study_assistant_messages(thread_id) WHERE role = 'assistant'"
+        )
+        previous = db.append_study_assistant_message(
+            thread_id=thread_id,
+            role="assistant",
+            action_type="freeform",
+            input_modality="text",
+            content="Previous answer",
+        )
+        # The caller handles a failed turn and continues its own transaction.
+        with pytest.raises(CharactersRAGDBError):
+            db.append_study_assistant_turn(
+                thread_id=thread_id,
+                action="freeform",
+                input_modality="text",
+                user_content="Question to roll back",
+                context_snapshot={},
+                provider=None,
+                model=None,
+                expected_thread_version=None,
+                reply={"assistant_text": "Rejected by the real index"},
+            )
+        following = db.append_study_assistant_message(
+            thread_id=thread_id, role="user", action_type="freeform", input_modality="text", content="Retain this"
+        )
+    assert db.list_study_assistant_messages(thread_id) == [previous, following]
+    thread = db.get_study_assistant_thread(thread_id)
+    assert (thread["message_count"], thread["version"]) == (2, 3)
