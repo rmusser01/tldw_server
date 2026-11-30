@@ -28,6 +28,7 @@ The real SQLite API and mounted Query tests failed on 99bb66c1ae: the search ret
 Verification passed: 329 backend tests with PostgreSQL required, 17 mounted trash/debounce tests, and the focused TypeScript compiler. Tests include SQLite file, memory and transaction connections, real FastAPI 304 and ETag changes, restore and clear, a restricted PostgreSQL empty operation preserving another member’s trashed item, and adapters with optional or omitted search. The OpenAPI 3.12 exporter verified the fingerprint and unchanged path union; only the optional GET /api/v1/media/trash search parameter changed. Production Bandit reported zero issues. Ruff and scoped ESLint retained only pre-existing diagnostics. Whole-package TypeScript reports two errors in unchanged Watchlists fixtures (pipeline-wizard-sources and run-notifications).
 This change and its verification are in https://github.com/rmusser01/tldw_server/pull/3789 against dev.
 Resolved the merge conflict against dev at 37c94bba522a by regenerating the OpenAPI fingerprint from the combined backend. The independent export reproduced 238510b24e42 and confirmed the committed path union. The focused checks passed 6 backend cases and 15 mounted UI cases. The backend count includes 1 cases in the PostgreSQL 18 fixture run.
+When selected for the dev merge queue, integrated dev ed36f0dfe21f and verified the generated OpenAPI fingerprint 8b7c8df7e4ab and its committed path list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
