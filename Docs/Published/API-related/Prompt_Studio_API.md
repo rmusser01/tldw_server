@@ -261,6 +261,9 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/prompts/create" \
 ```
 
 ### Add Test Cases (Bulk)
+
+The batch commits in request order. A nonempty name must be unique among active cases in the project and within the batch after trimming whitespace. A duplicate returns HTTP 409 and rolls back the entire batch, so you can correct the name and retry the same request. You can omit the name on multiple cases.
+
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/bulk" \
   -H "Content-Type: application/json" \
