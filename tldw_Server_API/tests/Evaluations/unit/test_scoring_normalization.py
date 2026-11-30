@@ -145,8 +145,7 @@ async def test_evaluation_manager_custom_metric_uses_its_declared_1_to_10_scale(
      ("fluency", 2, 0.5), ("coherence", 0, 0.0), ("coherence", 0.8, 0.8), ("coherence", 9, 1.0)],
 )
 def test_normalize_geval_metric(metric: str, raw: float, expected: float) -> None:
-    """Below 1 cannot be a raw score on a 1-N scale: 0 is run_geval's failure sentinel and
-    fractions are already-normalized values, so both pass through. Exactly 1 is on-scale."""
+    """Legacy zeros and normalized fractions pass through. On a 1-based scale, 1 maps to zero."""
     from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 
     assert normalize_geval_metric(metric, raw) == pytest.approx(expected)

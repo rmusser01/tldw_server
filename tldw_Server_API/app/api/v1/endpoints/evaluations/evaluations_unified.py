@@ -1966,7 +1966,7 @@ async def batch_evaluate(
                                     "error": cancel_reason,
                                 }
                                 failed_count += 1
-                        except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                        except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                             logger.error(
                                 "Batch evaluation item failed error_type={}",
                                 type(e).__name__,
@@ -2163,7 +2163,7 @@ async def batch_evaluate(
 
                 except asyncio.CancelledError:
                     raise
-                except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                     logger.error(
                         "Batch evaluation item failed error_type={}",
                         type(e).__name__,

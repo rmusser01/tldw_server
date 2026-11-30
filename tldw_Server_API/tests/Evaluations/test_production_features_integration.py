@@ -37,21 +37,9 @@ from tldw_Server_API.app.core.Evaluations.user_rate_limiter import (
 from tldw_Server_API.app.core.Evaluations.webhook_manager import (
     WebhookManager, WebhookEvent, WebhookPayload
 )
-from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
 from tldw_Server_API.app.core.Evaluations.metrics_advanced import (
     AdvancedEvaluationMetrics
 )
-
-
-@pytest.fixture
-def offline_webhook_validation():
-    """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
-    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
-        WebhookSecurityValidator,
-        "_test_connectivity",
-        AsyncMock(return_value={"reachable": True, "response_time_ms": 1, "ssl_valid": True, "error": None}),
-    ):
-        yield
 
 
 class TestDatabaseMigration:

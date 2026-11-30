@@ -1050,6 +1050,21 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
         )
 
 
+@pytest.fixture
+def offline_webhook_validation():
+    """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
+    from unittest.mock import AsyncMock, patch
+
+    from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
+
+    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
+        WebhookSecurityValidator,
+        "_test_connectivity",
+        AsyncMock(return_value={"reachable": True, "response_time_ms": 1, "ssl_valid": True, "error": None}),
+    ):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def mock_llm_for_requires_llm(request, monkeypatch):
     """Automatically mock LLM calls for tests marked with requires_llm."""
