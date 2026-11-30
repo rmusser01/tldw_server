@@ -23,7 +23,7 @@ from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -1245,7 +1245,7 @@ class CollectionsDatabase:
         else:
             self._owns_backend = False
         self._backend = backend
-        self._fts_available = backend.backend_type == BackendType.SQLITE
+        self._fts_available = False
         self._fts_supports_direct_delete = True
         if self._backend.backend_type == BackendType.POSTGRESQL:
             self._ensure_bootstrap_for_backend(self._backend)
@@ -1425,15 +1425,21 @@ class CollectionsDatabase:
         logs them and rebuilds.
         """
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
+            "SELECT name, CASE WHEN name = 'content_items_fts' THEN sql END AS fts_sql "
+            "FROM sqlite_master WHERE type = 'table' AND name IN "
+            "(?, ?, ?, ?, ?, ?, ?, ?, 'content_items_fts', 'collections_fts_migrations')",
             _COLLECTIONS_REQUIRED_TABLES,
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
-        found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+        by_name = {row["name"]: row["fts_sql"] for row in rows}
+        # The schema memo skips ensure_schema() on a warm adapter. This same
+        # catalogue read restores its instance-specific search capabilities.
+        self._set_sqlite_fts_capabilities(by_name.get("content_items_fts"))
+        return by_name.keys() >= set(_COLLECTIONS_REQUIRED_TABLES) and (
+            not self._fts_available or "collections_fts_migrations" in by_name
+        )
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1442,12 +1448,23 @@ class CollectionsDatabase:
             return
         # One SQLite transaction (the merge's own joins it on the thread's connection): the
         # index gates the merge, so it must not commit unless the FTS rebuild does too.
-        with self.backend.transaction():
-            if ensure_tag_identity(self.backend, COLLECTION_TAGS):
-                self._rebuild_content_fts()
+        with self.backend.transaction() as conn:
+            merged = ensure_tag_identity(self.backend, COLLECTION_TAGS)
+            # Older writes could commit fields or links without the matching FTS text.
+            # A contentless index cannot recover the old tokens from the row itself.
+            # Record the one-time rebuild in its transaction so interruptions can retry.
+            self.backend.execute(
+                "CREATE TABLE IF NOT EXISTS collections_fts_migrations (name TEXT PRIMARY KEY)", connection=conn
+            )
+            repair = self.backend.execute(
+                "INSERT INTO collections_fts_migrations (name) VALUES (?) ON CONFLICT (name) DO NOTHING RETURNING name",
+                ("atomic_item_tag_edits",), connection=conn,
+            ).first
+            if merged or repair:
+                self._rebuild_content_fts(connection=conn)
 
-    def _rebuild_content_fts(self, batch_size: int = 500) -> None:
-        """Re-index every content item after a tag merge changed tag text (TASK-13950.5).
+    def _rebuild_content_fts(self, batch_size: int = 500, *, connection: Any | None = None) -> None:
+        """Re-index every content item from its authoritative fields and links.
 
         The contentless FTS table can only drop a row given the exact text it indexed, which a
         merge no longer has, so the index is cleared and rebuilt from current rows, in batches.
@@ -1458,13 +1475,13 @@ class CollectionsDatabase:
             if self._fts_supports_direct_delete
             else "INSERT INTO content_items_fts(content_items_fts) VALUES('delete-all')"
         )
-        self.backend.execute(clear, ())
+        self.backend.execute(clear, (), connection=connection)
         last_id = 0
         while rows := self.backend.execute(
             "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id > ? ORDER BY id LIMIT ?",
-            (last_id, batch_size),
+            (last_id, batch_size), connection=connection,
         ).rows:
-            tags_map = self._fetch_tags_for_item_ids([int(row["id"]) for row in rows])
+            tags_map = self._fetch_tags_for_item_ids([int(row["id"]) for row in rows], connection=connection)
             for row in rows:
                 last_id = int(row["id"])
                 metadata_text = self._build_content_fts_metadata_text(
@@ -1474,7 +1491,7 @@ class CollectionsDatabase:
                 )
                 self.backend.execute(
                     "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
-                    (last_id, row.get("title") or "", row.get("summary") or "", metadata_text),
+                    (last_id, row.get("title") or "", row.get("summary") or "", metadata_text), connection=connection,
                 )
 
     def _run_backend_bootstrap(self) -> None:
@@ -3043,12 +3060,15 @@ class CollectionsDatabase:
                 """,
                 (),
             ).first
-            ddl = str((row or {}).get("sql") or "").lower()
-            # content='' tables are contentless unless explicitly created with contentless_delete=1.
-            if "content=''" in ddl and "contentless_delete=1" not in ddl:
-                self._fts_supports_direct_delete = False
+            self._set_sqlite_fts_capabilities((row or {}).get("sql"))
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("collections: failed to inspect content_items_fts capabilities: {}", exc)
+
+    def _set_sqlite_fts_capabilities(self, ddl: str | None) -> None:
+        self._fts_available = bool(ddl)
+        definition = "".join((ddl or "").lower().split())
+        contentless = "content=''" in definition or 'content=""' in definition
+        self._fts_supports_direct_delete = not contentless or "contentless_delete=1" in definition
 
     @staticmethod
     def _build_content_fts_metadata_text(
@@ -3287,17 +3307,40 @@ class CollectionsDatabase:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
         return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names)
 
-    def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
-        self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
-        for tag_id in tag_ids or []:
-            try:
-                self.backend.execute(
-                    "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
-                    (item_id, tag_id),
+    def _apply_item_tags(
+        self, conn: Any, item_id: int, names: Iterable[str], action: Literal["add_tags", "remove_tags", "replace_tags"]
+    ) -> None:
+        if action == "remove_tags":
+            matches = match_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names, all_matches=True, connection=conn)
+            if matches:
+                self.backend.execute_many(
+                    "DELETE FROM content_item_tags WHERE item_id = ? AND tag_id = ?",
+                    [(item_id, tag_id) for matched in matches.values() for tag_id in matched],
+                    connection=conn,
                 )
-            except DatabaseError:
-                # Ignore unique violations (already linked)
-                continue
+            return
+        if action == "replace_tags":
+            self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=conn)
+        elif action != "add_tags":
+            raise ValueError("unsupported_item_tag_action")
+        display = dedupe_keywords(names)
+        if self.backend.backend_type == BackendType.POSTGRESQL and len(display) > 1:
+            # Separate items can introduce the same tags in opposite orders. Acquire
+            # vocabulary keys in index order, retaining first spelling within each SQL fold.
+            ordered = self.backend.execute(
+                "SELECT name FROM unnest(CAST(? AS TEXT[])) WITH ORDINALITY AS requested(name, pos) "
+                "ORDER BY LOWER(name), pos",
+                (display,),
+                connection=conn,
+            ).rows
+            display = [row["name"] for row in ordered]
+        tag_ids = ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, display, connection=conn)
+        if tag_ids:
+            self.backend.execute_many(
+                "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT (item_id, tag_id) DO NOTHING",
+                [(item_id, tag_id) for tag_id in tag_ids],
+                connection=conn,
+            )
 
     def _fetch_tags_for_item_ids(
         self,
@@ -3343,45 +3386,46 @@ class CollectionsDatabase:
         previous_tags: list[str] | None = None,
         previous_metadata_json: str | None = None,
         has_previous_entry: bool = False,
+        connection: Any | None = None,
     ) -> None:
         if not self._fts_available:
             return
-        try:
-            metadata_text = self._build_content_fts_metadata_text(
-                notes=notes,
-                tags=tags,
-                metadata_json=metadata_json,
-            )
-            had_previous = has_previous_entry or any(
-                value is not None for value in (previous_title, previous_summary, previous_notes, previous_metadata_json)
-            ) or bool(previous_tags)
+        metadata_text = self._build_content_fts_metadata_text(
+            notes=notes,
+            tags=tags,
+            metadata_json=metadata_json,
+        )
+        had_previous = has_previous_entry or any(
+            value is not None for value in (previous_title, previous_summary, previous_notes, previous_metadata_json)
+        ) or bool(previous_tags)
 
-            if had_previous:
-                previous_metadata_text = self._build_content_fts_metadata_text(
-                    notes=previous_notes,
-                    tags=previous_tags,
-                    metadata_json=previous_metadata_json,
-                )
-                if self._fts_supports_direct_delete:
-                    self.backend.execute(
-                        "DELETE FROM content_items_fts WHERE rowid = ?",
-                        (item_id,),
-                    )
-                else:
-                    # Contentless FTS5 tables require the special delete command with the old indexed values.
-                    self.backend.execute(
-                        """
-                        INSERT INTO content_items_fts(content_items_fts, rowid, title, summary, metadata)
-                        VALUES('delete', ?, ?, ?, ?)
-                        """,
-                        (item_id, previous_title or "", previous_summary or "", previous_metadata_text),
-                    )
-            self.backend.execute(
-                "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
-                (item_id, title or "", summary or "", metadata_text),
+        if had_previous:
+            previous_metadata_text = self._build_content_fts_metadata_text(
+                notes=previous_notes,
+                tags=previous_tags,
+                metadata_json=previous_metadata_json,
             )
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Collections FTS update failed for item {item_id}: {exc}")
+            if self._fts_supports_direct_delete:
+                self.backend.execute(
+                    "DELETE FROM content_items_fts WHERE rowid = ?",
+                    (item_id,),
+                    connection=connection,
+                )
+            else:
+                # Contentless FTS5 tables require the special delete command with the old indexed values.
+                self.backend.execute(
+                    """
+                    INSERT INTO content_items_fts(content_items_fts, rowid, title, summary, metadata)
+                    VALUES('delete', ?, ?, ?, ?)
+                    """,
+                    (item_id, previous_title or "", previous_summary or "", previous_metadata_text),
+                    connection=connection,
+                )
+        self.backend.execute(
+            "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
+            (item_id, title or "", summary or "", metadata_text),
+            connection=connection,
+        )
 
     def _delete_content_fts_entry(
         self,
@@ -3458,20 +3502,45 @@ class CollectionsDatabase:
         )
 
     def get_content_item(self, item_id: int) -> ContentItemRow:
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE id = ? AND user_id = ?
-            """,
-            (item_id, self.user_id),
-        ).first
+        return self._read_content_item(item_id)
+
+    def _read_content_item(self, item_id: int, conn: Any | None = None, *, for_update: bool = False) -> ContentItemRow:
+        query = "SELECT * FROM content_items WHERE id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(query, (item_id, self.user_id), connection=conn).first
         if not row:
             raise KeyError("content_item_not_found")
-        tags_map = self._fetch_tags_for_item_ids([item_id])
-        return self._row_to_content_item(row, tags_map.get(item_id, []))
+        tags = self._fetch_tags_for_item_ids([item_id], connection=conn)
+        return self._row_to_content_item(row, tags.get(item_id, []))
+
+    def _finish_content_item_edit(
+        self,
+        conn: Any,
+        item_id: int,
+        previous: ContentItemRow | None,
+        tags: Iterable[str] | None,
+        action: Literal["add_tags", "remove_tags", "replace_tags"],
+    ) -> ContentItemRow:
+        if tags is not None:
+            self._apply_item_tags(conn, item_id, tags, action)
+        row = self._read_content_item(item_id, conn)
+        self._update_content_fts_entry(
+            item_id,
+            title=row.title,
+            summary=row.summary,
+            notes=row.notes,
+            tags=row.tags,
+            metadata_json=row.metadata_json,
+            previous_title=previous.title if previous else None,
+            previous_summary=previous.summary if previous else None,
+            previous_notes=previous.notes if previous else None,
+            previous_tags=previous.tags if previous else None,
+            previous_metadata_json=previous.metadata_json if previous else None,
+            has_previous_entry=previous is not None,
+            connection=conn,
+        )
+        return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
         row = self.backend.execute(
@@ -4546,275 +4615,103 @@ class CollectionsDatabase:
         merge_tags: bool = False,
         preserve_existing_on_null: bool = False,
     ) -> ContentItemRow:
-        """Insert or update a content item record and attach tags."""
+        """Upsert the item and its scoped tag/search state in one writer transaction."""
         now = _utcnow_iso()
-        canonical = canonical_url or url
+        fields = {
+            "origin_type": origin_type,
+            "origin_id": origin_id,
+            "url": url,
+            "canonical_url": canonical_url,
+            "domain": domain,
+            "title": title,
+            "summary": summary,
+            "notes": notes,
+            "content_hash": content_hash,
+            "word_count": word_count,
+            "published_at": published_at,
+            "status": status,
+            "media_id": media_id,
+            "job_id": job_id,
+            "run_id": run_id,
+            "source_id": source_id,
+            "read_at": read_at,
+        }
+        selectors = (("canonical_url", canonical_url or url), ("content_hash", content_hash), ("url", url))
 
-        selectors: list[tuple[str, Any]] = []
-        if canonical:
-            selectors.append(("canonical_url", canonical))
-        if content_hash:
-            selectors.append(("content_hash", content_hash))
-        if url:
-            selectors.append(("url", url))
-
-        def _lookup_existing() -> tuple[dict[str, Any] | None, int | None]:
+        def lookup(conn: Any) -> dict[str, Any] | None:
             for column, value in selectors:
-                row = self.backend.execute(
-                    f"""
-                    SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                           title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                           metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-                    FROM content_items
-                    WHERE user_id = ? AND {column} = ?
-                    """,  # nosec B608
-                    (self.user_id, value),
-                ).first
-                if row:
-                    return row, int(row.get("id"))
-            return None, None
+                if value:
+                    # Selector columns come from the fixed tuple above. The row lock serializes
+                    # changes before reading its old fields and the exact text indexed by FTS.
+                    query = f"SELECT * FROM content_items WHERE user_id = ? AND {column} = ?"  # nosec B608
+                    if self.backend.backend_type == BackendType.POSTGRESQL:
+                        query += " FOR UPDATE"
+                    existing = self.backend.execute(query, (self.user_id, value), connection=conn).first
+                    if existing:
+                        return existing
+            return None
 
-        def _apply_preserve(existing: dict[str, Any]) -> dict[str, Any]:
-            return {
-                "origin_type": origin_type if origin_type is not None else existing.get("origin_type"),
-                "origin_id": origin_id if origin_id is not None else existing.get("origin_id"),
-                "url": url if url is not None else existing.get("url"),
-                "canonical_url": canonical_url if canonical_url is not None else existing.get("canonical_url"),
-                "domain": domain if domain is not None else existing.get("domain"),
-                "title": title if title is not None else existing.get("title"),
-                "summary": summary if summary is not None else existing.get("summary"),
-                "notes": notes if notes is not None else existing.get("notes"),
-                "content_hash": content_hash if content_hash is not None else existing.get("content_hash"),
-                "word_count": word_count if word_count is not None else existing.get("word_count"),
-                "published_at": published_at if published_at is not None else existing.get("published_at"),
-                "status": status if status is not None else existing.get("status"),
-                "media_id": media_id if media_id is not None else existing.get("media_id"),
-                "job_id": job_id if job_id is not None else existing.get("job_id"),
-                "run_id": run_id if run_id is not None else existing.get("run_id"),
-                "source_id": source_id if source_id is not None else existing.get("source_id"),
-                "read_at": read_at if read_at is not None else existing.get("read_at"),
-            }
-
-        def _build_metadata_json(existing: dict[str, Any] | None) -> str | None:
-            if not metadata:
-                if preserve_existing_on_null and existing is not None:
-                    return existing.get("metadata_json")
-                return None
-            if preserve_existing_on_null and existing is not None:
-                current_meta: dict[str, Any] = {}
-                existing_json = existing.get("metadata_json")
-                if existing_json:
+        def values(existing: dict[str, Any] | None) -> dict[str, Any]:
+            prior = existing if existing and preserve_existing_on_null else {}
+            data = {key: value if value is not None else prior.get(key) for key, value in fields.items()}
+            data["canonical_url"] = data["canonical_url"] or data["url"]
+            data["domain"] = data["domain"] or self._domain_from_url(data["canonical_url"])
+            data["status"] = data["status"] or "new"
+            data["favorite"] = int(prior.get("favorite") or 0) if favorite is None else int(bool(favorite))
+            data["metadata_json"] = prior.get("metadata_json")
+            if metadata:
+                merged = {}
+                if data["metadata_json"]:
                     try:
-                        current_meta = json.loads(existing_json)
+                        merged = json.loads(data["metadata_json"])
                     except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                        current_meta = {}
-                current_meta.update(metadata)
+                        pass
+                merged.update(metadata)
                 try:
-                    return json.dumps(current_meta, ensure_ascii=False)
+                    data["metadata_json"] = json.dumps(merged, ensure_ascii=False)
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug(f"Failed to encode collections metadata: {exc}")
-                    return None
-            try:
-                return json.dumps(metadata, ensure_ascii=False)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to encode collections metadata: {exc}")
-                return None
+                    data["metadata_json"] = None
+            data["origin"] = origin
+            data["updated_at"] = now
+            return data
 
-        def _refresh_derived() -> tuple[str | None, str | None, int, str]:
-            current_canonical = canonical_url or url
-            current_domain = domain or self._domain_from_url(current_canonical)
-            if favorite is None and preserve_existing_on_null and existing_row is not None:
-                current_favorite = int(existing_row.get("favorite") or 0)
-            else:
-                current_favorite = 1 if favorite else 0
-            current_status = status or "new"
-            return current_canonical, current_domain, current_favorite, current_status
+        with self.transaction() as conn:
+            existing = lookup(conn)
+            if existing is None:
+                data = values(None)
+                # A competing insert of the same canonical URL or hash can win while
+                # we wait. DO NOTHING leaves the PostgreSQL transaction usable for the lookup.
+                placeholders = ", ".join("?" for _ in data)
+                result = self.backend.execute(
+                    f"INSERT INTO content_items (user_id, created_at, {', '.join(data)}) "  # nosec B608 -- fixed field names.
+                    f"VALUES (?, ?, {placeholders}) ON CONFLICT DO NOTHING RETURNING id",
+                    (self.user_id, now, *data.values()),
+                    connection=conn,
+                ).first
+                if result:
+                    row = self._finish_content_item_edit(conn, int(result["id"]), None, tags, "add_tags")
+                    row.is_new = row.content_changed = True
+                    return row
+                existing = lookup(conn)
+                if existing is None:
+                    raise DatabaseError("Conflicting content item could not be resolved")
 
-        existing_row, item_id = _lookup_existing()
-        existing_tags_for_fts: list[str] | None = None
-        if existing_row and item_id is not None:
-            existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
-        if existing_row and preserve_existing_on_null:
-            preserved = _apply_preserve(existing_row)
-            origin_type = preserved["origin_type"]
-            origin_id = preserved["origin_id"]
-            url = preserved["url"]
-            canonical_url = preserved["canonical_url"]
-            domain = preserved["domain"]
-            title = preserved["title"]
-            summary = preserved["summary"]
-            notes = preserved["notes"]
-            content_hash = preserved["content_hash"]
-            word_count = preserved["word_count"]
-            published_at = preserved["published_at"]
-            status = preserved["status"]
-            media_id = preserved["media_id"]
-            job_id = preserved["job_id"]
-            run_id = preserved["run_id"]
-            source_id = preserved["source_id"]
-            read_at = preserved["read_at"]
-
-        canonical, domain_val, favorite_int, status_val = _refresh_derived()
-        metadata_json = _build_metadata_json(existing_row)
-
-        prev_hash = existing_row.get("content_hash") if existing_row else None
-        created = False
-        content_changed = False
-
-        if item_id is None:
-            try:
-                res = self._execute_insert(
-                    """
-                    INSERT INTO content_items (
-                        user_id, origin, origin_type, origin_id, url, canonical_url, domain, title, summary,
-                        notes, content_hash, word_count, published_at, status, favorite, metadata_json, media_id,
-                        job_id, run_id, source_id, read_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        self.user_id,
-                        origin,
-                        origin_type,
-                        origin_id,
-                        url,
-                        canonical,
-                        domain_val,
-                        title,
-                        summary,
-                        notes,
-                        content_hash,
-                        word_count,
-                        published_at,
-                        status_val,
-                        favorite_int,
-                        metadata_json,
-                        media_id,
-                        job_id,
-                        run_id,
-                        source_id,
-                        read_at,
-                        now,
-                        now,
-                    ),
-                )
-                item_id = self._extract_lastrowid(res)
-                if not item_id:
-                    raise DatabaseError("Failed to insert content item")
-                created = True
-                content_changed = True
-            except DatabaseError as exc:
-                if not self._is_unique_violation(exc):
-                    raise
-                existing_row, item_id = _lookup_existing()
-                if not existing_row or item_id is None:
-                    raise
-                existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
-                if preserve_existing_on_null:
-                    preserved = _apply_preserve(existing_row)
-                    origin_type = preserved["origin_type"]
-                    origin_id = preserved["origin_id"]
-                    url = preserved["url"]
-                    canonical_url = preserved["canonical_url"]
-                    domain = preserved["domain"]
-                    title = preserved["title"]
-                    summary = preserved["summary"]
-                    notes = preserved["notes"]
-                    content_hash = preserved["content_hash"]
-                    word_count = preserved["word_count"]
-                    published_at = preserved["published_at"]
-                    status = preserved["status"]
-                    media_id = preserved["media_id"]
-                    job_id = preserved["job_id"]
-                    run_id = preserved["run_id"]
-                    source_id = preserved["source_id"]
-                    read_at = preserved["read_at"]
-                canonical, domain_val, favorite_int, status_val = _refresh_derived()
-                metadata_json = _build_metadata_json(existing_row)
-                prev_hash = existing_row.get("content_hash")
-
-        if item_id is not None and not created:
-            fields: list[str] = [
-                "origin = ?",
-                "origin_type = ?",
-                "origin_id = ?",
-                "url = ?",
-                "canonical_url = ?",
-                "domain = ?",
-                "title = ?",
-                "summary = ?",
-                "notes = ?",
-                "content_hash = ?",
-                "word_count = ?",
-                "published_at = ?",
-                "status = ?",
-                "favorite = ?",
-                "metadata_json = ?",
-                "media_id = ?",
-                "job_id = ?",
-                "run_id = ?",
-                "source_id = ?",
-                "read_at = ?",
-                "updated_at = ?",
-            ]
-            params = (
-                origin,
-                origin_type,
-                origin_id,
-                url,
-                canonical,
-                domain_val,
-                title,
-                summary,
-                notes,
-                content_hash,
-                word_count,
-                published_at,
-                status_val,
-                favorite_int,
-                metadata_json,
-                media_id,
-                job_id,
-                run_id,
-                source_id,
-                read_at,
-                now,
-                item_id,
-                self.user_id,
-            )
+            item_id = int(existing["id"])
+            old_tags = self._fetch_tags_for_item_ids([item_id], connection=conn)
+            previous = self._row_to_content_item(existing, old_tags.get(item_id, []))
+            data = values(existing)
+            assignments = ", ".join(f"{column} = ?" for column in data)
             self.backend.execute(
-                f"UPDATE content_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-                params,
+                f"UPDATE content_items SET {assignments} WHERE id = ? AND user_id = ?",  # nosec B608 -- fixed field names.
+                (*data.values(), item_id, self.user_id),
+                connection=conn,
             )
-            content_changed = not (prev_hash == content_hash or prev_hash is None and content_hash is None)
-
-        if tags is not None:
-            tag_list = list(tags)
-            if merge_tags and not created:
-                existing_tags = self._fetch_tags_for_item_ids([int(item_id or 0)]).get(int(item_id or 0), [])
-                if existing_tags:
-                    tag_list = list(dict.fromkeys([*existing_tags, *tag_list]))
-            tag_ids = self.ensure_collection_tag_ids(tag_list)
-            self._replace_item_tags(item_id, tag_ids)
-
-        row = self.get_content_item(item_id)
-        with contextlib.suppress(_COLLECTIONS_NONCRITICAL_EXCEPTIONS):
-            self._update_content_fts_entry(
-                item_id,
-                title=row.title,
-                summary=row.summary,
-                notes=row.notes,
-                tags=row.tags,
-                metadata_json=row.metadata_json,
-                previous_title=(existing_row.get("title") if existing_row else None),
-                previous_summary=(existing_row.get("summary") if existing_row else None),
-                previous_notes=(existing_row.get("notes") if existing_row else None),
-                previous_tags=existing_tags_for_fts,
-                previous_metadata_json=(existing_row.get("metadata_json") if existing_row else None),
-                has_previous_entry=bool(existing_row),
+            row = self._finish_content_item_edit(
+                conn, item_id, previous, tags, "add_tags" if merge_tags else "replace_tags"
             )
-        row.is_new = created
-        row.content_changed = content_changed
-        return row
+            row.content_changed = previous.content_hash != row.content_hash
+            return row
 
     def list_content_items(
         self,
@@ -5006,6 +4903,7 @@ class CollectionsDatabase:
         status: str | None = None,
         favorite: bool | None = None,
         tags: Iterable[str] | None = None,
+        tag_action: Literal["add_tags", "remove_tags", "replace_tags"] = "replace_tags",
         metadata: dict[str, Any] | None = None,
         title: str | None = None,
         summary: str | None = None,
@@ -5014,77 +4912,53 @@ class CollectionsDatabase:
         clear_read_at: bool = False,
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
-        existing = self.get_content_item(item_id)
-        updates: list[str] = []
-        params: list[Any] = []
-        if status is not None:
-            updates.append("status = ?")
-            params.append(status)
-        if favorite is not None:
-            updates.append("favorite = ?")
-            params.append(1 if favorite else 0)
-        if title is not None:
-            updates.append("title = ?")
-            params.append(title)
-        if summary is not None:
-            updates.append("summary = ?")
-            params.append(summary)
-        if notes is not None:
-            updates.append("notes = ?")
-            params.append(notes)
-        if read_at is not None or clear_read_at:
-            updates.append("read_at = ?")
-            params.append(read_at)
+        with self.transaction() as conn:
+            existing = self._read_content_item(item_id, conn, for_update=True)
+            updates: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                updates.append("status = ?")
+                params.append(status)
+            if favorite is not None:
+                updates.append("favorite = ?")
+                params.append(1 if favorite else 0)
+            if title is not None:
+                updates.append("title = ?")
+                params.append(title)
+            if summary is not None:
+                updates.append("summary = ?")
+                params.append(summary)
+            if notes is not None:
+                updates.append("notes = ?")
+                params.append(notes)
+            if read_at is not None or clear_read_at:
+                updates.append("read_at = ?")
+                params.append(read_at)
 
-        metadata_json = None
-        if metadata is not None:
-            current_meta: dict[str, Any] = {}
-            if existing.metadata_json:
-                try:
-                    current_meta = json.loads(existing.metadata_json)
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                    current_meta = {}
-            current_meta.update(metadata)
-            metadata_json = json.dumps(current_meta, ensure_ascii=False)
-            updates.append("metadata_json = ?")
-            params.append(metadata_json)
+            metadata_json = None
+            if metadata is not None:
+                current_meta: dict[str, Any] = {}
+                if existing.metadata_json:
+                    try:
+                        current_meta = json.loads(existing.metadata_json)
+                    except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
+                        current_meta = {}
+                current_meta.update(metadata)
+                metadata_json = json.dumps(current_meta, ensure_ascii=False)
+                updates.append("metadata_json = ?")
+                params.append(metadata_json)
 
-        if updates:
-            updates.append("updated_at = ?")
-            params.append(_utcnow_iso())
-            params.extend([item_id, self.user_id])
-            self.backend.execute(
-                f"UPDATE content_items SET {', '.join(updates)} WHERE id = ? AND user_id = ?",  # nosec B608
-                tuple(params),
-            )
+            if updates:
+                updates.append("updated_at = ?")
+                params.append(_utcnow_iso())
+                params.extend([item_id, self.user_id])
+                self.backend.execute(
+                    f"UPDATE content_items SET {', '.join(updates)} WHERE id = ? AND user_id = ?",  # nosec B608
+                    tuple(params),
+                    connection=conn,
+                )
 
-        if tags is not None:
-            tag_ids = self.ensure_collection_tag_ids(tags)
-            self._replace_item_tags(item_id, tag_ids)
-
-        try:
-            tgt = self.get_content_item(item_id)
-            self._update_content_fts_entry(
-                item_id,
-                title=tgt.title,
-                summary=tgt.summary,
-                notes=tgt.notes,
-                tags=tgt.tags,
-                metadata_json=tgt.metadata_json,
-                previous_title=existing.title,
-                previous_summary=existing.summary,
-                previous_notes=existing.notes,
-                previous_tags=existing.tags,
-                previous_metadata_json=existing.metadata_json,
-                has_previous_entry=True,
-            )
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        row = self.get_content_item(item_id)
-        row.is_new = False
-        row.content_changed = False
-        return row
+            return self._finish_content_item_edit(conn, item_id, existing, tags, tag_action)
 
     def delete_content_item(self, item_id: int) -> None:
         """Delete a content item and its tags/FTS entry."""

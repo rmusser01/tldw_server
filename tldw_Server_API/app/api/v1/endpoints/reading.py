@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     reading_import_queue,
 )
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
@@ -1190,6 +1191,9 @@ async def update_reading_item(
         return item
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
+    except BackendDatabaseError:
+        logger.error("reading_update_failed")
+        raise HTTPException(status_code=500, detail="reading_update_failed") from None
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_update_failed")
         raise HTTPException(status_code=400, detail="reading_update_failed") from exc
