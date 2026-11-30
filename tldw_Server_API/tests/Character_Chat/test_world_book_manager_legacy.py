@@ -1006,17 +1006,16 @@ class TestWorldBookService:
         """Test bulk enable/disable of entries."""
         mock_conn = mock_db.get_connection().__enter__()
         mock_cursor = mock_conn.execute.return_value
-        mock_cursor.rowcount = 3
+        mock_cursor.fetchall.return_value = [{"id": 1}, {"id": 2}, {"id": 3}]
+        mock_conn.getlimit.return_value = 999
 
         # Bulk disable entries
         result = service.bulk_update_entries(world_book_id=1, entry_ids=[1, 2, 3], enabled=False)
 
         assert result == 3
 
-        # Check SQL - the actual query includes updated_at
-        call_args = mock_conn.execute.call_args[0]
-        assert "UPDATE world_book_entries" in call_args[0]
-        assert "SET enabled = ?" in call_args[0]
+        calls = [args[0][0] for args in mock_conn.execute.call_args_list if "UPDATE world_book_entries" in args[0][0]]
+        assert len(calls) == 1 and "SET enabled = ?" in calls[0]  # nosec B101
 
     def test_clone_world_book(self, service, mock_db):
         """Test cloning a world book with all entries."""
