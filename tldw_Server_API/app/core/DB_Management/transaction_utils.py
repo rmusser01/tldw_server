@@ -4,19 +4,21 @@
 # Imports
 import asyncio
 import functools
-from contextlib import asynccontextmanager
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from typing import Callable, Optional, TypeVar
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.async_db_wrapper import AsyncDatabaseWrapper
-from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 
 #######################################################################################################################
 #
@@ -28,79 +30,52 @@ T = TypeVar('T')
 #
 # Functions:
 
-@asynccontextmanager
-async def db_transaction(db: CharactersRAGDB, max_retries: int = 3):
-    """
-    Async context manager for database transactions with automatic retry logic.
-
-    Note: This wraps the synchronous transaction manager on the calling thread.
-    Use with care in async code: execute blocking DB work via run_in_executor
-    or prefer `run_transaction` below to execute a function inside a single
-    executor thread that holds the transaction for its entire duration.
-
-    Args:
-        db: Database instance
-        max_retries: Maximum number of retries for transient failures
-
-    Yields:
-        Transaction context
-
-    Raises:
-        CharactersRAGDBError: On database errors after retries exhausted
-    """
-    retry_count = 0
-    last_error = None
-
-    while retry_count < max_retries:
-        entered_context = False
-        try:
-            # Retry is only safe before entering/yielding the transactional block.
-            # After the caller's block runs, we must not attempt a second yield.
-            with db.transaction():
-                entered_context = True
-                yield db
-                return
-
-        except ConflictError as e:
-            if entered_context:
-                # Conflict occurred after the caller's block started; an async
-                # context manager cannot safely re-yield to replay user code.
-                raise
-            retry_count += 1
-            last_error = e
-            if retry_count < max_retries:
-                # Shared short capped-exponential schedule for in-process contention.
-                # jitter=False preserves this call site's existing timing; enabling it
-                # is a deliberate follow-up, not part of the consolidation.
-                wait_time = capped_exponential_delay(
-                    retry_count, base_s=0.1, jitter=False
-                )
-                logger.warning(f"Transaction conflict, retrying in {wait_time}s (attempt {retry_count}/{max_retries})")
-                await asyncio.sleep(wait_time)
-            else:
-                logger.error(f"Transaction failed after {max_retries} retries due to conflicts")
-                raise
-
-        except InputError as e:
-            # Input validation error - don't retry
-            logger.error(f"Transaction failed due to input error: {e}")
-            raise
-
-        except CharactersRAGDBError as e:
-            # Other database errors - don't retry
-            logger.error(f"Transaction failed due to database error: {e}")
-            raise
-
-        except Exception as e:
-            # Unexpected error - log and re-raise
-            logger.error(f"Unexpected error in transaction: {e}", exc_info=True)
-            raise CharactersRAGDBError(f"Transaction failed: {str(e)}") from e
-
-    # If we get here, all retries exhausted
-    if last_error:
-        raise last_error
-    else:
+def _enter_transaction(db: CharactersRAGDB, stack: ExitStack, max_retries: int) -> Iterator[float]:
+    """Yield each admission delay and register the successful transaction's exit."""
+    if max_retries < 1:
         raise CharactersRAGDBError(f"Transaction failed after {max_retries} retries")
+    for attempt in range(1, max_retries + 1):
+        try:
+            stack.enter_context(db.transaction())
+            return
+        except ConflictError:
+            if attempt == max_retries:
+                raise
+            delay = capped_exponential_delay(attempt, base_s=0.1, jitter=False)
+            logger.warning("Transaction entry conflict, retrying in {}s (attempt {}/{})", delay, attempt, max_retries)
+            yield delay
+
+
+@contextmanager
+def _transaction_stack() -> Iterator[ExitStack]:
+    """Run rollback or commit before translating unexpected storage errors."""
+    try:
+        with ExitStack() as stack:
+            yield stack
+    except (InputError, CharactersRAGDBError) as exc:
+        logger.error("Database transaction failed ({})", type(exc).__name__)
+        raise
+    except Exception as exc:  # noqa: BLE001 - preserve the database adapter's exception contract.
+        logger.error("Unexpected database transaction error ({})", type(exc).__name__)
+        raise CharactersRAGDBError(f"Transaction failed: {exc}") from exc
+
+
+@asynccontextmanager
+async def db_transaction(db: CharactersRAGDB, max_retries: int = 3) -> AsyncIterator[CharactersRAGDB]:
+    """Join a transaction on the calling thread, yielding to the loop between entry attempts."""
+    with _transaction_stack() as stack:
+        for delay in _enter_transaction(db, stack, max_retries):
+            await asyncio.sleep(delay)
+        yield db
+
+
+@contextmanager
+def sync_db_transaction(db: CharactersRAGDB, max_retries: int = 3) -> Iterator[CharactersRAGDB]:
+    """Keep entry, bounded admission retries, the body and exit on the calling worker."""
+    with _transaction_stack() as stack:
+        for delay in _enter_transaction(db, stack, max_retries):
+            time.sleep(delay)
+        yield db
 
 
 async def run_transaction(
@@ -312,7 +287,7 @@ async def update_conversation_with_rollback(
                         )
             return True
     except Exception as e:
-        logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
+        logger.error("Failed to update conversation ({})", type(e).__name__)
         return False
 
 

@@ -307,7 +307,7 @@ Response:
 Notes:
 - Required: `conversation_id`, `message_id`, `snippet`. Optional: `tags` (default `[]`), `make_flashcard` (default `false`), `export_to` (default `none`).
 - `flashcard_id` is null when `make_flashcard=false`.
-- `export_status` values: `not_requested` when `export_to=none` or omitted, `skipped_disabled` when connectors are disabled, `queued` when an async export job is created (with `export_job_id`), or `completed` when a synchronous export finishes.
+- Omitting `export_to` or sending `none` returns `export_status=not_requested`. A requested Notion or wiki export returns `skipped_disabled` when connectors are off and `unavailable` when they are on. Both destinations currently lack an outbound exporter, so `export_job_id` is null and the local note and optional flashcard are saved. The schema reserves `queued` for an actual job with an ID and `completed` for a finished export.
 
 ### Feature Flags
 - Flags are supported via environment variables and `Config_Files/config.txt` (env wins). The connector gate is `CHAT_CONNECTORS_V2_ENABLED=false` by default.

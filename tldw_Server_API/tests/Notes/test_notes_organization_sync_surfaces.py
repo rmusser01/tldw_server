@@ -271,7 +271,8 @@ def test_conversation_patch_maps_sync_append_failure_to_503(tmp_path, monkeypatc
     assert response.json()["detail"]["error_code"] == "sync_server_origin_batch_append_failed"
 
 
-def test_knowledge_save_captures_note_and_tags_before_product_projection(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("make_flashcard", [False, True])
+def test_knowledge_save_captures_note_and_tags_before_product_projection(tmp_path, monkeypatch, make_flashcard) -> None:
     db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
     _patch_active_service(monkeypatch, service)
     conversation_id = _conversation(db, service, title="Knowledge")
@@ -280,6 +281,7 @@ def test_knowledge_save_captures_note_and_tags_before_product_projection(tmp_pat
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="user-1")
     client = TestClient(app)
+    monkeypatch.setenv("CHAT_CONNECTORS_V2_ENABLED", "true")
 
     response = client.post(
         "/api/v1/chat/knowledge/save",
@@ -287,7 +289,10 @@ def test_knowledge_save_captures_note_and_tags_before_product_projection(tmp_pat
             "conversation_id": conversation_id,
             "snippet": "Captured evidence",
             "tags": ["alpha", "beta"],
-            "make_flashcard": False,
+            "make_flashcard": make_flashcard,
+            "flashcard_front": "What was captured?",
+            "flashcard_back": "Captured evidence",
+            "export_to": "notion",
         },
     )
 
@@ -299,8 +304,17 @@ def test_knowledge_save_captures_note_and_tags_before_product_projection(tmp_pat
         "notes.keyword_link",
         "notes.keyword_link",
     ]
-    note_id = str(response.json()["note_id"])
+    result = response.json()
+    assert (result["export_status"], result["export_job_id"]) == ("unavailable", None)
+    note_id = result["note_id"]
+    assert db.get_note_by_id(note_id)["conversation_id"] == conversation_id
     assert sorted(row["keyword"] for row in db.get_keywords_for_note(note_id)) == ["alpha", "beta"]
+    if make_flashcard:
+        card = db.flashcard_store.get_flashcard(result["flashcard_id"])
+        assert card["source_ref_id"] == note_id
+        assert card["conversation_id"] == conversation_id
+    else:
+        assert result["flashcard_id"] is None
 
 
 def test_web_clipper_save_captures_note_keywords_and_folder(tmp_path, monkeypatch) -> None:

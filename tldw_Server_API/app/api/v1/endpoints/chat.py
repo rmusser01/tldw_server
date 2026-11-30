@@ -202,9 +202,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import (
-    db_transaction,
-)
+from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -3782,12 +3780,12 @@ class SharedConversationResolveResponse(BaseModel):
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.knowledge.save")),
     ],
 )
-async def save_chat_knowledge(
+def save_chat_knowledge(
     payload: KnowledgeSaveRequest,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
-):
-    """Persist a snippet from a conversation into Notes (and optional Flashcard)."""
+) -> KnowledgeSaveResponse:
+    """Save the snippet and optional flashcard on one request-scoped worker."""
     try:
         scope = _resolve_conversation_scope(payload.scope_type, payload.workspace_id)
         conversation = _verify_conversation_ownership(
@@ -3831,9 +3829,8 @@ async def save_chat_knowledge(
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
         export_status = "not_requested"
-        export_job_id: str | None = None
         if payload.export_to != "none":
-            export_status = "queued" if _chat_connectors_enabled() else "skipped_disabled"
+            export_status = "unavailable" if _chat_connectors_enabled() else "skipped_disabled"
 
         conv_title = conversation.get("title") or f"Conversation {payload.conversation_id}"
         safe_title = conv_title[:200]
@@ -3881,7 +3878,7 @@ async def save_chat_knowledge(
                 )
         else:
             # Preserve the pre-Sync transaction contract when the dataset is inactive.
-            async with db_transaction(db):
+            with sync_db_transaction(db):
                 note_id = db.add_note(
                     title=note_title,
                     content=payload.snippet,
@@ -3890,6 +3887,7 @@ async def save_chat_knowledge(
                 )
 
                 if payload.tags:
+                    failed_tags = 0
                     for tag in payload.tags:
                         try:
                             kw = db.get_keyword_by_text(tag)
@@ -3898,8 +3896,10 @@ async def save_chat_knowledge(
                                 kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
                             if kw and kw.get("id") is not None and note_id is not None:
                                 db.link_note_to_keyword(note_id, int(kw["id"]))
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as kw_err:
-                            logger.warning(f"Keyword attach failed for '{tag}' on note {note_id}: {kw_err}")
+                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                            failed_tags += 1
+                    if failed_tags:
+                        logger.warning("Could not attach {} chat knowledge tags", failed_tags)
 
                 if payload.make_flashcard:
                     flashcard_id = db.flashcard_store.add_flashcard(
@@ -3921,15 +3921,14 @@ async def save_chat_knowledge(
             conversation_id=payload.conversation_id,
             message_id=payload.message_id,
             export_status=export_status,
-            export_job_id=export_job_id,
         )
     except HTTPException:
         raise
     except NOTES_SYNC_EXCEPTIONS as exc:
         raise notes_sync_http_error(exc) from exc
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error(f"Failed to save chat knowledge snippet: {exc}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from exc
+        logger.error("Failed to save chat knowledge snippet ({})", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from None
 
 
 @router.get(
