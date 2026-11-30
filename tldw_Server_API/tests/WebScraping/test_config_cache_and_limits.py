@@ -2,10 +2,11 @@ import asyncio
 
 import pytest
 
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as cb_registry
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as WSA
 from tldw_Server_API.app.core.Web_Scraping import search_support
 from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
-from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as cb_registry
+from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
 
 @pytest.fixture
@@ -74,7 +75,7 @@ async def test_circuit_breaker_opens_and_skips(monkeypatch, clean_config_cache):
         calls["n"] += 1
         raise RuntimeError("rate limited")
 
-    monkeypatch.setattr(WSA, "chat_api_call", fail_call)
+    monkeypatch.setattr(workflow, "chat_api_call", fail_call)
 
     # 5 results; after 2 failures, breaker should open and skip remaining LLM calls
     results = [{"content": "x", "url": f"https://e/{i}"} for i in range(5)]
@@ -113,7 +114,7 @@ async def test_circuit_breaker_is_scoped_per_provider(monkeypatch, clean_config_
             raise RuntimeError("rate limited")
         return "Selected Answer: False\nReasoning: not relevant."
 
-    monkeypatch.setattr(WSA, "chat_api_call", provider_aware_call)
+    monkeypatch.setattr(workflow, "chat_api_call", provider_aware_call)
 
     results = [{"content": "x", "url": "https://e/1"}]
 

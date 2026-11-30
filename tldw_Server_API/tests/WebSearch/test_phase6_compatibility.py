@@ -3,7 +3,7 @@
 import asyncio
 from copy import deepcopy
 from importlib import import_module
-from inspect import signature
+from inspect import iscoroutinefunction, signature
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -84,6 +84,48 @@ def phase6_llm(monkeypatch, phase6_config):
     monkeypatch.setattr(
         circuit_breaker, "registry", circuit_breaker.CircuitBreakerRegistry(persistence_enabled=False)
     )
+
+
+def test_phase6_workflow_exports():
+    prefix = search_support.__package__
+    dispatch = import_module(f"{prefix}.search.dispatch")
+    workflow = import_module(f"{prefix}.search.workflow")
+    cases = (
+        (dispatch, "perform_websearch", False,
+         "(search_engine, search_query, content_country, search_lang, output_lang, result_count, "
+         "date_range=None, safesearch=None, site_blacklist=None, exactTerms=None, excludeTerms=None, "
+         "filter=None, geolocation=None, search_result_language=None, sort_results_by=None, "
+         "search_params=None, site_whitelist=None, google_domain=None)"),
+        (dispatch, "process_web_search_results", False, "(search_results: 'dict', search_engine: 'str') -> 'dict'"),
+        (workflow, "generate_and_search", False, "(question: 'str', search_params: 'dict') -> 'dict'"),
+        (workflow, "analyze_and_aggregate", True,
+         "(web_search_results_dict: 'dict', sub_query_dict: 'dict', search_params: 'dict', "
+         "cancel_event: 'asyncio.Event | None' = None) -> 'dict'"),
+        (workflow, "search_result_relevance", True,
+         "(search_results: 'list[dict]', original_question: 'str', sub_questions: 'list[str]', api_endpoint: 'str', "
+         "cancel_event: 'asyncio.Event | None' = None) -> 'dict[str, dict]'"),
+        (workflow, "search_discussions", True,
+         "(query: 'str', platforms: 'list[str] | None' = None, max_results: 'int' = 10, "
+         "search_engine: 'str' = 'duckduckgo') -> 'list[dict[str, Any]]'"),
+        (workflow, "review_and_select_results", False,
+         "(web_search_results_dict: 'dict', selector: 'callable | None' = None) -> 'dict'"),
+        (workflow, "aggregate_results", False,
+         "(relevant_results: 'dict[str, dict]', question: 'str', sub_questions: 'list[str]', "
+         "api_endpoint: 'str | None') -> 'FinalAnswerDict'"),
+    )
+    for owner, name, is_async, expected_signature in cases:
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+        assert iscoroutinefunction(exported) is is_async
+        assert str(signature(exported)) == expected_signature
+    for owner, names in (
+        (dispatch, ("search_web_baidu", "search_web_yandex", "parse_yandex_results")),
+        (workflow, ("FinalAnswerDict", "initialize_web_search_results_dict", "analyze_question",
+                    "summarize", "chat_api_call", "scrape_article")),
+    ):
+        for name in names:
+            assert getattr(websearch, name) is getattr(owner, name)
 
 
 def test_phase6_kagi_uses_shared_config():
@@ -398,7 +440,9 @@ def phase6_waiting_capture(monkeypatch):
         await release.wait()
         return {"content": "Captured fixture text"}
 
-    monkeypatch.setattr(websearch, "scrape_article", capture)
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
+
+    monkeypatch.setattr(workflow, "scrape_article", capture)
     return entered, release, captured
 
 

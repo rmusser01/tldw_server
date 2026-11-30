@@ -783,7 +783,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 5,
+        "line": 6,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebScraping/test_config_cache_and_limits.py",
         "target_name": "WebSearch_APIs"
@@ -831,87 +831,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 31,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 63,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 95,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 127,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 159,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 191,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 223,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 255,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 306,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 355,
-        "module": "tldw_Server_API.app.core.Web_Scraping",
-        "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
-        "target_name": "WebSearch_APIs"
-      },
-      {
-        "import_kind": "from",
-        "imported_name": "WebSearch_APIs",
-        "line": 391,
+        "line": 33,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py",
         "target_name": "WebSearch_APIs"
@@ -943,7 +863,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 8,
+        "line": 9,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebSearch/unit/test_aggregate_results_schema.py",
         "target_name": "WebSearch_APIs"
@@ -1313,7 +1233,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 7,
+        "line": 8,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/WebScraping/test_config_cache_and_limits.py",
         "target_name": "enhanced_web_scraping"

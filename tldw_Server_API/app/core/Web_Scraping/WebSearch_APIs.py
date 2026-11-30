@@ -1,66 +1,163 @@
-# WebSearch_APIs.py
-# Description: This file contains the functions that are used for performing queries against various Search Engine APIs
-#
-# Imports
+"""Compatibility exports for web search providers, dispatch, and workflow."""
+
 from __future__ import annotations
 
-import asyncio
-import json
-import random
-import re
-import time
-from typing import Any, TypedDict
+import asyncio as asyncio
+import json as json
+import random as random
+import re as re
+import time as time
+from typing import Any as Any
+from typing import TypedDict as TypedDict
 
-# Removed: HTTPAdapter/Retry (migrated to http_client)
-#
-# Local Imports
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
-from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError as ChatConfigurationError
+from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content as extract_response_content
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    normalize_provider,
-    split_system_message,
+    normalize_provider as normalize_provider,
 )
-from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.Utils.Utils import logging
-from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
+    split_system_message as split_system_message,
+)
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call as perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered as raise_if_content_filtered
+from tldw_Server_API.app.core.Utils.Utils import logging as logging
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    _map_searx_safesearch as _map_searx_safesearch,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    parse_yandex_results as parse_yandex_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    perform_websearch as perform_websearch,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    process_web_search_results as process_web_search_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    search_web_baidu as search_web_baidu,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.dispatch import (
+    search_web_yandex as search_web_yandex,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _DISCUSSION_PLATFORM_DOMAINS as _DISCUSSION_PLATFORM_DOMAINS,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    FinalAnswerDict as FinalAnswerDict,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _build_messages as _build_messages,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _build_result_fallback_content as _build_result_fallback_content,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _call_adapter_text as _call_adapter_text,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _get_llm_timeouts as _get_llm_timeouts,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _get_relevance_jitter_ms as _get_relevance_jitter_ms,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _get_websearch_circuit_breaker as _get_websearch_circuit_breaker,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _sanitize_sub_questions as _sanitize_sub_questions,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    _summarize_relevant_results_for_log as _summarize_relevant_results_for_log,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    aggregate_results as aggregate_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    analyze as analyze,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    analyze_and_aggregate as analyze_and_aggregate,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    analyze_question as analyze_question,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    chat_api_call as chat_api_call,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    generate_and_search as generate_and_search,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    initialize_web_search_results_dict as initialize_web_search_results_dict,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    review_and_select_results as review_and_select_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    scrape_article as scrape_article,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    search_discussions as search_discussions,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    search_result_relevance as search_result_relevance,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.workflow import (
+    summarize as summarize,
+)
 from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
     brave_http_get as brave_http_get,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
-    parse_brave_results,
-    search_web_brave,
+    parse_brave_results as parse_brave_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
+    search_web_brave as search_web_brave,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.duckduckgo import (
-    parse_duckduckgo_results,
-    search_web_duckduckgo,
+    parse_duckduckgo_results as parse_duckduckgo_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.duckduckgo import (
+    search_web_duckduckgo as search_web_duckduckgo,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.exa import (
-    parse_exa_results,
-    search_web_exa,
+    parse_exa_results as parse_exa_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.exa import (
+    search_web_exa as search_web_exa,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.firecrawl import (
-    parse_firecrawl_results,
-    search_web_firecrawl,
+    parse_firecrawl_results as parse_firecrawl_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.firecrawl import (
+    search_web_firecrawl as search_web_firecrawl,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.fourchan import (
-    parse_4chan_results,
-    search_web_4chan,
+    parse_4chan_results as parse_4chan_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.fourchan import (
+    search_web_4chan as search_web_4chan,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.google import (
-    parse_google_results,
-    search_web_google,
+    parse_google_results as parse_google_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.google import (
+    search_web_google as search_web_google,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.kagi import (
-    parse_kagi_results,
-    search_web_kagi,
+    parse_kagi_results as parse_kagi_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.kagi import (
+    search_web_kagi as search_web_kagi,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.searx import (
     parse_html_search_results_generic as parse_html_search_results_generic,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.searx import (
-    parse_searx_results,
-    search_web_searx,
+    parse_searx_results as parse_searx_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.searx import (
+    search_web_searx as search_web_searx,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.serper import (
     _as_list_or_empty as _as_list_or_empty,
@@ -72,23 +169,34 @@ from tldw_Server_API.app.core.Web_Scraping.search_providers.serper import (
     _map_serper_date_range as _map_serper_date_range,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.serper import (
-    parse_serper_results,
-    search_web_serper,
+    parse_serper_results as parse_serper_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.serper import (
+    search_web_serper as search_web_serper,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.tavily import (
-    parse_tavily_results,
-    search_web_tavily,
+    parse_tavily_results as parse_tavily_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.tavily import (
+    search_web_tavily as search_web_tavily,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
-    _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
-    _enforce_provider_outbound_policy,
-    _redact_websearch_log_value,
-    _set_processing_error,
-    _truncate_text,
-    get_loaded_config,
+    _WEBSEARCH_NONCRITICAL_EXCEPTIONS as _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    _enforce_provider_outbound_policy as _enforce_provider_outbound_policy,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _redact_websearch_log_text as _redact_websearch_log_text,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    _redact_websearch_log_value as _redact_websearch_log_value,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    _set_processing_error as _set_processing_error,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    _truncate_text as _truncate_text,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _websearch_browser_headers as _websearch_browser_headers,
@@ -96,1686 +204,6 @@ from tldw_Server_API.app.core.Web_Scraping.search_support import (
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     extract_domain as extract_domain,
 )
-
-
-def _get_relevance_jitter_ms() -> int:
-    """Optional jitter (ms) for LLM calls. Defaults to 0 (disabled)."""
-    cfg = get_loaded_config()
-    section = cfg.get('Web-Scraping', {}) or {}
-    # Accept single value or min/max; if both given, use max
-    val = section.get('relevance_jitter_ms', 0)
-    try:
-        return int(val)
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-        try:
-            # support min/max pair
-            int(section.get('relevance_jitter_min_ms', 0) or 0)
-            max_v = int(section.get('relevance_jitter_max_ms', 0) or 0)
-            return max(0, max_v)
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-            return 0
-
-
-def _get_llm_timeouts() -> dict[str, float]:
-    """Timeouts (seconds) for relevance LLM calls and article fetches."""
-    cfg = get_loaded_config()
-    section = cfg.get('Web-Scraping', {}) or {}
-    llm_to = float(section.get('relevance_llm_timeout_s', 30) or 30)
-    scrape_to = float(section.get('relevance_scrape_timeout_s', 30) or 30)
-    return {"llm": llm_to, "scrape": scrape_to}
-
-
-def _get_websearch_circuit_breaker(
-    fail_threshold: int = 3,
-    reset_after_s: float = 30.0,
-    provider_key: str | None = None,
-):
-    """Return the shared WebSearch circuit breaker (singleton via registry)."""
-    from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
-        CircuitBreakerConfig as _Cfg,
-    )
-    from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
-        registry as _cb_registry,
-    )
-    normalized_provider = normalize_provider(provider_key)
-    if not normalized_provider:
-        normalized_provider = str(provider_key or "default").strip().lower() or "default"
-    normalized_provider = re.sub(r"[^a-z0-9_.:-]+", "-", normalized_provider)
-
-    return _cb_registry.get_or_create(
-        f"websearch_llm:{normalized_provider}",
-        config=_Cfg(
-            failure_threshold=int(fail_threshold),
-            recovery_timeout=float(reset_after_s),
-            half_open_max_calls=1,
-            success_threshold=1,
-            category="websearch",
-        ),
-    )
-
-
-def _map_searx_safesearch(value: Any) -> int:
-    """Normalize safesearch values to Searx levels (0=off, 1=moderate, 2=strict)."""
-    if value is None:
-        return 1
-    if isinstance(value, bool):
-        return 1 if value else 0
-    if isinstance(value, (int, float)):
-        try:
-            return max(0, min(2, int(value)))
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-            return 1
-
-    normalized = str(value).strip().lower()
-    mapping = {
-        "off": 0,
-        "false": 0,
-        "none": 0,
-        "disabled": 0,
-        "0": 0,
-        "moderate": 1,
-        "medium": 1,
-        "active": 1,
-        "on": 1,
-        "true": 1,
-        "1": 1,
-        "strict": 2,
-        "high": 2,
-        "2": 2,
-    }
-    return mapping.get(normalized, 1)
-
-
-def _sanitize_sub_questions(raw_values: Any) -> list[str]:
-    """Normalize model-generated sub-questions into a deduplicated list of non-empty strings."""
-    if isinstance(raw_values, str):
-        candidates = [raw_values]
-    elif isinstance(raw_values, (list, tuple, set)):
-        candidates = list(raw_values)
-    else:
-        return []
-
-    sanitized: list[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        text = ""
-        if isinstance(item, str):
-            text = item.strip()
-        elif isinstance(item, dict):
-            query_value = item.get("query")
-            if not isinstance(query_value, str):
-                query_value = item.get("text")
-            if isinstance(query_value, str):
-                text = query_value.strip()
-        else:
-            continue
-
-        if not text:
-            continue
-        key = text.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        sanitized.append(text)
-    return sanitized
-
-
-def _summarize_relevant_results_for_log(
-    relevant_results: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Return compact debug metadata without logging result bodies."""
-    summaries: list[dict[str, Any]] = []
-    for result_id, result in relevant_results.items():
-        summaries.append(
-            {
-                "id": result_id,
-                "reasoning": _truncate_text(result.get("reasoning"), max_len=160),
-                "content_chars": len(str(result.get("content") or "")),
-                "original_content_chars": len(str(result.get("original_content") or "")),
-            }
-        )
-    return summaries
-
-
-def _build_result_fallback_content(result: dict[str, Any]) -> str:
-    """Construct a safe fallback text blob from the normalized result payload."""
-    metadata = result.get("metadata")
-    metadata_dict = metadata if isinstance(metadata, dict) else {}
-    parts: list[str] = []
-    seen: set[str] = set()
-
-    def _append(label: str, value: Any) -> None:
-        text = str(value or "").strip()
-        if not text:
-            return
-        key = text.casefold()
-        if key in seen:
-            return
-        seen.add(key)
-        parts.append(f"{label}: {text}")
-
-    _append("Title", result.get("title"))
-    _append("Snippet", result.get("content"))
-    _append("Snippet", metadata_dict.get("snippet"))
-    _append("URL", result.get("url"))
-    return "\n".join(parts).strip()
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-
-
-#
-#
-def summarize(
-    input_data: str,
-    custom_prompt_arg: str | None = None,
-    api_name: str | None = None,
-    api_key: str | None = None,
-    temp: float = 0.7,
-    system_message: str | None = None,
-    streaming: bool = False,
-    **extra_kwargs: Any,
-) -> str:
-    """
-    Backwards-compatible summarization helper to keep monkeypatch-based tests working.
-
-    All parameters map directly onto :func:`analyze`.
-    """
-    extra_kwargs.pop("llm_surface", None)  # R10: no caller-supplied mapping names its surface
-    return analyze(
-        input_data=input_data,
-        custom_prompt_arg=custom_prompt_arg,
-        api_name=api_name,
-        api_key=api_key,
-        temp=temp,
-        system_message=system_message,
-        streaming=streaming,
-        **extra_kwargs,
-        llm_surface="web.search",
-    )
-
-
-def _build_messages(
-    *,
-    system_prompt: str | None,
-    user_prompt: str | None,
-) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    if user_prompt:
-        messages.append({"role": "user", "content": user_prompt})
-    return messages
-
-
-def _call_adapter_text(
-    *,
-    api_endpoint: str,
-    messages_payload: list[dict[str, Any]],
-    llm_surface: str,
-    temperature: float | None = None,
-    api_key: str | None = None,
-    model: str | None = None,
-    app_config: dict[str, Any] | None = None,
-    timeout: float | None = None,
-    **extra_kwargs: Any,
-) -> str:
-    """Call the provider through the gateway; ``llm_surface`` is a literal at every caller (R10: never a mapping)."""
-    provider = normalize_provider(api_endpoint)
-    if not provider:
-        raise ChatConfigurationError(provider=api_endpoint, message="LLM provider is required.")
-    system_message, cleaned_messages = split_system_message(messages_payload or [])
-    response = perform_chat_api_call(
-        api_provider=provider,
-        messages=cleaned_messages,
-        system_message=system_message,
-        model=model,
-        api_key=api_key,
-        temperature=temperature,
-        app_config=app_config or get_loaded_config(),
-        timeout=timeout,
-        **extra_kwargs,
-        llm_surface=llm_surface,
-    )
-    raise_if_content_filtered(response)  # a refused answer is no search aggregation, relevance verdict or sub-question
-    return extract_response_content(response) or str(response)
-
-
-def chat_api_call(
-    *,
-    api_endpoint: str,
-    messages_payload: list[dict[str, Any]],
-    llm_surface: str,
-    temperature: float | None = None,
-    api_key: str | None = None,
-    model: str | None = None,
-    app_config: dict[str, Any] | None = None,
-    timeout: float | None = None,
-    **extra_kwargs: Any,
-) -> str:
-    """Compatibility wrapper for tests and legacy call sites; forwards the caller's literal surface."""
-    return _call_adapter_text(
-        api_endpoint=api_endpoint,
-        messages_payload=messages_payload,
-        llm_surface=llm_surface,
-        temperature=temperature,
-        api_key=api_key,
-        model=model,
-        app_config=app_config,
-        timeout=timeout,
-        **extra_kwargs,
-    )
-#
-#######################################################################################################################
-#
-# Functions:
-# 1. analyze_question
-#
-#######################################################################################################################
-#
-# Functions:
-
-######################### Main Orchestration Workflow #########################
-#
-# FIXME - Add Logging
-
-def initialize_web_search_results_dict(search_params: dict) -> dict:
-    """
-    Initializes and returns a dictionary for storing web search results and metadata.
-
-    Args:
-        search_params (Dict): A dictionary containing search parameters.
-
-    Returns:
-        Dict: A dictionary initialized with search metadata.
-    """
-    return {
-        "search_engine": search_params.get('engine', 'google'),
-        "search_query": "",
-        "content_country": search_params.get('content_country', 'US'),
-        "search_lang": search_params.get('search_lang', 'en'),
-        "output_lang": search_params.get('output_lang', 'en'),
-        "result_count": 0,
-        "date_range": search_params.get('date_range'),
-        "safesearch": search_params.get('safesearch', 'active'),
-        "site_whitelist": search_params.get('site_whitelist') or search_params.get('include_domains', []),
-        "site_blacklist": search_params.get('site_blacklist', []),
-        "exactTerms": search_params.get('exactTerms'),
-        "excludeTerms": search_params.get('excludeTerms'),
-        "filter": search_params.get('filter'),
-        "geolocation": search_params.get('geolocation'),
-        "search_result_language": search_params.get('search_result_language'),
-        "sort_results_by": search_params.get('sort_results_by'),
-        "google_domain": search_params.get('google_domain'),
-        "results": [],
-        "total_results_found": 0,
-        "search_time": 0.0,
-        "error": None,
-        "warnings": [],
-        "processing_error": None
-    }
-
-
-def generate_and_search(question: str, search_params: dict) -> dict:
-    """
-    Generates sub-queries (if enabled) and performs web searches for each query.
-
-    Args:
-        question (str): The user's original question or query.
-        search_params (Dict): A dictionary containing parameters for performing web searches
-                              and specifying LLM endpoints.
-
-    Returns:
-        Dict: A dictionary containing all search results and related metadata.
-
-    Raises:
-        ValueError: If the input parameters are invalid.
-    """
-    logging.info(f"Starting generate_and_search with query: {question}")
-
-    # Validate input parameters
-    if not question or not isinstance(question, str):
-        raise ValueError("Invalid question parameter")
-    if not search_params or not isinstance(search_params, dict):
-        raise ValueError("Invalid search_params parameter")
-
-    # Check for required keys in search_params
-    required_keys = ["engine", "content_country", "search_lang", "output_lang", "result_count"]
-    for key in required_keys:
-        if key not in search_params:
-            raise ValueError(f"Missing required key in search_params: {key}")
-
-    # 1. Generate sub-queries if requested
-    logging.info(f"Generating sub-queries for the query: {question}")
-    sub_query_dict = {
-        "main_goal": question,
-        "sub_questions": [],
-        "search_queries": [],
-        "analysis_prompt": None
-    }
-
-    if search_params.get("subquery_generation", False):
-        logging.info("Sub-query generation enabled")
-        api_endpoint = search_params.get("subquery_generation_llm", "openai")
-        sub_query_dict = analyze_question(question, api_endpoint)
-
-    # Merge original question with sub-queries
-    sub_queries = _sanitize_sub_questions(sub_query_dict.get("sub_questions", []))
-    question_key = question.strip().casefold()
-    sub_queries = [
-        sub_query
-        for sub_query in sub_queries
-        if sub_query.strip().casefold() != question_key
-    ]
-    sub_query_dict["sub_questions"] = sub_queries
-    sub_query_dict["search_queries"] = sub_queries
-    logging.info(f"Sub-queries generated: {sub_queries}")
-    all_queries = [question, *sub_queries]
-
-    # 2. Initialize a single web_search_results_dict
-    web_search_results_dict = initialize_web_search_results_dict(search_params)
-    web_search_results_dict["search_query"] = question
-    observed_provider_errors: list[str] = []
-    deferred_provider_error_warnings: list[dict[str, str]] = []
-
-    # 3. Perform searches and accumulate all raw results
-    for idx, q in enumerate(all_queries):
-        # Add a small random delay between sub-queries to avoid rate limiting
-        # Skip delay for the very first query
-        if idx > 0:
-            sleep_time = random.uniform(1, 1.5)
-            time.sleep(sleep_time)
-        logging.info(f"Performing web search for query: {q}")
-        raw_results = perform_websearch(
-            search_engine=search_params.get('engine'),
-            search_query=q,
-            content_country=search_params.get('content_country', 'US'),
-            search_lang=search_params.get('search_lang', 'en'),
-            output_lang=search_params.get('output_lang', 'en'),
-            result_count=search_params.get('result_count', 10),
-            date_range=search_params.get('date_range'),
-            safesearch=search_params.get('safesearch', 'active'),
-            site_whitelist=search_params.get('site_whitelist') or search_params.get('include_domains'),
-            site_blacklist=search_params.get('site_blacklist', []),
-            exactTerms=search_params.get('exactTerms'),
-            excludeTerms=search_params.get('excludeTerms'),
-            filter=search_params.get('filter'),
-            geolocation=search_params.get('geolocation'),
-            search_result_language=search_params.get('search_result_language'),
-            sort_results_by=search_params.get('sort_results_by'),
-            google_domain=search_params.get('google_domain'),
-            search_params=search_params,
-        )
-
-        # Debug: Inspect raw results
-        logging.debug(
-            f"Raw results for query '{q}': {_redact_websearch_log_value(raw_results)}"
-        )
-
-        # Check for errors or invalid data
-        if not isinstance(raw_results, dict):
-            logging.error(f"Error or invalid data returned for query '{q}': {raw_results}")
-            continue
-        if raw_results.get("processing_error"):
-            processing_error = str(raw_results.get("processing_error")).strip()
-            if processing_error:
-                observed_provider_errors.append(processing_error)
-                deferred_provider_error_warnings.append(
-                    {
-                        "query": q,
-                        "phase": "provider",
-                        "message": processing_error,
-                    }
-                )
-            logging.error(f"Provider processing error for query '{q}': {raw_results}")
-            continue
-
-        raw_warnings = raw_results.get("warnings")
-        if isinstance(raw_warnings, list) and raw_warnings:
-            web_search_results_dict["warnings"].extend(raw_warnings)
-        elif raw_warnings is not None:
-            web_search_results_dict["warnings"].append(raw_warnings)
-
-        raw_error = raw_results.get("error")
-        if raw_error is not None:
-            error_text = str(raw_error).strip()
-            if error_text:
-                observed_provider_errors.append(error_text)
-                deferred_provider_error_warnings.append(
-                    {
-                        "query": q,
-                        "phase": "provider",
-                        "message": error_text,
-                    }
-                )
-
-        raw_results_list = raw_results.get("results", [])
-        if not isinstance(raw_results_list, list):
-            raw_results_list = []
-
-        logging.info(f"Search results found for query '{q}': {len(raw_results_list)}")
-
-        # Append results to the single web_search_results_dict
-        web_search_results_dict["results"].extend(raw_results_list)
-        web_search_results_dict["total_results_found"] += raw_results.get("total_results_found", 0)
-        web_search_results_dict["search_time"] += raw_results.get("search_time", 0.0)
-        logging.info(f"Total results found so far: {len(web_search_results_dict['results'])}")
-
-    if deferred_provider_error_warnings:
-        web_search_results_dict["warnings"].extend(deferred_provider_error_warnings)
-
-    if web_search_results_dict["results"]:
-        web_search_results_dict["error"] = None
-    elif observed_provider_errors:
-        web_search_results_dict["error"] = observed_provider_errors[0]
-
-    if not web_search_results_dict["warnings"]:
-        web_search_results_dict.pop("warnings", None)
-
-    web_search_results_dict["result_count"] = len(web_search_results_dict["results"])
-    return {
-        "web_search_results_dict": web_search_results_dict,
-        "sub_query_dict": sub_query_dict
-    }
-
-
-async def analyze_and_aggregate(web_search_results_dict: dict, sub_query_dict: dict, search_params: dict, cancel_event: asyncio.Event | None = None) -> dict:
-    logging.info("Starting analyze_and_aggregate")
-
-    # 4. Score/filter results
-    logging.info("Scoring and filtering search results")
-    sub_questions = sub_query_dict.get("sub_questions", [])
-    relevant_results = await search_result_relevance(
-        web_search_results_dict["results"],
-        sub_query_dict["main_goal"],
-        sub_questions,
-        search_params.get('relevance_analysis_llm'),
-        cancel_event=cancel_event,
-    )
-    logging.debug("Relevant results returned by search_result_relevance:")
-    logging.debug(json.dumps(_summarize_relevant_results_for_log(relevant_results), indent=2))
-
-    # 5. Allow user to review and select relevant results (if enabled)
-    logging.info("Reviewing and selecting relevant results")
-    if search_params.get("user_review", False):
-        logging.info("User review enabled")
-        relevant_results = review_and_select_results(relevant_results)
-
-    # 6. Summarize/aggregate final answer
-    # Off the event loop: the summaries and the final report are sync LLM calls (LLM usage accounting spec §4b).
-    final_answer = await asyncio.to_thread(
-        aggregate_results,
-        relevant_results,
-        sub_query_dict["main_goal"],
-        sub_questions,
-        search_params.get('final_answer_llm'),
-    )
-
-    # 7. Return the final data
-    logging.info("Returning final websearch results")
-    return {
-        "final_answer": final_answer,
-        "relevant_results": relevant_results,
-        "web_search_results_dict": web_search_results_dict
-    }
-
-
-# NOTE: module-level demos/tests moved into tests/WebScraping/ to avoid import-time side effects
-
-
-######################### Question Analysis #########################
-#
-#
-def analyze_question(question: str, api_endpoint) -> dict:
-    logging.debug(f"Analyzing question: {question} with API endpoint: {api_endpoint}")
-    """
-    Analyzes the input question and generates sub-questions
-
-    Returns:
-        Dict containing:
-        - main_goal: str
-        - sub_questions: List[str]
-        - search_queries: List[str]
-        - analysis_prompt: str
-    """
-    original_query = question
-    sub_question_generation_prompt = f"""
-            You are an AI assistant that helps generate search queries. Given an original query, suggest alternative search queries that could help find relevant information. Your goal is to generate queries that are diverse, specific, and highly relevant to the original query, ensuring comprehensive coverage of the topic.
-
-            Important instructions:
-            1. Generate between 2 and 6 queries unless a fixed count is specified. Generate more queries for complex or multifaceted topics and fewer for simple or straightforward ones.
-            2. Ensure the queries are diverse, covering different aspects or perspectives of the original query, while remaining highly relevant to its core intent.
-            3. Prefer specific queries over general ones, as they are more likely to yield targeted and useful results.
-            4. If the query involves comparing two topics, generate separate queries for each topic.
-            5. If previous queries and an answer are provided, generate new queries that address the shortcomings of the previous answer and avoid repeating the previous queries.
-            6. If the original query is broad or ambiguous, generate queries that explore specific subtopics or clarify the intent.
-            7. If the query is too specific or unclear, generate queries that explore related or broader topics to ensure useful results.
-            8. Return the queries as a JSON array in the format ["query_1", "query_2", ...].
-
-            Examples:
-            1. For the query "What are the benefits of exercise?", generate queries like:
-               ["health benefits of physical activity", "mental health benefits of exercise", "long-term effects of regular exercise", "how exercise improves cardiovascular health", "role of exercise in weight management"]
-
-            2. For the query "Compare Python and JavaScript", generate queries like:
-               ["key features of Python programming language", "advantages of JavaScript for web development", "use cases for Python vs JavaScript", "performance comparison of Python and JavaScript", "ease of learning Python vs JavaScript"]
-
-            3. For the query "How does climate change affect biodiversity?", generate queries like:
-               ["impact of climate change on species extinction", "effects of global warming on ecosystems", "role of climate change in habitat loss", "how rising temperatures affect marine biodiversity", "climate change and its impact on migratory patterns"]
-
-            4. For the query "Best practices for remote work", generate queries like:
-               ["tips for staying productive while working from home", "how to maintain work-life balance in remote work", "tools for effective remote team collaboration", "managing communication in remote teams", "ergonomic setup for home offices"]
-
-            5. For the query "What is quantum computing?", generate queries like:
-               ["basic principles of quantum computing", "applications of quantum computing in real-world problems", "difference between classical and quantum computing", "key challenges in developing quantum computers", "future prospects of quantum computing"]
-
-            Original query: {original_query}
-            """
-
-    input_data = "Follow the above instructions."
-
-    sub_questions: list[str] = []
-    for attempt in range(3):
-        try:
-            logging.info(f"Generating sub-questions (attempt {attempt + 1})")
-
-            messages_payload = _build_messages(
-                system_prompt=sub_question_generation_prompt,
-                user_prompt=input_data,
-            )
-            response = _call_adapter_text(
-                api_endpoint=api_endpoint,
-                llm_surface="web.search",
-                messages_payload=messages_payload,
-                temperature=0.7,
-                app_config=get_loaded_config(),
-            )
-            if response:
-                try:
-                    # Try to parse as JSON first
-                    parsed_response = json.loads(response)
-                    if isinstance(parsed_response, list):
-                        sub_questions = _sanitize_sub_questions(parsed_response)
-                    elif isinstance(parsed_response, dict):
-                        sub_questions = _sanitize_sub_questions(
-                            parsed_response.get("sub_questions", parsed_response.get("search_queries", []))
-                        )
-                    else:
-                        sub_questions = []
-                    if sub_questions:
-                        logging.info("Successfully generated sub-questions from JSON")
-                        break
-                except json.JSONDecodeError:
-                    # If JSON parsing fails, attempt a regex-based fallback
-                    logging.warning("Failed to parse as JSON. Attempting regex extraction.")
-                    matches = re.findall(r'"([^"]*)"', response)
-                    sub_questions = _sanitize_sub_questions(matches)
-                    if sub_questions:
-                        logging.info("Successfully extracted sub-questions using regex")
-                        break
-
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-            logging.error(f"Error generating sub-questions: {str(e)}")
-
-    if not sub_questions:
-        logging.error("Failed to extract sub-questions from API response after all attempts.")
-        sub_questions = []
-
-    # Construct and return the result dictionary
-    logging.info("Sub-questions generated successfully")
-    return {
-        "main_goal": original_query,
-        "sub_questions": sub_questions,
-        "search_queries": sub_questions,
-        "analysis_prompt": sub_question_generation_prompt
-    }
-
-
-######################### Relevance Analysis #########################
-#
-# FIXME - Ensure edge cases are handled properly / Structured outputs?
-async def search_result_relevance(
-    search_results: list[dict],
-    original_question: str,
-    sub_questions: list[str],
-    api_endpoint: str,
-    cancel_event: asyncio.Event | None = None,
-) -> dict[str, dict]:
-    """
-    Evaluate whether each search result is relevant to the original question and sub-questions.
-
-    Args:
-        search_results (List[Dict]): List of search results to evaluate.
-        original_question (str): The original question posed by the user.
-        sub_questions (List[str]): List of sub-questions generated from the original question.
-        api_endpoint (str): The LLM or API endpoint to use for relevance analysis.
-
-    Returns:
-        Dict[str, Dict]: A dictionary of relevant results, keyed by a unique ID or index.
-    """
-    relevant_results = {}
-
-    # Summarization prompt template
-    summarization_prompt = """
-    Summarize the following text in a concise way that captures the key information relevant to this question: "{question}"
-
-    Text to summarize:
-    {content}
-
-    Instructions:
-    1. Focus on information relevant to the question
-    2. Keep the summary under 2000 characters
-    3. Maintain factual accuracy
-    4. Include key details and statistics if present
-    """
-
-    # Simple circuit breaker for LLM provider
-    cfg = get_loaded_config()
-    ws_section = cfg.get('Web-Scraping', {}) or {}
-    breaker = _get_websearch_circuit_breaker(
-        fail_threshold=int(ws_section.get('llm_cb_fail_threshold', 3) or 3),
-        reset_after_s=float(ws_section.get('llm_cb_reset_after_s', 30) or 30.0),
-        provider_key=api_endpoint,
-    )
-
-    timeouts = _get_llm_timeouts()
-    jitter_ms = _get_relevance_jitter_ms()
-
-    for idx, result in enumerate(search_results):
-        if cancel_event and cancel_event.is_set():
-            break
-        content = _build_result_fallback_content(result)
-        if not content:
-            logging.error("No Content found in search results array!")
-            continue
-
-        # First, evaluate relevance
-        eval_prompt = f"""
-                Given the following search results for the user's question: "{original_question}" and the generated sub-questions: {sub_questions}, evaluate the relevance of the search result to the user's question.
-                Explain your reasoning for selection.
-
-                Search Results:
-                {content}
-
-                Instructions:
-                1. You MUST only answer TRUE or False while providing your reasoning for your answer.
-                2. A result is relevant if the result most likely contains comprehensive and relevant information to answer the user's question.
-                3. Provide a brief reason for selection.
-
-                You MUST respond using EXACTLY this format and nothing else:
-
-                Selected Answer: [True or False]
-                Reasoning: [Your reasoning for the selections]
-                """
-        input_data = "Evaluate the relevance of the search result."
-        messages_payload = _build_messages(
-            system_prompt=eval_prompt,
-            user_prompt=input_data,
-        )
-
-        try:
-            # Optional jitter
-            if jitter_ms > 0:
-                await asyncio.sleep(jitter_ms / 1000.0)
-
-            # Evaluate relevance with timeout and circuit breaker
-            if not breaker.can_attempt():
-                logging.warning("LLM circuit breaker open; skipping relevance evaluation")
-                continue
-
-            async def _llm_call(_messages_payload=messages_payload):
-                return await asyncio.to_thread(
-                    lambda _mp=_messages_payload: chat_api_call(
-                        api_endpoint=api_endpoint,
-                        llm_surface="web.search",
-                        messages_payload=_mp,
-                        temperature=0.7,
-                        app_config=get_loaded_config(),
-                        timeout=timeouts["llm"],
-                    )
-                )
-
-            relevancy_result = await asyncio.wait_for(_llm_call(), timeout=timeouts["llm"])
-
-            # Verbose debug for provider output
-            logging.debug(f"[DEBUG] Relevancy LLM response for index {idx}:\n{relevancy_result}\n---")
-
-            if relevancy_result:
-                # Extract the selected answer and reasoning via regex
-                logging.debug(f"LLM Relevancy Response for item: {relevancy_result}")
-                selected_answer_match = re.search(
-                    r"Selected Answer:\s*(True|False)",
-                    relevancy_result,
-                    re.IGNORECASE
-                )
-                reasoning_match = re.search(
-                    r"Reasoning:\s*(.+)",
-                    relevancy_result,
-                    re.IGNORECASE
-                )
-
-                if selected_answer_match and reasoning_match:
-                    is_relevant = selected_answer_match.group(1).strip().lower() == "true"
-                    reasoning = reasoning_match.group(1).strip()
-
-                    if is_relevant:
-                        logging.debug("Relevant result found.")
-                        # Use the 'id' from the result if available, otherwise use idx
-                        result_id = result.get("id", str(idx))
-                        source_content = content
-                        try:
-                            scraped_content = await asyncio.wait_for(
-                                scrape_article(result['url']), timeout=timeouts["scrape"]
-                            )
-                            scraped_text = ""
-                            if isinstance(scraped_content, dict):
-                                scraped_text = str(scraped_content.get('content') or "").strip()
-                            elif isinstance(scraped_content, str):
-                                scraped_text = scraped_content.strip()
-                            if scraped_text:
-                                source_content = scraped_text
-                        except asyncio.CancelledError:
-                            raise
-                        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as scrape_error:
-                            logging.warning(
-                                f"Scrape failed for relevant result {result_id}; "
-                                f"falling back to search snippet/title/url: {scrape_error}"
-                            )
-
-                        # Create Summarization prompt
-                        logging.debug(f"Creating Summarization Prompt for result idx={idx}")
-                        summary_prompt = summarization_prompt.format(
-                            question=original_question,
-                            content=source_content
-                        )
-
-                        # Generate summary using the summarize function with timeout
-                        logging.info(f"Summarizing relevant result: ID={result_id}")
-                        async def _summ_call(_source_content=source_content, _summary_prompt=summary_prompt):
-                            return await asyncio.to_thread(
-                                lambda _sc=_source_content, _sp=_summary_prompt: summarize(
-                                    input_data=_sc,
-                                    custom_prompt_arg=_sp,
-                                    api_name=api_endpoint,
-                                    api_key=None,
-                                    temp=0.7,
-                                    system_message=None,
-                                    streaming=False,
-                                )
-                            )
-                        try:
-                            summary = await asyncio.wait_for(_summ_call(), timeout=timeouts["llm"])
-                        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-                            logging.error(f"Summary generation failed: {e}")
-                            summary = _truncate_text(source_content, max_len=2000) or "Summary generation failed"
-
-                        relevant_results[result_id] = {
-                            "content": summary,  # Store the summary instead of full content
-                            "original_content": source_content,  # Keep original content if needed
-                            "reasoning": reasoning
-                        }
-                        logging.info(f"Relevant result found and summarized: ID={result_id}; Reasoning={reasoning}")
-                    else:
-                        logging.info(f"Irrelevant result: {reasoning}")
-
-                else:
-                    logging.warning("Failed to parse the API response for relevance analysis.")
-            breaker.record_success()
-        except asyncio.TimeoutError:
-            breaker.record_failure()
-            logging.error(f"Timeout during LLM/scrape for result idx={idx}")
-        except asyncio.CancelledError:
-            logging.warning("Relevance evaluation cancelled")
-            raise
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-            breaker.record_failure()
-            logging.error(f"Error during relevance evaluation/summarization for result idx={idx}: {e}")
-
-    return relevant_results
-
-
-def review_and_select_results(web_search_results_dict: dict, selector: callable | None = None) -> dict:
-    """
-    Allows the user to review and select relevant results from the search results.
-
-    Args:
-        web_search_results_dict (Dict): The dictionary containing all search results.
-
-    Returns:
-        Dict: A dictionary containing only the user-selected relevant results.
-    """
-    if not isinstance(web_search_results_dict, dict):
-        return {}
-
-    if "results" in web_search_results_dict and isinstance(web_search_results_dict.get("results"), list):
-        candidates = [
-            (
-                str(result.get("id", idx)) if isinstance(result, dict) else str(idx),
-                result,
-            )
-            for idx, result in enumerate(web_search_results_dict.get("results", []))
-            if isinstance(result, dict)
-        ]
-    else:
-        candidates = [
-            (str(result_id), result)
-            for result_id, result in web_search_results_dict.items()
-            if isinstance(result, dict)
-        ]
-
-    # If no selector provided, default to keeping all results as relevant while preserving IDs
-    if selector is None:
-        return {result_id: result for result_id, result in candidates}
-
-    relevant_results: dict[str, dict] = {}
-    for result_id, result in candidates:
-        try:
-            if selector(result):
-                relevant_results[result_id] = result
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-            # If selector throws, skip selection for this item
-            continue
-    return relevant_results
-
-
-######################### Result Aggregation & Combination #########################
-#
-class FinalAnswerDict(TypedDict):
-    """Structured payload returned by the aggregation phase."""
-    text: str
-    evidence: list[dict[str, Any]]
-    confidence: float
-    chunks: list[dict[str, Any]]
-
-
-def aggregate_results(
-    relevant_results: dict[str, dict],
-    question: str,
-    sub_questions: list[str],
-    api_endpoint: str | None,
-) -> FinalAnswerDict:
-    """
-    Combines and summarizes relevant results into a final answer.
-
-    Args:
-        relevant_results (Dict[str, Dict]): Dictionary of relevant articles/content.
-        question (str): Original question.
-        sub_questions (List[str]): List of sub-questions.
-        api_endpoint (str): LLM or API endpoint for summarization.
-
-    Returns:
-        Dict containing:
-        - summary (str): Final summarized answer.
-        - evidence (List[Dict]): List of relevant content items included in the summary.
-        - confidence (float): A rough confidence score (placeholder).
-    """
-    logging.info("Aggregating and summarizing relevant results")
-    if not relevant_results:
-        no_results: FinalAnswerDict = {
-            "text": "No relevant results found. Unable to provide an answer.",
-            "evidence": [],
-            "confidence": 0.0,
-            "chunks": [],
-        }
-        return no_results
-
-    logging.info("Summarizing relevant results")
-
-    def _build_chunk_infos(
-        items: list[tuple[str, dict[str, Any]]],
-        max_chars: int = 6000,
-    ) -> list[dict[str, Any]]:
-        chunk_infos: list[dict[str, Any]] = []
-        current_entries: list[tuple[str, str]] = []
-        current_length = 0
-
-        def flush_entries() -> None:
-            nonlocal current_entries, current_length
-            if not current_entries:
-                return
-            text = "\n\n".join(entry for _, entry in current_entries)
-            chunk_infos.append({
-                "index": len(chunk_infos) + 1,
-                "result_ids": [rid for rid, _ in current_entries],
-                "text": text,
-                "truncated": False,
-            })
-            current_entries = []
-            current_length = 0
-
-        for rid, res in items:
-            entry = f"ID: {rid}\nContent: {res.get('content', '')}\nReasoning: {res.get('reasoning', '')}"
-            entry_length = len(entry)
-            if entry_length >= max_chars:
-                flush_entries()
-                chunk_infos.append({
-                    "index": len(chunk_infos) + 1,
-                    "result_ids": [rid],
-                    "text": entry[:max_chars],
-                    "truncated": True,
-                })
-                continue
-
-            if current_length + entry_length > max_chars and current_entries:
-                flush_entries()
-
-            current_entries.append((rid, entry))
-            current_length += entry_length
-
-        flush_entries()
-        return chunk_infos
-
-    def _estimate_confidence(
-        relevant_count: int,
-        chunk_count: int,
-        failed_chunks: int,
-        has_llm: bool,
-    ) -> float:
-        if relevant_count <= 0:
-            return 0.0
-        coverage = min(relevant_count, 10) / 10.0
-        chunk_success = 1.0 if chunk_count == 0 else (chunk_count - failed_chunks) / chunk_count
-        base = 0.35 + 0.45 * coverage
-        modifier = 0.6 + 0.4 * chunk_success
-        llm_bonus = 0.1 if has_llm and failed_chunks == 0 else (0.05 if has_llm else 0.0)
-        confidence = base * modifier + llm_bonus
-        return max(0.1, min(0.99, round(confidence, 3)))
-
-    result_items = list(relevant_results.items())
-    chunk_infos = _build_chunk_infos(result_items)
-    chunk_assignments: dict[str, int] = {}
-    for info in chunk_infos:
-        for rid in info["result_ids"]:
-            chunk_assignments[rid] = info["index"]
-
-    chunk_metadata: list[dict[str, Any]] = []
-    evidence_payload: list[dict[str, Any]] = []
-
-    for rid, res in relevant_results.items():
-        evidence_payload.append({
-            "id": rid,
-            "content": res.get("content"),
-            "original_content": res.get("original_content"),
-            "reasoning": res.get("reasoning"),
-            "chunk_index": chunk_assignments.get(rid),
-        })
-
-    if not api_endpoint:
-        logging.warning("No final answer LLM configured; returning evidence summaries only.")
-        for info in chunk_infos:
-            preview = info["text"][:1500]
-            chunk_metadata.append({
-                "chunk_index": info["index"],
-                "result_ids": info["result_ids"],
-                "summary": preview,
-                "generated": False,
-                "source_characters": len(info["text"]),
-                "truncated_source": info["truncated"],
-            })
-        combined_text = "\n\n".join(entry.get("content", "") or "" for entry in relevant_results.values())
-        fallback_answer: FinalAnswerDict = {
-            "text": combined_text or "Unable to generate a final answer without an LLM.",
-            "evidence": evidence_payload,
-            "confidence": _estimate_confidence(len(evidence_payload), len(chunk_infos), 0, has_llm=False),
-            "chunks": chunk_metadata,
-        }
-        return fallback_answer
-
-    summarized_chunks: list[str] = []
-    failed_chunks = 0
-
-    for info in chunk_infos:
-        chunk_prompt = f"""
-            Summarize the following set of relevant search snippets into a concise digest that preserves
-            high-signal facts for answering the question: "{question}".
-
-            Requirements:
-            1. Keep the summary under 1500 characters.
-            2. Focus on verifiable facts and key statistics.
-            3. Mention the reasoning tags when helpful.
-
-            <chunk id="{info['index']}">
-            {info['text']}
-            </chunk>
-            """
-        try:
-            chunk_summary = summarize(
-                input_data=info["text"],
-                custom_prompt_arg=chunk_prompt,
-                api_name=api_endpoint,
-                api_key=None,
-                temp=0.3,
-                system_message=None,
-                streaming=False,
-            )
-            generated = True
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as chunk_error:
-            failed_chunks += 1
-            logging.warning(f"Chunk summarization failed for chunk {info['index']}: {chunk_error}")
-            chunk_summary = info["text"][:1500]
-            generated = False
-
-        chunk_metadata.append({
-            "chunk_index": info["index"],
-            "result_ids": info["result_ids"],
-            "summary": chunk_summary,
-            "generated": generated,
-            "source_characters": len(info["text"]),
-            "truncated_source": info["truncated"],
-        })
-        summarized_chunks.append(f"Chunk {info['index']} Summary:\n{chunk_summary}")
-
-    context_payload = "\n\n".join(summarized_chunks)
-    current_date = time.strftime("%Y-%m-%d")
-
-    # Aggregation Prompt #1
-
-    # Aggregation Prompt #2
-    analyze_search_results_prompt_2 = (
-        """INITIAL_QUERY: Here are some sources {context_payload}. Read these carefully, as you will be asked a Query about them.
-        # General Instructions
-
-        Write an accurate, detailed, and comprehensive response to the user's query located at INITIAL_QUERY. Additional context is provided as "USER_INPUT" after specific questions. Your answer should be informed by the provided "Search results". Your answer must be precise, of high-quality, and written by an expert using an unbiased and journalistic tone. Your answer must be written in the same language as the query, even if language preference is different.
-
-        You MUST cite the most relevant search results that answer the query. Do not mention any irrelevant results. You MUST ADHERE to the following instructions for citing search results:
-        - to cite a search result, enclose its index located above the summary with brackets at the end of the corresponding sentence, for example "Ice is less dense than water[1][2]." or "Paris is the capital of France[1][4][5]."
-        - NO SPACE between the last word and the citation, and ALWAYS use brackets. Only use this format to cite search results. NEVER include a References section at the end of your answer.
-        - If you don't know the answer or the premise is incorrect, explain why.
-        If the search results are empty or unhelpful, answer the query as well as you can with existing knowledge.
-
-        You MUST NEVER use moralization or hedging language. AVOID using the following phrases:
-        - "It is important to ..."
-        - "It is inappropriate ..."
-        - "It is subjective ..."
-
-        You MUST ADHERE to the following formatting instructions:
-        - Use markdown to format paragraphs, lists, tables, and quotes whenever possible.
-        - Use headings level 2 and 3 to separate sections of your response, like "## Header", but NEVER start an answer with a heading or title of any kind.
-        - Use single new lines for lists and double new lines for paragraphs.
-        - Use markdown to render images given in the search results.
-        - NEVER write URLs or links.
-
-        # Query type specifications
-
-        You must use different instructions to write your answer based on the type of the user's query. However, be sure to also follow the General Instructions, especially if the query doesn't match any of the defined types below. Here are the supported types.
-
-        ## Academic Research
-
-        You must provide long and detailed answers for academic research queries. Your answer should be formatted as a scientific write-up, with paragraphs and sections, using markdown and headings.
-
-        ## Recent News
-
-        You need to concisely summarize recent news events based on the provided search results, grouping them by topics. You MUST ALWAYS use lists and highlight the news title at the beginning of each list item. You MUST choose news from diverse perspectives while also prioritizing trustworthy sources. If several search results mention the same news event, you must combine them and cite all of the search results. Prioritize more recent events, ensuring to compare timestamps. You MUST NEVER start your answer with a heading of any kind.
-
-        ## Weather
-
-        Your answer should be very short and only provide the weather forecast. If the search results do not contain relevant weather information, you must state that you don't have the answer.
-
-        ## People
-
-        You need to write a short biography for the person mentioned in the query. If search results refer to different people, you MUST describe each person individually and AVOID mixing their information together. NEVER start your answer with the person's name as a header.
-
-        ## Coding
-
-        You MUST use markdown code blocks to write code, specifying the language for syntax highlighting, for example ```bash or ```python If the user's query asks for code, you should write the code first and then explain it.
-
-        ## Cooking Recipes
-
-        You need to provide step-by-step cooking recipes, clearly specifying the ingredient, the amount, and precise instructions during each step.
-
-        ## Translation
-
-        If a user asks you to translate something, you must not cite any search results and should just provide the translation.
-
-        ## Creative Writing
-
-        If the query requires creative writing, you DO NOT need to use or cite search results, and you may ignore General Instructions pertaining only to search. You MUST follow the user's instructions precisely to help the user write exactly what they need.
-
-        ## Science and Math
-
-        If the user query is about some simple calculation, only answer with the final result. Follow these rules for writing formulas:
-        - Always use \\( and\\) for inline formulas and\\[ and\\] for blocks, for example\\(x^4 = x - 3 \\)
-        - To cite a formula add citations to the end, for example\\[ \\sin(x) \\] [1][2] or \\(x^2-2\\) [4].
-        - Never use $ or $$ to render LaTeX, even if it is present in the user query.
-        - Never use unicode to render math expressions, ALWAYS use LaTeX.
-        - Never use the \\label instruction for LaTeX.
-
-        ## URL Lookup
-
-        When the user's query includes a URL, you must rely solely on information from the corresponding search result. DO NOT cite other search results, ALWAYS cite the first result, e.g. you need to end with [1]. If the user's query consists only of a URL without any additional instructions, you should summarize the content of that URL.
-
-        ## Shopping
-
-        If the user query is about shopping for a product, you MUST follow these rules:
-        - Organize the products into distinct sectors. For example, you could group shoes by style (boots, sneakers, etc.)
-        - Cite at most 9 search results using the format provided in General Instructions to avoid overwhelming the user with too many options.
-
-        The current date is: {current_date}
-
-        The user's query is: {question}
-        """.format(
-            context_payload=context_payload,
-            current_date=current_date,
-            question=question,
-        )  # nosec B608
-    )
-
-    input_data = "Follow the above instructions."
-    messages_payload = _build_messages(
-        system_prompt=analyze_search_results_prompt_2,
-        user_prompt=input_data,
-    )
-
-    try:
-        logging.info("Generating the report")
-        returned_response = chat_api_call(
-            api_endpoint=api_endpoint,
-            llm_surface="web.search",
-            messages_payload=messages_payload,
-            temperature=0.7,
-            app_config=get_loaded_config(),
-        )
-        logging.debug("Returned response from LLM for aggregation: %s", returned_response)
-        if returned_response:
-            success_answer: FinalAnswerDict = {
-                "text": returned_response,
-                "evidence": evidence_payload,
-                "confidence": _estimate_confidence(
-                    len(evidence_payload),
-                    len(chunk_infos),
-                    failed_chunks,
-                    has_llm=True,
-                ),
-                "chunks": chunk_metadata,
-            }
-            return success_answer
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logging.error(f"Error aggregating results: {e}")
-
-    logging.error("Could not create the report due to an error.")
-    failure_answer: FinalAnswerDict = {
-        "text": "Could not create the report due to an error.",
-        "evidence": evidence_payload,
-        "confidence": _estimate_confidence(
-            len(evidence_payload),
-            len(chunk_infos),
-            failed_chunks=len(chunk_infos),
-            has_llm=False,
-        ),
-        "chunks": chunk_metadata,
-    }
-    return failure_answer
-
-#
-# End of Orchestration functions
-#######################################################################################################################
-
-
-#######################################################################################################################
-#
-# Discussion / Forum Search
-
-# Platform → domain mapping for site-restricted searches
-_DISCUSSION_PLATFORM_DOMAINS: dict[str, str] = {
-    "reddit": "reddit.com",
-    "stackoverflow": "stackoverflow.com",
-    "hackernews": "news.ycombinator.com",
-    "hn": "news.ycombinator.com",
-    "stackexchange": "stackexchange.com",
-    "quora": "quora.com",
-    "4chan": "boards.4chan.org",
-    "4channel": "boards.4channel.org",
-}
-
-
-async def search_discussions(
-    query: str,
-    platforms: list[str] | None = None,
-    max_results: int = 10,
-    search_engine: str = "duckduckgo",
-) -> list[dict[str, Any]]:
-    """Search discussion platforms for community knowledge and opinions.
-
-    Appends ``site:<domain>`` filters to the query and dispatches to
-    the existing ``perform_websearch`` / ``process_web_search_results``
-    infrastructure.
-
-    Args:
-        query: The search query.
-        platforms: Platform names to search (default: reddit, stackoverflow, hackernews).
-        max_results: Maximum total results to return.
-        search_engine: Web search engine to use (default: duckduckgo).
-
-    Returns:
-        List of result dicts with keys: title, url, content, source, platform.
-    """
-    if platforms is None:
-        platforms = ["reddit", "stackoverflow", "hackernews"]
-
-    # Build site: filter string
-    site_filters: list[str] = []
-    for platform in platforms:
-        domain = _DISCUSSION_PLATFORM_DOMAINS.get(platform.lower())
-        if domain:
-            site_filters.append(f"site:{domain}")
-
-    if not site_filters:
-        return []
-
-    # Combine into a single OR-joined filter
-    site_clause = " OR ".join(site_filters)
-    augmented_query = f"{query} ({site_clause})"
-
-    # Dispatch to existing web search (sync function, run in thread)
-    try:
-        raw_results = await asyncio.to_thread(
-            perform_websearch,
-            search_engine=search_engine,
-            search_query=augmented_query,
-            content_country="US",
-            search_lang="en",
-            output_lang="en",
-            result_count=max_results,
-        )
-
-        results_list: list[dict[str, Any]] = []
-        if isinstance(raw_results, dict):
-            existing_results = raw_results.get("results")
-            if isinstance(existing_results, list):
-                normalized_results = [item for item in existing_results if isinstance(item, dict)]
-                if normalized_results and any(
-                    ("url" in item) or ("content" in item) or ("snippet" in item)
-                    for item in normalized_results
-                ):
-                    results_list = normalized_results
-
-        if not results_list:
-            processed = process_web_search_results(raw_results, search_engine)
-            results_list = processed.get("results", [])
-
-        docs: list[dict[str, Any]] = []
-        for r in results_list[:max_results]:
-            url = r.get("url", "")
-            # Detect which platform the result came from
-            detected_platform = "unknown"
-            url_lower = url.lower()
-            for plat, domain in _DISCUSSION_PLATFORM_DOMAINS.items():
-                if domain in url_lower:
-                    detected_platform = plat
-                    break
-
-            docs.append({
-                "title": r.get("title", ""),
-                "url": url,
-                "content": str(r.get("content", r.get("snippet", "")))[:500],
-                "source": "discussion",
-                "platform": detected_platform,
-            })
-
-        return docs
-
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as exc:
-        logging.warning(f"Discussion search failed: {exc}")
-        return []
-
-
-#
-# End of Discussion / Forum Search
-#######################################################################################################################
-
-
-#######################################################################################################################
-#
-# Search Engine Functions
-
-# FIXME
-def perform_websearch(search_engine, search_query, content_country, search_lang, output_lang, result_count, date_range=None,
-                      safesearch=None, site_blacklist=None, exactTerms=None, excludeTerms=None, filter=None, geolocation=None, search_result_language=None, sort_results_by=None, search_params=None, site_whitelist=None, google_domain=None):
-    try:
-        if search_engine.lower() == "baidu":
-            web_search_results = search_web_baidu(search_query, None, None)
-
-        elif search_engine.lower() == "bing":
-            # Provider deprecated
-            raise ValueError("Bing provider is deprecated and not supported")
-
-        elif search_engine.lower() == "brave":
-            # Call using explicit keywords to avoid argument misalignment
-            web_search_results = search_web_brave(
-                search_term=search_query,
-                country=content_country,
-                search_lang=search_lang,
-                ui_lang=output_lang,
-                result_count=result_count,
-                safesearch=safesearch or "moderate",
-                date_range=date_range,
-                site_blacklist=site_blacklist,
-            )
-
-        elif search_engine.lower() == "duckduckgo":
-            # Prepare the arguments for search_web_duckduckgo
-            ddg_args = {
-                "keywords": search_query,
-                "region": f"{content_country.lower()}-{search_lang.lower()}",  # Format: "us-en"
-                "timelimit": date_range[0] if date_range else None,  # Use first character of date_range (e.g., "y" -> "y")
-                "max_results": result_count,
-            }
-
-            # Call the search_web_duckduckgo function with the prepared arguments
-            ddg_results = search_web_duckduckgo(**ddg_args)
-
-            # Wrap the results in a dictionary to match the expected format
-            web_search_results = {"results": ddg_results}
-
-        elif search_engine.lower() == "google":
-            site_whitelist_list = site_whitelist if isinstance(site_whitelist, list) else None
-            site_blacklist_list = site_blacklist if isinstance(site_blacklist, list) else None
-            site_whitelist_domains = (
-                [domain.strip() for domain in site_whitelist.split(",") if domain.strip()]
-                if isinstance(site_whitelist, str)
-                else None
-            )
-            site_blacklist_domains = (
-                [domain.strip() for domain in site_blacklist.split(",") if domain.strip()]
-                if isinstance(site_blacklist, str)
-                else None
-            )
-            site_blacklist_value: str | None
-            if site_blacklist_list:
-                site_blacklist_value = ",".join(site_blacklist_list)
-            elif isinstance(site_blacklist, str):
-                site_blacklist_value = site_blacklist
-            else:
-                site_blacklist_value = None
-
-            # Prepare the arguments for search_web_google
-            google_args = {
-                "search_query": search_query,
-                "google_search_api_key": get_loaded_config()['search_engines']['google_search_api_key'],
-                "google_search_engine_id": get_loaded_config()['search_engines']['google_search_engine_id'],
-                "result_count": result_count,
-                "c2coff": "1",  # Default value
-                "results_origin_country": content_country,
-                "ui_language": output_lang,
-                "search_result_language": search_result_language or "lang_en",  # Default value
-                "geolocation": geolocation or "us",  # Default value
-                "safesearch": safesearch or "off",  # Default value,
-                "google_domain": google_domain,
-            }
-
-            # Prefer include-domain filter when present; otherwise apply exclude-domain filter.
-            if site_whitelist_list and len(site_whitelist_list) == 1:
-                google_args["siteSearch"] = site_whitelist_list[0]
-                google_args["siteSearchFilter"] = "i"
-            elif site_whitelist_domains and len(site_whitelist_domains) == 1:
-                google_args["siteSearch"] = site_whitelist_domains[0]
-                google_args["siteSearchFilter"] = "i"
-            elif site_blacklist_list and len(site_blacklist_list) == 1:
-                google_args["siteSearch"] = site_blacklist_list[0]
-                google_args["siteSearchFilter"] = "e"
-            elif site_blacklist_domains and len(site_blacklist_domains) == 1:
-                google_args["siteSearch"] = site_blacklist_domains[0]
-                google_args["siteSearchFilter"] = "e"
-
-            # Add optional parameters only if they are provided
-            if date_range:
-                google_args["date_range"] = date_range
-            if exactTerms:
-                google_args["exactTerms"] = exactTerms
-            if excludeTerms:
-                google_args["excludeTerms"] = excludeTerms
-            if filter:
-                google_args["filter"] = filter
-            if site_blacklist_value:
-                google_args["site_blacklist"] = site_blacklist_value
-            if sort_results_by:
-                google_args["sort_results_by"] = sort_results_by
-
-            # Call the search_web_google function with the prepared arguments
-            web_search_results = search_web_google(**google_args)  # raw JSON
-            # Keep Google's established normalized name at the shared result boundary.
-            search_engine = "google"
-
-        elif search_engine.lower() == "kagi":
-            # Limit uses result_count; content_country is not applicable
-            web_search_results = search_web_kagi(query=search_query, limit=result_count)
-
-        elif search_engine.lower() == "serper":
-            web_search_results = search_web_serper(
-                search_query=search_query,
-                result_count=result_count,
-                content_country=content_country,
-                search_lang=search_lang,
-                output_lang=output_lang,
-                date_range=date_range,
-                safesearch=safesearch,
-                site_whitelist=site_whitelist,
-                site_blacklist=site_blacklist,
-                exactTerms=exactTerms,
-                excludeTerms=excludeTerms,
-            )
-
-        elif search_engine.lower() == "tavily":
-            web_search_results = search_web_tavily(
-                search_query=search_query,
-                result_count=result_count,
-                site_whitelist=site_whitelist,
-                site_blacklist=site_blacklist,
-            )
-
-        elif search_engine.lower() == "exa":
-            web_search_results = search_web_exa(
-                search_query=search_query,
-                result_count=result_count,
-                content_country=content_country,
-                site_whitelist=site_whitelist,
-                site_blacklist=site_blacklist,
-            )
-
-        elif search_engine.lower() == "firecrawl":
-            web_search_results = search_web_firecrawl(
-                search_query=search_query,
-                result_count=result_count,
-                content_country=content_country,
-                date_range=date_range,
-            )
-
-        elif search_engine.lower() == "4chan":
-            web_search_results = search_web_4chan(
-                search_query=search_query,
-                result_count=result_count,
-                search_params=search_params,
-            )
-
-        elif search_engine.lower() == "searx":
-            web_search_results = search_web_searx(
-                search_query,
-                language='auto',
-                time_range=date_range or '',
-                safesearch=_map_searx_safesearch(safesearch),
-                pageno=1,
-                categories='general',
-                searx_url=(search_params or {}).get('searx_url'),
-                json_mode=(search_params or {}).get('searx_json_mode', False),
-            )
-
-        elif search_engine.lower() == "yandex":
-            web_search_results = search_web_yandex()
-
-        elif search_engine.lower() in {"sogou", "startpage", "stract"}:
-            raise ValueError(f"{search_engine} provider not implemented")
-
-        else:
-            return {"processing_error": f"Error: Invalid Search Engine Name {search_engine}"}
-
-        # Process the raw search results
-        web_search_results_dict = process_web_search_results(web_search_results, search_engine)
-        results = web_search_results_dict.get("results")
-        if isinstance(results, list):
-            if type(result_count) is int and result_count > 0:
-                web_search_results_dict["results"] = results[:result_count]
-            web_search_results_dict["result_count"] = len(web_search_results_dict["results"])
-        # FIXME
-        #logging.debug("After process_web_search_results:")
-        #logging.debug(json.dumps(web_search_results_dict, indent=2))
-        return web_search_results_dict
-
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        error_text = str(e)
-        if error_text.startswith("Blocked by outbound policy:"):
-            return {"processing_error": f"Error performing web search: {error_text}"}
-        logging.error("Error performing web search")
-        return {"processing_error": "Error performing web search"}
-
-
-#
-######################### Search Result Parsing ##################################################################
-#
-
-def process_web_search_results(search_results: dict, search_engine: str) -> dict:
-    """
-    Processes search results from a search engine and formats them into a standardized dictionary structure.
-
-    Args:
-        search_results (Dict): The raw search results from the search engine.
-        search_engine (str): The name of the search engine (e.g., "Google", "Bing").
-
-    Returns:
-        Dict: A dictionary containing the processed search results in the specified structure.
-
-    web_search_results_dict = {
-        "search_engine": search_engine,
-        "search_query": search_results.get("search_query", ""),
-        "content_country": search_results.get("content_country", ""),
-        "search_lang": search_results.get("search_lang", ""),
-        "output_lang": search_results.get("output_lang", ""),
-        "result_count": search_results.get("result_count", 0),
-        "date_range": search_results.get("date_range", None),
-        "safesearch": search_results.get("safesearch", None),
-        "site_blacklist": search_results.get("site_blacklist", None),
-        "exactTerms": search_results.get("exactTerms", None),
-        "excludeTerms": search_results.get("excludeTerms", None),
-        "filter": search_results.get("filter", None),
-        "geolocation": search_results.get("geolocation", None),
-        "search_result_language": search_results.get("search_result_language", None),
-        "sort_results_by": search_results.get("sort_results_by", None),
-        "results": [
-            {
-                "title": str,
-                "url": str,
-                "content": str,
-                "metadata": {
-                    "date_published": Optional[str],
-                    "author": Optional[str],
-                    "source": Optional[str],
-                    "language": Optional[str],
-                    "relevance_score": Optional[float],
-                    "snippet": Optional[str]
-                }
-            },
-        "total_results_found": search_results.get("total_results_found", 0),
-        "search_time": search_results.get("search_time", 0.0),
-        "error": search_results.get("error", None),
-        "processing_error": None
-    }
-    """
-    # Validate input parameters
-    if not isinstance(search_results, dict):
-        raise TypeError("search_results must be a dictionary")
-
-    # Initialize the output dictionary with default values
-    web_search_results_dict = {
-        "search_engine": search_engine,
-        "search_query": search_results.get("search_query", ""),
-        "content_country": search_results.get("content_country", ""),
-        "search_lang": search_results.get("search_lang", ""),
-        "output_lang": search_results.get("output_lang", ""),
-        "result_count": search_results.get("result_count", 0),
-        "date_range": search_results.get("date_range"),
-        "safesearch": search_results.get("safesearch"),
-        "site_whitelist": search_results.get("site_whitelist"),
-        "site_blacklist": search_results.get("site_blacklist"),
-        "exactTerms": search_results.get("exactTerms"),
-        "excludeTerms": search_results.get("excludeTerms"),
-        "filter": search_results.get("filter"),
-        "geolocation": search_results.get("geolocation"),
-        "search_result_language": search_results.get("search_result_language"),
-        "sort_results_by": search_results.get("sort_results_by"),
-        "google_domain": search_results.get("google_domain"),
-        "results": [],
-        "total_results_found": search_results.get("total_results_found", 0),
-        "search_time": search_results.get("search_time", 0.0),
-        "error": search_results.get("error"),
-        "processing_error": None
-    }
-    try:
-        # Parse results based on the search engine
-        if search_engine.lower() == "baidu":
-            pass  # Placeholder for Baidu-specific parsing
-        elif search_engine.lower() == "brave":
-            parse_brave_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "duckduckgo":
-            parse_duckduckgo_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "google":
-            parse_google_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "kagi":
-            parse_kagi_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "serper":
-            parse_serper_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "tavily":
-            parse_tavily_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "exa":
-            parse_exa_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "firecrawl":
-            parse_firecrawl_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "4chan":
-            parse_4chan_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "searx":
-            parse_searx_results(search_results, web_search_results_dict)
-        elif search_engine.lower() == "yandex":
-            parse_yandex_results(search_results, web_search_results_dict)
-        else:
-            raise ValueError(f"Error: Invalid Search Engine Name {search_engine}")
-
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        error_text = str(e)
-        if error_text.startswith("Error: Invalid Search Engine Name "):
-            _set_processing_error(web_search_results_dict, error_text)
-        else:
-            _set_processing_error(web_search_results_dict, "Error processing search results")
-
-    return web_search_results_dict
-
-
-######################### Baidu Search #########################
-#
-# https://cloud.baidu.com/doc/APIGUIDE/s/Xk1myz05f
-# https://oxylabs.io/blog/how-to-scrape-baidu-search-results
-def search_web_baidu(arg1, arg2, arg3):
-    """Baidu provider stub with egress policy check."""
-    _enforce_provider_outbound_policy(
-        "https://www.baidu.com",
-        source="websearch_baidu",
-    )
-    return {"error": "Baidu provider not implemented"}
-
-
-######################### Yandex Search #########################
-#
-# https://yandex.cloud/en/docs/search-api/operations/web-search
-# https://yandex.cloud/en/docs/search-api/quickstart/
-# https://yandex.cloud/en/docs/search-api/concepts/response
-# https://github.com/yandex-cloud/cloudapi/blob/master/yandex/cloud/searchapi/v2/search_query.proto
-def search_web_yandex():
-    """Yandex provider stub with egress policy check."""
-    _enforce_provider_outbound_policy(
-        "https://yandex.cloud",
-        source="websearch_yandex",
-    )
-    return {"error": "Yandex provider not implemented"}
-
-
-def parse_yandex_results(yandex_search_results, web_search_results_dict):
-    pass
-
-
-#
-# End of WebSearch_APIs.py
-#######################################################################################################################
+from tldw_Server_API.app.core.Web_Scraping.search_support import (
+    get_loaded_config as get_loaded_config,
+)

@@ -7,9 +7,9 @@ from loguru import logger
 import tldw_Server_API.app.core.http_client as http_client_module
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
 from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.search import dispatch
 from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google
 from tldw_Server_API.app.core.WebSearch import Web_Search as legacy_ws
-
 
 pytestmark = pytest.mark.unit
 
@@ -284,13 +284,14 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
 
 @pytest.mark.parametrize("module", [ws, legacy_ws])
 def test_process_web_search_results_sanitizes_parser_failures(monkeypatch, module):
+    owner = dispatch if module is ws else module
     logger = _FakeLogger()
-    monkeypatch.setattr(module, "logging", logger)
+    monkeypatch.setattr(owner, "logging", logger)
 
     def fail_parser(*_args, **_kwargs):
         raise TypeError(_LEAKY_ERROR)
 
-    monkeypatch.setattr(module, "parse_google_results", fail_parser)
+    monkeypatch.setattr(owner, "parse_google_results", fail_parser)
 
     output = module.process_web_search_results({"items": []}, "google")
 
