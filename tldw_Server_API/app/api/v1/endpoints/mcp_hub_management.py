@@ -1223,7 +1223,9 @@ def _path_scope_object_row_to_response(row: dict[str, Any]) -> PathScopeObjectRe
     )
 
 
-def _workspace_set_object_row_to_response(row: dict[str, Any]) -> WorkspaceSetObjectResponse:
+def _workspace_set_object_row_to_response(
+    row: dict[str, Any], *, include_members: bool = False,
+) -> WorkspaceSetObjectResponse:
     return WorkspaceSetObjectResponse(
         id=int(row.get("id")),
         name=str(row.get("name") or ""),
@@ -1231,6 +1233,7 @@ def _workspace_set_object_row_to_response(row: dict[str, Any]) -> WorkspaceSetOb
         owner_scope_type=str(row.get("owner_scope_type") or "user"),
         owner_scope_id=row.get("owner_scope_id"),
         is_active=bool(row.get("is_active")),
+        member_workspace_ids=row.get("member_workspace_ids") if include_members else None,
         readiness_summary=row.get("readiness_summary"),
         created_by=row.get("created_by"),
         updated_by=row.get("updated_by"),
@@ -2670,6 +2673,7 @@ async def create_workspace_set_object(
 async def list_workspace_set_objects(
     owner_scope_type: str | None = None,
     owner_scope_id: int | None = None,
+    include_members: bool = False,
     principal: AuthPrincipal = Depends(get_auth_principal),
     svc: McpHubService = Depends(get_mcp_hub_service),
 ) -> list[WorkspaceSetObjectResponse]:
@@ -2686,15 +2690,10 @@ async def list_workspace_set_objects(
                 owner_scope_id=scope_id,
             )
         )
-    rows = _dedupe_rows(rows)
-    rows_with_readiness: list[dict[str, Any]] = []
-    for row in rows:
-        enriched = dict(row)
-        enriched["readiness_summary"] = await svc.get_workspace_set_readiness_summary(
-            workspace_set_object_id=int(row.get("id") or 0)
-        )
-        rows_with_readiness.append(enriched)
-    return [_workspace_set_object_row_to_response(row) for row in rows_with_readiness]
+    return [
+        _workspace_set_object_row_to_response(row, include_members=include_members)
+        for row in _dedupe_rows(rows)
+    ]
 
 
 @router.put("/workspace-set-objects/{workspace_set_object_id}", response_model=WorkspaceSetObjectResponse)
