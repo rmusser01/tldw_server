@@ -25,6 +25,7 @@ The family guardrails parity test reads a historical mirror and can pass if a sh
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The 22 existing tests passed in the shared UI project. The WebUI runner passed 21 and failed Repo2Txt on a cwd-relative missing locale directory. The Guardian locale fixture already uses its module path on dev. No open PR owned these three tests. Test ownership follows the existing routing and settings contracts.
 Mounted the actual Next page and the lazy extension route with the real capability registry. The settings navigation assertion checks its shipped label, capability, section and placement. Repo2Txt uses a module-relative fixture and names the locale and key on failure. Independently disconnecting either client entry, moving the menu entry, or removing es.repo2txt.copy each produced the expected failing test. Both default client runners passed 22 focused cases; the shared run including the wizard passed 74. ESLint and scoped TypeScript passed. No Python files or new architecture decisions. No documentation changes required for these test corrections.
+Submitted against dev in https://github.com/rmusser01/tldw_server/pull/3814. The repository’s pre-commit hooks passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
