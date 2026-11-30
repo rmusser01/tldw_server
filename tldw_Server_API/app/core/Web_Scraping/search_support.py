@@ -41,6 +41,35 @@ _WEBSEARCH_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def extract_domain(url: str) -> str:
+    """
+    Extract domain name from URL
+
+    Args:
+        url (str): Full URL
+
+    Returns:
+        str: Domain name
+    """
+    try:
+        from urllib.parse import urlparse
+        parsed_uri = urlparse(url)
+        domain = parsed_uri.netloc
+        return domain.replace('www.', '')
+    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
+        logging.warning(f"Failed to extract domain from URL {url}: {str(e)}")
+        return url
+
+
+def _truncate_text(value: str | None, max_len: int = 600) -> str:
+    if not value:
+        return ""
+    text = str(value).strip()
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1].rstrip() + "..."
+
+
 @lru_cache(maxsize=1)
 def get_loaded_config() -> dict[str, Any]:
     """Lazy, cached config loader to avoid import-time I/O and duplicate logs."""

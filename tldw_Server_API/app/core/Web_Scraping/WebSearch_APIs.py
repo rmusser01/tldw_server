@@ -36,15 +36,29 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+from tldw_Server_API.app.core.Web_Scraping.search_providers.exa import (
+    parse_exa_results,
+    search_web_exa,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.firecrawl import (
+    parse_firecrawl_results,
+    search_web_firecrawl,
+)
 from tldw_Server_API.app.core.Web_Scraping.search_providers.kagi import (
     parse_kagi_results,
     search_web_kagi,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.tavily import (
+    parse_tavily_results,
+    search_web_tavily,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
     _enforce_provider_outbound_policy,
     _provider_outbound_policy_decision,
     _set_processing_error,
+    _truncate_text,
+    extract_domain,
     get_loaded_config,
 )
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import (
@@ -188,15 +202,6 @@ def _close_response(resp: Any) -> None:
     close = getattr(resp, "close", None)
     if callable(close):
         close()
-
-
-def _truncate_text(value: str | None, max_len: int = 600) -> str:
-    if not value:
-        return ""
-    text = str(value).strip()
-    if len(text) <= max_len:
-        return text
-    return text[: max_len - 1].rstrip() + "..."
 
 
 def _coerce_bool(value: Any, default: bool = False) -> bool:
@@ -2128,26 +2133,6 @@ def parse_duckduckgo_results(raw_results: dict, output_dict: dict) -> None:
         _set_processing_error(output_dict, "Error processing DuckDuckGo results")
 
 
-def extract_domain(url: str) -> str:
-    """
-    Extract domain name from URL
-
-    Args:
-        url (str): Full URL
-
-    Returns:
-        str: Domain name
-    """
-    try:
-        from urllib.parse import urlparse
-        parsed_uri = urlparse(url)
-        domain = parsed_uri.netloc
-        return domain.replace('www.', '')
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logging.warning(f"Failed to extract domain from URL {url}: {str(e)}")
-        return url
-
-
 ######################### Google Search #########################
 #
 # https://developers.google.com/custom-search/v1/reference/rest/v1/cse/list
@@ -2755,227 +2740,6 @@ def parse_serper_results(serper_search_results, web_search_results_dict):
         web_search_results_dict["total_results_found"] = len(web_search_results_dict["results"])
     except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
         _set_processing_error(web_search_results_dict, "Error processing Serper results")
-
-
-######################### Tavily Search #########################
-#
-# https://github.com/YassKhazzan/openperplex_backend_os/blob/main/sources_searcher.py
-def search_web_tavily(search_query, result_count=10, site_whitelist=None, site_blacklist=None):
-    # Check if API URL is configured
-    tavily_api_url = "https://api.tavily.com/search"
-
-    tavily_api_key = get_loaded_config()['search_engines']['tavily_search_api_key']
-
-    # Prepare the request payload
-    payload = {
-        "api_key": tavily_api_key,
-        "query": search_query,
-        "max_results": result_count
-    }
-
-    # Add optional parameters if provided
-    if site_whitelist:
-        payload["include_domains"] = site_whitelist
-    if site_blacklist:
-        payload["exclude_domains"] = site_blacklist
-
-    _enforce_provider_outbound_policy(tavily_api_url, source="websearch_tavily")
-
-    # Perform the search request
-    try:
-        headers = {"Content-Type": "application/json"}
-        ua_only = build_browser_headers(pick_ua_profile("fixed"))
-        if "User-Agent" in ua_only:
-            headers["User-Agent"] = ua_only["User-Agent"]
-
-        from tldw_Server_API.app.core.http_client import fetch_json
-        data = fetch_json(method="POST", url=tavily_api_url, headers=headers, json=payload, timeout=15.0)
-        return data
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        return {"error": "There was an error searching for content."}
-
-
-def parse_tavily_results(tavily_search_results, web_search_results_dict):
-    try:
-        if "results" not in web_search_results_dict:
-            web_search_results_dict["results"] = []
-
-        # Tavily returns dict with key 'results': list of dicts
-        items = tavily_search_results.get("results", []) if isinstance(tavily_search_results, dict) else []
-        for item in items:
-            title = item.get("title", "")
-            url = item.get("url", "")
-            content = item.get("content") or item.get("snippet") or ""
-            published = item.get("publishedDate") or item.get("published_date") or None
-
-            processed = {
-                "title": title,
-                "url": url,
-                "content": content,
-                "metadata": {
-                    "date_published": published,
-                    "author": item.get("author"),
-                    "source": extract_domain(url) if url else None,
-                    "language": item.get("language"),
-                    "relevance_score": item.get("score"),
-                    "snippet": content,
-                },
-            }
-            web_search_results_dict["results"].append(processed)
-
-        web_search_results_dict["total_results_found"] = len(web_search_results_dict["results"])
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-        _set_processing_error(web_search_results_dict, "Error processing Tavily results")
-
-
-######################### Exa Search #########################
-#
-# https://exa.ai/docs/reference/search
-def search_web_exa(
-    search_query: str,
-    result_count: int = 10,
-    content_country: str | None = None,
-    site_blacklist: list[str] | None = None,
-    site_whitelist: list[str] | None = None,
-    exa_api_key: str | None = None,
-    exa_api_url: str | None = None,
-):
-    exa_cfg = get_loaded_config().get("search_engines", {})
-    if not exa_api_url:
-        exa_api_url = exa_cfg.get("exa_search_api_url") or "https://api.exa.ai/search"
-    if not exa_api_key:
-        exa_api_key = exa_cfg.get("exa_search_api_key")
-    if not exa_api_key:
-        raise ValueError("Please provide a valid Exa API key")
-
-    payload: dict[str, Any] = {
-        "query": search_query,
-        "numResults": result_count,
-        "text": True,
-    }
-    if content_country:
-        payload["userLocation"] = content_country
-    if site_whitelist:
-        payload["includeDomains"] = site_whitelist
-    if site_blacklist:
-        payload["excludeDomains"] = site_blacklist
-
-    _enforce_provider_outbound_policy(exa_api_url, source="websearch_exa")
-
-    headers = {"Content-Type": "application/json", "x-api-key": exa_api_key}
-    from tldw_Server_API.app.core.http_client import fetch_json
-    return fetch_json(method="POST", url=exa_api_url, headers=headers, json=payload, timeout=20.0)
-
-
-def parse_exa_results(exa_search_results, web_search_results_dict):
-    try:
-        if "results" not in web_search_results_dict:
-            web_search_results_dict["results"] = []
-
-        items = exa_search_results.get("results", []) if isinstance(exa_search_results, dict) else []
-        for item in items:
-            title = item.get("title", "")
-            url = item.get("url", "")
-            highlights = item.get("highlights") if isinstance(item.get("highlights"), list) else []
-            snippet = item.get("summary") or (highlights[0] if highlights else "") or item.get("text") or ""
-            snippet = _truncate_text(snippet)
-
-            processed = {
-                "title": title,
-                "url": url,
-                "content": snippet,
-                "metadata": {
-                    "date_published": item.get("publishedDate"),
-                    "author": item.get("author"),
-                    "source": extract_domain(url) if url else None,
-                    "language": item.get("language"),
-                    "relevance_score": item.get("score"),
-                    "snippet": snippet,
-                },
-            }
-            web_search_results_dict["results"].append(processed)
-
-        web_search_results_dict["total_results_found"] = len(web_search_results_dict["results"])
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-        _set_processing_error(web_search_results_dict, "Error processing Exa results")
-
-
-######################### Firecrawl Search #########################
-#
-# https://docs.firecrawl.dev/api-reference/search
-def search_web_firecrawl(
-    search_query: str,
-    result_count: int = 10,
-    content_country: str | None = None,
-    date_range: str | None = None,
-    firecrawl_api_key: str | None = None,
-    firecrawl_api_url: str | None = None,
-):
-    fc_cfg = get_loaded_config().get("search_engines", {})
-    if not firecrawl_api_url:
-        firecrawl_api_url = fc_cfg.get("firecrawl_search_api_url") or "https://api.firecrawl.dev/v2/search"
-    if not firecrawl_api_key:
-        firecrawl_api_key = fc_cfg.get("firecrawl_api_key")
-    if not firecrawl_api_key:
-        raise ValueError("Please provide a valid Firecrawl API key")
-
-    payload: dict[str, Any] = {"query": search_query, "limit": result_count}
-    if content_country:
-        payload["country"] = content_country
-    if date_range:
-        payload["tbs"] = date_range
-
-    _enforce_provider_outbound_policy(
-        firecrawl_api_url,
-        source="websearch_firecrawl",
-    )
-
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {firecrawl_api_key}"}
-    from tldw_Server_API.app.core.http_client import fetch_json
-    return fetch_json(method="POST", url=firecrawl_api_url, headers=headers, json=payload, timeout=20.0)
-
-
-def parse_firecrawl_results(firecrawl_search_results, web_search_results_dict):
-    try:
-        if "results" not in web_search_results_dict:
-            web_search_results_dict["results"] = []
-
-        data = firecrawl_search_results.get("data", []) if isinstance(firecrawl_search_results, dict) else []
-
-        items: list[dict[str, Any]] = []
-        if isinstance(data, dict):
-            for key in ("web", "news", "images"):
-                bucket = data.get(key)
-                if isinstance(bucket, list):
-                    items.extend(bucket)
-        elif isinstance(data, list):
-            items = data
-
-        for item in items:
-            title = item.get("title") or item.get("name") or ""
-            url = item.get("url") or item.get("link") or ""
-            snippet = item.get("markdown") or item.get("description") or item.get("content") or ""
-            snippet = _truncate_text(snippet)
-            published = item.get("publishedDate") or item.get("published") or None
-
-            processed = {
-                "title": title,
-                "url": url,
-                "content": snippet,
-                "metadata": {
-                    "date_published": published,
-                    "author": item.get("author"),
-                    "source": extract_domain(url) if url else None,
-                    "language": item.get("language"),
-                    "relevance_score": item.get("score"),
-                    "snippet": snippet,
-                },
-            }
-            web_search_results_dict["results"].append(processed)
-
-        web_search_results_dict["total_results_found"] = len(web_search_results_dict["results"])
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
-        _set_processing_error(web_search_results_dict, "Error processing Firecrawl results")
 
 
 ######################### 4chan Search #########################

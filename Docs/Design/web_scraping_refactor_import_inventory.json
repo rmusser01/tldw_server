@@ -919,7 +919,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 14,
+        "line": 15,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py",
         "target_name": "WebSearch_APIs"
@@ -1079,7 +1079,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 4,
+        "line": 6,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase3_3_sanitizers.py",
         "target_name": "WebSearch_APIs"
@@ -2451,7 +2451,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 50,
+        "line": 64,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"
@@ -2459,7 +2459,7 @@
       {
         "import_kind": "from",
         "imported_name": "pick_ua_profile",
-        "line": 50,
+        "line": 64,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"
@@ -2510,6 +2510,22 @@
         "line": 29,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/scraper_router.py",
+        "target_name": "ua_profiles"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "build_browser_headers",
+        "line": 12,
+        "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
+        "path": "tldw_Server_API/app/core/Web_Scraping/search_providers/tavily.py",
+        "target_name": "ua_profiles"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "pick_ua_profile",
+        "line": 12,
+        "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
+        "path": "tldw_Server_API/app/core/Web_Scraping/search_providers/tavily.py",
         "target_name": "ua_profiles"
       },
       {

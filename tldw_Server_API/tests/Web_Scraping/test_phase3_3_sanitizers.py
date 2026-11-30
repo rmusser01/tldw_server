@@ -1,3 +1,5 @@
+from importlib import import_module
+
 import pytest
 
 import tldw_Server_API.app.core.http_client as http_client_module
@@ -238,6 +240,7 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
     if module is ws:
         monkeypatch.setattr(search_support, "logging", logger)
 
+    parser = getattr(module, parser_name)
     if parser_name in {
         "parse_duckduckgo_results",
         "parse_searx_results",
@@ -250,11 +253,12 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
         def fail_extract_domain(_url):
             raise TypeError(_LEAKY_ERROR)
 
-        monkeypatch.setattr(module, "extract_domain", fail_extract_domain)
+        owner = import_module(parser.__module__) if module is ws else module
+        monkeypatch.setattr(owner, "extract_domain", fail_extract_domain)
 
     output = {}
 
-    getattr(module, parser_name)(payload, output)
+    parser(payload, output)
 
     assert output["processing_error"] == expected_error
     _assert_safe_text(output["processing_error"])

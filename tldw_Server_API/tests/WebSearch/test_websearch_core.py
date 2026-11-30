@@ -7,7 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as web_search
 from tldw_Server_API.app.core.Web_Scraping import search_support
-from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi
+from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi, tavily
 
 
 def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -446,12 +446,12 @@ def test_search_web_tavily_sanitizes_fetch_errors(monkeypatch: pytest.MonkeyPatc
     from tldw_Server_API.app.core import http_client
 
     monkeypatch.setattr(
-        web_search,
+        tavily,
         "get_loaded_config",
         lambda: {"search_engines": {"tavily_search_api_key": "test-key"}},
     )
     monkeypatch.setattr(
-        web_search,
+        tavily,
         "_enforce_provider_outbound_policy",
         lambda *_args, **_kwargs: None,
     )

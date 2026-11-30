@@ -1,6 +1,7 @@
 """Offline contracts for the WebSearch facade before the provider split."""
 
 import asyncio
+from copy import deepcopy
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -24,7 +25,14 @@ def phase6_dns(monkeypatch):
     """Resolve only fixture destinations, leaving outbound policy in place."""
 
     def resolve(host, **_kwargs):
-        assert host in {"example.test", "kagi.com", "html.duckduckgo.com"}
+        assert host in {
+            "api.exa.ai",
+            "api.firecrawl.dev",
+            "api.tavily.com",
+            "example.test",
+            "html.duckduckgo.com",
+            "kagi.com",
+        }
         return ["93.184.216.34"]
 
     monkeypatch.setattr(egress, "_resolve_host_ips", resolve)
@@ -93,6 +101,87 @@ def test_phase6_kagi_facade_signature(func, expected):
     from inspect import signature
 
     assert str(signature(func)) == expected
+
+
+@pytest.mark.parametrize(
+    ("provider", "options", "url", "payload", "timeout", "raw"),
+    [
+        (
+            "tavily",
+            {"site_whitelist": ["include.test"], "site_blacklist": ["exclude.test"]},
+            "https://api.tavily.com/search",
+            {
+                "api_key": "fixture-key",
+                "query": "fixture",
+                "max_results": 2,
+                "include_domains": ["include.test"],
+                "exclude_domains": ["exclude.test"],
+            },
+            15.0,
+            {"results": [{"url": ARTICLE_URL}]},
+        ),
+        (
+            "exa",
+            {
+                "content_country": "US",
+                "site_whitelist": ["include.test"],
+                "site_blacklist": ["exclude.test"],
+            },
+            "https://api.exa.ai/search",
+            {
+                "query": "fixture",
+                "numResults": 2,
+                "text": True,
+                "userLocation": "US",
+                "includeDomains": ["include.test"],
+                "excludeDomains": ["exclude.test"],
+            },
+            20.0,
+            {"results": [{"url": ARTICLE_URL, "text": "Fixture excerpt"}]},
+        ),
+        (
+            "firecrawl",
+            {"content_country": "US", "date_range": "qdr:w"},
+            "https://api.firecrawl.dev/v2/search",
+            {"query": "fixture", "limit": 2, "country": "US", "tbs": "qdr:w"},
+            20.0,
+            {"data": {"web": [{"url": ARTICLE_URL}]}},
+        ),
+    ],
+)
+def test_phase6_json_provider_requests(
+    monkeypatch, phase6_config, phase6_dns, provider, options, url, payload, timeout, raw
+):
+    phase6_config["search_engines"].update(
+        tavily_search_api_key="fixture-key",
+        exa_search_api_key="fixture-key",
+        firecrawl_api_key="fixture-key",
+    )
+    fixture = deepcopy(raw)
+    fetch = Mock(return_value=fixture)
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    result = getattr(websearch, f"search_web_{provider}")("fixture", result_count=2, **options)
+
+    assert result is fixture
+    assert result == raw
+    fetch.assert_called_once()
+    request = fetch.call_args.kwargs
+    assert request["method"] == "POST"
+    assert request["url"] == url
+    assert request["json"] == payload
+    assert request["timeout"] == timeout
+
+
+@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl"])
+def test_phase6_json_provider_exports(provider):
+    owner = import_module(f"{search_support.__package__}.search_providers.{provider}")
+    for name in (f"search_web_{provider}", f"parse_{provider}_results"):
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+    assert websearch.extract_domain is owner.extract_domain is search_support.extract_domain
+    assert search_support.extract_domain.__module__ == search_support.__name__
 
 
 def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
