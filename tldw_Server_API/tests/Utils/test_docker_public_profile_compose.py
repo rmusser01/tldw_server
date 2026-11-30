@@ -227,6 +227,24 @@ def docker_compose_cli() -> str:
 
 
 @pytest.mark.parametrize(
+    "guide",
+    [
+        "Docs/AuthNZ/AUTHNZ_DATABASE_CONFIG.md",
+        "Docs/User_Guides/Server/Multi-User_Deployment_Guide.md",
+        "Docs/Published/User_Guides/Server/Multi-User_Deployment_Guide.md",
+    ],
+)
+def test_pg18_compose_guide_mounts_the_cluster_on_declared_storage(guide: str) -> None:
+    text = Path(guide).read_text(encoding="utf-8")
+    snippets = (yaml.safe_load(block.partition("\n```")[0]) for block in text.split("```yaml\n")[1:])
+    services = [doc["services"]["postgres"] for doc in snippets if "postgres" in doc.get("services", {})]
+    _require_equal(len(services), 1, "Expected the guide's PostgreSQL Compose service")
+    service = services[0]
+    _require(service["image"].startswith("postgres:18"), "Expected a PostgreSQL 18 example")
+    _require("postgres_data:/var/lib/postgresql" in service["volumes"], "PG18 must persist its data parent")
+
+
+@pytest.mark.parametrize(
     ("files", "service_name", "source"),
     [
         (["docker-compose.yml"], "postgres", "postgres_data"),
