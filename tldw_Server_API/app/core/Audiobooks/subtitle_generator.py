@@ -21,8 +21,6 @@ from tldw_Server_API.app.core.Audiobooks.audiobook_schemas import (
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.Utils.common import parse_boolean
 
-_ASS_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
-_ASS_INLINE_CONTROL_RE = re.compile(r"\\[Nnh]")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -74,7 +72,7 @@ def generate_subtitles(
             raise ValueError("alignment end_ms must be >= start_ms")
         if mode == "highlight":
             word = cue_words[0]
-            safe_word = _sanitize_word_for_format(word.word, format)
+            safe_word = _encode_literal(_normalize_word_text(word.word), format)
             if format == "vtt":
                 text = f"<c.hl>{safe_word}</c>"
             elif format == "ass":
@@ -302,56 +300,43 @@ def _render_text(
     line_sep: str,
     format: SubtitleFormat,
 ) -> str:
-    """Render sanitized alignment words into wrapped subtitle cue text."""
-    tokens = [_sanitize_word_for_format(word.word, format) for word in words]
+    """Wrap visible words before applying container escapes and structural line breaks."""
+    tokens = [_normalize_word_text(word.word) for word in words]
     if max_lines is not None and max_lines <= 0:
         raise ValueError("max_lines must be positive")
     if max_chars is not None and max_chars <= 0:
         raise ValueError("max_chars must be positive")
 
-    raw_text = " ".join(tokens).replace("\n", " ").strip() if line_sep == "\n" else " ".join(tokens).strip()
-    if max_chars is None and max_lines is None:
-        return raw_text
-
-    if max_chars is None:
-        if max_lines is None:
-            return raw_text
-        # split lines only on explicit newlines for line mode cues
-        lines = [line.strip() for line in raw_text.split("\n") if line.strip()] if line_sep == "\n" else [raw_text]
-        if max_lines is not None and len(lines) > max_lines:
-            merged = " ".join(lines[max_lines - 1 :])
-            lines = lines[: max_lines - 1] + [merged]
-        return line_sep.join(lines).strip()
     lines: list[str] = []
     current: list[str] = []
-    for token in tokens:
-        candidate = " ".join(current + [token]) if current else token
-        if len(candidate) <= max_chars or not current:
-            current.append(token)
-            continue
-        lines.append(" ".join(current))
-        current = [token]
+    width = 0
+    for token in filter(None, tokens):
+        if current and max_chars is not None and width + 1 + len(token) > max_chars:
+            lines.append(" ".join(current))
+            current = []
+            width = 0
+        width += len(token) + bool(current)
+        current.append(token)
     if current:
         lines.append(" ".join(current))
     if max_lines is not None and len(lines) > max_lines:
-        merged = " ".join(lines[max_lines - 1 :])
-        lines = lines[: max_lines - 1] + [merged]
-    rendered = line_sep.join(lines).replace("\n\n", "\n").strip() if line_sep == "\n" else line_sep.join(lines).strip()
-    return rendered
+        lines[max_lines - 1 :] = [" ".join(lines[max_lines - 1 :])]
+    return line_sep.join(_encode_literal(line, format) for line in lines)
 
 
-def _sanitize_word_for_format(text: str, format: SubtitleFormat) -> str:
-    """Sanitize a subtitle token for the target subtitle container format."""
-    clean = _normalize_word_text(text)
-    if format == "vtt":
-        return html.escape(clean, quote=False)
+def _encode_literal(text: str, format: SubtitleFormat) -> str:
+    """Encode spoken text separately from cue markup or writer-controlled breaks."""
     if format == "ass":
-        clean = _ASS_OVERRIDE_RE.sub("", clean)
-        clean = _ASS_INLINE_CONTROL_RE.sub(" ", clean)
-        clean = clean.replace("\\", "")
-        clean = clean.replace("{", "(").replace("}", ")")
-        return " ".join(clean.split())
-    return clean.replace("-->", "-- >")
+        # libass supports escaped opening braces. The empty override closes the
+        # block for legacy renderers too, so they cannot swallow following words.
+        # A word joiner after a spoken backslash keeps e.g. a path from becoming a break.
+        return text.replace("\\", "\\\u2060").replace("{", r"\{{}")
+    encoded = html.escape(text, quote=False)
+    if format == "srt":
+        # HTML-aware SubRip players may also recognize SSA-style inline commands.
+        encoded = encoded.replace("{\\", "&#123;\\")
+        encoded = re.sub(r"\\(?=[Nnh])", "&#92;", encoded)
+    return encoded
 
 
 def _normalize_word_text(text: str) -> str:

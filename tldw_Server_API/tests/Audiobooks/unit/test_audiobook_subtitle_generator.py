@@ -235,7 +235,7 @@ def test_generate_ass_sanitizes_override_tags_in_text():
     )
 
     assert "\\pos" not in content
-    assert "Hello there" in content
+    assert "Hello\\\u2060Nthere" in content  # nosec B101
 
 
 def test_generate_srt_highlight_sanitizes_cue_breaking_text():
@@ -260,7 +260,7 @@ def test_generate_srt_highlight_sanitizes_cue_breaking_text():
 
     blocks = [block for block in content.strip().split("\n\n") if block]
     assert len(blocks) == 1
-    assert "-- >" in blocks[0]
+    assert "--&gt;" in blocks[0]  # nosec B101
     assert "00:00:02,000 --> 00:00:03,000" not in blocks[0]
 
 
