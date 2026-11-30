@@ -91,6 +91,8 @@ Simultaneous first reviews in the same deck, all-decks or tag-filtered queue sha
 
 When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
 
+For PostgreSQL installations with separate migration and runtime roles, drain old review writers, run the normal ChaCha schema initialization as the owner of the flashcard, review and session tables, then start the updated writers. Runtime roles can verify the installed index with read-only catalog access.
+
 ## Quiz Remediation Conversion State
 
 Quiz-results remediation flashcards now use server-backed conversion records instead of browser-only session state.
