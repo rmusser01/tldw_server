@@ -4,12 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
-from fastapi import Depends, FastAPI, Header
+from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints import reading as reading_items
 from tldw_Server_API.app.api.v1.endpoints import reading_highlights
 from tldw_Server_API.app.api.v1.endpoints.media import document_annotations
 from tldw_Server_API.app.core.config import settings
@@ -117,17 +117,24 @@ def reading(backend, tmp_path, monkeypatch):
     activity = PersonalizationDB.for_user(OWNER)
     activity.update_profile(str(OWNER), enabled=1)
     app = FastAPI()
+    app.include_router(reading_items.router, prefix="/api/v1")
     app.include_router(reading_highlights.router, prefix="/api/v1")
 
-    def database(user: User = Depends(get_request_user)):
-        return CollectionsDatabase.from_backend(user.id, backend)
-
+    # Both the article service and highlight dependencies resolve the request's store here.
+    monkeypatch.setattr(
+        CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: cls.from_backend(user_id, backend))
+    )
     app.dependency_overrides[get_request_user] = request_user
-    app.dependency_overrides[get_collections_db_for_user] = database
     with TestClient(app) as client:
-        item = "/api/v1/reading/items/19"
+        article = client.post(
+            "/api/v1/reading/save",
+            json={"url": "https://example.org/article", "title": "Article", "content": "Text to annotate."},
+        )
+        assert article.status_code == 200, article.text  # nosec B101
+        item_id = article.json()["id"]
+        item = f"/api/v1/reading/items/{item_id}"
         response = client.post(
-            f"{item}/highlight", json={"item_id": 19, "quote": "Text", "color": "yellow", "note": "Saved"}
+            f"{item}/highlight", json={"item_id": item_id, "quote": "Text", "color": "yellow", "note": "Saved"}
         )
         assert response.status_code == 200, response.text  # nosec B101
         yield client, item, response.json(), activity
@@ -157,8 +164,12 @@ def test_reading_patch_persists_only_supplied_fields_and_reports_real_edits(read
     assert client.get(f"{item}/highlights").json() == [wanted]  # nosec B101
     events, _ = activity.list_companion_activity_events(str(OWNER), limit=10)
     assert [e["event_type"] for e in events].count("reading_highlight_created") == 1  # nosec B101
-    updates = [e["metadata"]["patch"] for e in events if e["event_type"] == "reading_highlight_updated"]
-    assert updates == ([recorded] if recorded is not None else [])  # nosec B101
+    updates = [
+        (e["metadata"]["patch"], e["metadata"]["item_title"])
+        for e in events
+        if e["event_type"] == "reading_highlight_updated"
+    ]
+    assert updates == ([(recorded, "Article")] if recorded is not None else [])  # nosec B101
 
 
 def test_reading_patch_missing_deleted_and_invalid_state_emit_no_update(reading):
