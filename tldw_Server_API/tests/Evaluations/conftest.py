@@ -1054,24 +1054,8 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
 def mock_llm_for_requires_llm(request, monkeypatch):
     """Automatically mock LLM calls for tests marked with requires_llm."""
     if "requires_llm" in [m.name for m in request.node.iter_markers()]:
-        # Mock the run_geval function to return proper structured data
-        def mock_run_geval(*args, **kwargs):
-            return {
-                "metrics": {
-                    "coherence": 4.5,
-                    "consistency": 4.2,
-                    "fluency": 4.8,
-                    "relevance": 4.3
-                },
-                "average_score": 4.45,
-                "assessment": "The summary is well-written and captures the main points.",
-                "explanations": {
-                    "coherence": "Good structure",
-                    "consistency": "Factually accurate",
-                    "fluency": "Well-written",
-                    "relevance": "Covers main points"
-                }
-            }
+        def mock_judge_provider(**kwargs):
+            return {"choices": [{"message": {"content": "2"}}]}
 
         # Mock the RAG evaluator
         async def mock_rag_evaluate(*args, **kwargs):
@@ -1112,8 +1096,8 @@ def mock_llm_for_requires_llm(request, monkeypatch):
 
         # Apply mocks
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Evaluations.ms_g_eval.run_geval",
-            mock_run_geval
+            "tldw_Server_API.app.core.Evaluations.ms_g_eval.perform_chat_api_call",
+            mock_judge_provider
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Evaluations.rag_evaluator.RAGEvaluator.evaluate",

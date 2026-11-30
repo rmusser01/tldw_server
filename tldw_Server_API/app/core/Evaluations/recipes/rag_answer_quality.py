@@ -14,6 +14,10 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecommendationSlot,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
+from tldw_Server_API.app.core.Evaluations.recipes.reporting import (
+    candidates_with_judgments,
+    record_unavailable_judgments,
+)
 
 _SUPPORTED_EVALUATION_MODES = {"fixed_context", "live_end_to_end"}
 _SUPPORTED_SUPERVISION_MODES = {"rubric", "reference_answer", "pairwise", "mixed"}
@@ -265,9 +269,12 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             else _DEFAULT_GROUNDING_THRESHOLD
         )
 
+        eligible, unavailable = candidates_with_judgments(
+            candidate_results, reference_comparison=supervision_mode in {"reference_answer", "mixed"},
+        )
         candidate_summaries = [
             self._summarize_candidate(candidate_result, normalized_weights, threshold)
-            for candidate_result in candidate_results
+            for candidate_result in eligible
         ]
         candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
         candidate_summaries.sort(
@@ -339,7 +346,9 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             )
         failure_examples = self._collect_report_failure_examples(candidate_summaries)
 
+        record_unavailable_judgments(unavailable, confidence_summary, recommendation_slots)
         return {
+            "unavailable_judgments": unavailable,
             "dataset_mode": dataset_mode,
             "review_sample": review_sample,
             "evaluation_mode": evaluation_mode or "fixed_context",

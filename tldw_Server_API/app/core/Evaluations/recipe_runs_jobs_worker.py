@@ -29,7 +29,8 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
-from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
+from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
     serialize_index_plan,
 )
@@ -579,17 +580,19 @@ def _score_summary_with_geval(
     run_config: dict[str, Any],
     reference_summary: str | None,
 ) -> dict[str, Any]:
-    del reference_summary
     judge_config = run_config.get("judge_config") or {}
-    result = run_geval(
-        transcript=source_text,
-        summary=summary,
-        api_key=judge_config.get("api_key"),
-        api_name=judge_config.get("provider") or "openai",
-        model=judge_config.get("model"),
-        save=False,
-    )
-    return dict(result)
+    try:
+        return run_geval(
+            transcript=source_text,
+            summary=summary,
+            reference_summary=reference_summary,
+            api_key=judge_config.get("api_key"),
+            api_name=judge_config.get("provider") or "openai",
+            model=judge_config.get("model"),
+            save=False,
+        )
+    except ChatAPIError:
+        return unavailable_judgment("Summary judge unavailable.")
 
 
 def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) -> EmbeddingsABTestConfig:
@@ -836,6 +839,7 @@ def _execute_summarization_recipe_run(
                     "sample_id": sample_id,
                     "summary": summary,
                     "reference_summary": reference_summary,
+                    "judgment_status": evaluation.get("status", "completed"),
                     "metrics": dict(evaluation.get("metrics") or {}),
                     "assessment": evaluation.get("assessment"),
                     "average_score": evaluation.get("average_score"),

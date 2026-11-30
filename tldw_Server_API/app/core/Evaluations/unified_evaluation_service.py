@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
@@ -733,6 +733,7 @@ class UnifiedEvaluationService:
                 run_geval,
                 transcript=source_text,
                 summary=summary,
+                metrics=metrics,
                 api_key=api_key,
                 api_name=api_name,
                 model=model,
@@ -758,6 +759,9 @@ class UnifiedEvaluationService:
                         exhaustion_message="G-Eval adapter capacity is exhausted",
                     )
                 )
+
+            if result.get("status") == "error":
+                raise ChatAPIError(message="G-Eval could not score this input.", status_code=502)
 
             # Parse and structure results
             evaluation_time = time.time() - start_time

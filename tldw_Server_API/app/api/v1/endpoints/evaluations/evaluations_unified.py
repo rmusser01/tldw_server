@@ -10,6 +10,7 @@ import json
 import os
 import time
 from collections.abc import Awaitable
+from statistics import fmean
 from types import SimpleNamespace
 from typing import Annotated, Any, Optional, Union
 
@@ -1135,17 +1136,9 @@ async def evaluate_geval(
                 }
             ))
 
-        # Normalize average score to 0-1 if provided on 1-5 scale
-        _avg_raw = result["results"].get("average_score", 0.0)
-        try:
-            _avg_val = float(_avg_raw)
-        except (TypeError, ValueError):
-            _avg_val = 0.0
-        _avg_norm = (_avg_val / 5.0) if _avg_val >= 1.0 else _avg_val
-
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
-            average_score=_avg_norm,
+            average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
             summary_assessment=result["results"].get("assessment", "Evaluation complete"),
             evaluation_time=result["evaluation_time"],
             metadata={"evaluation_id": result["evaluation_id"]}

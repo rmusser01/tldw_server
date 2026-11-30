@@ -121,6 +121,7 @@ class TestGEvalEndpoint:
             assert 0 <= result["metrics"][criterion]["score"] <= 1
 
     @pytest.mark.asyncio
+    @pytest.mark.requires_llm
     async def test_geval_persistence(self, async_api_client, auth_headers):
         """Test that G-Eval results are persisted to database."""
         request_data = {

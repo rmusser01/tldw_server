@@ -327,14 +327,18 @@ Delete a test.
 ### G-Eval Summarization
 `POST /api/v1/evaluations/geval`
 
-Evaluates summary quality using Google's G-Eval framework.
+The judge runs each requested metric once. Omit `metrics` or send `null` to run fluency, consistency, relevance and coherence. Duplicate entries share a judgment. An empty list returns HTTP 422 before the judge runs.
+
+The response includes the selected metrics. Fluency uses a 1–3 scale and the other metrics use 1–5. The API maps each scale to 0–1 and averages those normalized scores. A provider failure or unreadable score returns an error and does not send a completion event.
+
+Labeled summarization and RAG reference-answer or mixed recipes give the judge the candidate, source context and gold reference. Recipe reports retain partial sample results in the run metadata and list affected candidate and sample IDs under `unavailable_judgments`. Recommendations use candidates whose required judgments succeeded. Unlabeled summarization uses the source alone.
 
 **Request:**
 ```json
 {
   "source_text": "Original long document...",
   "summary": "Concise summary...",
-  "metrics": ["fluency", "consistency", "relevance", "coherence"],
+  "metrics": ["fluency", "consistency"],
   "api_name": "openai",
   "save_results": true
 }
@@ -346,16 +350,16 @@ Evaluates summary quality using Google's G-Eval framework.
   "metrics": {
     "fluency": {
       "score": 0.85,
-      "raw_score": 2.55,
+      "raw_score": 2.7,
       "explanation": "Well-structured with minor grammatical issues"
     },
     "consistency": {
       "score": 0.92,
-      "raw_score": 4.6,
+      "raw_score": 4.68,
       "explanation": "Highly consistent with source material"
     }
   },
-  "average_score": 0.88,
+  "average_score": 0.885,
   "summary_assessment": "High-quality summary with excellent factual accuracy",
   "evaluation_time": 2.34,
   "metadata": {

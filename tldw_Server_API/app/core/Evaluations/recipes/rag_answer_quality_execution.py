@@ -16,8 +16,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
     get_user_media_db_path,
 )
-from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
+from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
@@ -745,8 +746,8 @@ def _build_reference_comparison(
             model=judge_config.get("model"),
             save=False,
         )
-    except Exception as exc:
-        return {"status": "error", "error": str(exc)}
+    except ChatAPIError:
+        return unavailable_judgment("Reference judge unavailable.")
     return dict(result)
 
 

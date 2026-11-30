@@ -569,7 +569,11 @@ async def test_every_judge_evaluator_of_a_run_gets_the_users_handle(monkeypatch,
                 seen.append(kwargs["provider_credentials"])
             return {"metrics": {}}
 
-    monkeypatch.setattr(eval_runner, "run_geval", lambda **kwargs: seen.append(kwargs["provider_credentials"]) or {})
+    def judge(**kwargs):
+        seen.append(kwargs["provider_credentials"])
+        return {"metrics": {"coherence": 2}}
+
+    monkeypatch.setattr(eval_runner, "run_geval", judge)
     monkeypatch.setattr(eval_runner, "RAGEvaluator", _Evaluator)
     monkeypatch.setattr(eval_runner, "ResponseQualityEvaluator", _Evaluator)
     fn = {"summarization": runner._eval_summarization, "rag": runner._eval_rag,

@@ -10,16 +10,17 @@ import inspect
 import json
 import logging
 import re
+from time import monotonic
 from typing import Any, Callable, Optional
 
 from loguru import logger
 from tenacity import (
-    RetryError,
     Retrying,
     after_log,
     before_sleep_log,
-    retry_if_not_exception_type,
+    retry_if_exception,
     stop_after_attempt,
+    stop_after_delay,
     wait_random_exponential,
 )
 
@@ -32,7 +33,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.custom_openai_providers import custom_openai_provider_number
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
     normalize_provider,
@@ -130,7 +131,8 @@ def _call_adapter_text(
         **extra_kwargs,
         llm_surface="internal.eval_judge",
     )
-    return extract_response_content(response) or str(response)
+    content = extract_response_content(response)
+    return content if isinstance(content, str) else ""
 
 
 def aggregate(
@@ -172,14 +174,18 @@ def run_geval(
     transcript: str,
     summary: str,
     api_key: str,
-    api_name: str = None,
+    api_name: Optional[str] = None,
     save: bool = False,
     user_identifier: Optional[str] = None,
     model: Optional[str] = None,
     app_config: Optional[dict[str, Any]] = None,
     credentials_resolved: bool = False,
     provider_credentials: ProviderCallCredentials | None = None,
-):
+    *,
+    metrics: list[str] | None = None,
+    reference_summary: str | None = None,
+) -> dict[str, Any]:
+    """Score the requested rubrics, optionally comparing against a labeled reference."""
     provider = normalize_provider(api_name)
     provider_credentials = _validate_provider_credentials(
         provider,
@@ -189,24 +195,6 @@ def run_geval(
         api_key = provider_credentials.api_key
         app_config = provider_credentials.app_config
         credentials_resolved = True
-    # Check for test mode - if api_key starts with "test_", return mock data
-    if api_key and api_key.startswith("test_"):
-        return {
-            "metrics": {
-                "coherence": 4.5,
-                "consistency": 4.2,
-                "fluency": 4.8,
-                "relevance": 4.3
-            },
-            "average_score": 0.89,  # Normalized to 0-1 range
-            "assessment": "The summary is well-written and captures the main points effectively.",
-            "explanations": {
-                "coherence": "Good structural organization",
-                "consistency": "Factually accurate with source",
-                "fluency": "Well-written and readable",
-                "relevance": "Covers main points appropriately"
-            }
-        }
     try:
         validate_inputs(
             transcript,
@@ -217,13 +205,7 @@ def run_geval(
             credentials_resolved=credentials_resolved,
         )
     except ValueError as e:
-        # Return structured error for API compatibility
-        return {
-            "metrics": {"coherence": 0, "consistency": 0, "fluency": 0, "relevance": 0},
-            "average_score": 0,
-            "assessment": f"Validation error: {str(e)}",
-            "explanations": {}
-        }
+        return unavailable_judgment(f"Validation error: {e}")
 
     prompts = {
         "coherence": """You will be given one summary written for a source document.
@@ -352,10 +334,33 @@ def run_geval(
         - Relevance:"""
     }
 
+    selected = list(prompts) if metrics is None else list(dict.fromkeys(metrics))
+    if not selected or any(metric not in prompts for metric in selected):
+        raise ValueError("Select at least one supported G-Eval metric")
+    reference_material = None
+    if reference_summary is not None:
+        if not reference_summary.strip():
+            return unavailable_judgment("Validation error: the reference cannot be empty.")
+        reference_material = json.dumps(
+            {"source": transcript, "candidate": summary, "reference": reference_summary}, ensure_ascii=False,
+        )
+
     scores = {}
     explanations = {}
-    for metric, prompt in prompts.items():
-        full_prompt = prompt.replace("{{Document}}", transcript).replace("{{Summary}}", summary)
+    for metric in selected:
+        prompt = prompts[metric]
+        if reference_material is None:
+            full_prompt = re.sub(
+                r"{{(Document|Summary)}}", lambda match: transcript if match[1] == "Document" else summary, prompt,
+            )
+        else:
+            full_prompt = (
+                prompt.partition("Example:")[0].strip()
+                + "\n\nGrade the candidate against the source and the supplied reference. "
+                "Use the reference to check the intended answer and its coverage. Allow equivalent wording.\n\n"
+                + reference_material
+                + f"\n\nReturn only the {metric} score."
+            )
         try:
             score = geval_summarization(
                 full_prompt,
@@ -370,7 +375,7 @@ def run_geval(
             )
             scores[metric] = score
             explanations[metric] = "Score based on the evaluation criteria."
-        except ChatAPIError:
+        except (ChatAPIError, LLMPolicyRefusal, LLMQuotaExceededError):
             raise
         except Exception as e:
             logger.warning(
@@ -378,17 +383,11 @@ def run_geval(
                 normalize_provider(api_name),
                 type(e).__name__,
             )
-            # Return structured error for API compatibility
-            return {
-                "metrics": {"coherence": 0, "consistency": 0, "fluency": 0, "relevance": 0},
-                "average_score": 0,
-                "assessment": "Provider evaluation failed.",
-                "explanations": {}
-            }
+            return unavailable_judgment("Provider evaluation failed.")
 
-    avg_scores = aggregate([scores['fluency']], [scores['consistency']],
-                           [scores['relevance']], [scores['coherence']])
-
+    avg_scores = {f"average_{metric}": score for metric, score in scores.items()}
+    for name, value in avg_scores.items():
+        log_metric(name, value)
     results = {
         "scores": scores,
         "average_scores": avg_scores
@@ -400,49 +399,36 @@ def run_geval(
         save_eval_results(results)
         logging.debug("Results saved to geval_results.json")
 
-    # Return structured data instead of formatted string for API compatibility
     return {
-        "metrics": {
-            "coherence": scores['coherence'],
-            "consistency": scores['consistency'],
-            "fluency": scores['fluency'],
-            "relevance": scores['relevance']
-        },
-        "average_score": (avg_scores['average_fluency'] +
-                         avg_scores['average_consistency'] +
-                         avg_scores['average_relevance'] +
-                         avg_scores['average_coherence']) / 4,
-        "assessment": f"""The summary has been evaluated on four key metrics.
-Average scores: Fluency: {avg_scores['average_fluency']:.2f},
-Consistency: {avg_scores['average_consistency']:.2f},
-Relevance: {avg_scores['average_relevance']:.2f},
-Coherence: {avg_scores['average_coherence']:.2f}""",
-        "explanations": explanations
+        "metrics": scores,
+        "average_score": sum(scores.values()) / len(scores),
+        "assessment": "G-Eval scores: " + ", ".join(f"{key}: {value:.2f}" for key, value in scores.items()),
+        "explanations": explanations,
     }
 
 
+def unavailable_judgment(assessment: str) -> dict[str, Any]:
+    """An unsuccessful judgment carries no measured scores."""
+    return {"status": "error", "metrics": {}, "average_score": None, "assessment": assessment, "explanations": {}}
+
+
+def _is_transient_judge_error(error: BaseException) -> bool:
+    """Only temporary transport and upstream service errors qualify for a retry."""
+    if isinstance(error, (ChatAuthenticationError, ChatConfigurationError, ChatBadRequestError)):
+        return False
+    return isinstance(error, ChatAPIError) and (error.status_code in (408, 425, 429) or error.status_code >= 500)
+
+
 def parse_output(output: str, max: float) -> float:
-    """
-    Function that extracts numerical score from the beginning of string
-
-    Args:
-        output (str): String to search
-        max (float): Maximum score allowed
-
-    Returns:
-        float: The extracted score
-    """
-    matched: list[str] = re.findall(r"(?<!\S)\d+(?:\.\d+)?", output)
-    if matched:
-        if len(matched) == 1:
-            score = float(matched[0])
-            if score > max:
-                raise ValueError(f"Parsed number: {score} was larger than max score: {max}")
-        else:
-            raise ValueError(f"More than one number detected in input. Input to parser was: {output}")
-    else:
-        raise ValueError(f'No number detected in input. Input to parser was "{output}". ')
+    """Accept one numeric rubric score, optionally prefixed by its label."""
+    matched = re.fullmatch(r"(?:[A-Za-z][A-Za-z -]*:\s*)?([+-]?\d+(?:\.\d+)?)\.?", output.strip())
+    if matched is None:
+        raise ValueError("Expected a single numeric rubric score")
+    score = float(matched[1])
+    if not 1 <= score <= max:
+        raise ValueError("Judge score is outside the rubric scale")
     return score
+
 
 def geval_summarization(
     prompt_with_src_and_gen: str,
@@ -472,82 +458,63 @@ def geval_summarization(
     if credentials_resolved and not model:
         raise ValueError("Model is required for resolved provider credentials")
 
-    try:
-        for attempt in Retrying(
-            reraise=True,
-            before_sleep=before_sleep_log(logger, logging.INFO),
-            after=after_log(logger, logging.INFO),
-            wait=wait_random_exponential(multiplier=1, min=1, max=120),
-            stop=stop_after_attempt(10),
-            retry=retry_if_not_exception_type(
-                (ChatAuthenticationError, ChatConfigurationError, ChatBadRequestError, LLMQuotaExceededError)
-            ),
-        ):
-            with attempt:
-                system_message="You are a helpful AI assistant"
-                # TEMP setting for Confabulation check
-                temp = 0.7
-                logging.info(f"Debug - geval_summarization Function - API Endpoint: {api_endpoint}")
-                try:
-                    messages_payload = [
-                        {"role": "system", "content": system_message},
+    deadline_seconds = 30
+    deadline = monotonic() + deadline_seconds
+    backoff = wait_random_exponential(multiplier=1, min=1, max=4)
+    for attempt in Retrying(
+        reraise=True,
+        before_sleep=before_sleep_log(logger, logging.INFO),
+        after=after_log(logger, logging.INFO),
+        wait=lambda state: min(backoff(state), max(0.0, deadline - monotonic())),
+        stop=stop_after_attempt(3) | stop_after_delay(deadline_seconds),
+        retry=retry_if_exception(_is_transient_judge_error),
+    ):
+        with attempt:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ChatAPIError(message="Provider evaluation timed out.", status_code=504, provider=provider)
+            try:
+                response = _call_adapter_text(
+                    api_endpoint=api_endpoint,
+                    messages_payload=[
+                        {"role": "system", "content": "You are a helpful AI assistant"},
                         {"role": "user", "content": prompt_with_src_and_gen},
-                    ]
-                    response = _call_adapter_text(
-                        api_endpoint=api_endpoint,
-                        messages_payload=messages_payload,
-                        api_key=api_key,
-                        temperature=temp,
-                        model=model,
-                        user=user_identifier,
-                        app_config=app_config,
-                        credentials_resolved=credentials_resolved,
-                        provider_credentials=provider_credentials,
-                    )
-                except ChatAuthenticationError as exc:
-                    raise_detached_error(
-                        ChatAuthenticationError(
-                            provider=normalize_provider(api_endpoint),
-                            status_code=403 if exc.status_code == 403 else 401,
-                        )
-                    )
-                except ChatConfigurationError as exc:
-                    raise_detached_error(
-                        ChatConfigurationError(
-                            provider=normalize_provider(api_endpoint),
-                            error_code=exc.error_code,
-                        )
-                    )
-                except ChatBadRequestError:
-                    raise_detached_error(
-                        ChatBadRequestError(provider=normalize_provider(api_endpoint))
-                    )
-                except ChatAPIError as exc:
-                    upstream_status = getattr(exc, "status_code", 502)
-                    if type(upstream_status) is not int or not 100 <= upstream_status <= 599:
-                        upstream_status = 502
-                    raise_detached_error(
-                        ChatAPIError(
-                            message="Provider evaluation request failed.",
-                            status_code=upstream_status,
-                            provider=normalize_provider(api_endpoint),
-                        )
-                    )
-                except LLMQuotaExceededError:
-                    raise  # the user's limit: not retried, and not rewritten as an endpoint error
-                except Exception:
-                    raise ValueError(f"Unsupported API endpoint: {api_endpoint}") from None
-    except RetryError:
-        logger.exception(f"geval {api_endpoint} call failed\nInput prompt was: {prompt_with_src_and_gen}")
-        raise
+                    ],
+                    api_key=api_key,
+                    temperature=0.7,
+                    model=model,
+                    user=user_identifier,
+                    app_config=app_config,
+                    credentials_resolved=credentials_resolved,
+                    provider_credentials=provider_credentials,
+                    timeout=remaining,
+                )
+            except ChatAuthenticationError as exc:
+                raise_detached_error(ChatAuthenticationError(provider=provider, status_code=exc.status_code))
+            except ChatConfigurationError as exc:
+                raise_detached_error(ChatConfigurationError(provider=provider, error_code=exc.error_code))
+            except ChatBadRequestError:
+                raise_detached_error(ChatBadRequestError(provider=provider))
+            except ChatAPIError as exc:
+                upstream_status = getattr(exc, "status_code", 502)
+                if type(upstream_status) is not int or not 100 <= upstream_status <= 599:
+                    upstream_status = 502
+                raise_detached_error(ChatAPIError(
+                    message="Provider evaluation request failed.", status_code=upstream_status, provider=provider,
+                ))
+            except (LLMPolicyRefusal, LLMQuotaExceededError):
+                raise
+            except (ConnectionError, TimeoutError):
+                raise_detached_error(ChatAPIError(
+                    message="Provider evaluation transport failed.", status_code=503, provider=provider,
+                ))
 
     try:
-        score = parse_output(response, max_score)
-    except ValueError as e:
-        logger.warning(f"Error parsing output: {e}")
-        score = 0
-
-    return score
+        return parse_output(response, max_score)
+    except ValueError:
+        raise_detached_error(ChatAPIError(
+            message="The evaluation provider returned an invalid score.", status_code=502, provider=provider,
+        ))
 
 
 def get_model_from_config(
