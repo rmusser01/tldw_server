@@ -20,7 +20,9 @@ instead, with that member's own author:
   member's author. Any blocked path, any tree mismatch, or any error fails. When git could not check
   the candidate at all (the clone or a blob fetch failed, or git timed out: `batch_trees.TreeCheckError`),
   the verdict is `unchecked` and nothing is published: the status stays pending, and the queue dispatches
-  this mode again once it is stale. A network blip never fails a batch.
+  this mode again once it is stale. One unchecked run therefore fails nothing; a second one in a row
+  for the same candidate uses up the queue's dispatches (merge_queue_batch.LICENSE_DISPATCH_CAP), and the
+  members go through the queue alone.
 
 Run from a checkout of dev (the workflow's trusted policy checkout):
 `python3 -m Helper_Scripts.ci.license_gate_batch resolve|evaluate`.

@@ -956,11 +956,31 @@ def test_a_finished_hand_over_that_did_not_land_is_handed_over_once_more_then_se
 
 def test_a_landed_batch_is_left_alone(tmp_path):
     """M6: dev at the candidate means it landed; GitHub marks everything merged. Nothing is rebuilt, closed
-    or handed over, and the one-at-a-time pass does not run on members that are being marked merged."""
-    gh, _ = _open_batch(dev=OLD_CAND, land_attempts=1, land_run=4242)
+    or handed over, and the one-at-a-time pass does not run on members that are being marked merged. A
+    watch kick looks again, in case GitHub never marks the batch PR merged."""
+    gh, _ = _open_batch(dev=OLD_CAND, land_at=NOW - timedelta(minutes=2), land_attempts=1, land_run=4242)
     decisions = _advance(gh, lander=True)
     assert decisions and decisions[0][1].reason.startswith("landed:")
-    assert gh.calls == [] and not (tmp_path / "output").exists()
+    assert [(c[0], c[2]["inputs[wait_run]"]) for c in gh.calls] == [("dispatch", "watch-0")]
+    assert not (tmp_path / "output").exists()
+
+
+def test_a_landed_batch_pr_github_never_marked_merged_is_closed_after_the_grace():
+    """m1 (third review): `landed` relies on GitHub marking the draft batch PR merged. One still open
+    LANDED_GRACE after its hand-over is closed by the queue, so it cannot hold batching or the
+    one-at-a-time pass for ever."""
+    gh, _ = _open_batch(dev=OLD_CAND, land_at=NOW - mb.LANDED_GRACE - timedelta(seconds=1), land_attempts=1,
+                        land_run=4242)
+    assert _advance(gh, lander=True) is None
+    assert ("close-pr", 900) in gh.calls and "dispatch" not in gh.kinds()
+    assert not [c for c in gh.calls if c[0] == "comment" and c[1] in (1, 2)], "landed members get no solo comment"
+
+
+def test_a_landed_batch_pr_that_cannot_be_closed_lets_the_one_at_a_time_pass_run():
+    gh, _ = _open_batch(dev=OLD_CAND, land_at=NOW - timedelta(hours=1), land_attempts=1, land_run=4242)
+    gh.refuse = {("PATCH", "/pulls/900"): "gh: Server Error (HTTP 502)"}
+    assert _advance(gh, lander=True) is None
+    assert _open_pull(gh)["number"] == 900
 
 
 def test_a_licence_status_that_never_appears_goes_solo_after_two_dispatches():
@@ -1051,23 +1071,24 @@ def _failing(gh, method, fragment, error):
     gh.rest = rest
 
 
-def test_a_transient_error_reading_the_batch_prs_keeps_everything_and_tries_again():
+def test_a_transient_error_reading_the_batch_prs_keeps_everything_and_wakes_nothing():
     """N4a: a 502 on the very first read deletes nothing (deleting queue/batch would close a live batch PR)
-    and holds the pass, so the one-at-a-time pass cannot rebase a member."""
+    and holds the pass, so the one-at-a-time pass cannot rebase a member. I-new (third review): with
+    nothing read there is nothing to count the keep on, so no kick either; the next event tries again."""
     gh, _ = _open_batch()
     _failing(gh, "GET", "/pulls?state=open", TRANSIENT)
     assert _advance(gh) == []
     assert mb.BATCH_BRANCH in gh.refs and _open_pull(gh)["number"] == 900
-    assert [c[2]["inputs[wait_run]"] for c in gh.calls if c[0] == "dispatch"] == ["watch-0"]
-    assert [c[0] for c in gh.calls] == ["dispatch"]
+    assert gh.calls == []
 
 
-def test_a_transient_error_on_an_open_batch_keeps_it_and_tries_again():
+def test_a_transient_error_on_an_open_batch_keeps_it_counts_it_and_tries_again():
     gh, _ = _open_batch()
     _failing(gh, "GET", "/check-runs", TRANSIENT)
     assert _advance(gh) == []
     assert "close-pr" not in gh.kinds() and mb.BATCH_BRANCH in gh.refs
-    assert [c[0] for c in gh.calls] == ["dispatch"]
+    assert [c[0] for c in gh.calls] == ["update-pr", "dispatch"], "the keep is counted before the kick"
+    assert mb.parse_manifest(_open_pull(gh)["body"]).kept == 1
 
 
 def test_a_transient_error_after_the_decision_returns_it():
@@ -1093,10 +1114,13 @@ def test_a_transient_error_while_planning_with_no_batch_lets_the_one_at_a_time_p
     assert gh.calls == []
 
 
-def test_a_transient_error_in_a_build_keeps_what_was_built_and_holds_the_pass():
+def test_a_transient_error_in_a_build_keeps_what_was_built_and_holds_the_pass(monkeypatch):
+    kicks = []
+    monkeypatch.setattr(mb, "watch_kick", lambda gh, run_id, log: kicks.append(run_id))
     gh = FakeBatchGh([_node(1), _node(2)], refuse={("POST", "/dispatches"): "gh: Server Error (HTTP 503)"},
                      **_qualified(1, 2))
     assert _advance(gh) == []
+    assert kicks == [], "nothing to count the keep on (the new PR's manifest was not read): no kick"
     assert _open_pull(gh)["number"] == 900, "the batch PR stays; the next pass re-dispatches its licence"
     (claim,) = [c for c in gh.calls if c[0] == "claim"]
     assert ("delete-branch", claim[1]) in gh.calls, "the claim is released so the next pass may build"
@@ -1242,3 +1266,95 @@ def test_with_batching_off_main_makes_no_batch_call_and_skips_the_watch(monkeypa
         outcomes.append((gh.calls, gh.reads, slept))
     assert outcomes[0] == outcomes[1]
     assert outcomes[1][2] == [], "no wait at all"
+
+
+# --- third review: bounded keeps, landed PRs, rules at plan time, fresh reviews, slow hand-overs (TASK-15790) --
+
+
+def test_a_transient_error_that_never_clears_ends_in_solo_and_never_in_an_endless_chain_of_kicks():
+    """I-new: every queue run of 2026-11-30 died on a 502 that never cleared. Each kept pass counts the
+    keep in the manifest before its kick; the keep that would reach KEEP_CAP sends the members solo, and
+    after that nothing is batched or kicked again."""
+    gh, _ = _open_batch()
+    _failing(gh, "GET", "/check-runs", TRANSIENT)
+    results = [_advance(gh) for _ in range(3 * mb.KEEP_CAP)]
+    kicks = [c for c in gh.calls if c[0] == "dispatch"]
+    assert len(kicks) == mb.KEEP_CAP - 1
+    assert results[:mb.KEEP_CAP - 1] == [[]] * (mb.KEEP_CAP - 1), "the kept passes hold the one-at-a-time pass"
+    assert results[mb.KEEP_CAP - 1:] == [None] * (2 * mb.KEEP_CAP + 1), "then it runs on every pass"
+    assert ("close-pr", 900) in gh.calls and not [p for p in gh.pulls if p["state"] == "open"]
+    solo = [c for c in gh.calls if c[0] == "comment" and c[1] in (1, 2)]
+    assert len(solo) == 2 and all(f"GitHub errors kept the batch {mb.KEEP_CAP} times" in c[2] for c in solo)
+    assert "open-pr" not in gh.kinds(), "solo members are not batched again"
+
+
+def test_a_keep_that_cannot_be_counted_wakes_nothing():
+    gh, _ = _open_batch()
+    _failing(gh, "GET", "/check-runs", TRANSIENT)
+    gh.refuse = {("PATCH", "/pulls/900"): "gh: Server Error (HTTP 502)"}
+    assert _advance(gh) == []
+    assert gh.calls == [] and mb.parse_manifest(_open_pull(gh)["body"]).kept == 0
+
+
+@pytest.mark.parametrize("change", [{"automatic_copilot_code_review_enabled": True},
+                                    {"required_review_thread_resolution": True}])
+def test_planning_pauses_batching_while_devs_rules_would_refuse_the_landing(change, monkeypatch, tmp_path):
+    """m2: the landing checks refuse such a rule, so a batch built under it would only waste its CI cycle.
+    Planning reads the rules once it has members and lets the one-at-a-time pass run instead."""
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    gh = FakeBatchGh([_node(1), _node(2)], pr_rule={**DEV_PR_RULE, **change}, **_qualified(1, 2))
+    lines = []
+    assert mb.advance(gh, _prs(gh), "on", "on", now=lambda: NOW, sleep=lambda s: None, log=lines.append,
+                      max_size=4, lander=False, run_id="1-1") is None
+    assert gh.calls == []
+    assert any(line.startswith("::warning title=Merge queue batch::batching paused") for line in lines)
+
+
+def test_planning_also_pauses_for_a_required_context_the_queue_does_not_judge():
+    gh = FakeBatchGh([_node(1), _node(2)], rules=[*mq.ALL_CONTEXTS, "new-gate"], **_qualified(1, 2))
+    assert _advance(gh) is None and gh.calls == []
+
+
+def test_an_unknown_pr_rule_parameter_that_is_off_is_no_problem():
+    """m2: GitHub adds parameters over time, mostly off by default. Only one that asks something counts."""
+    rule = {**DEV_PR_RULE, "automatic_copilot_code_review_enabled": False, "required_merge_queue": None,
+            "new_list": []}
+    assert mb.pr_rule_problems([{"type": "pull_request", "parameters": rule}]) == []
+    gh = FakeBatchGh([_node(1), _node(2)], pr_rule=rule, **_qualified(1, 2))
+    assert _advance(gh)[0][1].reason.startswith("built:")
+
+
+@pytest.mark.parametrize(("meta", "problem"), [
+    ({"review": "CHANGES_REQUESTED"}, "review decision is CHANGES_REQUESTED"),
+    ({"labels": ["ci:full"]}, "has the ci:full label"),
+    ({"base": "main"}, "its base is main"),
+])
+def test_a_review_label_or_base_change_during_the_clone_stops_the_landing(meta, problem, monkeypatch):
+    """m3: the re-read after the tree check covers everything cheap_reason reads, not only heads."""
+    gh, _ = _landing()
+
+    def slow_check(manifest, merges):
+        gh.meta[2] = meta  # changed while the clone ran
+        return [], []
+
+    monkeypatch.setattr(mb, "tree_problems", slow_check)
+    app = FakeBatchGh()
+    assert mb.land(gh, app, OLD_CAND, NOW, lambda m: None) is False
+    assert app.calls == []
+    assert any(problem in line for line in mb.verify_landing(gh, OLD_CAND, NOW).state)
+
+
+@pytest.mark.parametrize(("minutes", "warned"), [(59, False), (61, True)])
+def test_a_hand_over_still_waiting_after_an_hour_is_a_warning(minutes, warned):
+    """m4: queue-land waiting that long points at a reviewer or wait timer on the merge-queue environment.
+    The batch still waits for it."""
+    gh, _ = _open_batch(land_at=NOW - timedelta(minutes=minutes), land_attempts=1, land_run=4242)
+    gh.run_status = {4242: ["queued"]}
+    lines = []
+    assert mb.advance(gh, _prs(gh), "on", "on", now=lambda: NOW, sleep=lambda s: None, log=lines.append,
+                      max_size=4, lander=True, run_id="1-1")
+    warnings = [line for line in lines if line.startswith("::warning")]
+    assert bool(warnings) is warned
+    if warned:
+        assert "run 4242 has waited 61 minutes" in warnings[0] and "merge-queue environment" in warnings[0]
+    assert {c[2]["inputs[wait_run]"] for c in gh.calls if c[0] == "dispatch"} == {"watch-4242"}

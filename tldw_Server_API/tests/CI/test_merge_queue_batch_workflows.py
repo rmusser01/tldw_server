@@ -109,21 +109,49 @@ def test_both_queue_entry_points_pass_the_batch_switches():
         assert env["MERGE_QUEUE_BATCH_MAX"] == "${{ vars.MERGE_QUEUE_BATCH_MAX }}"
 
 
+# The line as merge_queue.read_prs reads it since TASK-15791 (#3831): LINE_PAGE_SIZE PRs a page, each page
+# tried up to LINE_READ_ATTEMPTS times on a transient error, waiting LINE_RETRY_S between tries. Until that
+# change is on this branch these are its values; once it is, the module's own constants are used.
+LINE_DEFAULTS = {"LINE_PAGE_SIZE": 25, "LINE_READ_ATTEMPTS": 3, "LINE_RETRY_S": (5, 15)}
+# 171 PRs were open into dev on 2026-11-30; this leaves room to grow. read_prs's own cap (40 pages, 1000
+# PRs) is not a line this repository has, and would be a budget no runner should be held for.
+OPEN_PRS = 250
+# GitHub ends a GraphQL request after 10 s (the 502s of 2026-11-30): the slowest a failed try can be.
+GRAPHQL_LIMIT_S = 10
+
+
+def _line_read_worst_s(mq) -> float:
+    """Every page of the line needing every try, each as slow as GraphQL allows, plus every wait."""
+    line = {name: getattr(mq, name, default) for name, default in LINE_DEFAULTS.items()}
+    pages = -(-OPEN_PRS // line["LINE_PAGE_SIZE"])
+    return pages * (line["LINE_READ_ATTEMPTS"] * GRAPHQL_LIMIT_S + sum(line["LINE_RETRY_S"]))
+
+
 def test_the_kick_timeout_holds_a_watch_and_one_queue_pass():
-    """A kick waits for its watch, then makes one pass: either the one-at-a-time pass (after settling an
-    UNKNOWN front once, in the batch pass or in its own) or a hand-over, whose landing checks end in the
-    tree check (a clone and every re-merge, bounded as a whole by batch_trees.TREE_BUDGET_S)."""
+    """A kick waits for its watch, reads the line (retrying pages, see LINE_DEFAULTS), then makes one pass:
+    either the one-at-a-time pass (after settling an UNKNOWN front once, in the batch pass or in its own)
+    or a hand-over, whose landing checks end in the tree check (a clone and every re-merge, bounded as a
+    whole by batch_trees.TREE_BUDGET_S)."""
     from Helper_Scripts.ci import batch_trees
     from Helper_Scripts.ci import merge_queue as mq
     from Helper_Scripts.ci import merge_queue_batch as mb
 
     kick = _wf("security-required.yml")["jobs"]["queue-kick"]
     watch = mb.WATCH_TRIES * mb.WATCH_POLL_S
+    line = _line_read_worst_s(mq)
     settle = mq.UNKNOWN_REREADS * mq.UNKNOWN_SLEEP_S  # an UNKNOWN front, settled once
     one_at_a_time = settle + mq.RUN_BUDGET.total_seconds()
     reads = 60  # the batch PR, branches, members, contexts and rules, twice around the tree check
     hand_over = reads + batch_trees.TREE_BUDGET_S
-    assert watch + max(one_at_a_time, hand_over) + 60 <= kick["timeout-minutes"] * 60
+    assert watch + line + max(one_at_a_time, hand_over) + 60 <= kick["timeout-minutes"] * 60
+
+
+def test_the_line_read_worst_case_is_counted_with_3831s_retries():
+    """The kick budget above counts the line's retries: ten pages of 25, three 10-second tries each, and
+    the 5 s and 15 s waits between them."""
+    from Helper_Scripts.ci import merge_queue as mq
+
+    assert _line_read_worst_s(mq) == 10 * (3 * 10 + 5 + 15)
 
 
 def test_the_jobs_that_check_trees_have_time_for_the_whole_tree_budget():

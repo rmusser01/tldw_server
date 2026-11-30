@@ -37,8 +37,10 @@ jobs:
       github.ref == 'refs/heads/dev' &&
       (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on')
     runs-on: ubuntu-latest
-    # Same budget as merge-queue.yml's job: a kick may wait 3 minutes for its run, then re-run the gate run.
-    timeout-minutes: 15
+    # A kick may wait for its run (a batch watch: up to 7 minutes), read the line (retrying pages after
+    # transient errors), then make one pass: re-run up to seven gates, or hand a batch over after its
+    # tree check. test_merge_queue_batch_workflows.py adds up the worst case.
+    timeout-minutes: 25
     permissions:
       # write: rebase the front PR's branch, comment and disarm, approve/re-run/cancel/delete runs.
       contents: write

@@ -337,10 +337,12 @@ def test_the_kick_job_is_the_queue_job_reading_wait_run():
     steps[1] = dict(steps[1], id="advance", env={
         **steps[1]["env"], "WAIT_RUN": "${{ github.event.inputs.wait_run }}", "MERGE_QUEUE_LANDER": "queue-land",
     })
-    assert job == {"name": "Merge queue kick", "runs-on": "ubuntu-latest", "timeout-minutes": queue["timeout-minutes"],
+    # A kick may also wait out a batch watch first (TASK-15790), so it has longer than the queue job:
+    # test_merge_queue_batch_workflows.py::test_the_kick_timeout_holds_a_watch_and_one_queue_pass.
+    assert job == {"name": "Merge queue kick", "runs-on": "ubuntu-latest", "timeout-minutes": 25,
                    "permissions": queue["permissions"], "outputs": {"land": "${{ steps.advance.outputs.land }}"},
                    "steps": steps}
-    assert queue["timeout-minutes"] == 15, "a kick may wait 3 minutes and then re-run up to seven gates"
+    assert queue["timeout-minutes"] == 15, "a queue run reads the line and then re-runs up to seven gates"
 
 
 def test_security_required_holds_only_the_kick():

@@ -374,7 +374,9 @@ def _assert_exact_queue_kick(name: str, data: dict[str, Any]) -> None:
     assert job == {
         "name": "Merge queue kick",
         "runs-on": "ubuntu-latest",
-        "timeout-minutes": 15,
+        # A batch watch, the line read with its retries, then one pass (TASK-15790; the budget is added
+        # up in test_merge_queue_batch_workflows.py).
+        "timeout-minutes": 25,
         "permissions": {
             "contents": "write",
             "pull-requests": "write",

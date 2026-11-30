@@ -88,7 +88,8 @@ def test_batch_max_is_clamped_and_defaults_to_four(value, size):
 
 
 def test_manifest_round_trips_through_the_batch_pr_body():
-    manifest = _manifest(rebuilds=1, license_dispatches=2, land_at=NOW, land_attempts=1, land_run=123456, holds=2)
+    manifest = _manifest(rebuilds=1, license_dispatches=2, land_at=NOW, land_attempts=1, land_run=123456, holds=2,
+                         kept=1)
     parsed = mb.parse_manifest(mb.batch_body(manifest))
     assert parsed == manifest
 
