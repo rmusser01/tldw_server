@@ -67,20 +67,6 @@ def append_sqlite_media_visibility(conditions: list[str], params: list[Any]) -> 
         conditions.append("(0 = 1)")
 
 
-def _append_case_insensitive_like(
-    backend_type: BackendType,
-    clauses: list[str],
-    params: list[Any],
-    column: str,
-    pattern: str,
-) -> None:
-    if backend_type == BackendType.POSTGRESQL:
-        clauses.append(f"{column} ILIKE ?")
-    else:
-        clauses.append(f"{column} LIKE ? COLLATE NOCASE")
-    params.append(pattern)
-
-
 def _parse_safe_metadata(raw_value: Any) -> dict[str, Any] | None:
     """Normalize latest-version safe_metadata JSON for media search results."""
     if isinstance(raw_value, dict):
@@ -92,6 +78,27 @@ def _parse_safe_metadata(raw_value: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _postgres_rank(
+    vector: str, indexed_fields: list[str], boosts: tuple[float, float] | None,
+) -> str:
+    """Rank the selected columns, retaining requested weight ratios within PostgreSQL's [0, 1] limit."""
+    rank_args = vector
+    if boosts is not None:
+        title_boost, content_boost = boosts
+        scale = max(1.0, title_boost, content_boost)
+        weights = (
+            f"{1.0 / scale:.6f},{content_boost / scale:.6f},"
+            f"{1.0 / scale:.6f},{title_boost / scale:.6f}"
+        )
+        weighted_vector = " || ".join(
+            f"setweight(to_tsvector('english', COALESCE(m.{field}, '')), '{weight}')"
+            for field, weight in (("title", "A"), ("content", "C"))
+            if field in indexed_fields
+        )
+        rank_args = f"ARRAY[{weights}]::float4[], {weighted_vector}"
+    return f"ts_rank({rank_args}, to_tsquery('english', ?))"
 
 
 LATEST_SOURCE_METADATA_JOIN = """
@@ -170,8 +177,8 @@ class MediaSearchRepository:
         elif not search_fields:
             search_fields = []
 
-        valid_text_search_fields = {"title", "content", "author", "type"}
-        sanitized_text_search_fields = [field for field in search_fields if field in valid_text_search_fields]
+        text_fields = [field for field in ("title", "content", "author", "type") if field in search_fields]
+        indexed_fields = [field for field in text_fields if field in ("title", "content")]
         supplied_boost_fields = boost_fields if isinstance(boost_fields, dict) else None
         boost_fields_supplied = bool(supplied_boost_fields)
 
@@ -237,8 +244,6 @@ class MediaSearchRepository:
             "m.deleted",
             "latest_source_metadata.safe_metadata AS safe_metadata",
         ]
-        count_select = "COUNT(DISTINCT m.id)"
-        base_from = "FROM Media m"
         # SQLite otherwise materializes all version metadata and scans it once
         # per matching media row. The existing media/version index supports
         # selecting each row's newest live version directly.
@@ -247,25 +252,17 @@ class MediaSearchRepository:
             if backend_type == BackendType.SQLITE
             else LATEST_SOURCE_METADATA_JOIN
         )
-        joins: list[str] = []
         conditions: list[str] = ["m.system_operation_id IS NULL"]
         params: list[Any] = []
-        fts_condition_index: int | None = None
-        fts_param_index: int | None = None
-        fts_relevance_added = False
-
-        fts_select_params: list[Any] = []
-        postgres_tsquery: str | None = None
 
         def _is_sqlite_fts_query_error(err: Exception) -> bool:
-            if backend_type != BackendType.SQLITE or fts_condition_index is None:
-                return False
             msg = str(err).lower()
             return (
                 "unable to use function match" in msg
                 or "no such column" in msg
                 or "no such table: media_fts" in msg
                 or "fts5: syntax error" in msg
+                or "unterminated string" in msg
                 or ("malformed" in msg and "match" in msg)
             )
 
@@ -282,14 +279,16 @@ class MediaSearchRepository:
                 raise ValueError("media_ids_filter must be a list of ints or strings.")  # noqa: TRY003
             int_ids = [media_id for media_id in media_ids_filter if isinstance(media_id, int)]
             uuid_ids = [media_id for media_id in media_ids_filter if isinstance(media_id, str) and media_id]
+            id_alternatives = []
             if int_ids:
                 id_placeholders = ",".join("?" * len(int_ids))
-                conditions.append(f"m.id IN ({id_placeholders})")
+                id_alternatives.append(f"m.id IN ({id_placeholders})")
                 params.extend(int_ids)
             if uuid_ids:
                 uuid_placeholders = ",".join("?" * len(uuid_ids))
-                conditions.append(f"m.uuid IN ({uuid_placeholders})")
+                id_alternatives.append(f"m.uuid IN ({uuid_placeholders})")
                 params.extend(uuid_ids)
+            conditions.append(f"({' OR '.join(id_alternatives)})" if id_alternatives else "1 = 0")
 
         if media_types:
             if not all(isinstance(media_type, str) for media_type in media_types):
@@ -319,330 +318,161 @@ class MediaSearchRepository:
             conditions.extend(keyword_clauses)
             params.extend(keyword_params)
 
-        fts_search_active = False
-        if search_query:
-            like_conditions: list[str] = []
-            like_params: list[Any] = []
-            like_search_query = (
-                search_query.strip('"')
-                if search_query.startswith('"') and search_query.endswith('"')
-                else search_query
-            )
-
-            if any(field in sanitized_text_search_fields for field in ["title", "content"]):
-                fts_search_active = True
-                fts_query_parts: list[str] = []
-                if len(search_query) <= 2 and not (search_query.startswith('"') and search_query.endswith('"')):
-                    fts_query_parts.append(f"{search_query}*")
-                    if search_query.lower() != search_query:
-                        fts_query_parts.append(f"{search_query.lower()}*")
+        quoted = bool(search_query and search_query.startswith('"') and search_query.endswith('"'))
+        literal = (search_query or "").strip('"') if quoted else (search_query or "")
+        like_pattern = "%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        fts_query = None
+        if search_query and indexed_fields:
+            prefix_query = len(search_query) <= 2 and not quoted
+            term = f"{search_query}*" if prefix_query else search_query
+            fts_query = f"{term} OR {term.lower()}" if not quoted and term != term.lower() else term
+            if backend_type == BackendType.POSTGRESQL:
+                # Prefixes and quoted phrases both need FTS5-to-tsquery operators.
+                if prefix_query or quoted:
+                    fts_query = FTSQueryTranslator.sqlite_to_postgres(fts_query)
                 else:
-                    fts_query_parts.append(search_query)
-                    if not (search_query.startswith('"') and search_query.endswith('"')) and search_query.lower() != search_query:
-                        fts_query_parts.append(search_query.lower())
+                    fts_query = FTSQueryTranslator.normalize_query(fts_query, "postgresql")
 
-                combined_fts_query = " OR ".join(fts_query_parts)
-                logger.info("Media search using FTS (query_part_count={})", len(fts_query_parts))
-
-                if backend_type == BackendType.SQLITE:
-                    # COUNT's planner otherwise scans Media and restarts MATCH
-                    # for every row. Keep one FTS scan, then primary-key media
-                    # lookups, retaining every visibility and filter predicate.
-                    base_from = "FROM media_fts fts CROSS JOIN Media m ON fts.rowid = m.id"
-                    conditions.append("media_fts MATCH ?")
-                    params.append(combined_fts_query)
-                    fts_condition_index = len(conditions) - 1
-                    fts_param_index = len(params) - 1
-                elif backend_type == BackendType.POSTGRESQL:
-                    if search_query.startswith('"') and search_query.endswith('"'):
-                        # A wholly quoted phrase otherwise follows the simple
-                        # word normalizer and loses ordered-position matching.
-                        postgres_tsquery = FTSQueryTranslator.sqlite_to_postgres(combined_fts_query)
-                    else:
-                        postgres_tsquery = FTSQueryTranslator.normalize_query(
-                            combined_fts_query,
-                            "postgresql",
-                        )
-                    if postgres_tsquery:
-                        conditions.append("m.media_fts_tsv @@ to_tsquery('english', ?)")
-                        params.append(postgres_tsquery)
-                        fts_condition_index = len(conditions) - 1
-                    else:
-                        logger.debug(
-                            "PostgreSQL tsquery normalization produced empty output; falling back to LIKE-only search."
-                        )
-                        fts_search_active = False
-                else:  # pragma: no cover - defensive
-                    logger.warning("FTS requested for unsupported backend {}", backend_type)
-                    fts_search_active = False
-
-                if not fts_search_active:
-                    title_content_like_parts: list[str] = []
-                    for field in ["title", "content"]:
-                        if field in sanitized_text_search_fields:
-                            column = f"m.{field}"
-                            _append_case_insensitive_like(
-                                backend_type,
-                                title_content_like_parts,
-                                like_params,
-                                column,
-                                f"%{like_search_query}%",
-                            )
-                            if len(like_search_query) <= 2 and not (search_query.startswith('"') and search_query.endswith('"')):
-                                _append_case_insensitive_like(
-                                    backend_type,
-                                    title_content_like_parts,
-                                    like_params,
-                                    column,
-                                    f"%{like_search_query}",
-                                )
-                    if title_content_like_parts:
-                        like_conditions.append(f"({' OR '.join(title_content_like_parts)})")
-
-            like_fields_to_search = [field for field in sanitized_text_search_fields if field in ["author", "type"]]
-            if like_fields_to_search:
-                like_parts: list[str] = []
-                for field in like_fields_to_search:
-                    if field == "type" and media_types:
-                        logger.debug("LIKE search on 'type' skipped due to active 'media_types' filter.")
-                        continue
-                    _append_case_insensitive_like(
-                        backend_type,
-                        like_parts,
-                        like_params,
-                        f"m.{field}",
-                        f"%{like_search_query}%",
-                    )
-                    if len(like_search_query) <= 2 and not (search_query.startswith('"') and search_query.endswith('"')):
-                        _append_case_insensitive_like(
-                            backend_type,
-                            like_parts,
-                            like_params,
-                            f"m.{field}",
-                            f"%{like_search_query}",
-                        )
-                if like_parts:
-                    like_conditions.append(f"({' OR '.join(like_parts)})")
-
-            if like_conditions:
-                logger.info("Media search using LIKE (pattern_count={})", len(like_params))
-                conditions.append(f"({' OR '.join(like_conditions)})")
-                params.extend(like_params)
-        elif sanitized_text_search_fields:
-            conditions.append("1=1")
-
-        order_by_clause_str = ""
-        default_order_by = "ORDER BY m.last_modified DESC, m.id DESC"
-        if backend_type == BackendType.POSTGRESQL and sort_by in {"title_asc", "title_desc"}:
-            # PostgreSQL DISTINCT requires ORDER BY expressions in the select list.
-            base_select_parts.append("LOWER(m.title) AS _title_sort")
-        if fts_search_active and (sort_by == "relevance" or not sort_by):
-            if backend_type == BackendType.SQLITE:
-                if not any("AS relevance_score" in part for part in base_select_parts):
-                    if boost_fields_supplied:
-                        base_select_parts.append(
-                            f"bm25(media_fts, {title_boost:.6f}, {content_boost:.6f}) AS relevance_score"
-                        )
-                    else:
-                        base_select_parts.append("bm25(media_fts) AS relevance_score")
-                    fts_relevance_added = True
-                order_by_clause_str = "ORDER BY relevance_score ASC, m.last_modified DESC, m.id DESC"
-            elif backend_type == BackendType.POSTGRESQL and postgres_tsquery:
-                if not any("relevance_score" in part for part in base_select_parts):
-                    if boost_fields_supplied:
-                        # PostgreSQL requires each weight <= 1. Scale every
-                        # category equally to retain requested boost ratios.
-                        weight_scale = max(1.0, title_boost, content_boost)
-                        postgres_weights_literal = (
-                            f"{1.0 / weight_scale:.6f},{content_boost / weight_scale:.6f},"
-                            f"{1.0 / weight_scale:.6f},{title_boost / weight_scale:.6f}"
-                        )
-                        base_select_parts.append(
-                            "ts_rank("
-                            f"ARRAY[{postgres_weights_literal}]::float4[], "
-                            # The generic trigger stores an unweighted vector;
-                            # explicit boosts rank fixed title A/content C fields.
-                            "setweight(to_tsvector('english', COALESCE(m.title, '')), 'A') || "
-                            "setweight(to_tsvector('english', COALESCE(m.content, '')), 'C'), "
-                            "to_tsquery('english', ?)"
-                            ") AS relevance_score"
-                        )
-                    else:
-                        base_select_parts.append(
-                            "ts_rank(m.media_fts_tsv, to_tsquery('english', ?)) AS relevance_score"
-                        )
-                    fts_select_params.append(postgres_tsquery)
-                    fts_relevance_added = True
-                order_by_clause_str = "ORDER BY relevance_score DESC, m.last_modified DESC, m.id DESC"
-        else:
-            if sort_by == "date_desc":
-                order_by_clause_str = "ORDER BY m.ingestion_date DESC, m.last_modified DESC, m.id DESC"
-            elif sort_by == "date_asc":
-                order_by_clause_str = "ORDER BY m.ingestion_date ASC, m.last_modified ASC, m.id ASC"
-            elif sort_by == "title_asc":
-                if backend_type == BackendType.POSTGRESQL:
-                    order_by_clause_str = "ORDER BY _title_sort ASC, m.title ASC, m.id ASC"
-                else:
-                    order_by_clause_str = "ORDER BY m.title COLLATE NOCASE ASC, m.id ASC"
-            elif sort_by == "title_desc":
-                if backend_type == BackendType.POSTGRESQL:
-                    order_by_clause_str = "ORDER BY _title_sort DESC, m.title DESC, m.id DESC"
-                else:
-                    order_by_clause_str = "ORDER BY m.title COLLATE NOCASE DESC, m.id DESC"
-            elif sort_by == "last_modified_asc":
-                order_by_clause_str = "ORDER BY m.last_modified ASC, m.id ASC"
+        default_order = "m.last_modified DESC, m.id DESC"
+        order = {
+            "date_desc": "m.ingestion_date DESC, m.last_modified DESC, m.id DESC",
+            "date_asc": "m.ingestion_date ASC, m.last_modified ASC, m.id ASC",
+            "last_modified_asc": "m.last_modified ASC, m.id ASC",
+        }.get(sort_by, default_order)
+        if sort_by in ("title_asc", "title_desc"):
+            direction = "ASC" if sort_by == "title_asc" else "DESC"
+            if backend_type == BackendType.POSTGRESQL:
+                # PostgreSQL DISTINCT requires ORDER BY expressions in the select list.
+                base_select_parts.append("LOWER(m.title) AS _title_sort")
+                order = f"_title_sort {direction}, m.title {direction}, m.id {direction}"
             else:
-                order_by_clause_str = default_order_by
+                order = f"m.title COLLATE NOCASE {direction}, m.id {direction}"
 
-        final_select_stmt = f"SELECT DISTINCT {', '.join(base_select_parts)}"
-        join_clause = " ".join(list(dict.fromkeys(joins)))
-        where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
+        def _read_page(query: str | None) -> tuple[list[dict[str, Any]], int]:
+            """Count and page the same field alternatives inside the independent filters."""
+            source = "FROM Media m"
+            source_params: list[Any] = []
+            where_conditions = list(conditions)
+            where_params = list(params)
+            select_parts = list(base_select_parts)
+            select_params: list[Any] = []
+            page_order = order
+            alternatives = []
+            like_fields = text_fields
+            rank = sort_by == "relevance" or not sort_by
+            if query:
+                like_fields = [field for field in text_fields if field not in indexed_fields]
+                if backend_type == BackendType.SQLITE:
+                    match = f"fts.{indexed_fields[0]} MATCH ?" if len(indexed_fields) == 1 else "media_fts MATCH ?"
+                    match_params = [query]
+                    score = "fts.rank"
+                    if rank:
+                        # FTS5 binds the ranking function and its weights through its hidden rank column.
+                        match += " AND fts.rank MATCH ?"
+                        bm25 = f"bm25({title_boost:.6f}, {content_boost:.6f})" if boost_fields_supplied else "bm25()"
+                        match_params.append(bm25)
+                    if like_fields:
+                        # Materialize the matching index rows once so LIKE-only rows
+                        # (including rows without an FTS entry) can also qualify.
+                        hits = (
+                            "SELECT DISTINCT rowid, rank AS score FROM media_fts fts"
+                            if rank else "SELECT DISTINCT rowid FROM media_fts fts"
+                        )
+                        source += f" LEFT JOIN ({hits} WHERE {match}) hits ON hits.rowid = m.id"
+                        source_params.extend(match_params)
+                        alternatives.append("hits.rowid IS NOT NULL")
+                        score = "COALESCE(hits.score, 0.0)"
+                    else:
+                        # Drive indexed-only counts from one MATCH scan.
+                        source = "FROM media_fts fts CROSS JOIN Media m ON fts.rowid = m.id"
+                        alternatives.append(match)
+                        where_params.extend(match_params)
+                    if rank:
+                        select_parts.append(f"{score} AS relevance_score")
+                        page_order = f"relevance_score ASC, {default_order}"
+                else:
+                    # The stored vector combines both fields without field weights.
+                    vector = "m.media_fts_tsv"
+                    if len(indexed_fields) == 1:
+                        vector = f"to_tsvector('english', COALESCE(m.{indexed_fields[0]}, ''))"
+                    vector_match = f"{vector} @@ to_tsquery('english', ?)"
+                    match = vector_match
+                    if len(indexed_fields) == 1 and "!" not in query and "<" not in query:
+                        # Only positive, position-independent queries can use the combined GIN prefilter.
+                        # An unselected field can negate a hit or exhaust a lexeme's position list.
+                        match = f"(m.media_fts_tsv @@ to_tsquery('english', ?) AND {match})"
+                        where_params.append(query)
+                    alternatives.append(match)
+                    where_params.append(query)
+                    if rank:
+                        boosts = (title_boost, content_boost) if boost_fields_supplied else None
+                        score = _postgres_rank(vector, indexed_fields, boosts)
+                        if like_fields:
+                            # ts_rank can score individual phrase terms even when their positions do not match.
+                            score = f"CASE WHEN {vector_match} THEN {score} ELSE 0.0 END"
+                            select_params.append(query)
+                        select_parts.append(f"{score} AS relevance_score")
+                        select_params.append(query)
+                        page_order = f"relevance_score DESC, {default_order}"
 
-        def _literal_fts_fallback() -> tuple[list[str], list[Any], list[str]]:
-            """Replace only MATCH, preserving every other predicate and parameter."""
-            fallback_conditions = list(conditions)
-            fallback_params = list(params)
-            literal = like_search_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            fields = [field for field in sanitized_text_search_fields if field in ("title", "content")]
-            fallback_conditions[fts_condition_index] = "(" + " OR ".join(
-                f"m.{field} LIKE ? ESCAPE '\\' COLLATE NOCASE" for field in fields
-            ) + ")"
-            fallback_params[fts_param_index:fts_param_index + 1] = [f"%{literal}%"] * len(fields)
-            fallback_joins = [join for join in joins if "media_fts fts" not in join]
-            return fallback_conditions, fallback_params, fallback_joins
-
-        def _extract_total(row: Any) -> int:
-            if not row:
-                return 0
-            if isinstance(row, dict):
-                value = (
-                    row.get("count")
-                    or row.get("total")
-                    or next(iter(row.values()))
-                    or 0
+            if search_query:
+                like = (
+                    "ILIKE ? ESCAPE '!'" if backend_type == BackendType.POSTGRESQL else "LIKE ? ESCAPE '!' COLLATE NOCASE"
                 )
-                return int(value)
-            return int(row[0])
+                literal_boosts = {}
+                if not query and rank and boost_fields_supplied:
+                    literal_boosts = {"title": title_boost, "content": content_boost}
+                boost_terms = []
+                for field in like_fields:
+                    predicate = f"m.{field} {like}"
+                    alternatives.append(predicate)
+                    where_params.append(like_pattern)
+                    if field in literal_boosts:
+                        boost_terms.append(f"CASE WHEN {predicate} THEN ? ELSE 0.0 END")
+                        select_params.extend((like_pattern, literal_boosts[field]))
+                where_conditions.append(f"({' OR '.join(alternatives)})" if alternatives else "1 = 0")
+                if boost_terms:
+                    select_parts.append(f"({' + '.join(boost_terms)}) AS _field_boost_sort")
+                    page_order = f"_field_boost_sort DESC, {default_order}"
+
+            where = "WHERE " + " AND ".join(where_conditions)
+            bindings = (*source_params, *where_params)
+            count_sql = f"SELECT COUNT(DISTINCT m.id) AS total {source} {where}"
+            logger.debug("Search Count SQL ({}): {}", db.db_path_str, count_sql)
+            row = db.execute_query(count_sql, bindings).fetchone()
+            if isinstance(row, dict):
+                total = int(next(iter(row.values()), 0) or 0)
+            else:
+                total = int(row[0]) if row else 0
+            logger.info("Media search count completed (match_count={})", total)
+            if offset >= total:
+                return [], total
+
+            page_sql = (
+                f"SELECT DISTINCT {', '.join(select_parts)} {source} {metadata_join} {where} "
+                f"ORDER BY {page_order} LIMIT ? OFFSET ?"
+            )
+            logger.debug("Search Results SQL ({}): {}", db.db_path_str, page_sql)
+            cursor = db.execute_query(page_sql, (*select_params, *bindings, results_per_page, offset))
+            results = []
+            for db_row in cursor.fetchall():
+                item = dict(db_row)
+                item.pop("_title_sort", None)
+                item.pop("_field_boost_sort", None)
+                item["safe_metadata"] = _parse_safe_metadata(item.get("safe_metadata"))
+                results.append(item)
+            logger.info("Media search page completed (page={}, result_count={})", page, len(results))
+            return results, total
 
         try:
-            count_sql = f"SELECT {count_select} {base_from} {join_clause} {where_clause}"
-            logger.debug(f"Search Count SQL ({db.db_path_str}): {count_sql}")
-            count_params_seq = list(params)
-            logger.debug(f"Search Count Params: {count_params_seq}")
-
             try:
-                count_cursor = db.execute_query(count_sql, tuple(count_params_seq))
-                total_matches = _extract_total(count_cursor.fetchone())
-                logger.info("Media search count completed (match_count={})", total_matches)
+                return _read_page(fts_query)
             except (sqlite3.OperationalError, DatabaseError) as exc:
-                if not _is_sqlite_fts_query_error(exc):
+                if backend_type != BackendType.SQLITE or not fts_query or not _is_sqlite_fts_query_error(exc):
                     raise
-
                 logger.warning("Media search FTS fallback (error_type={})", exception_type_for_log(exc))
-                fallback_conditions, fallback_params, fallback_joins = _literal_fts_fallback()
-
-                if not fallback_conditions and not fallback_params and not fallback_joins and not search_query:
-                    logger.warning("No valid search conditions after removing FTS MATCH, returning empty results")
-                    return [], 0
-
-                if fts_relevance_added:
-                    base_select_parts[:] = [
-                        part for part in base_select_parts if "relevance_score" not in part
-                    ]
-                    order_by_clause_str = default_order_by
-                    fts_relevance_added = False
-                final_select_stmt = f"SELECT DISTINCT {', '.join(base_select_parts)}"
-
-                conditions[:] = fallback_conditions
-                params[:] = fallback_params
-                joins[:] = fallback_joins
-                base_from = "FROM Media m"
-                fts_condition_index = None
-                fts_param_index = None
-                join_clause = " ".join(list(dict.fromkeys(joins)))
-                where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-                count_sql = f"SELECT {count_select} {base_from} {join_clause} {where_clause}"
-                logger.debug(f"Fallback Count SQL ({db.db_path_str}): {count_sql}")
-                logger.debug(f"Fallback Count Params: {params}")
-                count_cursor = db.execute_query(count_sql, tuple(params))
-                total_matches = _extract_total(count_cursor.fetchone())
-                logger.info("Media search fallback count completed (match_count={})", total_matches)
-
-            results_list: list[dict[str, Any]] = []
-            if total_matches > 0 and offset < total_matches:
-                results_join_clause = " ".join(
-                    part for part in (join_clause, metadata_join.strip()) if part
-                )
-                results_sql = (
-                    f"{final_select_stmt} {base_from} {results_join_clause} {where_clause} "
-                    f"{order_by_clause_str} LIMIT ? OFFSET ?"
-                )
-                if backend_type == BackendType.POSTGRESQL:
-                    paginated_params = tuple(
-                        list(fts_select_params)
-                        + list(params)
-                        + [results_per_page, offset]
-                    )
-                else:
-                    paginated_params = tuple(list(params) + [results_per_page, offset])
-                logger.debug(f"Search Results SQL ({db.db_path_str}): {results_sql}")
-                logger.debug(f"Search Results Params: {paginated_params}")
-
-                try:
-                    results_cursor = db.execute_query(results_sql, paginated_params)
-                    results_list = []
-                    for row in results_cursor.fetchall():
-                        item = dict(row)
-                        item.pop("_title_sort", None)
-                        item["safe_metadata"] = _parse_safe_metadata(item.get("safe_metadata"))
-                        results_list.append(item)
-                except (sqlite3.OperationalError, DatabaseError) as exc:
-                    if not _is_sqlite_fts_query_error(exc):
-                        raise
-
-                    logger.warning("Media search results FTS fallback (error_type={})", exception_type_for_log(exc))
-                    fallback_conditions, fallback_params, fallback_joins = _literal_fts_fallback()
-
-                    if fts_relevance_added:
-                        base_select_parts[:] = [
-                            part for part in base_select_parts if "relevance_score" not in part
-                        ]
-                        order_by_clause_str = default_order_by
-                        fts_relevance_added = False
-
-                    conditions[:] = fallback_conditions
-                    params[:] = fallback_params
-                    joins[:] = fallback_joins
-                    base_from = "FROM Media m"
-                    fts_condition_index = None
-                    fts_param_index = None
-
-                    join_clause = " ".join(list(dict.fromkeys(joins)))
-                    results_join_clause = " ".join(
-                        part for part in (join_clause, metadata_join.strip()) if part
-                    )
-                    where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-                    final_select_stmt = f"SELECT DISTINCT {', '.join(base_select_parts)}"
-                    results_sql = (
-                        f"{final_select_stmt} {base_from} {results_join_clause} {where_clause} "
-                        f"{order_by_clause_str} LIMIT ? OFFSET ?"
-                    )
-                    paginated_params = tuple(list(params) + [results_per_page, offset])
-                    logger.debug(f"Fallback Results SQL ({db.db_path_str}): {results_sql}")
-                    logger.debug(f"Fallback Results Params: {paginated_params}")
-                    # The successful FTS count may differ from literal matching.
-                    count_sql = f"SELECT {count_select} {base_from} {join_clause} {where_clause}"
-                    total_matches = _extract_total(db.execute_query(count_sql, tuple(params)).fetchone())
-                    results_cursor = db.execute_query(results_sql, paginated_params)
-                    results_list = []
-                    for row in results_cursor.fetchall():
-                        item = dict(row)
-                        item["safe_metadata"] = _parse_safe_metadata(item.get("safe_metadata"))
-                        results_list.append(item)
-
-                logger.info("Media search page completed (page={}, result_count={})", page, len(results_list))
-
-            return results_list, total_matches
+                # A page-only failure can change the match set. Recount before paging.
+                return _read_page(None)
         except sqlite3.Error as exc:
             if "no such table: media_fts" in str(exc).lower():
                 logger.error("Media search FTS table missing (error_type={})", exception_type_for_log(exc))  # noqa: TRY400 - private query data must not enter a traceback

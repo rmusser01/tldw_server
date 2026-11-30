@@ -95,7 +95,7 @@ def test_scoped_media_fts_filters_keep_parameter_order_and_owner(
                 media_type="document",
                 content=f"{marker} observatory source {label}.",
                 owner_user_id=1,
-                author="Rowan curator",
+                author=f"{marker} curator",
                 ingestion_date="2026-09-18T12:00:00",
                 keywords=["orbit"],
             )

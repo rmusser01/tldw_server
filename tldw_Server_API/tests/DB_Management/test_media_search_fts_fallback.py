@@ -32,11 +32,38 @@ def search_db():
         CREATE TABLE MediaKeywords(media_id INTEGER, keyword_id INTEGER);
     """)
 
-    def add(row_id, text, *, owner=1, title="Source", **values):
-        columns = dict(id=row_id, uuid=f"source-{row_id}", title=title, content=text,
-                       owner_user_id=owner, client_id=str(owner), type="document",
-                       ingestion_date="2026-09-16", last_modified="2026-09-16", **values)
-        connection.execute(f"INSERT INTO Media({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", tuple(columns.values()))
+    def add(
+        row_id,
+        text,
+        *,
+        owner=1,
+        title="Source",
+        author=None,
+        visibility=None,
+        team_id=None,
+        org_id=None,
+        is_trash=0,
+        deleted=0,
+    ):
+        connection.execute(
+            """INSERT INTO Media(id, uuid, title, content, owner_user_id, client_id, type, ingestion_date,
+                                 last_modified, author, visibility, team_id, org_id, is_trash, deleted)
+               VALUES (?, ?, ?, ?, ?, ?, 'document', '2026-09-16', '2026-09-16', ?, ?, ?, ?, ?, ?)""",
+            (
+                row_id,
+                f"source-{row_id}",
+                title,
+                text,
+                owner,
+                str(owner),
+                author,
+                visibility,
+                team_id,
+                org_id,
+                is_trash,
+                deleted,
+            ),
+        )
         connection.execute("INSERT INTO media_fts(rowid,title,content) VALUES(?,?,?)", (row_id, title, text))
 
     add(1, "AURORA-CYCLE5-MULTI-23 blue harbor")
@@ -112,11 +139,61 @@ def test_fallback_punctuation_does_not_turn_into_like_wildcards(search_db):
     assert ([row["id"] for row in rows], total) == ([7], 1)
 
 
+def test_unterminated_fts_phrase_falls_back_to_the_literal_text(search_db):
+    repo, _, add, _ = search_db
+    add(7, 'Draft "harbor')
+    rows, total = repo.search('draft "harbor', search_fields=["content"])
+    assert ([row["id"] for row in rows], total) == ([7], 1)
+
+
 def test_missing_fts_table_uses_same_filtered_fallback(search_db):
     repo, connection, _, _ = search_db
     connection.execute("DROP TABLE media_fts")
     rows, total = repo.search("harbor", sort_by="relevance")
     assert ([row["id"] for row in rows], total) == ([3, 1], 2)
+
+
+@pytest.mark.parametrize("failure", ["missing_index", "page_parser_error"])
+def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db, failure):
+    repo, connection, add, db = search_db
+    add(7, "unrelated", author="Harbor archivist")
+    add(8, "unrelated", author="Harbor hidden", owner=2)
+    add(9, "unrelated", author="Harbor trashed", is_trash=1)
+    add(10, "unrelated", author="Harbor deleted", deleted=1)
+    add(11, "unrelated", author="Harbor without keyword")
+    add(12, "unrelated", author="Harbor outside IDs")
+    connection.execute("INSERT INTO Keywords(id, keyword, uuid) VALUES(1, 'retain', 'kw-1')")
+    connection.executemany("INSERT INTO MediaKeywords VALUES(?, 1)", [(i,) for i in (1, 3, 7, 8, 9, 10, 12)])
+    if failure == "missing_index":
+        connection.execute("DROP TABLE media_fts")
+    else:
+
+        def execute(sql, params):
+            if " MATCH ?" in sql and sql.startswith("SELECT DISTINCT"):
+                raise sqlite3.OperationalError("fts5: syntax error")
+            return connection.execute(sql, params)
+
+        db.execute_query = execute
+    for query, include_inactive, expected in (
+        ("harbor", False, [7, 3, 1]),
+        ("harbor", True, [10, 9, 7, 3, 1]),
+        ("absent", False, []),
+    ):
+        pages = [
+            repo.search(
+                query,
+                search_fields=["content", "author"],
+                must_have_keywords=["retain"],
+                media_ids_filter=list(range(1, 12)),
+                include_trash=include_inactive,
+                include_deleted=include_inactive,
+                results_per_page=2,
+                page=page,
+            )
+            for page in range(1, len(expected) // 2 + 3)
+        ]
+        assert [total for _, total in pages] == [len(expected)] * len(pages)
+        assert [row["id"] for rows, _ in pages for row in rows] == expected
 
 
 def test_fallback_retains_team_org_visibility_and_date_exclusion(search_db):
