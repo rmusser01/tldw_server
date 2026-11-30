@@ -194,7 +194,7 @@ Review and commit only task-owned files after the checkpoint is green.
 - **Goal:** Verify the whole branch without expanding the refactor scope.
 - **Success Criteria:** Existing protected source is unchanged; offline tests, inventory, lint and scoped security checks pass.
 - **Tests:** Dependency direction in both import orders and the full set of affected defensive and compatibility gates.
-- **Status:** In Progress
+- **Status:** Complete
 
 ### Task 10: Verify layering and publish the ownership docs locally
 
