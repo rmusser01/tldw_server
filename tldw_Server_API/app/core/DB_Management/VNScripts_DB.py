@@ -402,24 +402,31 @@ class VNScriptsRepository:
         script_id: int,
         *,
         owner_user_id: int,
+        if_revision: int,
         diagnostics: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Update diagnostics only for the active, owned draft revision that was validated."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
+            row = conn.execute(
                 """
                 UPDATE vn_script_drafts
                 SET diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE script_id = ? AND owner_user_id = ?
+                WHERE script_id = ? AND owner_user_id = ? AND revision = ?
+                  AND EXISTS (
+                      SELECT 1 FROM vn_scripts
+                      WHERE id = vn_script_drafts.script_id
+                        AND owner_user_id = vn_script_drafts.owner_user_id AND deleted = 0
+                  )
+                RETURNING *
                 """,
-                (_json_dump(dict(diagnostics)), script_id, owner_user_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("script_not_found")
-        draft = self.get_draft(script_id, owner_user_id=owner_user_id)
-        if draft is None:
-            raise RuntimeError("updated_diagnostics_not_found")
-        return draft
+                (_json_dump(dict(diagnostics)), script_id, owner_user_id, if_revision),
+            ).fetchone()
+            if row is None:
+                if self.get_draft(script_id, owner_user_id=owner_user_id) is None:
+                    raise ValueError("script_not_found")
+                raise ValueError("draft_revision_conflict")
+            return _decode_draft(row)
 
     def create_manifest_snapshot(
         self,

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -1349,6 +1352,80 @@ def test_draft_save_validate_and_diagnostics(
     assert validate_response.json()["errors"][0]["code"] == "jump_target_missing"
     assert diagnostics_response.status_code == 200
     assert diagnostics_response.json()["revision"] == 1
+    assert diagnostics_response.json()["diagnostics"] == save_response.json()["diagnostics"]
+
+
+def test_saved_validation_refreshes_only_the_current_revision(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    program = _program(asset)
+    program["media_refs"] = {"opening": {"generated_file_id": 15}}
+    program["labels"]["start"].insert(0, {"op": "play_bgm", "media_ref": "opening"})
+    files = AsyncMock()
+    files.get_files_by_ids.return_value = []
+    monkeypatch.setitem(client.app.dependency_overrides, vn_scripts._generated_files_repo, lambda: files)
+    saved = client.put(url, json={"if_revision": 0, "draft": program}).json()
+    assert saved["diagnostics"]["valid"] is False
+
+    files.get_files_by_ids.return_value = [{"id": 15, "mime_type": "audio/mpeg", "user_id": 42, "is_deleted": False}]
+    response = client.post(url + "/validate", json={})
+    assert response.status_code == 200 and response.json()["valid"]
+    current = client.get(url).json()
+    assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
+
+
+@pytest.mark.parametrize("change", ["save", "delete"])
+def test_saved_validation_interleaved_with_another_request(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    url = script_url + "/draft"
+    original = _program(asset)
+    assert client.put(url, json={"if_revision": 0, "draft": original}).json()["diagnostics"]["valid"]
+    current_user["id"] = 7
+    assert client.post(url + "/validate", json={}).status_code == 404
+    current_user["id"] = 42
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_after_snapshot(program, **kwargs):
+        if program == original:
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_after_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        validation = worker.submit(client.post, url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            if change == "save":
+                newer = _program(asset)
+                newer["entry_label"] = "missing"
+                changed = client.put(url, json={"if_revision": 1, "draft": newer}).json()
+                assert changed["revision"] == 2 and changed["diagnostics"]["valid"] is False
+            else:
+                assert client.delete(script_url).status_code == 204
+        finally:
+            resume.set()
+        response = validation.result(timeout=10)
+    if change == "save":
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {"reason": "draft_revision_conflict", "current_revision": 2}
+        assert client.get(url).json() == changed
+    else:
+        assert response.status_code == 404
+        assert client.post(url + "/validate", json={"draft": original}).status_code == 404
 
 
 def test_publish_versions_manifest_snapshot_and_policy_evaluate(
