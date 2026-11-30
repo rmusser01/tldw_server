@@ -26,6 +26,7 @@ Login forces the splash through saved opt-out and empty card choices. The dismis
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No published PR owns the splash event, hook, overlay or canvas at dev c5549047dd. Verify preferences in both shells; verify key propagation and effect geometry with the real keyboard and canvas. The current settings registry and shared overlay already own these behaviors. No new ADR required.
 Seven shared and two WebUI checks failed on dev. The registered typewriter still painted 800 × 480 after rotation to 320 × 800. The fixed branch passed 65 shared splash tests in 13 suites, eight WebUI provider tests, both ESLint scopes and the full WebUI typecheck. Three real Chromium journeys on /settings/splash verified opt-out and empty card selection after reload, named and random previews, Enter and Space held through dismissal, printable keys over a focused input, all 36 glyphs after rotating both ways, one animation loop in the controlled-clock test, and static reduced motion. The WebUI browser used the normal login-success event and controlled HTTP; credential and single-user event emitters were covered by the shared tests. No Python files changed. Existing help text already describes the corrected behavior.
+Published against dev in https://github.com/rmusser01/tldw_server/pull/3816. Repository hooks passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
