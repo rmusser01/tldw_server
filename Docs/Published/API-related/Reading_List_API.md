@@ -67,6 +67,12 @@ Notes:
 - Use `content` in the request body to supply inline text (offline/testing).
 - Non-HTML URLs (PDF, EPUB, etc.) are routed into the document ingestion pipeline.
 
+## Highlights
+
+`POST /api/v1/reading/items/{id}/highlight` accepts a required `quote` and an optional body `item_id`. A supplied ID must match the URL or the endpoint returns 422. An item outside the reader’s Reading List returns 404. An existing item with no captured text can still receive a quote.
+
+With `anchor_strategy: "exact_offset"`, supply a zero-based `start_offset`. The optional `end_offset` is exclusive. A span that disagrees with known text returns 422. The default `fuzzy_quote` strategy can relocate the quote. If the quote is absent from known text, the response reports `state: "stale"` with null offsets. Hard-deleting an item removes its highlights.
+
 ## List
 
 `GET /api/v1/reading/items`

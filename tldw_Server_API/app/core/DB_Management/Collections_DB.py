@@ -5092,32 +5092,28 @@ class CollectionsDatabase:
         return row
 
     def delete_content_item(self, item_id: int) -> None:
-        """Delete a content item and its tags/FTS entry."""
-        row = self.backend.execute(
-            """
-            SELECT id, title, summary, notes, metadata_json
-            FROM content_items
-            WHERE id = ? AND user_id = ?
-            """,
-            (item_id, self.user_id),
-        ).first
-        if not row:
-            raise KeyError("content_item_not_found")
-        tags_map = self._fetch_tags_for_item_ids([item_id])
-        existing_tags = tags_map.get(item_id, [])
-
-        self.backend.execute(
-            "DELETE FROM content_item_tags WHERE item_id = ?",
-            (item_id,),
-        )
-        self.backend.execute(
-            "DELETE FROM content_item_note_links WHERE user_id = ? AND item_id = ?",
-            (self.user_id, item_id),
-        )
-        self.backend.execute(
-            "DELETE FROM content_items WHERE id = ? AND user_id = ?",
-            (item_id, self.user_id),
-        )
+        """Hard-delete the owned item, its links and its highlights together."""
+        with self.transaction() as connection:
+            query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
+            if self.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
+            if not row:
+                raise KeyError("content_item_not_found")
+            existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
+            self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
+            self.backend.execute(
+                "DELETE FROM content_item_note_links WHERE user_id = ? AND item_id = ?",
+                (self.user_id, item_id), connection=connection,
+            )
+            self.backend.execute(
+                "DELETE FROM reading_highlights WHERE user_id = ? AND item_id = ?",
+                (self.user_id, item_id), connection=connection,
+            )
+            self.backend.execute(
+                "DELETE FROM content_items WHERE id = ? AND user_id = ?",
+                (item_id, self.user_id), connection=connection,
+            )
         with contextlib.suppress(_COLLECTIONS_NONCRITICAL_EXCEPTIONS):
             self._delete_content_fts_entry(
                 item_id,
@@ -5460,11 +5456,17 @@ class CollectionsDatabase:
             context_after,
             state,
         )
-        res = self._execute_insert(q, params)
-        new_id = self._extract_lastrowid(res)
-        if not new_id:
-            raise DatabaseError("Failed to create highlight")
-        return self.get_highlight(new_id)
+        with self.transaction() as connection:
+            parent_query = "SELECT id FROM content_items WHERE id = ? AND user_id = ? AND origin = 'reading'"
+            if self.backend_type == BackendType.POSTGRESQL:
+                parent_query += " FOR KEY SHARE"
+            if not self.backend.execute(parent_query, (item_id, self.user_id), connection=connection).first:
+                raise KeyError("content_item_not_found")
+            res = self._execute_insert(q, params, connection=connection)
+            new_id = self._extract_lastrowid(res)
+            if not new_id:
+                raise DatabaseError("Failed to create highlight")
+            return self.get_highlight(new_id, connection=connection)
 
     def list_reading_highlights(
         self, *, page: int = 1, size: int = 20, q: str | None = None, color: str | None = None
@@ -5502,22 +5504,22 @@ class CollectionsDatabase:
             ).rows
         return [ReadingListHighlightRow(**row) for row in rows], total
 
-    def list_highlights_by_item(self, item_id: int) -> list[HighlightRow]:
+    def list_highlights_by_item(self, item_id: int, *, connection: Any | None = None) -> list[HighlightRow]:
         q = (
             "SELECT id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
             "anchor_strategy, content_hash_ref, context_before, context_after, state "
             "FROM reading_highlights WHERE user_id = ? AND item_id = ? ORDER BY created_at ASC"
         )
-        rows = self.backend.execute(q, (self.user_id, item_id)).rows
+        rows = self.backend.execute(q, (self.user_id, item_id), connection=connection).rows
         return [HighlightRow(**row) for row in rows]
 
-    def get_highlight(self, highlight_id: int) -> HighlightRow:
+    def get_highlight(self, highlight_id: int, *, connection: Any | None = None) -> HighlightRow:
         q = (
             "SELECT id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
             "anchor_strategy, content_hash_ref, context_before, context_after, state "
             "FROM reading_highlights WHERE id = ? AND user_id = ?"
         )
-        row = self.backend.execute(q, (highlight_id, self.user_id)).first
+        row = self.backend.execute(q, (highlight_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("highlight_not_found")
         return HighlightRow(**row)
@@ -5586,44 +5588,41 @@ class CollectionsDatabase:
         if not resolved_hash:
             return {"updated": 0, "stale": 0, "skipped": 0}
 
-        updated = 0
         stale = 0
         skipped = 0
-        for highlight in self.list_highlights_by_item(item_id=item_id):
-            if not highlight.quote:
-                skipped += 1
-                continue
-            span = find_highlight_span(
-                content_text,
-                highlight.quote,
-                start_offset=highlight.start_offset,
-                end_offset=highlight.end_offset,
-                context_before=highlight.context_before,
-                context_after=highlight.context_after,
-                anchor_strategy=highlight.anchor_strategy,
-            )
-            if span is None:
-                if highlight.state != "stale":
-                    self.update_highlight(highlight.id, {"state": "stale"})
-                stale += 1
-                continue
+        matched = []
+        newly_stale = []
+        with self.transaction() as connection:
+            for highlight in self.list_highlights_by_item(item_id, connection=connection):
+                if not highlight.quote:
+                    skipped += 1
+                    continue
+                span = find_highlight_span(
+                    content_text, highlight.quote,
+                    start_offset=highlight.start_offset, end_offset=highlight.end_offset,
+                    context_before=highlight.context_before, context_after=highlight.context_after,
+                    anchor_strategy=highlight.anchor_strategy,
+                )
+                if span is None:
+                    if highlight.state != "stale":
+                        newly_stale.append((highlight.id, self.user_id, item_id))
+                    stale += 1
+                    continue
+                before, after = build_highlight_context(content_text, *span)
+                matched.append((*span, resolved_hash, before, after, highlight.id, self.user_id, item_id))
 
-            start_offset, end_offset = span
-            context_before, context_after = build_highlight_context(content_text, start_offset, end_offset)
-            self.update_highlight(
-                highlight.id,
-                {
-                    "start_offset": start_offset,
-                    "end_offset": end_offset,
-                    "content_hash_ref": resolved_hash,
-                    "context_before": context_before,
-                    "context_after": context_after,
-                    "state": "active",
-                },
-            )
-            updated += 1
-
-        return {"updated": updated, "stale": stale, "skipped": skipped}
+            if matched:
+                self.backend.execute_many(
+                    "UPDATE reading_highlights SET start_offset = ?, end_offset = ?, content_hash_ref = ?, "
+                    "context_before = ?, context_after = ?, state = 'active' WHERE id = ? AND user_id = ? AND item_id = ?",
+                    matched, connection=connection,
+                )
+            if newly_stale:
+                self.backend.execute_many(
+                    "UPDATE reading_highlights SET state = 'stale' WHERE id = ? AND user_id = ? AND item_id = ?",
+                    newly_stale, connection=connection,
+                )
+        return {"updated": len(matched), "stale": stale, "skipped": skipped}
 
     # ------------------------
     # Outputs artifacts API

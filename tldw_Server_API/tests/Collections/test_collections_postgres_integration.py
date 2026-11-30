@@ -61,8 +61,12 @@ def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeyp
         item_id=item.id, quote="ÉTUDE%_", note="Bridge", color=None, start_offset=None, end_offset=None
     )
     other = CollectionsDatabase.from_backend(user_id="2", backend=backend)
+    other_item = other.upsert_content_item(
+        origin="reading", url="https://example.com/other", canonical_url=None, domain=None,
+        title="Other", summary=None, content_hash=None, word_count=None, published_at=None,
+    )
     other.create_highlight(
-        item_id=item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
+        item_id=other_item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
     )
     rows, total = db.list_reading_highlights(q="étude%_ bridge", color="yellow", size=1)
     assert (total, [(h.id, h.item_title) for h in rows]) == (1, [(saved.id, "Postgres Collections")])
