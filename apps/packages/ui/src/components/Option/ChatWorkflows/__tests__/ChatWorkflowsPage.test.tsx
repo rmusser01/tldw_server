@@ -1,4 +1,5 @@
 import React from "react"
+import { ConfigProvider } from "antd"
 import { fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -133,7 +134,11 @@ import { ChatWorkflowsPage } from "../ChatWorkflowsPage"
 
 const render = (ui: Parameters<typeof renderUI>[0]) =>
   renderUI(ui, {
-    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
+    wrapper: ({ children }) => (
+      <MemoryRouter>
+        <ConfigProvider theme={{ zeroRuntime: true }}>{children}</ConfigProvider>
+      </MemoryRouter>
+    )
   })
 
 describe("ChatWorkflowsPage", () => {
