@@ -1465,9 +1465,9 @@ def reset_flashcard_scheduling(
 @router.put("/{card_uuid}/tags", response_model=Flashcard)
 def set_flashcard_tags(card_uuid: str, payload: FlashcardTagsUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags)
-        card = db.flashcard_store.get_flashcard(card_uuid)
-        return card
+        if not db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags):
+            raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
+        return _fetch_flashcard_or_404(card_uuid, db)
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to set flashcard tags") from exc
 

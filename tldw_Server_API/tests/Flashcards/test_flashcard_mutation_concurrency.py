@@ -1,6 +1,7 @@
 """Exercise card writes through independent native connections and both schedulers."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from queue import Queue
 from threading import Event
@@ -425,7 +426,7 @@ def test_failed_compound_write_rolls_back_only_itself_inside_a_callers_transacti
                 )
             else:
                 conn.execute(
-                    "CREATE TRIGGER denied BEFORE UPDATE OF front ON flashcards FOR EACH ROW EXECUTE FUNCTION deny_ss_write()"
+                    "CREATE TRIGGER denied BEFORE INSERT ON flashcard_keywords FOR EACH ROW EXECUTE FUNCTION deny_ss_write()"
                 )
         elif operation == "review":
             conn.execute(
@@ -433,7 +434,7 @@ def test_failed_compound_write_rolls_back_only_itself_inside_a_callers_transacti
             )
         else:
             conn.execute(
-                "CREATE TRIGGER denied BEFORE UPDATE OF front ON flashcards BEGIN SELECT RAISE(ABORT,'unavailable'); END"
+                "CREATE TRIGGER denied BEFORE INSERT ON flashcard_keywords BEGIN SELECT RAISE(ABORT,'unavailable'); END"
             )
     with db.transaction():
         store.add_deck("Before rejected write")
@@ -448,6 +449,56 @@ def test_failed_compound_write_rolls_back_only_itself_inside_a_callers_transacti
     assert durable.get_flashcard(card) == before  # nosec B101
     assert [k["keyword"] for k in durable.get_keywords_for_flashcard(card)] == ["original"]  # nosec B101
     assert durable.get_flashcard_review_session(session)["cards_reviewed"] == 0  # nosec B101
+
+
+@pytest.mark.parametrize("outer_transaction", [False, True], ids=["standalone", "caller-owned"])
+@pytest.mark.parametrize("operation", ["versioned-edit", "replace-tags"])
+def test_zero_row_card_update_preserves_tags_and_allows_a_retry(databases, operation, outer_transaction):
+    db, observer = databases
+    store = db.flashcard_store
+    card = store.add_flashcard({"front": "Original", "back": "A"})
+    store.set_flashcard_tags(card, ["original"])
+    before = store.get_flashcard(card)
+    postgres = db.backend_type == BackendType.POSTGRESQL
+    with db.transaction() as conn:
+        if postgres:
+            conn.execute(
+                "CREATE FUNCTION suppress_card_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$"
+            )
+            conn.execute(
+                "CREATE TRIGGER suppress BEFORE UPDATE ON flashcards FOR EACH ROW EXECUTE FUNCTION suppress_card_update()"
+            )
+        else:
+            conn.execute("CREATE TRIGGER suppress BEFORE UPDATE ON flashcards BEGIN SELECT RAISE(IGNORE); END")
+
+    with db.transaction() if outer_transaction else nullcontext():
+        store.add_deck("Before rejected update")
+        if operation == "versioned-edit":
+            accepted = store.update_flashcard(card, {"front": "Rejected"}, before["version"], tags=["discard"])
+        else:
+            accepted = store.set_flashcard_tags(card, ["discard"])
+        store.add_deck("After rejected update")
+
+    durable = observer.flashcard_store
+    assert accepted is False  # nosec B101
+    assert durable.get_flashcard(card) == before  # nosec B101
+    assert [row["keyword"] for row in durable.get_keywords_for_flashcard(card)] == ["original"]  # nosec B101
+    assert durable.get_deck_by_name("Before rejected update") and durable.get_deck_by_name("After rejected update")  # nosec B101
+
+    with _client(observer) as client:
+        path = f"/api/v1/flashcards/{card}"
+        if operation == "versioned-edit":
+            response = client.patch(
+                path, json={"front": "Rejected", "tags": ["discard"], "expected_version": before["version"]}
+            )
+        else:
+            response = client.put(f"{path}/tags", json={"tags": ["discard"]})
+        assert response.status_code == 404  # nosec B101
+    with observer.transaction() as conn:
+        conn.execute("DROP TRIGGER suppress ON flashcards" if postgres else "DROP TRIGGER suppress")
+    assert durable.update_flashcard(card, {"front": "Retry"}, before["version"], tags=["retry"])  # nosec B101
+    assert durable.get_flashcard(card)["version"] == before["version"] + 1  # nosec B101
+    assert [row["keyword"] for row in durable.get_keywords_for_flashcard(card)] == ["retry"]  # nosec B101
 
 
 def test_direct_tag_replacement_and_versioned_edit_keep_links_and_json_in_agreement(databases):

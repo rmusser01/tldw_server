@@ -2925,12 +2925,14 @@ class FlashcardStore:
                 params.extend([self._ctx.utc_now_iso(), self._ctx.client_id])
                 if "deck_id" in updates:
                     self._validate_flashcard_deck_locked(conn, updates["deck_id"])
-                if norm_tags is not None:
-                    self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
                 params_final = params + [card_id, *owner_params]
                 query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{owner_filter}"  # nosec B608
                 rc = conn.execute(query, tuple(params_final)).rowcount
-                return rc > 0
+                if rc <= 0:
+                    return False
+                if norm_tags is not None:
+                    self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
+                return True
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
 
@@ -3018,28 +3020,9 @@ class FlashcardStore:
             raise
 
     def set_flashcard_tags(self, card_uuid: str, tags: list[str]) -> bool:
-        """
-        Replace flashcard tags (keywords) with provided list.
-        Ensures keywords exist, links missing, removes extra.
-        Also updates flashcards.tags_json accordingly.
-        """
-        owner_filter, owner_params = self._flashcard_owner_filter()
-        norm_tags = [t.strip() for t in tags if t and t.strip()]
+        """Replace keyword links and their JSON mirror in the same card update."""
         try:
-            with self._ctx.savepoint_transaction() as conn:
-                row = self._lock_flashcard(conn, card_uuid)
-                if not row:
-                    raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
-                card_id = int(row["id"])
-                self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
-                # update tags_json mirror
-                conn.execute(
-                    "UPDATE flashcards SET tags_json = ?, last_modified = ?, version = version + 1, client_id = ? WHERE id = ?" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (json.dumps(norm_tags), self._ctx.utc_now_iso(), self._ctx.client_id, card_id, *owner_params),
-                )
-                return True
-        except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to set flashcard tags: {e}") from e  # noqa: TRY003
+            return self.update_flashcard(card_uuid, {}, tags=tags)
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to set flashcard tags: {exc}") from exc  # noqa: TRY003
 
