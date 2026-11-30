@@ -802,6 +802,15 @@ change, dropping pending reads after a write, org, server and runtime-key
 tests, and `structuredClone` for the kept principal. Its other finding, an
 extra auth/me on multi-user /chat, became decision 27.
 
+**Second review:** media-reader navigation jumps (`applyMediaNavigationTarget`)
+now honour reduced motion. The AX-19 guard also catches a smooth literal in a
+conditional `behavior:` value or a `ScrollBehavior` helper, so ContentViewer's
+read-along scroll and the media review card jump now ask
+`smoothScrollBehavior()` too. The composer drops its shared profile read after
+a PATCH as well as before it, a verification from an older stored-auth
+generation no longer replaces a fresh one, and every caller of the shared
+preferences read gets its own copy.
+
 **Request budget** (`next dev`, single-user, 5 loads per page per side, all
 identical; production build on the branch, 3 loads):
 
@@ -830,6 +839,12 @@ request-budget spec on the branch (2 passed).
   that a production build shows they don't happen there.
 - **Multi-user /chat auth/me:** measured by code reading only (about 3 → 1);
   the ratchet runs single-user.
+- **Extension composer auth/me:** the extension binds no stored-auth
+  generation, so nothing is reused there, and the composer's read now
+  resolves its scope through `resolveServicePromptScope()`. A multi-user
+  composer mount adds one auth/me. The side-panel form also mounts the
+  default Character, so its total is unchanged; `ComposerStyleSettings` on
+  its own is +1.
 
 ## Status
 
