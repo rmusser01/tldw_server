@@ -390,6 +390,14 @@ class PromptVersionResponse(BaseModel):
     system_prompt: Optional[str] = None
     user_prompt: Optional[str] = None
 
+    # Non-null schema defaults become required properties in openapi-typescript.
+    # Factories keep existing clients' version objects valid and supply server defaults.
+    prompt_format: Literal["legacy", "structured"] = Field(default_factory=lambda: "legacy")
+    prompt_schema_version: int | None = None
+    prompt_definition: dict[str, Any] | None = None
+    keywords: list[str] | None = Field(None, description="Recorded keyword membership, or null when unknown.")
+    restorable: bool = Field(default_factory=bool, description="Whether the authored content and keyword membership can be restored.")
+
     model_config = ConfigDict(from_attributes=True)
 
 
