@@ -245,6 +245,54 @@ describe("useComposerVariantPreference", () => {
     )
   })
 
+  it("does not hand a composer mounted after a write the read that started during it", async () => {
+    let finishWrite: (value: unknown) => void = () => {}
+    mocks.updateCurrentUserProfile.mockReturnValue(
+      new Promise((resolve) => {
+        finishWrite = resolve
+      })
+    )
+    const writer = renderHook(() => useComposerVariantPreference())
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      writer.result.current[1]("v5")
+    })
+
+    // A composer mounting while the PATCH is in flight reads the old value.
+    let resolveDuringWrite: (value: unknown) => void = () => {}
+    mocks.getProfilePreferences.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDuringWrite = resolve
+      })
+    )
+    renderHook(() => useComposerVariantPreference())
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(2)
+    })
+    await act(async () => {
+      finishWrite({})
+    })
+
+    mocks.getProfilePreferences.mockResolvedValueOnce({
+      preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "v5" },
+    })
+    const later = renderHook(() => useComposerVariantPreference())
+    await act(async () => {
+      resolveDuringWrite({
+        preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "v3" },
+      })
+    })
+
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(3)
+    })
+    await waitFor(() => {
+      expect(later.result.current[0]).toBe("v5")
+    })
+  })
+
   // --- Cross-tab live sync ---
 
   it("picks up variant changes from another tab via storage event", () => {
