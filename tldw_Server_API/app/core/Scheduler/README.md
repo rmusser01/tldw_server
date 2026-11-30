@@ -47,6 +47,8 @@ Related Services/DB
 
 - Backend choice comes from `config.py` and `backends/`: SQLite and Postgres are durable, while memory backend support is for tests and local utilities.
 - Leases, task status, dependency edges, idempotency keys, payloads, and auth metadata are backend state, not worker-local state.
+- Direct backend workers must pass the lease ID from their own `dequeue_atomic()` result to `ack()` and `nack()`. A missing or superseded lease returns `False`, even when the worker name matches. Lease expiry makes work eligible for reclaim. Reclaim revokes the token. Keep the original token for the lifetime of each attempt, including shutdown. Administrative cancellation uses `Scheduler.cancel_task()`.
+- SQLite compares scheduled work, task expiry and lease deadlines as UTC instants at microsecond precision, including historical space-separated timestamps and explicit offsets.
 - Leader election and the lease reaper coordinate cleanup and single-actor duties across processes.
 
 ### Security And Operations
