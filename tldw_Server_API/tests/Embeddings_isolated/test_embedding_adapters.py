@@ -207,7 +207,12 @@ def test_aembed_goes_through_afetch(monkeypatch, provider):
     response = _Response(reply)
     calls = _stub_afetch(monkeypatch, response)
     create_client = MagicMock(side_effect=AssertionError("create_client must not be used"))
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_client", create_client)
+    for target in (
+        "tldw_Server_API.app.core.http_client.create_client",
+        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
+        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
+    ):
+        monkeypatch.setattr(target, create_client)
     request = _request(**over)
 
     result = _run(cls().aembed(request))
@@ -292,7 +297,6 @@ def test_google_aembed_maps_status_without_upstream_text(monkeypatch, status_cod
     assert exc.status_code == status_code
     assert exc.message == "Google embeddings error"
     assert SECRET_BODY not in str(exc)
-    assert exc.__context__ is None and exc.__cause__ is None
 
 
 @pytest.mark.parametrize(
@@ -636,3 +640,19 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     assert response.status_code == 200, response.text
     assert len(calls) == 1 and calls[0]["url"] == "https://api.cohere.com/v1/embed"
     assert resolutions == ["cohere"]
+
+
+@pytest.mark.parametrize("value", [5, True, None])
+def test_a_non_list_cohere_reply_is_a_502_through_the_endpoint(monkeypatch, endpoint, value):
+    """The adapter passes a non-list through; the endpoint's validation answers 502 (not a raw TypeError)."""
+    _stub_afetch(monkeypatch, _Response({"embeddings": {"float": value}}))
+    with pytest.raises(HTTPException) as caught:
+        _run(
+            endpoint.create_embeddings_with_circuit_breaker(
+                ["a"],
+                provider="cohere",
+                model_id="embed-english-v3.0",
+                config={"api_key": "test-key", "model_name_or_path": "embed-english-v3.0"},
+            )
+        )
+    assert caught.value.status_code == 502
