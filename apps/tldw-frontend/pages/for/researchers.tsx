@@ -8,6 +8,8 @@ import {
 } from "lucide-react"
 import {
   LandingLayout,
+  documentationUrl,
+  selfHostingUrl,
   LandingHero,
   LandingProblem,
   LandingFeatures,
@@ -27,8 +29,8 @@ export default function ResearchersPage() {
       <LandingHero
         headline="Your Research Data Deserves Better Than\n$1.50/Minute Transcription and NVivo"
         subheadline={description}
-        primaryCTA={{ text: "Start Self-Hosting Free", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "View Documentation", href: "/docs" }}
+        primaryCTA={{ text: "Start Self-Hosting Free", href: selfHostingUrl }}
+        secondaryCTA={{ text: "View Documentation", href: documentationUrl }}
         badges={["Open Source", "IRB Compliant", "Self-Hosted"]}
       />
 
@@ -117,8 +119,8 @@ export default function ResearchersPage() {
       <LandingCTA
         headline="Your Research Deserves Modern Tools"
         description="Stop paying for transcription by the minute or struggling with decade-old software. Get AI-powered research infrastructure on your own terms."
-        primaryCTA={{ text: "Download Free", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "Read the Docs", href: "/docs" }}
+        primaryCTA={{ text: "Download Free", href: selfHostingUrl }}
+        secondaryCTA={{ text: "Read the Docs", href: documentationUrl }}
       />
     </LandingLayout>
   )
