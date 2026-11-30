@@ -1,5 +1,5 @@
 ---
-id: TASK-15722
+id: TASK-15878
 title: Preserve PostgreSQL 18 data in the sample Kubernetes StatefulSet
 status: To Do
 labels:
@@ -25,6 +25,7 @@ The sample at dev c5549047dd pins postgres:18-bookworm but mounts the persistent
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Renumbered after checking dev and open PRs with the current backlog-py allocator.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
