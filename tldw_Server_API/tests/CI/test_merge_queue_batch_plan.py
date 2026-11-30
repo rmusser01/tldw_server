@@ -59,10 +59,11 @@ def _line(*numbers: int) -> dict[int, mq.PrState]:
     return {n: _pr(n) for n in numbers}
 
 
-def _decide(manifest=None, *, pr_head=CAND, batch_tip=CAND, dev_tip=DEV, line=None, checks=(), live_run=None):
+def _decide(manifest=None, *, pr_head=CAND, batch_tip=CAND, dev_tip=DEV, line=None, checks=(), live_run=None,
+            land_live=False):
     return mb.decide_batch(
         _manifest() if manifest is None else manifest, pr_head=pr_head, batch_tip=batch_tip, dev_tip=dev_tip,
-        line=_line(1, 2) if line is None else line, checks=checks, live_run=live_run, now=NOW,
+        line=_line(1, 2) if line is None else line, checks=checks, live_run=live_run, now=NOW, land_live=land_live,
     )
 
 
@@ -87,7 +88,7 @@ def test_batch_max_is_clamped_and_defaults_to_four(value, size):
 
 
 def test_manifest_round_trips_through_the_batch_pr_body():
-    manifest = _manifest(rebuilds=1, license_dispatches=2, land_at=NOW, land_attempts=1)
+    manifest = _manifest(rebuilds=1, license_dispatches=2, land_at=NOW, land_attempts=1, land_run=123456, holds=2)
     parsed = mb.parse_manifest(mb.batch_body(manifest))
     assert parsed == manifest
 
@@ -100,7 +101,10 @@ def test_manifest_round_trips_through_the_batch_pr_body():
     lambda body: body.replace(mb.MANIFEST_END, ""),
     lambda body: body.replace('"built_at": "', '"built_at": "x'),
     lambda body: body[: body.index(mb.MANIFEST_START)] + mb.MANIFEST_START + "\n{not json}\n-->",
-], ids=["no-block", "bad-sha", "duplicate-member", "unknown-version", "unterminated", "bad-time", "not-json"])
+    lambda body: body.replace('"land_run": null', '"land_run": -4'),
+    lambda body: body.replace('"land_run": null', '"land_run": "x"'),
+], ids=["no-block", "bad-sha", "duplicate-member", "unknown-version", "unterminated", "bad-time", "not-json",
+        "negative-run", "non-numeric-run"])
 def test_a_malformed_manifest_reads_as_none(mutate):
     assert mb.parse_manifest(mutate(mb.batch_body(_manifest()))) is None
 
@@ -206,8 +210,10 @@ def test_plan_looks_no_further_than_scan_positions():
     ({"checks": _green((LICENSE,)) + (_run(LICENSE, "failure"),)}, "solo"),
     ({"checks": _green((BACKEND,)) + (_run(BACKEND, status="in_progress"),), "live_run": 7}, "watch"),
     ({"checks": _green((BACKEND,))}, "watch"),
+    ({"dev_tip": CAND, "batch_tip": None, "line": {}, "checks": ()}, "landed"),
 ], ids=["green-lands", "no-manifest-abandons", "pr-head-moved", "branch-gone", "dev-moved", "member-left",
-        "member-pushed", "gate-red-goes-solo", "license-red-goes-solo", "running-watches", "young-missing-watches"])
+        "member-pushed", "gate-red-goes-solo", "license-red-goes-solo", "running-watches", "young-missing-watches",
+        "dev-at-candidate-landed"])
 def test_decide_batch_table(kwargs, kind):
     kwargs = dict(kwargs)
     manifest = kwargs.pop("manifest", _manifest())
@@ -287,14 +293,25 @@ def test_a_title_cannot_plant_a_second_manifest():
 
 
 
-@pytest.mark.parametrize(("land_at", "kind"), [
-    (NOW - timedelta(minutes=1), "watch"), (NOW - mb.LAND_GRACE, "watch"),
-    (NOW - mb.LAND_GRACE - timedelta(seconds=1), "solo"), (None, "solo"),
-], ids=["just-handed-over", "at-the-grace", "past-the-grace", "no-time-recorded"])
-def test_a_green_candidate_already_handed_over_waits_then_goes_solo(land_at, kind):
-    """dev has not moved (else it would rebuild), so a hand-over that is not landed by now was refused."""
-    action = _decide(_manifest(land_at=land_at, land_attempts=1), checks=_green())
+@pytest.mark.parametrize(("attempts", "live", "kind"), [
+    (1, True, "watch"), (1, False, "land"), (mb.LAND_TRIES, True, "watch"), (mb.LAND_TRIES, False, "solo"),
+], ids=["first-hand-over-live", "first-hand-over-done", "last-hand-over-live", "last-hand-over-done"])
+def test_a_handed_over_candidate_waits_for_its_run_then_hands_over_again_then_goes_solo(attempts, live, kind):
+    """dev has not moved (else it would rebuild or read as landed). However long queue-land waits for a
+    runner, the batch waits while that run is live; only a finished run that did not land counts."""
+    manifest = _manifest(land_at=NOW - timedelta(hours=2), land_attempts=attempts, land_run=555)
+    action = _decide(manifest, checks=_green(), land_live=live)
     assert action.kind == kind
+    if kind == "watch":
+        assert action.run_id == 555, "the watch kick waits for the hand-over's own run"
+
+
+def test_landed_comes_before_every_other_check():
+    """Once dev is at the candidate the members have left the line and queue/batch may be gone: none of that
+    is a reason to rebuild or close what has just landed."""
+    action = _decide(dev_tip=CAND, batch_tip=None, pr_head="e" * 40, line={},
+                     checks=_green((BACKEND,)) + (_run(BACKEND, "failure"),))
+    assert action.kind == "landed"
 
 
 def test_a_missing_license_goes_solo_once_the_dispatch_cap_is_reached():

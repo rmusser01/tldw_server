@@ -386,8 +386,12 @@ jobs:
         shell: bash
         run: python3 -m Helper_Scripts.ci.license_gate_batch evaluate
 
+      # The audit job's publisher, except that an `unchecked` verdict (git could not check the candidate)
+      # publishes nothing: the status stays pending and goes stale, and the queue dispatches this again.
       - name: Publish trusted policy result
-        if: always() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+        if: >-
+          always() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure') &&
+          steps.evaluate.outputs.verdict != 'unchecked'
         shell: bash
         env:
           VERDICT: ${{ steps.evaluate.outputs.verdict }}

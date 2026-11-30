@@ -17,7 +17,10 @@ instead, with that member's own author:
   clean merge of its two parents (`batch_trees`): a hand-made merge with the right parents can carry
   nothing extra, for the owner's members too. It then diffs each merge against its first parent, exactly
   the paths that member brought in, and judges them with `check_frontend_license_gate.evaluate` and the
-  member's author. Any blocked path, any tree mismatch, or any error fails.
+  member's author. Any blocked path, any tree mismatch, or any error fails. When git could not check
+  the candidate at all (the clone or a blob fetch failed, or git timed out: `batch_trees.TreeCheckError`),
+  the verdict is `unchecked` and nothing is published: the status stays pending, and the queue dispatches
+  this mode again once it is stale. A network blip never fails a batch.
 
 Run from a checkout of dev (the workflow's trusted policy checkout):
 `python3 -m Helper_Scripts.ci.license_gate_batch resolve|evaluate`.
@@ -163,9 +166,9 @@ def judge(members: list[MemberChange], owner: str, paths_of: Callable[[MemberCha
     return blocked
 
 
-def _git(args: list[str]) -> str:
-    """Run git (batch_trees.run_git); a failure raises batch_trees.TreeCheckError and fails closed."""
-    return batch_trees.run_git(args)
+def _git(args: list[str], timeout: float = batch_trees.GIT_TIMEOUT_S) -> str:
+    """Run git (batch_trees.run_git); a failure raises batch_trees.TreeCheckError."""
+    return batch_trees.run_git(args, timeout=timeout)
 
 
 def _git_paths(repo: str, member: MemberChange, git: batch_trees.Git) -> list[str]:
@@ -184,9 +187,10 @@ def evaluate_candidate(repo_name: str, candidate: str, members: list[MemberChang
     what each member brought in: no path can hide in a hand-made merge, the owner's included.
 
     Raises:
-        batch_trees.TreeCheckError: git failed.
+        batch_trees.TreeCheckError: git could not check the candidate (it failed, timed out, or the whole
+            check used up batch_trees.TREE_BUDGET_S).
     """
-    git = git or _git
+    git = batch_trees.bounded(git or _git)
     with tempfile.TemporaryDirectory(dir=workdir) as tmp:
         repo = os.path.join(tmp, "candidate.git")
         tip = batch_trees.clone(f"https://github.com/{repo_name}.git", BATCH_BRANCH, repo, git)
@@ -245,7 +249,12 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 verdict = "success"
                 print("frontend license gate: every member allowed")
-        except (BatchLicenseError, batch_trees.TreeCheckError, OSError, ValueError, TypeError) as exc:
+        except batch_trees.TreeCheckError as exc:
+            # Nothing is known about the candidate: publish nothing (the publish step skips `unchecked`),
+            # so the status stays pending and goes stale, and the queue dispatches this mode again.
+            verdict = "unchecked"
+            print(f"::error::the candidate could not be checked, so no result is published: {exc}")
+        except (BatchLicenseError, OSError, ValueError, TypeError) as exc:
             print(f"::error::{exc}")
         _append("GITHUB_OUTPUT", [f"verdict={verdict}"])
         return 0 if verdict == "success" else 1

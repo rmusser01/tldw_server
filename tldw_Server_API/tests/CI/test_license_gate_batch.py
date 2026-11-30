@@ -163,7 +163,7 @@ def test_a_failed_resolve_writes_nothing(monkeypatch, tmp_path):
     assert not (tmp_path / "env").exists()
 
 
-def _evaluate(monkeypatch, tmp_path, *, tip=CAND, paths=None, evil=()):
+def _evaluate(monkeypatch, tmp_path, *, tip=CAND, paths=None, evil=(), unreachable=False):
     """Run the evaluate step with git replaced: `evil` merges have a tree their parents do not give."""
     _env(monkeypatch, tmp_path)
     members = tmp_path / "license-gate-batch-members.json"
@@ -173,23 +173,25 @@ def _evaluate(monkeypatch, tmp_path, *, tip=CAND, paths=None, evil=()):
     parents = {MID: (DEV, H1), CAND: (MID, H2)}
     calls = []
 
-    def git(args):
+    def git(args, timeout=None):
         calls.append(args)
         if args[0] == "clone":
+            if unreachable:
+                raise lgb.batch_trees.TreeCheckError("git clone failed (128): Could not resolve host", 128)
             return ""
         command = args[2:]
         if command[0] == "rev-parse" and command[1].startswith("refs/heads/"):
             return tip + "\n"
-        if command[0] == "rev-parse" and command[1].endswith("^1"):
+        if command[0] == "rev-parse" and command[1].endswith("^@"):
             merge = command[1][:-2]
             return "\n".join(parents[merge]) + "\n"
         if command[0] == "rev-parse" and command[1].endswith("^{tree}"):
             merge = command[1][: -len("^{tree}")]
-            return ("bad" if merge in evil else "t") + merge[:6] + "\n"
+            return ("e" * 34 if merge in evil else "f" * 34) + merge[:6] + "\n"
         if command[0] == "merge-tree":
             first, second = command[2], command[3]
             merge = next(m for m, ps in parents.items() if ps == (first, second))
-            return "t" + merge[:6] + "\n"
+            return "f" * 34 + merge[:6] + "\n"
         if command[:2] == ["--no-pager", "diff"]:
             merge = command[-2]
             return "\0".join((paths or {}).get(merge, ["src/ok.py"])) + "\0"
@@ -230,3 +232,11 @@ def test_a_hand_made_merge_that_carries_extra_changes_fails_closed(monkeypatch, 
     code, out, calls = _evaluate(monkeypatch, tmp_path, evil=(evil,))
     assert (code, out) == (1, "verdict=failure\n")
     assert not [c for c in calls if "diff" in c], "nothing is judged on a candidate that is not what it claims"
+
+
+def test_a_candidate_git_could_not_check_publishes_nothing(monkeypatch, tmp_path):
+    """N4b: a clone that hit the network says nothing about the candidate. The verdict is `unchecked`, which
+    the publish step skips: the status stays pending and goes stale, and the queue dispatches again."""
+    code, out, calls = _evaluate(monkeypatch, tmp_path, unreachable=True)
+    assert (code, out) == (1, "verdict=unchecked\n")
+    assert [c[0] for c in calls] == ["clone"]

@@ -110,13 +110,30 @@ def test_both_queue_entry_points_pass_the_batch_switches():
 
 
 def test_the_kick_timeout_holds_a_watch_and_one_queue_pass():
+    """A kick waits for its watch, then makes one pass: either the one-at-a-time pass (after settling an
+    UNKNOWN front once, in the batch pass or in its own) or a hand-over, whose landing checks end in the
+    tree check (a clone and every re-merge, bounded as a whole by batch_trees.TREE_BUDGET_S)."""
+    from Helper_Scripts.ci import batch_trees
     from Helper_Scripts.ci import merge_queue as mq
     from Helper_Scripts.ci import merge_queue_batch as mb
 
     kick = _wf("security-required.yml")["jobs"]["queue-kick"]
     watch = mb.WATCH_TRIES * mb.WATCH_POLL_S
     settle = mq.UNKNOWN_REREADS * mq.UNKNOWN_SLEEP_S  # an UNKNOWN front, settled once
-    assert watch + settle + mq.RUN_BUDGET.total_seconds() + 60 <= kick["timeout-minutes"] * 60
+    one_at_a_time = settle + mq.RUN_BUDGET.total_seconds()
+    reads = 60  # the batch PR, branches, members, contexts and rules, twice around the tree check
+    hand_over = reads + batch_trees.TREE_BUDGET_S
+    assert watch + max(one_at_a_time, hand_over) + 60 <= kick["timeout-minutes"] * 60
+
+
+def test_the_jobs_that_check_trees_have_time_for_the_whole_tree_budget():
+    from Helper_Scripts.ci import batch_trees
+
+    land = _wf("security-required.yml")["jobs"]["queue-land"]
+    licence = _wf("frontend-license-gate.yml")["jobs"]["frontend-license-gate-batch"]
+    for job in (land, licence):
+        # checkout, the token or the resolve step, the reads, and the tree check
+        assert job["timeout-minutes"] * 60 >= batch_trees.TREE_BUDGET_S + 120
 
 
 # --- the license gate's batch job -------------------------------------------------------------------
@@ -163,8 +180,12 @@ def test_the_batch_job_posts_with_the_audit_jobs_own_steps_and_least_privilege()
     def named(job, name):
         return next(step for step in job["steps"] if step["name"] == name)
 
-    for name in ("Mark trusted policy pending", "Publish trusted policy result"):
-        assert named(batch, name) == named(audit, name), name
+    assert named(batch, "Mark trusted policy pending") == named(audit, "Mark trusted policy pending")
+    # The publisher is the audit job's, except that an `unchecked` verdict (git could not check the
+    # candidate) publishes nothing, so the status stays pending rather than failing the batch.
+    publish, audit_publish = named(batch, "Publish trusted policy result"), named(audit, "Publish trusted policy result")
+    assert {k: v for k, v in publish.items() if k != "if"} == {k: v for k, v in audit_publish.items() if k != "if"}
+    assert publish["if"] == f"{audit_publish['if']} && steps.evaluate.outputs.verdict != 'unchecked'"
     assert [s["name"] for s in batch["steps"]] == [
         "Checkout trusted policy", "Resolve the batch candidate and its members", "Mark trusted policy pending",
         "Evaluate every member's changes with its own author", "Publish trusted policy result",

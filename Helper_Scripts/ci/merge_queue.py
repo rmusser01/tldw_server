@@ -1889,10 +1889,12 @@ def run(
         wait_for_run(gh, wait_run, sleep, log)
     prs = read_prs(gh, sleep)
     comment_unqueued(gh, prs, mode, log)
+    settled: set[int] = set()  # fronts the batch pass already settled (it is empty with batching off)
     if batch_mode:
         from Helper_Scripts.ci import merge_queue_batch  # imported here: it imports this module
 
-        batched = merge_queue_batch.advance(gh, prs, mode, batch_mode, now=now, sleep=sleep, log=log)
+        batched = merge_queue_batch.advance(gh, prs, mode, batch_mode, now=now, sleep=sleep, log=log,
+                                            settled=settled)
         if batched is not None:
             return batched
     decisions: list[tuple[int, Action]] = []
@@ -1903,7 +1905,8 @@ def run(
             if mode == "on":
                 _wake_best_effort(gh, log)
             break
-        pr = settle_unknown(gh, pr, sleep)
+        if pr.number not in settled:
+            pr = settle_unknown(gh, pr, sleep)
         if pr.armed_at is None:
             continue
         pr, action = _decide(gh, pr, mode, now, log)

@@ -10,7 +10,7 @@ A batch goes through three steps:
 
 1. **Build** (built-in `GITHUB_TOKEN`). A scratch branch `queue/build-<run>` is set to dev's tip, and the
    current head of each member is merged onto it with the REST merges API. Members are never rebased.
-   `queue/batch` is then moved to the result, the *candidate*.
+   `queue/batch` is then created fresh at the result, the *candidate*.
 2. **Test.** A draft PR `queue/batch -> dev`, opened with `GITHUB_TOKEN`, carries the candidate. GitHub
    holds its `pull_request` runs for approval. The queue approves the required gates' runs, deletes the
    others, and dispatches the license gate's batch mode on dev.
@@ -18,12 +18,15 @@ A batch goes through three steps:
    fast-forwards dev to the candidate. Only that job holds a GitHub App token (Contents: write), and
    `land` makes the one write it allows: `refs/heads/dev`, never forced. GitHub enforces dev's required
    checks on that update. Each member PR, and the batch PR, is then marked merged by GitHub (an
-   indirect merge).
+   indirect merge). The batch waits for the hand-over's run however long queue-land waits for a runner.
 
 A red batch is not bisected. Every member gets a `batch-solo` comment on its head and then goes through
 the one-at-a-time path, whose retry and eviction rules decide its fate. So does a batch whose landing was
-refused, or whose license status never appeared. Any error on the batch path abandons the batch and lets
-the one-at-a-time pass run, so batching can never stop the queue.
+refused twice, or whose license status never appeared.
+
+Errors: a transient GitHub error (an outage, a 5xx, a rate limit) keeps the batch and wakes a watch kick
+to try again. Any other error abandons the batch and lets the one-at-a-time pass run, so batching can
+never stop the queue.
 
 Run `python3 -m Helper_Scripts.ci.merge_queue_batch land` for the landing step. `merge_queue.py` calls
 `advance` and `watch_from_env` for everything else.
@@ -42,7 +45,7 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Callable, Protocol
 
 from Helper_Scripts.ci import batch_trees
@@ -83,9 +86,13 @@ WATCH_TRIES = 7
 WATCH_POLL_S = 60.0
 WATCH_IDLE_S = 180.0
 WATCH_INPUT = re.compile(r"watch-(\d{1,12})")
-# After a hand-over the queue-land job has this long to fast-forward dev; a candidate still green and
-# unlanded after it was refused (or never landed), and goes solo.
-LAND_GRACE = timedelta(minutes=5)
+# A green candidate is handed to the queue-land job at most this often. A hand-over whose run has
+# completed without dev reaching the candidate was refused (or failed); after the last one the members
+# go solo. While that run is still live (queue-land may wait for a runner), the queue waits for it.
+LAND_TRIES = 2
+# A green candidate whose landing checks find a state problem (a member's review or labels changed, the
+# tree check could not run) waits and is checked again; after this many such holds its members go solo.
+HOLD_CAP = 3
 # The license batch mode is dispatched at most this often for one candidate before it goes solo.
 LICENSE_DISPATCH_CAP = 2
 # A member whose review decision is one of these would be merged without the review the PR rule asks for
@@ -99,6 +106,17 @@ LAND_TOKEN_ENV = "MQ_LAND_TOKEN"  # nosec B105
 QUEUE_BOT_LOGIN = "github-actions[bot]"
 SHA = re.compile(r"[0-9a-f]{40}")
 CONFLICT = "HTTP 409"
+# Every parameter of a `pull_request` rule whose effect on an indirect merge ADR-111 weighs. A batched PR
+# skips the rule; `reviewDecision` stands in for the review parameters, and the queue refuses to land
+# while dev's rule has a parameter outside this set.
+PR_RULE_PARAMETERS = frozenset({
+    "allowed_merge_methods", "dismiss_stale_reviews_on_push", "require_code_owner_review",
+    "require_extra_approval_for_unattributed_changes", "require_last_push_approval",
+    "required_approving_review_count", "required_review_thread_resolution", "required_reviewers",
+})
+# What the batch path may raise. GhError covers GitHub; the rest are answers the queue cannot read (a
+# missing key, bad JSON) and local failures (the output file, a temporary directory, git not found).
+BATCH_ERRORS = (mq.GhError, LookupError, ValueError, TypeError, AttributeError, OSError)
 
 
 @dataclass(frozen=True)
@@ -132,6 +150,8 @@ class Manifest:
         license_dispatches: How often the license batch mode was dispatched for it.
         land_at: When a kick last handed it to the queue-land job.
         land_attempts: How often it was handed over.
+        land_run: The workflow run of the last hand-over (its queue-land job), or None.
+        holds: How often its landing checks found a state problem at hand-over.
     """
 
     base: str
@@ -143,6 +163,8 @@ class Manifest:
     license_dispatches: int = 1
     land_at: datetime | None = None
     land_attempts: int = 0
+    land_run: int | None = None
+    holds: int = 0
 
 
 @dataclass(frozen=True)
@@ -165,9 +187,10 @@ class Verdict:
     """What `verify_landing` found.
 
     Attributes:
-        state: Problems the next pass resolves by itself (dev moved, a member pushed, a check not green).
+        state: Problems the next pass resolves or waits out (dev moved, a member pushed, a check not green,
+            the tree check could not run).
         integrity: Problems with the candidate itself (its commits or trees are not what the queue built):
-            the batch is abandoned.
+            its members go solo.
     """
 
     state: list[str] = field(default_factory=list)
@@ -208,7 +231,7 @@ class BatchAction:
     """The decision for an open batch.
 
     Attributes:
-        kind: `land`, `watch`, `license`, `rebuild`, `solo` or `abandon`.
+        kind: `land`, `landed`, `watch`, `license`, `rebuild`, `solo` or `abandon`.
         reason: Why, logged and quoted in comments.
         links: Failed run URLs, quoted in the `batch-solo` comments.
         run_id: For `watch`, a live required run on the candidate to wait for (None: wait a fixed time).
@@ -318,6 +341,8 @@ def render_manifest(manifest: Manifest) -> str:
         "license_dispatches": manifest.license_dispatches,
         "land_at": _iso(manifest.land_at),
         "land_attempts": manifest.land_attempts,
+        "land_run": manifest.land_run,
+        "holds": manifest.holds,
     }
     # `>` only ever occurs inside a JSON string here (a branch name may contain `-->`), and `\u003e` is the
     # same string to a JSON reader, so the block cannot be closed early.
@@ -354,6 +379,8 @@ def parse_manifest(body: str | None) -> Manifest | None:
             license_dispatches=int(data.get("license_dispatches") or 1),
             land_at=mq._ts(data.get("land_at")),
             land_attempts=int(data.get("land_attempts") or 0),
+            land_run=int(data["land_run"]) if data.get("land_run") else None,
+            holds=int(data.get("holds") or 0),
         )
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -361,7 +388,7 @@ def parse_manifest(body: str | None) -> Manifest | None:
     numbers = [m.number for m in members]
     if (data.get("v") != MANIFEST_VERSION or not shas_ok or manifest.built_at is None
             or not MIN_SIZE <= len(members) <= HARD_MAX or len(set(numbers)) != len(numbers)
-            or any(n <= 0 for n in numbers)):
+            or any(n <= 0 for n in numbers) or (manifest.land_run is not None and manifest.land_run <= 0)):
         return None
     return manifest
 
@@ -461,7 +488,7 @@ def _refs(numbers: Iterable[int]) -> str:
 
 def decide_batch(manifest: Manifest | None, *, pr_head: str, batch_tip: str | None, dev_tip: str,
                  line: dict[int, mq.PrState], checks: tuple[mq.CheckRun, ...], live_run: int | None,
-                 now: datetime) -> BatchAction:
+                 now: datetime, land_live: bool = False) -> BatchAction:
     """Decide what to do with the open batch (spec section 5).
 
     Args:
@@ -473,12 +500,16 @@ def decide_batch(manifest: Manifest | None, *, pr_head: str, batch_tip: str | No
         checks: The required contexts' runs on the candidate.
         live_run: A live required gate run on the candidate, if any.
         now: The current time (UTC).
+        land_live: The run of the last hand-over (`manifest.land_run`) is still live.
 
     Returns:
         The one action to take.
     """
     if manifest is None:
         return BatchAction("abandon", "the batch PR has no readable manifest")
+    if dev_tip == manifest.candidate:
+        # Landed. GitHub marks the batch PR and its members merged; their events wake the next pass.
+        return BatchAction("landed", f"{mq.BASE} is at the candidate")
     if pr_head != manifest.candidate or batch_tip != manifest.candidate:
         return BatchAction("rebuild", f"{BATCH_BRANCH} is no longer the candidate the queue built")
     gone = tuple(m.number for m in manifest.members
@@ -510,10 +541,15 @@ def decide_batch(manifest: Manifest | None, *, pr_head: str, batch_tip: str | No
         waiting = ", ".join(running + missing)
         return BatchAction("watch", f"waiting for {waiting}", run_id=live_run)
     if manifest.land_attempts:
-        # dev has not moved (checked above), so the hand-over did not land.
-        if manifest.land_at is not None and now - manifest.land_at <= LAND_GRACE:
-            return BatchAction("watch", "handed to queue-land; waiting for the fast-forward")
-        return BatchAction("solo", "the fast-forward of dev to the green candidate was refused or never happened")
+        # dev has not moved (checked above), so no hand-over has landed yet.
+        if land_live:
+            return BatchAction("watch", f"handed to queue-land in run {manifest.land_run}; waiting for that run",
+                               run_id=manifest.land_run)
+        if manifest.land_attempts >= LAND_TRIES:
+            return BatchAction("solo", f"the fast-forward of {mq.BASE} to the green candidate did not happen after "
+                                       f"{manifest.land_attempts} hand-overs")
+        return BatchAction("land", "every required context passed on the candidate; the last hand-over did not "
+                                   "land, so it is handed over once more")
     return BatchAction("land", "every required context passed on the candidate")
 
 
@@ -865,7 +901,7 @@ def build(api: BatchApi, members: list[Member], base: str, existing: BatchPr | N
         members merged (an open batch PR is then closed and the one-at-a-time path takes over).
 
     Raises:
-        mq.GhError: A call the batch cannot do without failed. The claim is released first, so the next
+        BATCH_ERRORS: A call the batch cannot do without failed. The claim is released first, so the next
             pass may try again at once.
     """
     previous = existing.manifest.candidate if existing is not None and existing.manifest is not None else None
@@ -893,7 +929,7 @@ def build(api: BatchApi, members: list[Member], base: str, existing: BatchPr | N
         manifest = Manifest(base, tip, tuple(merged), now(), license_at=now(), rebuilds=rebuilds)
         number = _open_pr(api, manifest)
         dispatch_license(api, number, tip, log)
-    except mq.GhError:
+    except BATCH_ERRORS:
         _delete_quietly(api, lock, log)
         raise
     approved: set[str] = set()
@@ -966,6 +1002,11 @@ def watch_from_env(gh: mq.GhApi, wait: str, sleep: Callable[[float], None], log:
     log(f"run {run_id} still live after {WATCH_TRIES * WATCH_POLL_S:.0f}s; deciding anyway")
 
 
+def _run_live(gh: mq.GhApi, run_id: int) -> bool:
+    """Whether a workflow run is still live (queued, waiting for a runner, or running)."""
+    return (gh.rest("GET", f"repos/{mq.REPO}/actions/runs/{run_id}") or {}).get("status") in mq.LIVE_RUN_STATUSES
+
+
 def _live_gate_run(runs: list[dict]) -> int | None:
     live = [r for r in runs if r.get("event") == "pull_request" and r.get("status") in mq.LIVE_RUN_STATUSES
             and mq._workflow_name(r) in mq.GATE_WORKFLOWS]
@@ -1012,17 +1053,57 @@ def _rebuild_members(gh: mq.GhApi, manifest: Manifest, action: BatchAction, line
     return members
 
 
+@dataclass
+class _Progress:
+    """How far one batch pass got, for its error fallback.
+
+    Attributes:
+        read: The open batch PRs were read.
+        batch: A batch PR is open, or this pass may have opened one (a build started).
+        decisions: The decisions taken so far.
+    """
+
+    read: bool = False
+    batch: bool = False
+    decisions: list[tuple[int, mq.Action]] = field(default_factory=list)
+
+
+def _command_data(text: str) -> str:
+    """`text` escaped as a workflow command's data, so it stays one command (GitHub's own escaping)."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _warn(text: str, log: Callable[[str], None]) -> None:
+    """Show a batch-path error as a workflow warning and a line in the job summary."""
+    log(f"::warning title=Merge queue batch::{_command_data(text)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    try:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(f"**Merge queue batch:** {' '.join(text.split())}\n\n")
+    except OSError as exc:
+        log(f"  could not write the job summary: {exc}")
+
+
 def advance(gh: mq.GhApi, prs: list[mq.PrState], mode: str, batch: str | None, *,
             now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
             sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print,
             max_size: int | None = None, lander: bool | None = None,
-            run_id: str | None = None) -> list[tuple[int, mq.Action]] | None:
+            run_id: str | None = None, settled: set[int] | None = None) -> list[tuple[int, mq.Action]] | None:
     """One batch pass, called by `merge_queue.run` before its one-at-a-time pass.
 
-    Any GitHub error on the batch path abandons the batch (best-effort: the build's claim, the batch PR
-    and `queue/batch` go) and returns None, so the one-at-a-time pass still runs: batching never stops
-    the queue. An UNKNOWN front settled here is written back into `prs`, so that pass does not settle it
-    again.
+    Errors never stop the queue:
+
+    - a transient GitHub error (`merge_queue._transient`: an outage, a 5xx, a rate limit) keeps the batch.
+      With a batch open (or possibly opened by this pass) it returns the decisions so far, so the
+      one-at-a-time pass leaves the members alone, and wakes a watch kick to try again. With none, it
+      returns None and the one-at-a-time pass runs.
+    - any other error (BATCH_ERRORS) is shown as a workflow warning, abandons the batch (best-effort: the
+      build's claim, the batch PR and `queue/batch` go) and returns None, so the one-at-a-time pass runs.
+
+    An UNKNOWN front settled here is written back into `prs` and its number added to `settled`, so that
+    pass does not settle it again.
 
     Args:
         gh: The GitHub client (built-in token).
@@ -1035,6 +1116,7 @@ def advance(gh: mq.GhApi, prs: list[mq.PrState], mode: str, batch: str | None, *
         max_size: The largest batch (default: MERGE_QUEUE_BATCH_MAX).
         lander: Whether this run hands a landing to `queue-land` (default: MERGE_QUEUE_LANDER is set).
         run_id: Names this run's scratch branch (default: GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT).
+        settled: Receives the number of a front PR this pass settled (`merge_queue.settle_unknown`).
 
     Returns:
         The decisions when a batch owns this pass, or None to let the one-at-a-time pass run as usual.
@@ -1051,34 +1133,55 @@ def advance(gh: mq.GhApi, prs: list[mq.PrState], mode: str, batch: str | None, *
         lander = bool(os.environ.get(LANDER_ENV, "").strip())
     if run_id is None:
         run_id = f"{os.environ.get('GITHUB_RUN_ID', '0')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
+    progress = _Progress()
     try:
         return _advance(gh, prs, acting, max_size=max_size, lander=lander, run_id=run_id, now=now, sleep=sleep,
-                        log=log)
-    except mq.GhError as exc:
-        log(f"batch path failed ({exc}); the batch is abandoned and the one-at-a-time pass runs")
+                        log=log, progress=progress, settled=settled if settled is not None else set())
+    except BATCH_ERRORS as exc:
+        if isinstance(exc, mq.GhError) and mq._transient(exc):
+            log(f"batch path: transient GitHub error ({exc})")
+            if not acting or (progress.read and not progress.batch):
+                log("  no batch is open; the one-at-a-time pass runs")
+                return None
+            log("  the batch is kept, and a watch kick tries again")
+            watch_kick(_writer(gh), None, log)
+            return progress.decisions
+        _warn(f"the batch path failed ({type(exc).__name__}: {exc}); the batch is abandoned and the "
+              "one-at-a-time pass runs", log)
         if acting:
             _abandon(_writer(gh), log)
         return None
 
 
 def _abandon(api: BatchApi, log: Callable[[str], None]) -> None:
-    """After a batch-path error: close the batch PR if one is open, delete `queue/batch` (best-effort)."""
+    """After a batch-path error: close the batch PR, or delete a stale `queue/batch` (best-effort).
+
+    `queue/batch` is deleted only once the open PRs from it were read: deleting it closes any PR from it,
+    the queue's live batch PR or a person's.
+    """
     try:
-        existing, _foreign = read_batches(api)
+        existing, foreign = read_batches(api)
+    except BATCH_ERRORS as exc:
+        log(f"  best-effort abandon: the batch PRs could not be read ({exc}); {BATCH_BRANCH} is left alone")
+        return
+    try:
         if existing is not None:
             _close(api, existing, "the batch path hit an error; the one-at-a-time path takes over", log)
-            return
-    except mq.GhError as exc:
+        elif foreign:
+            log(f"  {BATCH_BRANCH} is left alone: {_refs(foreign)} is open from it")
+        else:
+            _delete_quietly(api, BATCH_BRANCH, log)
+    except BATCH_ERRORS as exc:
         log(f"  best-effort abandon failed: {exc}")
-    _delete_quietly(api, BATCH_BRANCH, log)
 
 
 def _advance(gh: mq.GhApi, prs: list[mq.PrState], acting: bool, *, max_size: int, lander: bool, run_id: str,
-             now: Callable[[], datetime], sleep: Callable[[float], None],
-             log: Callable[[str], None]) -> list[tuple[int, mq.Action]] | None:
-    """`advance` without its error fallback."""
+             now: Callable[[], datetime], sleep: Callable[[float], None], log: Callable[[str], None],
+             progress: _Progress, settled: set[int]) -> list[tuple[int, mq.Action]] | None:
+    """`advance` without its error fallback; records how far it got in `progress`."""
     line = mq.line_of(prs)
     existing, foreign = read_batches(gh)
+    progress.read, progress.batch = True, existing is not None or bool(foreign)
     if foreign:
         log(f"batching paused: {_refs(foreign)} is open from {BATCH_BRANCH} and was not opened by the queue")
         return None
@@ -1086,9 +1189,10 @@ def _advance(gh: mq.GhApi, prs: list[mq.PrState], acting: bool, *, max_size: int
         if line and line[0].merge_state == "UNKNOWN":
             # Right after a merge the next front is routinely UNKNOWN for a while: settle it here, as the
             # one-at-a-time pass would, or it would rebase the front alone before a batch was considered.
-            settled = mq.settle_unknown(gh, line[0], sleep)
-            line[0] = settled
-            prs[:] = [settled if p.number == settled.number else p for p in prs]
+            front = mq.settle_unknown(gh, line[0], sleep)
+            line[0] = front
+            prs[:] = [front if p.number == front.number else p for p in prs]
+            settled.add(front.number)
         members, skipped = plan_batch(line_infos(gh, line), max_size)
         for number, reason in skipped:
             log(f"#{number}: not batched: {reason}")
@@ -1099,6 +1203,7 @@ def _advance(gh: mq.GhApi, prs: list[mq.PrState], acting: bool, *, max_size: int
             return None
         api = _writer(gh)
         base = branch_tip(gh, mq.BASE) or ""
+        progress.batch = True  # from the claim on, a failed build may leave a batch PR open
         tip = build(api, members, base, None, rebuilds=0, now=now, sleep=sleep, log=log, run_id=run_id)
         if tip is None:
             return None
@@ -1109,18 +1214,26 @@ def _advance(gh: mq.GhApi, prs: list[mq.PrState], acting: bool, *, max_size: int
     manifest = existing.manifest
     api = _writer(gh)
     dev_tip = branch_tip(gh, mq.BASE) or ""
-    batch_tip = branch_tip(gh, BATCH_BRANCH)
+    landed = manifest is not None and dev_tip == manifest.candidate
+    batch_tip = None if landed else branch_tip(gh, BATCH_BRANCH)
     checks: tuple[mq.CheckRun, ...] = ()
     live_run = None
-    if manifest is not None and batch_tip == manifest.candidate:
+    land_live = False
+    if manifest is not None and not landed and batch_tip == manifest.candidate:
         live_run = _live_gate_run(mq.runs_on(gh, manifest.candidate))
         checks = mq.read_contexts(gh, manifest.candidate)
+        if manifest.land_attempts and manifest.land_run:
+            land_live = _run_live(gh, manifest.land_run)
     action = decide_batch(manifest, pr_head=existing.head_sha, batch_tip=batch_tip, dev_tip=dev_tip,
-                          line={p.number: p for p in line}, checks=checks, live_run=live_run, now=now())
+                          line={p.number: p for p in line}, checks=checks, live_run=live_run, now=now(),
+                          land_live=land_live)
     log(f"batch PR #{existing.number}: {action.kind} - {action.reason}")
     decisions = [_decision(existing.number, action)]
+    progress.decisions = decisions
     if not acting:
         return None
+    if action.kind == "landed":
+        return decisions
     if action.kind in ("watch", "license"):
         # Held runs the build's own polls missed. Only for a candidate that is still current: approving a
         # stale one's runs would start a CI cycle nobody can land.
@@ -1163,21 +1276,62 @@ def _advance(gh: mq.GhApi, prs: list[mq.PrState], acting: bool, *, max_size: int
                 log)
         return None
     if verdict.state:
-        log(f"  not handing over yet: {verdict.state[0]}")
+        holds = manifest.holds + 1
+        if holds >= HOLD_CAP:
+            go_solo(api, existing, BatchAction("solo", f"held from landing {holds} times: {verdict.state[0]}"), log)
+            return None
+        log(f"  not handing over yet ({holds} of {HOLD_CAP}): {verdict.state[0]}")
+        _update_manifest(api, existing.number, replace(manifest, holds=holds))
+        # Nothing else may wake the queue for a hold (a review or a label change does not).
+        watch_kick(api, None, log)
         return decisions
-    _update_manifest(api, existing.number, replace(manifest, land_at=now(), land_attempts=manifest.land_attempts + 1))
+    own_run = mq._own_run_id() or None
+    _update_manifest(api, existing.number, replace(manifest, land_at=now(), land_attempts=manifest.land_attempts + 1,
+                                                   land_run=own_run))
     _emit_land(manifest.candidate, log)
+    # A refused landing wakes nothing. This kick waits in the kick's concurrency group until this run,
+    # queue-land included, has finished, and then decides at once: landed, or hand over again, or solo.
+    watch_kick(api, own_run, log)
     return decisions
 
 
 # --- landing (the queue-land job) -------------------------------------------------------------------
 
 
-def required_contexts(gh: mq.GhApi) -> set[str]:
-    """Every context dev's active rules require."""
-    rules = mq._rest_pages(gh, f"repos/{mq.REPO}/rules/branches/{mq.BASE}")
+def dev_rules(gh: mq.GhApi) -> list[dict]:
+    """dev's active rules, from every ruleset that targets it."""
+    return mq._rest_pages(gh, f"repos/{mq.REPO}/rules/branches/{mq.BASE}")
+
+
+def required_contexts(rules: list[dict]) -> set[str]:
+    """Every context dev's rules require."""
     return {check["context"] for rule in rules if rule.get("type") == "required_status_checks"
             for check in rule["parameters"]["required_status_checks"]}
+
+
+def pr_rule_problems(rules: list[dict]) -> list[str]:
+    """What in dev's `pull_request` rules a batched (indirectly merged) PR would skip unjudged.
+
+    A parameter outside PR_RULE_PARAMETERS is one ADR-111 has not weighed. Of the known ones, thread
+    resolution and named required reviewers are not shown by `reviewDecision`, and a rule that does not
+    allow merge commits would be broken by the members' merge commits.
+    """
+    problems: list[str] = []
+    for rule in rules:
+        if rule.get("type") != "pull_request":
+            continue
+        params = rule.get("parameters") or {}
+        unknown = sorted(set(params) - PR_RULE_PARAMETERS)
+        if unknown:
+            problems.append(f"{mq.BASE}'s pull request rule has parameters the queue does not judge: {', '.join(unknown)}")
+        if params.get("required_review_thread_resolution"):
+            problems.append(f"{mq.BASE}'s pull request rule requires resolved review threads, which an indirect merge skips")
+        if params.get("required_reviewers"):
+            problems.append(f"{mq.BASE}'s pull request rule names required reviewers, which an indirect merge skips")
+        methods = params.get("allowed_merge_methods")
+        if methods is not None and "merge" not in methods:
+            problems.append(f"{mq.BASE}'s pull request rule does not allow merge commits, and each member lands as one")
+    return problems
 
 
 def candidate_chain(gh: mq.GhApi, manifest: Manifest) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -1200,10 +1354,39 @@ def candidate_chain(gh: mq.GhApi, manifest: Manifest) -> tuple[list[tuple[str, s
     return list(reversed(chain)), []
 
 
-def tree_problems(manifest: Manifest, merges: list[tuple[str, str, str]]) -> list[str]:
-    """Clone the candidate blobless and require every merge to be the clean merge of its parents."""
-    return batch_trees.candidate_problems(f"https://github.com/{mq.REPO}.git", BATCH_BRANCH, manifest.candidate,
-                                          merges, workdir=os.environ.get("RUNNER_TEMP") or None)
+def tree_problems(manifest: Manifest, merges: list[tuple[str, str, str]]) -> tuple[list[str], list[str]]:
+    """Clone the candidate blobless and require every merge to be the clean merge of its parents.
+
+    Returns:
+        The mismatches (the candidate is not what the queue built), and why it could not be checked at
+        all (git failed, timed out or hit the network; see batch_trees). At most one list is non-empty.
+    """
+    try:
+        return batch_trees.candidate_problems(f"https://github.com/{mq.REPO}.git", BATCH_BRANCH, manifest.candidate,
+                                              merges, workdir=os.environ.get("RUNNER_TEMP") or None), []
+    except batch_trees.TreeCheckError as exc:
+        return [], [f"the candidate's trees could not be checked ({exc})"]
+
+
+def _moved(gh: mq.GhApi, manifest: Manifest) -> tuple[list[str], dict[int, mq.PrState]]:
+    """What moved since the candidate was built: queue/batch, dev, or a member (disarmed, pushed).
+
+    Returns:
+        The problems, and each member PR as just read.
+    """
+    problems: list[str] = []
+    if branch_tip(gh, BATCH_BRANCH) != manifest.candidate:
+        problems.append(f"{BATCH_BRANCH} no longer points at the candidate")
+    if branch_tip(gh, mq.BASE) != manifest.base:
+        problems.append(f"{mq.BASE} moved since the candidate was built")
+    prs = {m.number: mq.read_pr(gh, m.number) for m in manifest.members}
+    for member in manifest.members:
+        pr = prs[member.number]
+        if pr.armed_at is None or pr.is_draft or not pr.same_repo or not pr.human_author:
+            problems.append(f"#{member.number} is no longer an armed, same-repo, user-authored, ready PR")
+        if pr.head_sha != member.head_sha:
+            problems.append(f"#{member.number} has a new head")
+    return problems, prs
 
 
 def verify_landing(gh: mq.GhApi, candidate: str, now: datetime) -> Verdict:
@@ -1211,7 +1394,8 @@ def verify_landing(gh: mq.GhApi, candidate: str, now: datetime) -> Verdict:
 
     All reads use the built-in token. GitHub enforces dev's required checks on the update itself; this
     is the queue's own check, so that nothing it did not build and see green is ever landed. The kick runs
-    it before the hand-over, and queue-land again before its write.
+    it before the hand-over, and queue-land again before its write. After the tree check (a clone, the
+    slow part) the branches and members are read once more, so the write follows a fresh read.
     """
     batch = read_batch(gh)
     if batch is None or batch.manifest is None:
@@ -1221,19 +1405,10 @@ def verify_landing(gh: mq.GhApi, candidate: str, now: datetime) -> Verdict:
         return Verdict(state=[f"the batch PR is at {batch.head_sha[:10]}, its manifest names "
                               f"{manifest.candidate[:10]}, and the job was asked to land {candidate[:10]}"])
     verdict = Verdict()
-    if branch_tip(gh, BATCH_BRANCH) != candidate:
-        verdict.state.append(f"{BATCH_BRANCH} no longer points at the candidate")
-    if branch_tip(gh, mq.BASE) != manifest.base:
-        verdict.state.append(f"{mq.BASE} moved since the candidate was built")
+    moved, prs = _moved(gh, manifest)
+    verdict.state.extend(moved)
     merges, chain = candidate_chain(gh, manifest)
     verdict.integrity.extend(chain)
-    prs = {m.number: mq.read_pr(gh, m.number) for m in manifest.members}
-    for member in manifest.members:
-        pr = prs[member.number]
-        if pr.armed_at is None or pr.is_draft or not pr.same_repo or not pr.human_author:
-            verdict.state.append(f"#{member.number} is no longer an armed, same-repo, user-authored, ready PR")
-        if pr.head_sha != member.head_sha:
-            verdict.state.append(f"#{member.number} has a new head")
     for number, info in member_infos(gh, list(prs.values())).items():
         reason = cheap_reason(info)
         if reason:
@@ -1243,12 +1418,19 @@ def verify_landing(gh: mq.GhApi, candidate: str, now: datetime) -> Verdict:
         state = mq.context_state([c for c in checks if c.context == name], now)
         if state != mq.PASSED:
             verdict.state.append(f"{name} is {state} on the candidate")
-    unknown = sorted(required_contexts(gh) - set(mq.ALL_CONTEXTS))
+    rules = dev_rules(gh)
+    unknown = sorted(required_contexts(rules) - set(mq.ALL_CONTEXTS))
     if unknown:
         verdict.state.append(f"{mq.BASE} requires contexts the queue does not judge: {', '.join(unknown)}")
+    verdict.state.extend(pr_rule_problems(rules))
     if not verdict:
         # Last, as the dearest check: a blobless clone of the candidate's history.
-        verdict.integrity.extend(tree_problems(manifest, merges))
+        mismatches, unchecked = tree_problems(manifest, merges)
+        verdict.integrity.extend(mismatches)
+        verdict.state.extend(unchecked)
+    if not verdict:
+        # The clone took a while: read again what may have moved meanwhile, just before the write.
+        verdict.state.extend(_moved(gh, manifest)[0])
     return verdict
 
 
@@ -1278,8 +1460,8 @@ def land(gh: mq.GhApi, land_api: BatchApi, candidate: str, now: datetime, log: C
     except mq.GhError as exc:
         if mq._transient(exc):
             raise
-        # Not a fast-forward (dev moved), or a rule GitHub enforces refused it. The kick's next decision
-        # sees the hand-over in the manifest and, dev unmoved past LAND_GRACE, sends the members solo.
+        # Not a fast-forward (dev moved), or a rule GitHub enforces refused it. The kick waiting behind
+        # this run sees the hand-over in the manifest: it hands over once more (LAND_TRIES), then solo.
         log(f"GitHub refused to fast-forward {mq.BASE} to {candidate[:10]}: {exc}")
         return False
     log(f"landed: {mq.BASE} fast-forwarded to {candidate[:10]}")
