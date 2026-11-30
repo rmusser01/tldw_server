@@ -1,11 +1,14 @@
 ---
 id: TASK-15866
 title: Keep OpenAPI route resolution with the connected server
-status: In Progress
+status: Done
 labels:
 - webui
 - api-client
 - reliability
+references:
+- https://github.com/rmusser01/tldw_server/pull/3834
+- https://github.com/rmusser01/tldw_server/pull/3732
 ---
 
 ## Description
@@ -25,6 +28,7 @@ Implement the WebUI audit finding TASK-15723.322. Delayed OpenAPI path or resolu
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Audit source: TASK-15723.322 on PR #3732. ADR required: no. This repairs the existing connection-local client cache without changing the API or adding a persistence rule.
 Verification: the four added regressions failed on dev, then passed alongside the TldwApiClient tests under the WebUI Vitest configuration (320/320). WebUI tsc --noEmit --incremental false, scoped ESLint and git diff --check passed. Bandit was invoked on the TS scope and reported no analyzable Python files. No API or documentation contract changed.
+Implementation PR #3834 targets dev. Native Chromium verified an actual WebUI client changing between two loopback HTTP schema servers: each received exactly one GET, the older caller finished with the first route, and subsequent lookups and the path set contained the second route. CI found 1,457 impacted WebUI files, triggering its direct-test rule; all four directly changed tests passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -35,10 +39,10 @@ Each server selection owns its OpenAPI path promise and resolved-route map. Call
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
