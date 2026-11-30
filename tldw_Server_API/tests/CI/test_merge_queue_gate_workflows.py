@@ -333,9 +333,13 @@ def test_the_kick_job_is_the_queue_job_reading_wait_run():
     job.pop("if")
     queue = _wf("merge-queue.yml")["jobs"]["queue"]
     steps = [dict(step) for step in queue["steps"]]
-    steps[1] = dict(steps[1], env={**steps[1]["env"], "WAIT_RUN": "${{ github.event.inputs.wait_run }}"})
+    # The kick also hands a green batch candidate to queue-land (TASK-15790), through its step output.
+    steps[1] = dict(steps[1], id="advance", env={
+        **steps[1]["env"], "WAIT_RUN": "${{ github.event.inputs.wait_run }}", "MERGE_QUEUE_LANDER": "queue-land",
+    })
     assert job == {"name": "Merge queue kick", "runs-on": "ubuntu-latest", "timeout-minutes": queue["timeout-minutes"],
-                   "permissions": queue["permissions"], "steps": steps}
+                   "permissions": queue["permissions"], "outputs": {"land": "${{ steps.advance.outputs.land }}"},
+                   "steps": steps}
     assert queue["timeout-minutes"] == 15, "a kick may wait 3 minutes and then re-run up to seven gates"
 
 

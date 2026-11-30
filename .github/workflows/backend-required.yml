@@ -921,6 +921,11 @@ jobs:
             tldw_Server_API/tests/CI/test_merge_queue_license_dispatch.py \
             tldw_Server_API/tests/CI/test_merge_queue_single_gate.py \
             tldw_Server_API/tests/CI/test_required_checks_workflow.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_plan.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_actions.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_guards.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_workflows.py \
+            tldw_Server_API/tests/CI/test_license_gate_batch.py \
             tldw_Server_API/tests/lint/test_function_size_ratchet.py \
             tldw_Server_API/tests/lint/test_charactersragdb_surface_ratchet.py \
             tldw_Server_API/tests/lint/test_http_usage_guard.py \

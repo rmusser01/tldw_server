@@ -21,6 +21,7 @@ PROTECTED_EXACT = frozenset(
         "LICENSE",
         "THIRD_PARTY_NOTICES.txt",
         "Helper_Scripts/ci/check_frontend_license_gate.py",
+        "Helper_Scripts/ci/license_gate_batch.py",
         ".github/workflows/frontend-license-gate.yml",
         ".github/workflows/frontend-required.yml",
         "tldw_Server_API/app/main.py",

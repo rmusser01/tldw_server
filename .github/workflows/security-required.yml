@@ -47,6 +47,9 @@ jobs:
       # read: the required check runs and the license commit status on the front PR's head.
       checks: read
       statuses: read
+    # A green batch candidate (TASK-15790): the commit queue-land fast-forwards dev to, or empty.
+    outputs:
+      land: ${{ steps.advance.outputs.land }}
     steps:
       - name: Checkout dev
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -54,8 +57,57 @@ jobs:
           ref: dev
           persist-credentials: false
       - name: Advance the queue
+        id: advance
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           WAIT_RUN: ${{ github.event.inputs.wait_run }}
+          MERGE_QUEUE_BATCH: ${{ vars.MERGE_QUEUE_BATCH }}
+          MERGE_QUEUE_BATCH_MAX: ${{ vars.MERGE_QUEUE_BATCH_MAX }}
+          MERGE_QUEUE_LANDER: queue-land
         run: python3 -m Helper_Scripts.ci.merge_queue
+
+  # Batch landing (TASK-15790, Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md).
+  # The only job anywhere that holds the merge queue App's token. It runs only after a kick on dev
+  # handed it a green candidate, only with batching on, and only in the merge-queue environment,
+  # whose deployment branch policy admits dev alone: no pull request run can reach the key. Its one
+  # write is a fast-forward of dev (never forced), which GitHub checks against dev's rules.
+  queue-land:
+    name: Merge queue land
+    needs: queue-kick
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/dev' &&
+      vars.MERGE_QUEUE == 'on' &&
+      vars.MERGE_QUEUE_BATCH == 'on' &&
+      needs.queue-kick.outputs.land != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: merge-queue
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Checkout dev
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: dev
+          persist-credentials: false
+      - name: Mint the landing token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ secrets.MQ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MQ_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Fast-forward dev to the green candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MQ_LAND_TOKEN: ${{ steps.app.outputs.token }}
+          CANDIDATE: ${{ needs.queue-kick.outputs.land }}
+          MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          MERGE_QUEUE_BATCH: ${{ vars.MERGE_QUEUE_BATCH }}
+        run: python3 -m Helper_Scripts.ci.merge_queue_batch land
