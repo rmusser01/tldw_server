@@ -146,7 +146,7 @@ async def test_control_run_cancel_duplicate_returns_already_applied(tmp_path):
     assert second.get("result") == "already_applied"
 
 
-# A run of a locked or deactivated owner is cancelled at its next step boundary (TASK-15771).
+# A run of a locked or deactivated owner is cancelled at its next step boundary (TASK-15851).
 
 _REAL_GET_ADAPTER = engine_mod.get_adapter
 

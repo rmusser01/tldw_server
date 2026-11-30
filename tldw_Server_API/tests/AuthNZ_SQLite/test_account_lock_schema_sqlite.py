@@ -1,4 +1,4 @@
-"""TASK-15679: the account-lock columns (migration 109, users write guard) and the lock rule; TASK-15771: the
+"""TASK-15679: the account-lock columns (migration 109, users write guard) and the lock rule; TASK-15851: the
 blocked-owner cache that pauses a locked or deactivated account's background work.
 
 The state tests (those taking ``lock_db``) also run against PostgreSQL: test_account_lock_postgres.py
@@ -692,7 +692,7 @@ async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
     assert await repo.email_in_use_by_another_user("Old@Example.COM", user_id=lock_db.user_id) is False
 
 
-# --- the blocked-owner cache (TASK-15771) -------------------------------------------------
+# --- the blocked-owner cache (TASK-15851) -------------------------------------------------
 # The first five tests run on PostgreSQL too (test_account_lock_postgres.py imports them). The others stay
 # SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline, the fork, a reset, an
 # invalidation and a thread that cannot start, none of which depends on the backend. No test sleeps or polls: they

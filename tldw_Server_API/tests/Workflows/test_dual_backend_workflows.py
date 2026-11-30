@@ -202,7 +202,7 @@ def test_step_attempt_contract_exists_on_both_backends(workflows_dual_backend_db
 
 
 def test_cancel_running_step_runs_cancels_only_the_runs_running_rows(workflows_dual_backend_db):
-    """One conditional statement: a step that finished meanwhile keeps its status and outputs (TASK-15771)."""
+    """One conditional statement: a step that finished meanwhile keeps its status and outputs (TASK-15851)."""
     backend_label, db = workflows_dual_backend_db
     run_id, other_run_id = f"run-sweep-{backend_label}", f"run-other-{backend_label}"
     for rid in (run_id, other_run_id):
