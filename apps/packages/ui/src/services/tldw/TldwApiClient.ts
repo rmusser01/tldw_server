@@ -2867,13 +2867,18 @@ export class TldwApiClientBase {
     profile_version?: string
     dry_run?: boolean
   }): Promise<UserProfileUpdateResponse> {
+    // A read started before or during the write may miss it, so neither is shared.
     forgetPendingProfilePreferenceReads()
-    return await this.request<UserProfileUpdateResponse>({
-      path: "/api/v1/users/me/profile",
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+    try {
+      return await this.request<UserProfileUpdateResponse>({
+        path: "/api/v1/users/me/profile",
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      })
+    } finally {
+      forgetPendingProfilePreferenceReads()
+    }
   }
 
   async getCurrentUserStorageQuota(): Promise<CurrentUserStorageQuotaResponse> {
@@ -3039,14 +3044,19 @@ export class TldwApiClientBase {
     options?: ScopedRequestOptions
   ): Promise<UserProfileUpdateResponse> {
     const normalizedCharacterId = normalizeDefaultCharacterPreferenceId(characterId)
-    forgetPendingProfilePreferenceReads()
     if (options?.requestScope) {
-      return bgRequest<UserProfileUpdateResponse>({
-        path: "/api/v1/users/me/profile", method: "PATCH",
-        ...requestScopeFields(options.requestScope),
-        abortSignal: options.signal,
-        body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
-      })
+      // A read started before or during the write may miss it, so neither is shared.
+      forgetPendingProfilePreferenceReads()
+      try {
+        return await bgRequest<UserProfileUpdateResponse>({
+          path: "/api/v1/users/me/profile", method: "PATCH",
+          ...requestScopeFields(options.requestScope),
+          abortSignal: options.signal,
+          body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
+        })
+      } finally {
+        forgetPendingProfilePreferenceReads()
+      }
     }
     return await this.updateCurrentUserProfile({
       updates: [
