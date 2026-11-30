@@ -264,16 +264,15 @@ export class PageAssistDatabase {
    * previous reduce() over the PK-ordered `history_id` scan.
    */
   private async newestMessageByHistoryId(historyId: string): Promise<Message | undefined> {
-    const newest = await db.messages
+    const newestKey = await db.messages
       .where('[history_id+createdAt]')
       .between([historyId, -Infinity], [historyId, Infinity])
-      .last();
-    if (!newest) return undefined;
-    const firstOfTie = await db.messages
+      .lastKey();
+    if (!newestKey) return undefined;
+    return db.messages
       .where('[history_id+createdAt]')
-      .equals([historyId, newest.createdAt])
+      .equals(newestKey)
       .first();
-    return firstOfTie ?? newest;
   }
 
   private async historyMetadataEntry(historyId: string): Promise<{
@@ -299,7 +298,7 @@ export class PageAssistDatabase {
     messageCount: number;
     lastMessage?: { content: string; role: string; createdAt: number };
   }> {
-    return this.historyMetadataEntry(historyId);
+    return db.transaction('r', db.messages, () => this.historyMetadataEntry(historyId));
   }
 
   async getHistoriesWithMetadata(historyIds: string[], scope?: OnDeviceHistoryScope, options?: OnDeviceHistoryReadOptions): Promise<Map<string, {
