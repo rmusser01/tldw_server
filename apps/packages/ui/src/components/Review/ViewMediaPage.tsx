@@ -1668,6 +1668,7 @@ const MediaPageContent: React.FC = () => {
                 totalCount={search.activeTotalCount}
                 loadedCount={displayResults.length}
                 isLoading={search.isLoading || search.isFetching}
+                showFirstIngestTutorial={isEmptyLibrary}
                 hasActiveFilters={hasActiveFilters}
                 searchQuery={search.query}
                 onClearSearch={() => {
