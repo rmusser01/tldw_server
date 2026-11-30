@@ -60,6 +60,7 @@ from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
     validate_prompt_text_fields,
 )
 from tldw_Server_API.app.core.LLM_Calls.routing import InMemoryRoutingDecisionStore
+from tldw_Server_API.app.core.Prompt_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.Prompt_Management.prompt_improvement import (
     PROMPT_IMPROVEMENT_LIMITS,
     PromptImprovementError,
@@ -1122,6 +1123,19 @@ async def delete_keyword(
 
 # === Export Endpoints ===
 
+def _read_prompt_export(path: str) -> str | None:
+    """Encode a completed export and release its file on every response path."""
+    if path == "None":
+        return None
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as output:
+            return base64.b64encode(output.read()).decode("utf-8")
+    finally:
+        remove_prompt_export(path)
+
+
 @router.get(
     "/export",
     response_model=schemas.ExportResponse, # Returns message and base64 content
@@ -1142,7 +1156,7 @@ async def export_prompts_api(
     try:
         # Use the standalone function from prompts_interop (or Prompts_DB_v2)
         # It needs the db_instance.
-        status_msg, file_path_or_content = _Prompts_Interop.db_export_prompts_formatted(
+        status_msg, file_path = _Prompts_Interop.db_export_prompts_formatted(
             db_instance=db, # Pass the user-specific DB instance
             export_format=export_format,
             filter_keywords=filter_keywords,
@@ -1154,20 +1168,11 @@ async def export_prompts_api(
             markdown_template_name=markdown_template_name
         )
 
-        if file_path_or_content == "None" or not os.path.exists(file_path_or_content):
+        file_b64 = _read_prompt_export(file_path)
+        if file_b64 is None:
             if "No prompts found" in status_msg:
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Export failed")
-
-        with open(file_path_or_content, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
-
-        # Clean up the temporary file
-        try:
-            os.remove(file_path_or_content)
-        except OSError as e_remove:
-            logger.warning(f"Could not remove temporary export file {file_path_or_content}: {e_remove}")
 
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
 
@@ -1192,18 +1197,12 @@ async def export_keywords_api(
 ):
     try:
         status_msg, file_path = _Prompts_Interop.db_export_prompt_keywords_to_csv(db_instance=db)
-        if file_path == "None" or not os.path.exists(file_path):
+        file_b64 = _read_prompt_export(file_path)
+        if file_b64 is None:
             if "Successfully exported 0 active prompt keywords" in status_msg or "No active keywords found" in status_msg : # Adjusted condition for empty export
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Keyword export failed")
 
-        with open(file_path, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
-        try:
-            os.remove(file_path)
-        except OSError as e:
-            logger.debug(f"Failed to remove temporary export file {file_path}: {e}")
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
     except DatabaseError as e:
         raise map_db_error_to_http(e, default_detail="Database error during keyword export.") from e

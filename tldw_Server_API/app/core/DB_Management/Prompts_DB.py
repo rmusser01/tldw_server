@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 from tldw_Server_API.app.core.exceptions import PromptsConflictError as ConflictError
 from tldw_Server_API.app.core.exceptions import PromptsDatabaseError as DatabaseError
 from tldw_Server_API.app.core.exceptions import ServicePromptRevisionConflict
+from tldw_Server_API.app.core.Prompt_Management.prompt_export_files import markdown_member_names, private_export_file
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.keyword_identity import (
     dedupe_keywords,
@@ -2838,20 +2839,14 @@ def load_prompt_details_for_ui(db_instance: PromptsDatabase, prompt_name: str) -
 
 
 def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, str]:
+    """Return the status and caller-owned CSV path, or the existing failure sentinel."""
     import csv
-    import os
-    import tempfile
-    from datetime import datetime
 
     if not isinstance(db_instance, PromptsDatabase):
         raise TypeError("db_instance must be a PromptsDatabase object.")  # noqa: TRY003
 
     logging.debug(f"export_prompt_keywords_to_csv from DB: {db_instance.db_path_str}")
     try:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        temp_dir = tempfile.gettempdir()
-        file_path = os.path.join(temp_dir, f'prompt_keywords_export_{timestamp}.csv')
-
         # Query to get keywords with associated prompt info (names, authors, counts)
         # This requires joining Prompts, PromptKeywordsTable, PromptKeywordLinks
         query = """
@@ -2870,7 +2865,10 @@ def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, st
         cursor = db_instance.execute_query(query)
         results = cursor.fetchall()
 
-        with open(file_path, 'w', newline='', encoding='utf-8') as csvfile:
+        status_msg = f"Successfully exported {len(results)} active prompt keywords to CSV."
+        with private_export_file(
+            "prompt_keywords_export_", ".csv", status_msg, mode="w", newline="", encoding="utf-8"
+        ) as csvfile:
             writer = csv.writer(csvfile)
             writer.writerow(['Keyword', 'Associated Prompts', 'Number of Prompts', 'Authors'])
             for row in results:
@@ -2881,9 +2879,7 @@ def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, st
                     row['authors'] or ''
                 ])
 
-        status_msg = f"Successfully exported {len(results)} active prompt keywords to CSV."
-        logging.info(status_msg)
-        return status_msg, file_path  # noqa: TRY300
+            return status_msg, csvfile.name
 
     except (DatabaseError, sqlite3.Error) as e:
         error_msg = f"Database error exporting keywords: {e}"
@@ -2932,11 +2928,9 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                              include_associated_keywords: bool = True, # Renamed for clarity
                              markdown_template_name: Optional[str] = "Basic Template" # Name of template
                              ) -> tuple[str, str]:
+    """Return the status and caller-owned CSV or ZIP path for selected prompts."""
     import csv
-    import os
-    import tempfile
-    import zipfile  # For markdown if multiple files
-    from datetime import datetime
+    import zipfile
 
     if not isinstance(db_instance, PromptsDatabase):
         raise TypeError("db_instance must be a PromptsDatabase object.")  # noqa: TRY003
@@ -3000,11 +2994,7 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                 prompt_dict['keywords_list'] = db_instance.fetch_keywords_for_prompt(prompt_dict['id'], include_deleted=False)
 
         # --- Perform Export ---
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file_path = "None"
-
         if export_format == 'csv':
-            temp_csv_file = os.path.join(tempfile.gettempdir(), f'prompts_export_{timestamp}.csv')
             header_row = ['Name', 'UUID'] # Start with common fields
             if include_author: header_row.append('Author')  # noqa: E701
             if include_details: header_row.append('Details')  # noqa: E701
@@ -3012,7 +3002,10 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
             if include_user: header_row.append('User Prompt')  # noqa: E701
             if include_associated_keywords: header_row.append('Keywords')  # noqa: E701
 
-            with open(temp_csv_file, 'w', newline='', encoding='utf-8') as csvfile:
+            status_msg = f"Successfully exported {len(prompts_data)} prompts to CSV."
+            with private_export_file(
+                "prompts_export_", ".csv", status_msg, mode="w", newline="", encoding="utf-8"
+            ) as csvfile:
                 writer = csv.writer(csvfile)
                 writer.writerow(header_row)
                 for p_data in prompts_data:
@@ -3024,13 +3017,9 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                     if include_associated_keywords:
                         row_to_write.append(', '.join(p_data.get('keywords_list', [])))
                     writer.writerow(row_to_write)
-            output_file_path = temp_csv_file
-            status_msg = f"Successfully exported {len(prompts_data)} prompts to CSV."
+                return status_msg, csvfile.name
 
         elif export_format == 'markdown':
-            temp_zip_dir = tempfile.mkdtemp()
-            zip_file_path = os.path.join(tempfile.gettempdir(), f'prompts_export_markdown_{timestamp}.zip')
-
             templates = {
                 "Basic Template": """# {name} ({uuid})
 {author_section}
@@ -3064,8 +3053,13 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
             }
             chosen_template_str = templates.get(markdown_template_name, templates["Basic Template"])
 
-            with zipfile.ZipFile(zip_file_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-                for p_data in prompts_data:
+            names = markdown_member_names(prompt["name"] for prompt in prompts_data)
+            status_msg = f"Successfully exported {len(prompts_data)} prompts to Markdown in a ZIP file."
+            with (
+                private_export_file("prompts_export_markdown_", ".zip", status_msg) as output,
+                zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zipf,
+            ):
+                for p_data, name in zip(prompts_data, names, strict=True):
                     author_sec = f"**Author**: {p_data['author']}" if include_author and p_data.get('author') else ""
                     details_sec = f"**Details**: {p_data['details']}" if include_details and p_data.get('details') else ""
                     system_sec = f"**System Prompt**:\n```\n{p_data['system_prompt']}\n```" if include_system and p_data.get('system_prompt') else ""
@@ -3084,19 +3078,11 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                         keywords_section=keywords_sec
                     ).strip() # Clean up extra newlines if sections are empty
 
-                    safe_filename = re.sub(r'[^\w\-_ \.]', '_', p_data['name']) + ".md"
-                    md_file_path_in_zip_dir = os.path.join(temp_zip_dir, safe_filename)
-                    with open(md_file_path_in_zip_dir, 'w', encoding='utf-8') as md_file:
-                        md_file.write(md_content)
-                    zipf.write(md_file_path_in_zip_dir, arcname=safe_filename)
+                    zipf.writestr(name, md_content)
 
-            output_file_path = zip_file_path
-            status_msg = f"Successfully exported {len(prompts_data)} prompts to Markdown in a ZIP file."
+                return status_msg, output.name
         else:
             raise ValueError(f"Unsupported export_format: {export_format}. Must be 'csv' or 'markdown'.")  # noqa: TRY003, TRY301
-
-        logging.info(status_msg)
-        return status_msg, output_file_path  # noqa: TRY300
 
     except (DatabaseError, sqlite3.Error, ValueError) as e:
         error_msg = f"Error exporting prompts: {e}"
