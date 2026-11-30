@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     truncate_text_hard,
     word_count,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import (
@@ -217,8 +218,7 @@ class ReadingArchiveService:
         timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
         safe_title = _safe_filename_fragment(title, max_len=40)
         filename = f"reading_archive_{item_id}_{safe_title}_{timestamp}.md"
-        outputs_dir = DatabasePaths.get_user_outputs_dir(self.user_id)
-        await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
+        outputs_dir = await asyncio.to_thread(DatabasePaths.get_user_outputs_dir, self.user_id)
         path = outputs_dir / filename
 
         metadata = {
@@ -721,6 +721,8 @@ class ReadingService:
                     body_text=archive_text,
                     media_item_id=item_row.media_id,
                 )
+            except DatabaseError:
+                archive_error = "archive_failed:storage_unavailable"
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 archive_error = f"archive_failed:{exc}"
             meta_patch: dict[str, object] = {"archive_requested": True}

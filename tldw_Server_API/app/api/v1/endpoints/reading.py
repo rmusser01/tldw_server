@@ -70,6 +70,7 @@ from tldw_Server_API.app.core.Collections.reading_import_jobs import (
 )
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
@@ -1343,7 +1344,7 @@ async def create_reading_archive(
     except OutputFileWriteError as exc:
         logger.error("reading_archive_write_failed")
         raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+    except (*_READING_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.error("reading_archive_db_failed")
         raise HTTPException(status_code=500, detail="reading_archive_db_failed") from exc
 

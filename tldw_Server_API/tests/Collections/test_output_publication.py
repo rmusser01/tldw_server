@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import outputs, reading
 from tldw_Server_API.app.core.Collections import reading_service
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Watchlists import briefing_fulfillment
@@ -213,6 +213,68 @@ def test_same_title_manual_outputs_and_failed_variant_keep_independent_bytes(sto
     assert db.list_output_artifacts()[1] == 2
 
 
+def test_rejected_audio_registration_removes_only_this_request(store, client, monkeypatch):
+    db, directory = store
+    template = db.create_output_template("Field notes", "briefing_markdown", "md", "{{ note }}", None, False)
+    request = {"template_id": template.id, "title": "Daily notes", "data": {"note": "Prior notes"}}
+    prior = client.post("/api/v1/outputs", json=request)
+    assert prior.status_code == 200
+    original = {path.name: path.read_bytes() for path in directory.iterdir()}
+    register = db.create_output_artifact
+
+    def fail_audio(**kwargs):
+        if kwargs["type_"] == "tts_audio":
+            raise DatabaseError("simulated database failure")
+        return register(**kwargs)
+
+    async def render_audio(**kwargs):
+        kwargs["path"].write_bytes(b"generated audio")
+
+    monkeypatch.setattr(db, "create_output_artifact", fail_audio)
+    monkeypatch.setattr(outputs_service, "_write_tts_audio_file", render_audio)
+    failure = client.post("/api/v1/outputs", json={**request, "generate_tts": True})
+    assert failure.status_code == 500
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == original
+    assert db.list_output_artifacts()[1] == 1
+    assert failure.json()["detail"] == "db_insert_failed"
+
+
+@pytest.mark.parametrize("automatic", [True, False], ids=["save", "explicit"])
+def test_archive_registration_error_retains_saved_item_and_prior_bytes(store, client, monkeypatch, automatic):
+    db, directory = store
+    item = _item(db, "saved reading item")
+    url = f"/api/v1/reading/items/{item.id}/archive"
+    prior = client.post(url, json={"source": "text", "format": "md"})
+    assert prior.status_code == 200
+    original = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    def fail(**kwargs):
+        raise DatabaseError("simulated database failure")
+
+    monkeypatch.setattr(db, "create_output_artifact", fail)
+    if automatic:
+        response = client.post(
+            "/api/v1/reading/save",
+            json={
+                "url": "https://example.org/another",
+                "title": "Another item",
+                "content": "Still saved",
+                "archive_mode": "always",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["has_archive_copy"] is False
+        detail = client.get(f"/api/v1/reading/items/{response.json()['id']}")
+        assert detail.json()["text"] == "Still saved"
+        assert "simulated database failure" not in detail.text
+    else:
+        response = client.post(url, json={"source": "text", "format": "md"})
+        assert response.status_code == 500
+        assert response.json()["detail"] == "reading_archive_db_failed"
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == original
+    assert db.list_output_artifacts()[1] == 1
+
+
 def test_published_media_metadata_uses_downloadable_filename(store, client, monkeypatch):
     db, directory = store
     saved = []
@@ -394,7 +456,7 @@ async def test_actual_watchlist_worker_recovers_after_failed_publication(store, 
     )
 
     def reject_registration(**kwargs):
-        raise RuntimeError("registration unavailable")
+        raise DatabaseError("registration unavailable")
 
     write_text = Path.write_text
 
@@ -428,6 +490,13 @@ async def test_actual_watchlist_worker_recovers_after_failed_publication(store, 
     row = db.get_output_artifact(retry.output_id)
     assert "No qualifying new material" in (directory / row.storage_path).read_text()
     assert len(list(directory.iterdir())) == 1
+
+    next_run = await run_watchlist_job(1, job.id)
+    next_occurrence = watch.get_briefing_occurrence_for_run(next_run["run_id"])
+    assert next_occurrence.output_id != retry.output_id
+    next_row = db.get_output_artifact(next_occurrence.output_id)
+    assert next_row.storage_path != row.storage_path
+    assert {path.name for path in directory.iterdir()} == {row.storage_path, next_row.storage_path}
 
 
 @pytest.mark.asyncio

@@ -359,7 +359,7 @@ async def create_output(
                     run_id=payload.run_id,
                     media_item_id=None,
                 )
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS as exc:
+            except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
                 logger.error("outputs row insert failed")
                 raise HTTPException(status_code=500, detail="db_insert_failed") from exc
 
@@ -392,7 +392,7 @@ async def create_output(
                 logger.warning("failed to cleanup output file")
             try:
                 cdb.delete_output_artifact(oid, hard=True)
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
+            except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
                 logger.warning("failed to cleanup output row")
 
     def _resolve_variant_template(template_id: int | None, template_type: str, detail: str):
@@ -482,7 +482,7 @@ async def create_output(
         _cleanup_outputs()
         logger.error("outputs file write failed")
         raise HTTPException(status_code=500, detail="write_failed") from exc
-    except _OUTPUTS_NONCRITICAL_EXCEPTIONS as e:
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError) as e:
         _cleanup_outputs()
         logger.error("outputs.create failed")
         raise HTTPException(status_code=500, detail="output_create_failed") from e

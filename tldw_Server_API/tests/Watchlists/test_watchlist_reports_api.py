@@ -193,7 +193,8 @@ def _seed_report_case(client: TestClient) -> dict:
     }
 
 
-def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, monkeypatch):
+@pytest.mark.parametrize("failure", ["sidecar-write", "metadata-registration"])
+def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, monkeypatch, failure):
     from datetime import datetime
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -250,7 +251,15 @@ def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, m
         _resolve_output_path_for_user(user_id, filename).write_bytes(b"partial evidence")
         raise OSError("interrupted report snapshot")
 
-    monkeypatch.setattr(watchlists, "_write_report_snapshot_for_user", interrupt_snapshot)
+    def reject_metadata(*args, **kwargs):
+        from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+        raise DatabaseError("simulated database failure")
+
+    if failure == "sidecar-write":
+        monkeypatch.setattr(watchlists, "_write_report_snapshot_for_user", interrupt_snapshot)
+    else:
+        monkeypatch.setattr(CollectionsDatabase, "update_output_artifact_metadata", reject_metadata)
     failed = client.post(
         "/api/v1/watchlists/outputs",
         json={
