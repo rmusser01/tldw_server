@@ -219,11 +219,6 @@ _EMBEDDINGS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
-# ============================================================================
-# Embeddings Implementation Import (Safe/Lazy)
-# Avoid hard-failing on import so non-embedding tests can import the app.
-# ============================================================================
-
 
 # Safely get or create metrics
 def get_or_create_counter(name, description, labelnames):

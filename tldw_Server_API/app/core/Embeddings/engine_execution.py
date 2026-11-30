@@ -29,6 +29,7 @@ try:
 except ImportError:
     _REDIS_ERRORS = ()
 
+# The members of the endpoint's tuple of the same name; a failed engine import must not stop the app from loading.
 _EMBEDDINGS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     HTTPException,
     CircuitBreakerError,
