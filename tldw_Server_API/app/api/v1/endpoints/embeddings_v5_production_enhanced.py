@@ -1,13 +1,7 @@
-# embeddings_v5_production_enhanced.py
-# Enhanced version with circuit breaker pattern and improved error recovery
-"""
-Production-ready OpenAI-compatible embeddings API with circuit breaker.
+"""OpenAI-compatible embeddings routes: request and response mapping only.
 
-Key enhancements over v5:
-- Circuit breaker pattern for fault tolerance
-- Improved connection cleanup on failures
-- Better error recovery mechanisms
-- Enhanced monitoring and observability
+Execution lives in ``core/Embeddings`` (``provider_runtime``, ``request_policy``, ``request_execution``,
+``engine_execution``) and the request flows in ``api/v1/utils/embeddings_requests.py`` (ADR-110).
 """
 
 from __future__ import annotations
@@ -95,11 +89,6 @@ orchestrator_summary_failures_total = get_or_create_counter(
     'Total number of summary failures (fallbacks returned)',
     []
 )
-
-
-# ============================================================================
-# Configuration and Constants
-# ============================================================================
 
 
 EMBEDDING_MODEL_WARMUP_FAILED_DETAIL = "Warmup failed"
@@ -254,11 +243,6 @@ router = APIRouter(
     },
     lifespan=_embeddings_router_lifespan,
 )
-
-# ============================================================================
-# Helper Functions
-# ============================================================================
-
 
 # ---------------------------------------------------------------------------
 # On-demand vector compaction (admin only)

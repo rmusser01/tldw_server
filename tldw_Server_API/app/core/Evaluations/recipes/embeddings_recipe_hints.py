@@ -36,18 +36,14 @@ _LOCALISH_PROVIDERS = {
 _REMOTE_PROVIDERS_REQUIRING_KEYS = {
     "openai",
     "cohere",
-    "voyage",
     "jina",
-    "mistral",
     "google",
     "azure",
 }
 _PROVIDER_ENV_KEYS = {
     "openai": ("OPENAI_API_KEY",),
     "cohere": ("COHERE_API_KEY",),
-    "voyage": ("VOYAGE_API_KEY", "VOYAGEAI_API_KEY"),
     "jina": ("JINA_API_KEY", "JINAAI_API_KEY"),
-    "mistral": ("MISTRAL_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
     "azure": ("AZURE_OPENAI_API_KEY",),
 }

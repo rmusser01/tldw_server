@@ -186,7 +186,7 @@
   "core/Embeddings/dlq_crypto.py": {"reads": 3, "import_time": 0, "reason": null},
   "core/Embeddings/jobs_adapter.py": {"reads": 5, "import_time": 0, "reason": null},
   "core/Embeddings/media_embeddings.py": {"reads": 4, "import_time": 0, "reason": null},
-  "core/Embeddings/provider_runtime.py": {"reads": 10, "import_time": 8, "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR D)"},
+  "core/Embeddings/provider_runtime.py": {"reads": 8, "import_time": 6, "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR D)"},
   "core/Embeddings/rate_limiter.py": {"reads": 13, "import_time": 0, "reason": null},
   "core/Embeddings/redis_pipeline.py": {"reads": 7, "import_time": 0, "reason": null},
   "core/Embeddings/request_execution.py": {"reads": 2, "import_time": 0, "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"},

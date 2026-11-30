@@ -14,7 +14,7 @@ class EngineEmbeddingsMixin:
     async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
         vectors = await request["run_engine"](request)
         return {
-            # A non-list value passes through so the endpoint's validation answers 502.
+            # A non-list value passes through so provider_runtime's validation answers 502.
             "data": [{"index": i, "embedding": vector} for i, vector in enumerate(vectors)]
             if isinstance(vectors, list)
             else vectors,

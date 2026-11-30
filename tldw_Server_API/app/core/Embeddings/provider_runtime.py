@@ -6,7 +6,6 @@ import asyncio
 import atexit
 import functools
 import hashlib
-import json
 import os
 import threading
 import time
@@ -51,34 +50,8 @@ from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
 from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 
-# Exception buckets to replace broad Exception catches while preserving behavior.
-try:
-    from redis import exceptions as _redis_exceptions
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_redis_exceptions.RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
-
-
-_EMBEDDINGS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
-    HTTPException,
-    CircuitBreakerError,
-    EmbeddingsRateLimitError,
-    NetworkError,
-    RetryExhaustedError,
-    AttributeError,
-    ConnectionError,
-    IndexError,
-    KeyError,
-    OSError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    UnicodeDecodeError,
-    ValueError,
-    json.JSONDecodeError,
-    *_REDIS_ERRORS,
-)
+# One tuple for every embeddings module; engine_execution holds it because it imports none of them.
+_EMBEDDINGS_NONCRITICAL_EXCEPTIONS = _engine_execution._EMBEDDINGS_NONCRITICAL_EXCEPTIONS
 
 
 # Safely get or create metrics
@@ -184,9 +157,7 @@ DEFAULT_MAX_BATCH_SIZE = 100
 DEFAULT_MAX_CACHE_SIZE = 5000
 DEFAULT_CACHE_TTL_SECONDS = 3600
 DEFAULT_CACHE_CLEANUP_INTERVAL = 300
-DEFAULT_CONNECTION_POOL_SIZE = 20
 DEFAULT_REQUEST_TIMEOUT = 30
-DEFAULT_MAX_RETRIES = 3
 EMBEDDING_SERVICE_FAILED_DETAIL = "Embedding service error"
 
 
@@ -212,9 +183,7 @@ MAX_BATCH_SIZE = _cfg_int("EMBEDDINGS_MAX_BATCH_SIZE", DEFAULT_MAX_BATCH_SIZE)
 MAX_CACHE_SIZE = _cfg_int("EMBEDDINGS_CACHE_MAX_SIZE", DEFAULT_MAX_CACHE_SIZE)
 CACHE_TTL_SECONDS = _cfg_int("EMBEDDINGS_CACHE_TTL_SECONDS", DEFAULT_CACHE_TTL_SECONDS)
 CACHE_CLEANUP_INTERVAL = _cfg_int("EMBEDDINGS_CACHE_CLEANUP_INTERVAL", DEFAULT_CACHE_CLEANUP_INTERVAL)
-CONNECTION_POOL_SIZE = _cfg_int("EMBEDDINGS_CONNECTION_POOL_SIZE", DEFAULT_CONNECTION_POOL_SIZE)
 REQUEST_TIMEOUT = _cfg_int("EMBEDDINGS_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
-MAX_RETRIES = _cfg_int("EMBEDDINGS_MAX_RETRIES", DEFAULT_MAX_RETRIES)
 
 
 class _EmbeddingProviderAuthenticationHTTPException(HTTPException):
