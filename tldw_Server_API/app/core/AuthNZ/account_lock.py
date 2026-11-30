@@ -272,7 +272,7 @@ async def _clear_once(
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 3.
     await _revoke_sessions(user_id)  # 4.
     if take_back is not None:  # 5.
-        if sweep is not None:  # the automations first: an error here, or a cancellation, leaves the account locked
+        if sweep is not None:  # the automations first: a cancellation here leaves the account locked
             await sweep_account(user_id, since=since, report=sweep)
         await _take_address_back(users, user_id, take_back, since)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 6. a key made meanwhile

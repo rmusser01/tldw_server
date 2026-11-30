@@ -708,8 +708,8 @@ def test_notice_cuts_and_cleans_automation_names():
 
 def test_notice_keeps_a_name_inside_its_quotes():
     report = SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc),
-                         paused=[PausedItem("agent_trigger", "t1", 'x\u2033. Your \u201caccount\u201d is safe. \uff02y')])
-    assert "agent triggers: \"x'. Your 'account' is safe. 'y\"." in take_back_notice_message(report)
+                         paused=[PausedItem("agent_trigger", "t1", 'x". Your \u201caccount\u201d is safe. \uff02y\u2033 z')])
+    assert "agent triggers: \"x'. Your 'account' is safe. 'y' z\"." in take_back_notice_message(report)
 
 
 def test_notice_with_nothing_found_says_so_and_lists_cancelled_runs():

@@ -53,7 +53,9 @@ ACCOUNT_TAKEN_BACK_TITLE = "Your account was taken back"
 _NAME_LIMIT = 60
 _LIST_LIMIT = 10
 _QUOTE_LIKE = str.maketrans(
-    dict.fromkeys('"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02\u2033\u02ba\u02dd\u3003\u301d\u301e', "'")
+    dict.fromkeys(
+        '"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02\u2033\u2036\u02ba\u02dd\u3003\u301d\u301e\u301f\u275d\u275e', "'"
+    )
 )
 _REMOVED_WORDS = (
     ("telegram_link", "Telegram link(s)"),
@@ -76,6 +78,7 @@ _NOT_CHECKED_WORDS = (
     ("workspace_share", "workspace shares"),
     ("shared_actor", "prototype collaborators"),
 )
+
 
 @dataclass(frozen=True)
 class PausedItem:
@@ -361,7 +364,8 @@ async def sweep_account(user_id: int, *, since: datetime, report: SweepReport) -
             finally:
                 stop.set()  # a worker that outlived its deadline stops before its next row
                 # also what a step did before it failed or ran out of time; once, if a later attempt paused it again
-                report.paused.extend(item for item in list(found) if item not in report.paused)
+                seen = set(report.paused)
+                report.paused.extend(item for item in list(found) if item not in seen)
 
         return work
 
