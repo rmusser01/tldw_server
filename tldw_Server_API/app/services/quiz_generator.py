@@ -1902,7 +1902,6 @@ async def generate_quiz_from_sources(
             }
 
         metrics.phase = "validation"
-        content, evidence = _prepare_quiz_evidence(evidence)
         if is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM:
             questions = _build_test_mode_questions(
                 evidence=evidence,
@@ -1952,6 +1951,7 @@ async def generate_quiz_from_sources(
             result["osce_stations"] = []
             return result
 
+        content, evidence = _prepare_quiz_evidence(evidence)
         prompt_question_count = max(2, num_questions) if normalized_profile == "emq" else num_questions
         prompt = _format_quiz_generation_prompt(
             num_questions=prompt_question_count,
