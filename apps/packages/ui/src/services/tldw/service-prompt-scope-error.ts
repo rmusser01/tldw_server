@@ -129,6 +129,8 @@ export const isServicePromptRequestPath = (
   const documentChatsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/chat-conversations(\/[^/]+)?$/.exec(pathname)
   if (documentChatsPath) return requestMethod === (documentChatsPath[1] ? "PUT" : "GET")
   if (pathname === "/api/v1/chats/import" && requestMethod === "POST") return true
+  if (pathname === "/api/v1/reading/import") return requestMethod === "POST"
+  if (/^\/api\/v1\/reading\/import\/jobs\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "GET"
   const annotationsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/annotations(?:\/(sync|[A-Za-z0-9_-]+))?$/.exec(pathname)
   if (annotationsPath) {
     if (!annotationsPath[1]) return ["GET", "POST"].includes(requestMethod)
