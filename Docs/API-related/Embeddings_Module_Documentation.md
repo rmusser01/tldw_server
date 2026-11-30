@@ -365,7 +365,7 @@ Rate limiting is disabled by default. When enabled via RG policies, the create-e
 
 ### Adding a New Provider (engine path)
 
-The current engine implements OpenAI, HuggingFace, ONNX, and Local API. Additional providers (Cohere, Google, Mistral, Voyage) are scaffolded in configuration but not yet wired end-to-end in the engine.
+The current engine implements OpenAI, HuggingFace, ONNX, and Local API. Cohere and Google are also supported. Mistral and Voyage are listed but not implemented: an embeddings request for them is refused with a 400 ("Provider '<name>' not implemented"), and a media embedding job for them fails without retry.
 
 To add a new provider end-to-end:
 

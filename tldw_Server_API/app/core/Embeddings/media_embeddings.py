@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 
 # Default embedding settings
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -222,6 +223,15 @@ async def generate_embeddings_for_media(
     user_id: str = "1"
 ) -> dict[str, Any]:
     """Generate embeddings for media content"""
+    unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
+    if unimplemented:
+        return {
+            "status": "error",
+            "message": unimplemented,
+            "error": unimplemented,
+            "embedding_count": 0,
+            "chunks_processed": 0,
+        }
     request_metadata = {"user_id": str(user_id)}
     try:
         from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_batch_async

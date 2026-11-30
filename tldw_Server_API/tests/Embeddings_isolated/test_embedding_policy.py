@@ -8,6 +8,7 @@ from tldw_Server_API.app.core.Embeddings.embedding_policy import (
     map_model_for_provider,
     resolve_fallback_chain,
     supports_openai_dimensions,
+    unimplemented_provider_message,
     validate_dimensions_request,
 )
 from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
@@ -280,3 +281,25 @@ def test_enforce_policy_classifies_provider_before_dimensions():
             settings_fallback_model_map=None,
         )
     assert unsupported_exc.value.code == "provider_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        (None, None, None),
+        (" Voyage ", None, "Provider 'voyage' not implemented"),
+        ("openai", None, None),
+        ("mlx", None, None),
+        ("huggingface", "voyage:voyage-3", "Provider 'voyage' not implemented"),
+    ],
+)
+def test_unimplemented_provider_message(provider, model, expected):
+    assert unimplemented_provider_message(provider, model) == expected
+
+
+def test_fallback_chain_skips_unimplemented_providers():
+    assert resolve_fallback_chain(
+        "openai", settings_fallback_chain={"openai": ["voyage", "huggingface"]}
+    ) == ["openai", "huggingface"]
+    assert resolve_fallback_chain("voyage") == ["voyage"]
+    assert resolve_fallback_chain("openai", settings_fallback_chain={"openai": ["mlx"]}) == ["openai", "mlx"]

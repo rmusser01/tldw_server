@@ -39,6 +39,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import (
     FALLBACK_EMBEDDING_MODEL,
     _allow_zero_embeddings_for_media,
@@ -608,6 +609,9 @@ async def _handle_embedding_job(
     chunk_overlap: int,
     root_uuid: str | None,
 ) -> dict[str, Any]:
+    unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
+    if unimplemented:
+        raise EmbeddingsJobError(unimplemented, retryable=False)
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
     chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
@@ -849,6 +853,9 @@ async def _handle_content_job(
     chunk_overlap: int,
     root_uuid: str | None,
 ) -> dict[str, Any]:
+    unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
+    if unimplemented:
+        raise EmbeddingsJobError(unimplemented, retryable=False)
     collection_name = payload.get("collection_name")
     document_id = payload.get("document_id")
     has_collection_name = bool(collection_name)

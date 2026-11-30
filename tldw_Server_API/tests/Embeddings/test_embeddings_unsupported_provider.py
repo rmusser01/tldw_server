@@ -1,4 +1,6 @@
 import os
+from unittest.mock import MagicMock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -20,6 +22,17 @@ def _testing_env():
         app.dependency_overrides.pop(get_request_user, None)
 
 
+@pytest.fixture(autouse=True)
+def _offline_tokenizer(monkeypatch):
+    """/embeddings counts tokens before policy; a cold tiktoken cache would download."""
+
+    class _Enc:
+        def encode(self, text, *args, **kwargs):
+            return list(range(len(str(text).split()) or 1))
+
+    monkeypatch.setattr("tiktoken.encoding_for_model", lambda *a, **k: _Enc())
+
+
 @pytest.fixture
 def client():
     with TestClient(app) as c:
@@ -39,18 +52,71 @@ def _override_user(admin=False):
 
 
 @pytest.mark.unit
-def test_unsupported_provider_returns_501(client):
-     # Ensure admin bypass does not affect behavior (use non-admin)
+@pytest.mark.parametrize("provider", ["mistral", "voyage", "mlx"])
+def test_unsupported_provider_returns_400(client, provider):
+    # Ensure admin bypass does not affect behavior (use non-admin)
     app.dependency_overrides[get_request_user] = _override_user(admin=False)
-    # request with an enum-known but not implemented provider (mistral)
     r = client.post(
         "/api/v1/embeddings",
-        headers={"x-provider": "mistral"},
-        json={"input": "hello", "model": "mistral-embed"}
+        headers={"x-provider": provider},
+        json={"input": "hello", "model": f"{provider}-unsupported-embed"},
     )
-    assert r.status_code == 501
-    body = r.json()
-    assert "not implemented" in body.get("detail", "").lower()
+    assert r.status_code == 400
+    assert "not implemented" in r.json().get("detail", "").lower()
+
+
+@pytest.mark.unit
+def test_orchestrator_unsupported_provider_returns_400(client, monkeypatch):
+    monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
+    app.dependency_overrides[get_request_user] = _override_user(admin=False)
+    r = client.post(
+        "/api/v1/embeddings",
+        headers={"x-provider": "voyage"},
+        json={"input": "hello", "model": "voyage-orchestrator-embed"},
+    )
+    assert r.status_code == 400
+    assert "not implemented" in r.json().get("detail", "").lower()
+
+
+@pytest.mark.unit
+def test_model_info_for_an_unimplemented_provider_is_a_400(client):
+    app.dependency_overrides[get_request_user] = _override_user(admin=False)
+    r = client.get("/api/v1/embeddings/models/voyage-3?provider=voyage")
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Provider 'voyage' not implemented"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["mistral", "voyage"])
+async def test_batch_function_refuses_an_unimplemented_provider(provider):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        create_embeddings_batch_async,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await create_embeddings_batch_async(texts=["x"], provider=provider, model_id="m")
+    assert exc.value.status_code == 400
+    assert exc.value.detail == f"Provider '{provider}' not implemented"
+
+
+@pytest.mark.unit
+def test_create_collection_refuses_an_unimplemented_provider(client, monkeypatch):
+    manager = MagicMock()
+    manager.client.get_collection.side_effect = ValueError("missing")
+    manager.client.create_collection.side_effect = AssertionError("collection must not be created")
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", lambda *a, **k: manager
+    )
+    app.dependency_overrides[get_request_user] = _override_user(admin=False)
+    r = client.post(
+        "/api/v1/embeddings/collections",
+        json={"name": "c", "embedding_model": "voyage-3", "provider": "voyage"},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Provider 'voyage' not implemented"
 
 
 @pytest.mark.unit
@@ -63,7 +129,7 @@ def test_unsupported_provider_is_classified_before_invalid_dimensions(client):
         json={"input": "hello", "model": "mistral-embed", "dimensions": 5000},
     )
 
-    assert r.status_code == 501
+    assert r.status_code == 400
     assert "not implemented" in r.json().get("detail", "").lower()
 
 
@@ -95,7 +161,7 @@ def test_batch_unsupported_provider_is_classified_before_invalid_dimensions(clie
         },
     )
 
-    assert r.status_code == 501
+    assert r.status_code == 400
     assert "not implemented" in r.json().get("detail", "").lower()
 
 

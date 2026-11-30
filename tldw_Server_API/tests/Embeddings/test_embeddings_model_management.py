@@ -332,3 +332,25 @@ def test_list_models_reflects_disallowed_models(restore_embedding_settings):
         app.dependency_overrides.pop(get_request_user, None)
         app.dependency_overrides.pop(auth_deps.get_auth_principal, None)
         os.environ.pop("TESTING", None)
+
+
+@pytest.mark.parametrize("action", ["warmup", "download"])
+def test_warmup_and_download_refuse_unimplemented_providers(restore_embedding_settings, action):
+    os.environ["TESTING"] = "true"
+    try:
+        settings["ALLOWED_EMBEDDING_PROVIDERS"] = None
+        settings["ALLOWED_EMBEDDING_MODELS"] = None
+        app.dependency_overrides[get_request_user] = _override_admin_user
+        app.dependency_overrides[auth_deps.get_auth_principal] = _principal_override(2, True)
+        client = _client()
+        r = client.post(
+            f"/api/v1/embeddings/models/{action}",
+            json={"model": "voyage-3", "provider": "voyage"},
+            headers=_csrf_headers(),
+        )
+        assert r.status_code == 400
+        assert r.json()["detail"] == "Provider 'voyage' not implemented"
+    finally:
+        app.dependency_overrides.pop(get_request_user, None)
+        app.dependency_overrides.pop(auth_deps.get_auth_principal, None)
+        os.environ.pop("TESTING", None)

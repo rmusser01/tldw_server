@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 RECIPE_ID = "embeddings_model_selection"
@@ -451,6 +452,10 @@ def _classify_candidate(
 ) -> tuple[str, str | None]:
     if not provider or not model:
         return "unknown", "Provider and model are required."
+
+    unimplemented = unimplemented_provider_message(provider)
+    if unimplemented:
+        return "disallowed_provider", f"{unimplemented} for embeddings."
 
     policy_enforced = should_enforce_embedding_policy(user)
     allowed_providers = get_allowed_embedding_providers()

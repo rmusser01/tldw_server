@@ -293,9 +293,9 @@ deployment:
 #
 # Optional:
 #   - COHERE_API_KEY: Cohere API key (if using Cohere)
-#   - VOYAGE_API_KEY: Voyage API key (if using Voyage)
+#   - VOYAGE_API_KEY: Voyage API key (not implemented for embeddings; requests answer 400)
 #   - GOOGLE_API_KEY: Google API key (if using Google)
-#   - MISTRAL_API_KEY: Mistral API key (if using Mistral)
+#   - MISTRAL_API_KEY: Mistral API key (not implemented for embeddings; requests answer 400)
 #   - LOCAL_API_KEY: Local API key (if using local provider)
 #   - REDIS_URL: Redis connection URL (if using Redis cache)
 #   - LOG_LEVEL: Logging level (DEBUG/INFO/WARNING/ERROR)

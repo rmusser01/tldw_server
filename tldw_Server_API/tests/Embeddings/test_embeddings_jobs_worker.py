@@ -588,3 +588,39 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
 
     assert ("complete", "user-707", 707) not in call_order
     assert captured["error"] == ("user-707", 707, "root update failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, job_type):
+    root_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("voyage-3", "voyage"))
+    monkeypatch.setattr(
+        jobs_worker,
+        "_update_root_job",
+        lambda root_uuid, **kwargs: root_calls.append({"root": root_uuid, **kwargs}),
+    )
+    monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", lambda **_kw: None)
+
+    job = {
+        "job_type": job_type,
+        "owner_user_id": "user-1",
+        "payload": {
+            "media_id": 5,
+            "root_job_uuid": "root-1",
+            "embedding_model": "voyage-3",
+            "embedding_provider": "voyage",
+            "content": "text",
+        },
+    }
+
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
+        await jobs_worker._handle_job(job)
+
+    assert excinfo.value.retryable is False
+    assert str(excinfo.value) == "Provider 'voyage' not implemented"
+    assert root_calls == [{"root": "root-1", "status": "failed", "error": "Provider 'voyage' not implemented"}]

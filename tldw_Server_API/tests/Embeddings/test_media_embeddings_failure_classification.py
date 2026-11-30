@@ -220,3 +220,25 @@ async def test_generation_failure_sanitizes_outer_error_log(monkeypatch):
     assert result["message"] == "Failed to generate embeddings"
     assert result["error"] == "Embedding generation failed"
     logger_stub.error.assert_called_once_with("Error generating embeddings")
+
+
+@pytest.mark.asyncio
+async def test_generate_embeddings_for_media_refuses_an_unimplemented_provider(monkeypatch):
+    def _no_chunking(*_args, **_kwargs):
+        raise AssertionError("an unimplemented provider must be refused before chunking")
+
+    monkeypatch.setattr(media_embeddings, "chunk_media_content", _no_chunking)
+
+    result = await media_embeddings.generate_embeddings_for_media(
+        media_id=11,
+        media_content={"media_item": {}, "content": {"content": "hello"}},
+        embedding_model="voyage:voyage-3",
+        embedding_provider="huggingface",
+        chunk_size=1000,
+        chunk_overlap=200,
+        user_id="tenant-1",
+    )
+
+    assert result["status"] == "error"
+    assert result["message"] == "Provider 'voyage' not implemented"
+    assert result["embedding_count"] == 0

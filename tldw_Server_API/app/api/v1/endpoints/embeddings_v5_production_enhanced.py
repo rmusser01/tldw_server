@@ -722,9 +722,7 @@ MAX_RETRIES = _cfg_int("EMBEDDINGS_MAX_RETRIES", DEFAULT_MAX_RETRIES)
 EMBEDDINGS_PROVIDERS_REQUIRE_KEY = {
     "openai",
     "cohere",
-    "voyage",
     "google",
-    "mistral",
 }
 
 _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
@@ -1406,7 +1404,7 @@ router = APIRouter(
 )
 
 
-# Implemented provider set for 501 guard
+# Implemented provider set for the "not implemented" guard
 IMPLEMENTED_PROVIDERS = {"openai", "huggingface", "onnx", "local_api", "cohere", "google"}
 
 
@@ -2292,7 +2290,7 @@ def _policy_error_to_http(exc: EmbeddingPolicyError) -> HTTPException:
             pass
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message)
     if exc.code == "provider_unsupported":
-        return HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=exc.message)
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
 
 
@@ -2417,15 +2415,6 @@ def build_provider_config(
         if api_url:
             config["api_url"] = api_url
         return config
-    elif provider == EmbeddingProvider.VOYAGE:
-        config = {
-            "provider": "voyage",
-            "model_name_or_path": model,
-            "api_key": api_key or _config.settings.get("VOYAGE_API_KEY"),
-        }
-        if api_url:
-            config["api_url"] = api_url
-        return config
     elif provider == EmbeddingProvider.GOOGLE:
         configured_key = api_key or _config.settings.get("GOOGLE_API_KEY")
         config = {
@@ -2438,15 +2427,6 @@ def build_provider_config(
         )
         if resolved_api_url:
             config["api_url"] = resolved_api_url
-        return config
-    elif provider == EmbeddingProvider.MISTRAL:
-        config = {
-            "provider": "mistral",
-            "model_name_or_path": model,
-            "api_key": api_key or _config.settings.get("MISTRAL_API_KEY"),
-        }
-        if api_url:
-            config["api_url"] = api_url
         return config
     elif provider == EmbeddingProvider.ONNX:
         return {
@@ -2822,6 +2802,12 @@ async def create_embeddings_with_circuit_breaker(
         )
         raise
 
+def _refuse_unimplemented_provider(provider: str) -> None:
+    message = embedding_policy_core.unimplemented_provider_message(provider)
+    if message:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+
 async def create_embeddings_batch_async(
     texts: list[str],
     provider: str,
@@ -2860,6 +2846,7 @@ async def create_embeddings_batch_async(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown provider: {provider}"
         ) from None
+    _refuse_unimplemented_provider(provider)
 
     try:
         _validate_dimensions_request(provider, model_id or "", dimensions)
@@ -3786,7 +3773,7 @@ def _embedding_domain_error_to_http(exc: EmbeddingDomainError) -> HTTPException 
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message)
 
     if exc.code == "provider_unsupported":
-        return HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=exc.message)
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)
 
     if exc.code == "provider_rate_limited" or isinstance(exc, EmbeddingRateLimitError):
         headers = None
@@ -5077,6 +5064,7 @@ async def get_embedding_model_info(
 
     if not is_model_allowed(resolved_provider, model):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not available")
+    _refuse_unimplemented_provider(resolved_provider)
 
     user_metadata = _build_user_metadata(current_user)
 
@@ -5431,6 +5419,7 @@ async def create_collection(
 
     metadata = payload.metadata.copy() if isinstance(payload.metadata, dict) else {}
     model, provider = _resolve_model_and_provider(payload.embedding_model, payload.provider)
+    _refuse_unimplemented_provider(provider)
 
     if payload.embedding_model:
         metadata.setdefault("embedding_model", model)
