@@ -554,12 +554,12 @@ async def test_sqlite_dependency_execution_runs_in_order(test_config):
 
 
 @pytest.mark.asyncio
-async def test_postgres_dependency_execution_runs_in_order(tmp_path):
-    """Ensure Postgres backend handles dependent tasks (skips if unavailable)."""
+async def test_postgres_dependency_execution_runs_in_order(tmp_path, request):
+    """Run dependent tasks against the configured or fixture-provisioned database."""
     pytest.importorskip("asyncpg")
     dsn = os.getenv("SCHEDULER_TEST_POSTGRES_URL")
     if not dsn:
-        pytest.skip("SCHEDULER_TEST_POSTGRES_URL not configured")
+        dsn = request.getfixturevalue("pg_temp_db")["dsn"]
 
     config = SchedulerConfig(
         database_url=dsn,
@@ -569,11 +569,7 @@ async def test_postgres_dependency_execution_runs_in_order(tmp_path):
     )
 
     scheduler = Scheduler(config)
-    try:
-        await scheduler.start(start_workers=True)
-    except Exception as exc:
-        await scheduler.stop()
-        pytest.skip(f"Postgres backend unavailable: {exc}")
+    await scheduler.start(start_workers=True)
 
     try:
         registry = get_registry()
@@ -824,7 +820,7 @@ async def test_postgresql_enqueue_normalizes_pending_tasks_to_queued() -> None:
 
     await backend.enqueue(task)
 
-    insert_args = connection.fetchrow_calls[0][1]
+    insert_args = connection.executemany_calls[0][1][0]
     assert insert_args[4] == TaskStatus.QUEUED.value
 
     await backend.bulk_enqueue([
@@ -832,7 +828,7 @@ async def test_postgresql_enqueue_normalizes_pending_tasks_to_queued() -> None:
         Task(handler="test.handler", payload={"value": 3}, metadata=DEFAULT_METADATA),
     ])
 
-    bulk_values = connection.executemany_calls[0][1]
+    bulk_values = connection.executemany_calls[1][1]
     assert [value[4] for value in bulk_values] == [
         TaskStatus.QUEUED.value,
         TaskStatus.QUEUED.value,
