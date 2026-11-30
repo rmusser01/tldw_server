@@ -154,6 +154,7 @@ Reranker:
 2. Wire strategy selection through the pipeline.
 3. Expose only stable knobs in `UnifiedRAGRequest` and batch schema.
 4. Add tests for ordering, truncation, score metadata, and failure fallback.
+5. Keep model weights separate from request settings such as `top_k`. Each local loader retains up to four model configurations per server process and shares concurrent loads for the same configuration. A failed load can be retried. Async callers offload synchronous factories, and each loaded model runs inference serially on its own worker. Already-running inference can finish after a request is cancelled.
 
 Query expansion:
 
