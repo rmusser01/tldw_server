@@ -13,7 +13,8 @@ import {
 } from "lucide-react"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { useTranslate } from "@/hooks/document-workspace/useTranslate"
-import { useDocumentTTS } from "@/hooks/document-workspace/useDocumentTTS"
+import type { UseDocumentTTSReturn } from "@/hooks/document-workspace/useDocumentTTS"
+import { DocumentNarrationConsumer } from "./DocumentNarration"
 import { useMediaQuery, useMobile } from "@/hooks/useMediaQuery"
 import type { AnnotationColor } from "../types"
 import { HIGHLIGHT_COLORS, TARGET_LANGUAGES } from "../config"
@@ -32,14 +33,21 @@ type SelectionMenu = "highlight" | "ask-ai"
 
 const selectionMenuClass = "document-selection-menu"
 
-export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
+export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = (props) => (
+  <DocumentNarrationConsumer>
+    {(player) => <SelectionActions {...props} player={player} />}
+  </DocumentNarrationConsumer>
+)
+
+const SelectionActions = ({
   documentId,
   text,
   position,
   onClose,
   epubCfi,
-  pdfPage
-}) => {
+  pdfPage,
+  player
+}: TextSelectionPopoverProps & { player: UseDocumentTTSReturn }) => {
   const { t } = useTranslation(["option", "common"])
   const popoverRef = useRef<HTMLDivElement>(null)
   const focusOrigin = useRef<HTMLElement | null>(null)
@@ -53,7 +61,7 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
   const [positionReady, setPositionReady] = useState(false)
 
   const { mutateAsync: translate, isPending: translating } = useTranslate()
-  const { speak, state: ttsState, stop: stopTTS } = useDocumentTTS()
+  const { speak, state: ttsState, stop: stopTTS } = player
 
   const [workspaceAuthority] = useState(() => useDocumentWorkspaceStore.getState().workspaceAuthority)
   const [{ currentPage, currentPercentage, currentChapterTitle }] = useState(() => {
@@ -216,7 +224,8 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
     }
   ]
 
-  const listening = ttsState.isPlaying && ttsState.currentText === text
+  const listening = ttsState.currentText === text &&
+    (ttsState.isLoading || ttsState.isPlaying || ttsState.isPaused)
   const handleListen = () => {
     if (!isCurrentDocument()) return
     if (listening) stopTTS()
@@ -312,7 +321,7 @@ export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = ({
       {action(
         listening ? t("option:documentWorkspace.stopListening", "Stop listening") : t("option:documentWorkspace.listen", "Listen"),
         listening ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />,
-        { onClick: handleListen, loading: ttsState.isLoading }
+        { onClick: handleListen, "aria-busy": listening && ttsState.isLoading }
       )}
     </>
   )
