@@ -1585,20 +1585,33 @@ def test_audiobook_worker_fails_on_m4b_packaging_error(
     assert projects[0].status == "failed"
 
 
-def test_audiobook_worker_time_stretch_scales_alignment(
+@pytest.mark.parametrize("outcome", ["published", "replacement-failed", "conversion-failed"])
+def test_audiobook_worker_time_stretch_keeps_audio_and_alignment_together(
     user_base_dir,
     jobs_db_path,
     fake_tts,
     monkeypatch,
+    outcome,
 ):
     monkeypatch.setenv("AUDIOBOOK_TIME_STRETCH_MAX_RATIO", "1.2")
     called = {}
 
     async def _fake_time_stretch(input_path, output_path, speed_ratio):
         called["ratio"] = speed_ratio
-        output_path.write_bytes(input_path.read_bytes())
-        return True
+        called["staged"] = output_path
+        output_path.write_bytes(b"STRETCHED")
+        return outcome != "conversion-failed"
 
+    real_replace = Path.replace
+
+    def replace(staged, target):
+        if staged == called.get("staged"):
+            called["original_at_replace"] = target.is_file()
+            if outcome == "replacement-failed":
+                raise PermissionError("replacement temporarily unavailable")
+        return real_replace(staged, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
     monkeypatch.setattr(
         audiobook_jobs_worker.AudioConverter,
         "time_stretch",
@@ -1637,16 +1650,82 @@ def test_audiobook_worker_time_stretch_scales_alignment(
     )
 
     assert called.get("ratio") == pytest.approx(1.1, rel=1e-6)
+    if outcome != "conversion-failed":
+        assert called["original_at_replace"]
+    assert not called["staged"].exists()
+    assert job_manager.get_job(int(job["id"]))["status"] == "completed"
 
     collections_db = CollectionsDatabase(user_id)
     outputs, _total = collections_db.list_output_artifacts(job_id=int(job["id"]), limit=50, offset=0)
-    alignment_rows = [row for row in outputs if row.type == "audiobook_alignment"]
-    assert alignment_rows
-
     outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
-    payload = json.loads((outputs_dir / alignment_rows[0].storage_path).read_text(encoding="utf-8"))
-    words = payload.get("words") or []
-    assert words
-    assert words[0]["end_ms"] == 455
-    if len(words) > 1:
-        assert words[1]["end_ms"] == 909
+    audio, = [row for row in outputs if row.type == "audiobook_audio"]
+    alignment, = [row for row in outputs if row.type == "audiobook_alignment"]
+    assert (outputs_dir / audio.storage_path).read_bytes() == (b"STRETCHED" if outcome == "published" else b"FAKEAUDIO")
+    payload = json.loads((outputs_dir / alignment.storage_path).read_text(encoding="utf-8"))
+    assert [word["end_ms"] for word in payload["words"]] == ([455, 909] if outcome == "published" else [500, 1000])
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "directory", "unreadable"])
+def test_audiobook_artifact_requires_a_readable_regular_file(user_base_dir, monkeypatch, unavailable):
+    db = CollectionsDatabase(1)
+    outputs_dir = DatabasePaths.get_user_outputs_dir(1)
+    file_path = outputs_dir / "unavailable.mp3"
+    if unavailable == "directory":
+        file_path.mkdir(parents=True)
+    elif unavailable == "unreadable":
+        outputs_dir.mkdir(parents=True, exist_ok=True)
+        file_path.write_bytes(b"audio")
+        real_open = os.open
+
+        def deny_audio_read(path, *args, **kwargs):
+            if path == file_path:
+                raise PermissionError("cannot open the audio")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", deny_audio_read)
+    quota = audiobook_jobs_worker.AudiobookArtifactQuota(limit_bytes=100_000)
+    with pytest.raises(audiobook_jobs_worker.AudiobookJobError, match="audiobook_output_unavailable"):
+        audiobook_jobs_worker._create_output_and_link(
+            db,
+            output_type="audiobook_audio",
+            title="Chapter",
+            format_="mp3",
+            storage_path="unavailable.mp3",
+            metadata_json=None,
+            job_id=1,
+            project_db_id=None,
+            outputs_dir=outputs_dir,
+            quota_tracker=quota,
+        )
+    assert db.list_output_artifacts(job_id=1)[1] == 0
+    assert quota.used_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_overlapping_chapter_stretches_clean_up_only_their_own_stage(tmp_path, monkeypatch):
+    chapter = tmp_path / "chapter.mp3"
+    chapter.write_bytes(b"original")
+    written = asyncio.Event()
+    release = asyncio.Event()
+    stages = []
+
+    async def convert(source, target, ratio):
+        stages.append(target)
+        if ratio == 1.2:
+            target.write_bytes(b"finished conversion")
+            written.set()
+            await release.wait()
+            return True
+        return False
+
+    monkeypatch.setattr(AudioConverter, "time_stretch", staticmethod(convert))
+    first = asyncio.create_task(audiobook_jobs_worker._time_stretch_chapter(chapter, 1.2))
+    try:
+        await asyncio.wait_for(written.wait(), timeout=3)
+        assert not await audiobook_jobs_worker._time_stretch_chapter(chapter, 1.1)
+    finally:
+        release.set()
+    assert await first
+    assert len(set(stages)) == 2
+    assert list(tmp_path.iterdir()) == [chapter]
+    assert chapter.read_bytes() == b"finished conversion"

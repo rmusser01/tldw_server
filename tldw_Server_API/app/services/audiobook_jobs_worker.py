@@ -4,6 +4,8 @@ import asyncio
 import contextlib
 import json
 import os
+import stat
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -923,6 +925,23 @@ def _load_voice_profile(
     )
 
 
+async def _time_stretch_chapter(base_path: Path, speed_ratio: float) -> bool:
+    """Replace a chapter's audio only when its optional conversion succeeds."""
+    published = False
+    try:
+        # Keep each conversion on the destination filesystem and isolate concurrent attempts.
+        with tempfile.TemporaryDirectory(
+            dir=base_path.parent, prefix=".stretch-", ignore_cleanup_errors=True
+        ) as directory:
+            stage = Path(directory) / base_path.name
+            if await AudioConverter.time_stretch(base_path, stage, speed_ratio):
+                stage.replace(base_path)
+                published = True
+    except OSError as exc:
+        logger.debug("Audiobook time-stretch filesystem error ({})", type(exc).__name__)
+    return published
+
+
 def _create_output_and_link(
     collections_db: CollectionsDatabase,
     *,
@@ -933,30 +952,32 @@ def _create_output_and_link(
     metadata_json: str | None,
     job_id: int | None,
     project_db_id: int | None,
-    outputs_dir: Path | None = None,
+    outputs_dir: Path,
     quota_tracker: AudiobookArtifactQuota | None = None,
 ) -> CollectionsDatabase.OutputArtifactRow:
     normalized_path = collections_db.resolve_output_storage_path(storage_path)
-    size_bytes: int | None = None
-    file_path: Path | None = None
-    if outputs_dir is not None:
-        file_path = outputs_dir / normalized_path
+    file_path = outputs_dir / normalized_path
+    try:
+        # Open for reading before publishing. A special file must not block this worker.
+        descriptor = os.open(file_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         try:
-            size_bytes = file_path.stat().st_size
-        except FileNotFoundError:
-            logger.warning("audiobook output missing for quota check: {}", normalized_path)
-        except OSError as exc:
-            logger.warning("audiobook output stat failed: {} error={}", normalized_path, exc)
+            info = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as exc:
+        raise AudiobookJobError("audiobook_output_unavailable") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise AudiobookJobError("audiobook_output_unavailable")
+    size_bytes = info.st_size
 
-    if quota_tracker is not None and size_bytes is not None:
+    if quota_tracker is not None:
         try:
             quota_tracker.check_add(size_bytes)
         except AudiobookJobError:
-            if file_path is not None:
-                try:
-                    file_path.unlink()
-                except OSError as exc:
-                    logger.warning("audiobook output cleanup failed: {} error={}", file_path, exc)
+            try:
+                file_path.unlink()
+            except OSError as exc:
+                logger.warning("audiobook output cleanup failed: {} error={}", file_path, exc)
             raise
 
     metadata_json = _merge_metadata_with_bytes(metadata_json, size_bytes)
@@ -969,9 +990,9 @@ def _create_output_and_link(
         metadata_json=metadata_json,
         job_id=job_id,
     )
-    if quota_tracker is not None and size_bytes is not None:
+    if quota_tracker is not None:
         quota_tracker.apply_add(size_bytes)
-    if size_bytes is not None and output_type.startswith("audiobook_"):
+    if output_type.startswith("audiobook_"):
         try:
             collections_db.update_audiobook_output_usage(size_bytes)
         except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS as exc:
@@ -1587,38 +1608,16 @@ async def process_audiobook_job(
                 chapter_audio_paths.append(base_path)
 
                 if time_stretch_ratio:
-                    stretched_path = base_path.with_name(f"{base_path.stem}_stretch{base_path.suffix}")
-                    ok_stretch = await AudioConverter.time_stretch(
-                        base_path,
-                        stretched_path,
-                        time_stretch_ratio,
-                    )
-                    if ok_stretch:
-                        replaced = False
-                        with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
-                            base_path.unlink(missing_ok=True)
-                        try:
-                            stretched_path.replace(base_path)
-                            replaced = True
-                        except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS:
-                            replaced = False
-                        if not replaced:
-                            logger.warning(
-                                'audiobook worker: time-stretch replace failed for {}',
-                                chapter.chapter_id,
-                            )
-                            with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
-                                stretched_path.unlink(missing_ok=True)
-                        if replaced and alignment_payload:
-                            alignment_model = AlignmentPayload(**alignment_payload)
-                            alignment_model = scale_alignment_payload(alignment_model, time_stretch_ratio)
-                            alignment_payload = alignment_model.model_dump()
-                    else:
+                    if not await _time_stretch_chapter(base_path, time_stretch_ratio):
                         logger.warning(
-                            'audiobook worker: time-stretch failed for {} (ratio={})',
+                            'audiobook worker: keeping original audio and timing for {} (stretch ratio={})',
                             chapter.chapter_id,
                             time_stretch_ratio,
                         )
+                    elif alignment_payload:
+                        alignment_model = AlignmentPayload(**alignment_payload)
+                        alignment_model = scale_alignment_payload(alignment_model, time_stretch_ratio)
+                        alignment_payload = alignment_model.model_dump()
 
                 if effective_per_chapter:
                     if base_format not in SUPPORTED_TTS_FORMATS:
