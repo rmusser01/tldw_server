@@ -9,7 +9,7 @@ from typing import Any
 
 import bcrypt
 
-from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
+from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo, share_token_expiry
 
 
 class ShareTokenService:
@@ -117,20 +117,12 @@ class ShareTokenService:
             if candidate.get("is_revoked") or candidate.get("revoked_at"):
                 return None
 
-            # Check expiry
-            expires_at = candidate.get("expires_at")
-            if expires_at:
-                if isinstance(expires_at, str):
-                    try:
-                        exp_dt = datetime.fromisoformat(expires_at)
-                    except ValueError:
-                        return None
-                else:
-                    exp_dt = expires_at
-                if exp_dt.tzinfo is None:
-                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-                if exp_dt < datetime.now(timezone.utc):
-                    return None
+            try:
+                expiry = share_token_expiry(candidate.get("expires_at"))
+            except ValueError:
+                return None
+            if expiry is not None and expiry <= datetime.now(timezone.utc):
+                return None
 
             # Check use count
             max_uses = candidate.get("max_uses")
@@ -160,6 +152,13 @@ class ShareTokenService:
 
     async def claim_token_use(self, token_id: int) -> bool:
         return await self._repo.claim_token_use(token_id)
+
+    async def redeem_library_link(self, token_id: int, recipient_user_id: int) -> str | None:
+        """Attach the ordinary resource to a recipient and claim its first use."""
+        return await self._repo.redeem_library_token(token_id, recipient_user_id)
+
+    async def has_library_receipt(self, token_id: int, recipient_user_id: int) -> bool:
+        return await self._repo.has_library_receipt(token_id, recipient_user_id)
 
     async def release_token_use(self, token_id: int) -> None:
         await self._repo.release_token_use(token_id)

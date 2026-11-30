@@ -1,0 +1,50 @@
+---
+id: TASK-15801
+title: Retain revocable recipient library links for imported workspace and Chatbook
+  shares
+status: In Progress
+labels:
+- webui
+- sharing
+- authnz
+- high-priority
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Owner decision for TASK-15723.207: successful ordinary workspace and Chatbook link imports appear in the authenticated recipient library as links to owner content. Follow the source link permissions, expiry and revocation. Existing workspace team and organization shares keep their own lifecycles.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Two independent authenticated accounts can import an owner workspace and Chatbook, discover and open the owner resource from Shared With Me, and cannot read another account’s links.
+- [x] #2 An accepted import and its first use are committed atomically. Same-account retries are idempotent, including after exhausting the last available use, while other accounts consume and respect remaining capacity.
+- [x] #3 Expiry, revocation, target deletion or loss of access stops linked content. Explicit team grants and previously authorized independent clones retain their own access rules.
+- [x] #4 SQLite, PostgreSQL, API and active WebUI regressions cover ordinary imports, protected/password failure, idempotency, ownership and library activation. Prototype exchange is preserved.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: yes. Docs/ADR/110-revocable-recipient-share-library.md records the owner decision on durable recipient links, use capacity and independent explicit grants and clones. Plan: prove two-account red cases, implement the transaction and authoritative reads on both storage backends, wire the active library to workspace and Chatbook preview, then run migrations, concurrency, library and authenticated release checks. Parent owns PublicShare/password handling in TASK-15800.
+SQLite and PostgreSQL upgrades preserve existing IDs and roll back incomplete recipient schema or failed admissions. Only current valid tokens can establish new receipts; historical best-effort audit logs cannot identify past grants. Imported workspace access uses the owner workspace route and clone policy. Chatbook previews read only name, description and counts from the owner manifest. Explicit recipient account changes clear library and preview state.
+Release verification on dev c5549047dd: 642 SQLite, sharing, Chatbook and task format tests; 14 PostgreSQL sharing and clone cases using the project PostgreSQL 18 fixture; 46 tests in eight frontend suites. Real local Uvicorn and three independently signed-in standard users verified one use per workspace or Chatbook link, one recipient library row, recipient open 200, other account 404, no copies, zero rows and open 404 after owner revocation. The Python 3.12 locked OpenAPI fingerprint and path contract match. Scoped ESLint is clean. Ruff and Bandit added zero findings compared with the same dev base.
+Full packages/ui typecheck reports the two pre-existing Watchlists fixture type errors in pipeline-wizard-sources.test.ts:132 and run-notifications.test.ts:17. It reports no error under Sharing or the new transport.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Protected and ordinary workspace and Chatbook imports create a distinct, revocable receipt for the signed-in recipient. A first successful import and its use commit atomically. The recipient can reopen the original owner content from Shared With Me while the token and source remain live. Accepted team grants and successful explicit clones retain their separate lifecycles.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

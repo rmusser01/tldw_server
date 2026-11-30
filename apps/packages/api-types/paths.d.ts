@@ -1647,6 +1647,8 @@ export type ApiPath =
   | "/api/v1/sharing/admin/audit"
   | "/api/v1/sharing/admin/config"
   | "/api/v1/sharing/admin/shares"
+  | "/api/v1/sharing/linked-chatbooks"
+  | "/api/v1/sharing/linked-chatbooks/{link_id}/preview"
   | "/api/v1/sharing/public/{token}"
   | "/api/v1/sharing/public/{token}/import"
   | "/api/v1/sharing/public/{token}/prototype-session"
