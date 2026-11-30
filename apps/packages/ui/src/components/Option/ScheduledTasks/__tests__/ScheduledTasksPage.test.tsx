@@ -2,12 +2,13 @@
 
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
+import { clearCapabilityProbeCacheForTests, serverSupportsPath } from "@/services/tldw/capability-probe"
 
 const mocks = vi.hoisted(() => ({
   useCanonicalConnectionConfig: vi.fn(),
@@ -226,6 +227,7 @@ describe("ScheduledTasksPage", () => {
       loading: false
     })
     fetchMock.mockReset()
+    clearCapabilityProbeCacheForTests()
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -345,30 +347,29 @@ describe("ScheduledTasksPage", () => {
     expect(mocks.listScheduledTasks).not.toHaveBeenCalled()
   })
 
-  it("passes an abort signal to the scheduled-tasks support probe", async () => {
-    let receivedSignal: AbortSignal | undefined
-    fetchMock.mockImplementationOnce((_url, init?: RequestInit) => {
-      receivedSignal = init?.signal ?? undefined
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          paths: {
-            "/api/v1/scheduled-tasks": {}
-          }
-        })
-      })
-    })
-    mocks.listScheduledTasks.mockResolvedValue({
-      items: [],
-      total: 0,
-      partial: false,
-      errors: []
-    })
+  it("falls back after eight seconds without cancelling another page's discovery", async () => {
+    let finish!: (response: Response) => void
+    fetchMock.mockImplementation((_url, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      finish = resolve
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+    }))
+    mocks.listScheduledTasks.mockResolvedValue({ items: [], total: 0, partial: false, errors: [] })
+    const rateLimitsPath = "/api/v1/admin/rate-limits"
+    const adminSupport = serverSupportsPath("http://127.0.0.1:8000", rateLimitsPath)
 
-    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
-
-    expect(await screen.findByText("No scheduled tasks yet.")).toBeInTheDocument()
-    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    vi.useFakeTimers()
+    try {
+      renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await act(() => vi.advanceTimersByTimeAsync(7999))
+      expect(mocks.listScheduledTasks).not.toHaveBeenCalled()
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(mocks.listScheduledTasks).toHaveBeenCalledOnce()
+      finish(Response.json({ paths: { [rateLimitsPath]: { get: {} } } }))
+      await expect(adminSupport).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("shows auth-required recovery copy for scheduled task load failures", async () => {

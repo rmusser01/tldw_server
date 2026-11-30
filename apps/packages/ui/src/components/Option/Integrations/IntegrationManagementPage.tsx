@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/state"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { serverSupportsPath } from "@/services/tldw/capability-probe"
 import {
   connectPersonalIntegration,
   deletePersonalIntegration,
@@ -171,28 +172,9 @@ export const IntegrationManagementPage: React.FC<IntegrationManagementPageProps>
 
       setPersonalIntegrationsSupported(null)
 
-      try {
-        const response = await fetch(`${serverUrl}/openapi.json`)
-        if (!response.ok) {
-          if (!cancelled) {
-            setPersonalIntegrationsSupported(true)
-          }
-          return
-        }
-
-        const spec = await response.json()
-        const paths =
-          spec && typeof spec === "object" && spec.paths && typeof spec.paths === "object"
-            ? (spec.paths as Record<string, unknown>)
-            : null
-
-        if (!cancelled) {
-          setPersonalIntegrationsSupported(Boolean(paths && PERSONAL_INTEGRATIONS_PATH in paths))
-        }
-      } catch {
-        if (!cancelled) {
-          setPersonalIntegrationsSupported(true)
-        }
+      const supported = await serverSupportsPath(serverUrl, PERSONAL_INTEGRATIONS_PATH)
+      if (!cancelled) {
+        setPersonalIntegrationsSupported(supported ?? true)
       }
     }
 
