@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import items, reading
 from tldw_Server_API.app.core.DB_Management import schema_once
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
@@ -34,7 +35,7 @@ def store(request, tmp_path):
         backend.get_pool().close_all()
 
 
-def save(db, tags, *, url=URL, title="Original", merge=False):
+def save(db, tags, *, url=URL, title="Original", merge=False, media_id=None):
     return db.upsert_content_item(
         origin="reading",
         url=url,
@@ -47,6 +48,7 @@ def save(db, tags, *, url=URL, title="Original", merge=False):
         published_at=None,
         tags=tags,
         merge_tags=merge,
+        media_id=media_id,
     )
 
 
@@ -237,6 +239,49 @@ def test_readers_never_see_a_partly_replaced_item(store, monkeypatch):
         after = edit.result()
     assert (after.title, after.tags) == ("Changed", ["newtag"])  # nosec B101
     assert search(store, "newtag") == {item.id} and not search(store, "oldtag")  # nosec B101
+
+
+@pytest.mark.parametrize("lookup", ["item", "media", "url"])
+def test_detail_read_keeps_fields_and_tags_from_one_committed_version(store, monkeypatch, lookup):
+    item = save(store, ["oldtag"], media_id=9001)
+    read_fields, resume = Event(), Event()
+    execute = store.backend.execute
+
+    def hold_after_fields(query, *args, **kwargs):
+        result = execute(query, *args, **kwargs)
+        normalized = " ".join(query.lower().split())
+        if (
+            not read_fields.is_set()
+            and normalized.startswith("select")
+            and "from content_items where" in normalized
+            and result.first
+        ):
+            read_fields.set()
+            if not resume.wait(6):
+                raise TimeoutError("content item detail never resumed")
+        return result
+
+    monkeypatch.setattr(store.backend, "execute", hold_after_fields)
+    with client_for(store) as client, ThreadPoolExecutor(max_workers=1) as workers:
+        client.app.dependency_overrides[get_media_db_for_user] = lambda: object()
+        if lookup == "url":
+            pending = workers.submit(store.get_content_item_by_url, URL)
+        else:
+            identifier = item.id if lookup == "item" else item.media_id
+            pending = workers.submit(client.get, f"/api/v1/items/{identifier}")
+        try:
+            assert read_fields.wait(5)  # nosec B101
+            changed = store.update_content_item(item.id, title="Changed", tags=["newtag"])
+            assert (changed.title, changed.tags) == ("Changed", ["newtag"])  # nosec B101
+        finally:
+            resume.set()
+        result = pending.result()
+    if lookup == "url":
+        actual = (result.title, result.tags)
+    else:
+        assert result.status_code == 200, result.text  # nosec B101
+        actual = (result.json()["title"], result.json()["tags"])
+    assert actual == ("Original", ["oldtag"])  # nosec B101
 
 
 def test_opposite_new_vocabulary_on_different_postgres_items_is_safe(pg_restricted_backend):
