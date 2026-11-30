@@ -392,10 +392,10 @@ def test_build_approves_only_the_candidates_queue_held_gate_runs_and_deletes_the
     # The candidate's SHA is known only once built: the fake creates held runs when a branch reaches it.
     candidate = f"{0xE000 + 2:040x}"
     gh.held_after_push = {candidate: [
-        _held(31, "backend-required.yml", candidate),
-        _held(32, "ci.yml", candidate),                                   # not a gate: deleted
-        _held(33, "security-required.yml", candidate, actor="someone"),   # someone else's: left alone
-        _held(34, "coverage-required.yml", candidate, branch="feat/x"),   # not the batch branch: left alone
+        _held(31, GATES[0], candidate),
+        _held(32, "not-a-gate.yml", candidate),                  # not a gate: deleted
+        _held(33, GATES[0], candidate, actor="someone"),         # someone else's: left alone
+        _held(34, GATES[0], candidate, branch="feat/x"),         # not the batch branch: left alone
     ]}
     _advance(gh)
     assert ("approve", 31) in gh.calls and ("delete-run", 32) in gh.calls
@@ -738,7 +738,7 @@ def test_an_unknown_front_is_settled_before_planning(monkeypatch):
 def test_held_runs_of_a_stale_candidate_are_never_approved():
     """dev moved: the old candidate's runs would test something that can no longer land."""
     gh, _ = _open_batch(dev="e" * 40)
-    gh.runs[OLD_CAND].append(_held(77, "backend-required.yml", OLD_CAND))
+    gh.runs[OLD_CAND].append(_held(77, GATES[0], OLD_CAND))
     gh.outcomes = {_sha(2): "conflict"}  # the rebuild then has too few members and closes the batch
     _advance(gh)
     assert ("approve", 77) not in gh.calls
@@ -746,6 +746,6 @@ def test_held_runs_of_a_stale_candidate_are_never_approved():
 
 def test_held_runs_of_a_current_candidate_are_approved_while_it_is_watched():
     gh, _ = _open_batch(run_live=True)
-    gh.runs[OLD_CAND].append(_held(77, "backend-required.yml", OLD_CAND))
+    gh.runs[OLD_CAND].append(_held(77, GATES[0], OLD_CAND))
     _advance(gh)
     assert ("approve", 77) in gh.calls

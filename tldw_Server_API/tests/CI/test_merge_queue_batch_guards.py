@@ -106,13 +106,14 @@ def test_dispatches_are_only_the_license_batch_mode_and_the_kick_both_on_dev():
 
 
 def test_only_queue_held_gate_runs_on_the_recorded_candidate_are_approved():
-    held = {"path": ".github/workflows/backend-required.yml", "event": "pull_request", "conclusion": "action_required",
+    gate = sorted(mq.GATE_WORKFLOWS)[0]
+    held = {"path": f".github/workflows/{gate}", "event": "pull_request", "conclusion": "action_required",
             "status": "completed", "triggering_actor": {"login": mq.QUEUE_ACTOR},
             "head_repository": {"full_name": mq.REPO}, "head_branch": mb.BATCH_BRANCH, "head_sha": "c" * 40}
     assert mb._candidate_held(held, "c" * 40)
     for change in ({"head_sha": "e" * 40}, {"head_branch": "feat/x"}, {"event": "workflow_dispatch"},
                    {"triggering_actor": {"login": "someone"}}, {"head_repository": {"full_name": "fork/x"}},
-                   {"path": ".github/workflows/ci.yml"}):
+                   {"path": ".github/workflows/not-a-gate.yml"}):
         assert not mb._candidate_held({**held, **change}, "c" * 40), change
 
 

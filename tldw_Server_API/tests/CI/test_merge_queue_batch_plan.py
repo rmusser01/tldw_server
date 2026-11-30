@@ -13,7 +13,9 @@ pytestmark = pytest.mark.unit
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 DEV = "d" * 40
 CAND = "c" * 40
-BACKEND, LICENSE = "backend-required", "frontend-license-policy/trusted/dev"
+# Whatever the queue judges (seven gates today, one aggregate after TASK-15788): the first gate and the license.
+BACKEND = next(c.name for c in mq.CONTEXTS if c.kind == "check")
+LICENSE = mq.LICENSE.name
 
 
 def _sha(n: int) -> str:
@@ -246,7 +248,7 @@ def test_required_runs_that_never_appear_rebuild_once_then_go_solo():
     assert (first.kind, first.slug) == ("rebuild", "no-run")
     assert _decide(_manifest(built_at=old, rebuilds=1), checks=_green((BACKEND,))).kind == "solo"
     # Still running elsewhere: not yet a missing run.
-    running = _green((BACKEND, "security-required")) + (_run("security-required", status="in_progress"),)
+    running = _green((BACKEND, LICENSE)) + (_run(LICENSE, status="in_progress"),)
     assert _decide(_manifest(built_at=old), checks=running).kind == "watch"
 
 
