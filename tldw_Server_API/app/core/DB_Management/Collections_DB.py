@@ -3506,9 +3506,10 @@ class CollectionsDatabase:
         )
 
     def get_content_item(self, item_id: int) -> ContentItemRow:
-        return self._read_content_item(item_id)
+        with self._read_snapshot() as conn:
+            return self._read_content_item(item_id, conn)
 
-    def _read_content_item(self, item_id: int, conn: Any | None = None, *, for_update: bool = False) -> ContentItemRow:
+    def _read_content_item(self, item_id: int, conn: Any, *, for_update: bool = False) -> ContentItemRow:
         query = "SELECT * FROM content_items WHERE id = ? AND user_id = ?"
         if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
@@ -3547,41 +3548,45 @@ class CollectionsDatabase:
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE media_id = ? AND user_id = ?
-            """,
-            (media_id, self.user_id),
-        ).first
-        if not row:
-            raise KeyError("content_item_not_found")
-        item_id = int(row.get("id"))
-        tags_map = self._fetch_tags_for_item_ids([item_id])
-        return self._row_to_content_item(row, tags_map.get(item_id, []))
+        with self._read_snapshot() as conn:
+            row = self.backend.execute(
+                """
+                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                       title, summary, notes, content_hash, word_count, published_at, status, favorite,
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                FROM content_items
+                WHERE media_id = ? AND user_id = ?
+                """,
+                (media_id, self.user_id),
+                connection=conn,
+            ).first
+            if not row:
+                raise KeyError("content_item_not_found")
+            item_id = int(row.get("id"))
+            tags_map = self._fetch_tags_for_item_ids([item_id], connection=conn)
+            return self._row_to_content_item(row, tags_map.get(item_id, []))
 
     def get_content_item_by_url(self, url: str) -> ContentItemRow | None:
         if not url:
             return None
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE user_id = ? AND (canonical_url = ? OR url = ?)
-            ORDER BY updated_at DESC, id DESC
-            LIMIT 1
-            """,
-            (self.user_id, url, url),
-        ).first
-        if not row:
-            return None
-        tags_map = self._fetch_tags_for_item_ids([int(row.get("id"))])
-        return self._row_to_content_item(row, tags_map.get(int(row.get("id")), []))
+        with self._read_snapshot() as conn:
+            row = self.backend.execute(
+                """
+                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                       title, summary, notes, content_hash, word_count, published_at, status, favorite,
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                FROM content_items
+                WHERE user_id = ? AND (canonical_url = ? OR url = ?)
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """,
+                (self.user_id, url, url),
+                connection=conn,
+            ).first
+            if not row:
+                return None
+            tags_map = self._fetch_tags_for_item_ids([int(row.get("id"))], connection=conn)
+            return self._row_to_content_item(row, tags_map.get(int(row.get("id")), []))
 
     @staticmethod
     def _json_dumps_or_none(value: Any) -> str | None:
