@@ -184,6 +184,17 @@ def test_phase6_json_provider_exports(provider):
     assert search_support.extract_domain.__module__ == search_support.__name__
 
 
+@pytest.mark.parametrize("provider", ["google", "brave", "duckduckgo"])
+def test_phase6_profiled_provider_exports(provider):
+    owner = import_module(f"{search_support.__package__}.search_providers.{provider}")
+    for name in (f"search_web_{provider}", f"parse_{provider}_results"):
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+    if provider == "brave":
+        assert websearch.brave_http_get is owner.brave_http_get
+
+
 def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
     decide = Mock(
         return_value=WebOutboundPolicyDecision(
@@ -207,6 +218,8 @@ def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
 
 
 def test_phase6_raw_parse_and_dispatch_are_distinct(monkeypatch, phase6_dns):
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import duckduckgo
+
     expected = (ARTICLE_URL, "Snippet")
     raw = {"results": [{"title": "Fixture", "href": ARTICLE_URL, "body": "Snippet"}]}
     [item] = websearch.process_web_search_results(raw, "duckduckgo")["results"]
@@ -221,7 +234,7 @@ def test_phase6_raw_parse_and_dispatch_are_distinct(monkeypatch, phase6_dns):
             """,
         )
 
-    monkeypatch.setattr(websearch, "fetch", fetch)
+    monkeypatch.setattr(duckduckgo, "fetch", fetch)
     dispatched = websearch.perform_websearch("duckduckgo", "Fixture", "US", "en", "en", 1)
     [item] = dispatched["results"]
     assert (item["url"], item["content"]) == expected

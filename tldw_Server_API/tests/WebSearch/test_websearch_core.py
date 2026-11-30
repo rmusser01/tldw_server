@@ -7,7 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as web_search
 from tldw_Server_API.app.core.Web_Scraping import search_support
-from tldw_Server_API.app.core.Web_Scraping.search_providers import kagi, tavily
+from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google, kagi, tavily
 
 
 def test_aggregate_results_returns_structured_payload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,8 +133,7 @@ def test_search_web_brave_builds_expected_request(monkeypatch: pytest.MonkeyPatc
         fake_get.last_request = {"url": url, "headers": headers, "params": params}  # type: ignore[attr-defined]
         return DummyResponse()
 
-    # Patch the Brave wrapper seam instead of requests.get
-    monkeypatch.setattr(web_search, "brave_http_get", fake_get)
+    monkeypatch.setattr(brave, "brave_http_get", fake_get)
     from tldw_Server_API.app.core.Security import egress as egress_module
     monkeypatch.setattr(
         egress_module,
@@ -142,7 +141,7 @@ def test_search_web_brave_builds_expected_request(monkeypatch: pytest.MonkeyPatc
         lambda url: SimpleNamespace(allowed=True),
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "get_loaded_config",
         lambda: {
             "search_engines": {
@@ -196,14 +195,14 @@ def test_search_web_brave_blocks_with_shared_policy_reason(monkeypatch: pytest.M
         ),
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "brave_http_get",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("provider HTTP call should not run when outbound policy blocks")
         ),
     )
     monkeypatch.setattr(
-        web_search,
+        brave,
         "get_loaded_config",
         lambda: {"search_engines": {"brave_search_ai_api_key": "ai-key"}},
     )
@@ -235,7 +234,7 @@ def test_perform_websearch_duckduckgo_surfaces_policy_denial(monkeypatch: pytest
         ),
     )
     monkeypatch.setattr(
-        web_search,
+        duckduckgo,
         "fetch",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("provider fetch should not run when outbound policy blocks")
@@ -693,7 +692,7 @@ def test_search_web_google_forwards_google_domain_to_googlehost(monkeypatch: pyt
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        google,
         "get_loaded_config",
         lambda: {"search_engines": {"google_search_api_url": "https://example.com/customsearch/v1"}},
     )
@@ -731,7 +730,7 @@ def test_search_web_google_applies_multi_domain_blacklist_to_query(monkeypatch: 
     monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(egress_module, "evaluate_url_policy", lambda _url: SimpleNamespace(allowed=True))
     monkeypatch.setattr(
-        web_search,
+        google,
         "get_loaded_config",
         lambda: {"search_engines": {"google_search_api_url": "https://example.com/customsearch/v1"}},
     )
