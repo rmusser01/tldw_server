@@ -300,9 +300,8 @@ Tracked as TASK-13462, decided in [ADR-063](../ADR/063-in-repo-merge-queue.md), 
 `Docs/superpowers/specs/2026-10-04-merge-queue-design.md` and amended by
 `Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md` (TASK-13639).
 
-Strict enforcement means one merge puts every other ready PR behind, and without a queue each of them rebases and
-re-runs the required gates to race for the next merge. The queue makes that serial: only the armed PR at the front of
-the line is rebased and tested.
+Strict enforcement means one merge puts every other ready PR behind. The queue serializes that work by updating and
+testing the armed PR at the front of the line.
 
 The shortened `dev` lane reduces the work after a rebase. Avoid rebasing waiting PRs in bulk. If the
 maintainer changes the `dev` ruleset to loose required checks, GitHub can accept checks on a head that no
@@ -324,26 +323,30 @@ gh variable get MERGE_QUEUE
 
 ### Rules when the queue is `on`
 
-1. When reviews are settled, arm auto-merge: `gh pr merge <n> --auto --merge`. That is the whole landing procedure.
-2. Do not rebase or update an armed PR, and do not merge it by hand. The queue rebases it when it reaches the front.
+1. Use the queue for every eligible PR, including the owner's and agents' PRs. When reviews settle, use GitHub's
+   **Enable auto-merge** action. The GitHub CLI can merge an already mergeable PR immediately even with `--auto`.
+   If GitHub already considers the PR mergeable and does not offer **Enable auto-merge**, wait for the queue to clear.
+   [GitHub auto-merge documentation](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/automatically-merging-a-pull-request) ·
+   [GitHub CLI implementation](https://github.com/cli/cli/blob/trunk/pkg/cmd/pr/merge/merge.go)
+2. Leave an armed PR's branch to the queue. A hand merge advances `dev` and invalidates the checks the front PR has
+   already started.
 3. To push more work, disarm first (`gh pr merge <n> --disable-auto`), push, then arm again. Re-arming puts the PR at
    the back of the line.
-4. The queue approves a rebased PR's seven required gate runs itself; approving one by hand is harmless. Never dispatch
-   a required gate by hand to unblock a PR: a dispatched run's check does not count toward the PR's required statuses,
-   so the PR stays blocked.
+4. Let the queue approve held required runs on the updated PR head. Manual approval of a held run is also safe.
+   A workflow dispatch cannot supply a required PR check.
 5. An evicted PR gets one comment saying why (conflicts, a gate failed twice, a gate run GitHub would not re-run or
    approve, a gate kept being cancelled, a gate run waiting for someone else's approval, `dev` changed workflow files,
    auto-merge did not fire). Fix the cause and arm
    again.
 
-Fork PRs and PRs opened by bots or apps are never queued and stay manual.
+Fork PRs and PRs opened by bots or apps stay manual. Land them when the queue is empty.
 
 ### What the queue does to the front PR
 
-- **Behind `dev`:** rebases it with a pinned head. GitHub then holds the new head's `pull_request` runs for approval.
-  The queue dispatches `frontend-license-gate.yml` on `dev` with the PR number, approves the held runs of the seven
-  required gates, deletes the other held runs, cancels the old head's runs and comments once. A dispatched gate would
-  not count, so the queue never dispatches one.
+- **Behind `dev`** — The queue requests a rebase with the PR head pinned. If GitHub reports a rebase conflict and
+  the current PR can still take a merge update, it tries merging `dev` into the PR branch with the same pin. This can
+  preserve resolutions from an earlier merge. For either update, the queue dispatches the license gate from `dev`,
+  approves the new head's held required runs, deletes other held runs, cancels the old head's live runs, and comments.
 - **A status failed:** re-runs that gate's failed jobs once (the license gate is dispatched on `dev` again), and evicts
   the PR if it fails a second time on the same head. A gate run that finished without reporting its check counts as a
   failure; a cancelled gate run is restarted once per head.
@@ -351,6 +354,24 @@ Fork PRs and PRs opened by bots or apps are never queued and stay manual.
   auto-merge. The merge pushes `dev`, which wakes the queue for the next PR.
 
 The queue deletes held runs for supplemental workflows. The three active sanity gates and four skipped contexts above use the existing required-workflow names.
+
+### Generated OpenAPI conflicts
+
+A rebase replays individual commits and can recreate a fingerprint conflict that a dev merge previously resolved.
+If a branch still conflicts with `dev`, rebase the disarmed branch onto current `dev`. At a generated-file conflict,
+resolve any source conflicts first. Regenerate the schema artifacts from that source before continuing the rebase.
+
+```bash
+source .venv/bin/activate
+python Helper_Scripts/export_openapi_schema.py \
+  --fingerprint apps/packages/api-types/openapi.fingerprint.json \
+  --paths apps/packages/api-types/paths.d.ts
+git add apps/packages/api-types/openapi.fingerprint.json apps/packages/api-types/paths.d.ts
+git rebase --continue
+```
+
+Verify the artifacts again at the final head if later commits changed the API. Have a maintainer force-push with
+lease if needed, then use **Enable auto-merge** to rejoin the queue.
 
 ### Three details that surprise people
 

@@ -573,10 +573,10 @@ When multiple valid approaches exist, choose based on:
 
 ### Merging into dev
 
-`dev` requires seven statuses on a head that is up to date with `dev`, so merges are serial. Check the merge queue's mode first: `gh variable get MERGE_QUEUE`.
+`dev` requires checks on an up-to-date head, so merges are serial. Check the merge queue's mode with `gh variable get MERGE_QUEUE`.
 
-- **`on`:** arm auto-merge when reviews are settled (`gh pr merge <n> --auto --merge`) and leave the PR alone. Never rebase, update or hand-merge an armed PR. Disarm (`gh pr merge <n> --disable-auto`) before pushing more work, then arm again. The queue approves a rebased PR's gate runs itself; never dispatch a required gate by hand to unblock a PR (a dispatched check does not count).
-- **unset, `off` or `dry`:** rebase only the PR that is about to merge, wait for the required statuses, then merge. Do not keep every open PR rebased.
+- **`on`** — Land eligible PRs through the queue, including the owner's and agents' PRs. Use GitHub's **Enable auto-merge** action after reviews settle. `gh pr merge --auto` can merge an already mergeable PR immediately. Wait for the queue to clear before manually landing a PR that GitHub cannot arm or the queue cannot accept. Leave armed branches and their required gate runs to the queue. To push more work, disarm with `gh pr merge <n> --disable-auto`, push, and arm again.
+- **Unset, `off`, or `dry`** — Rebase the PR that is about to merge and wait for the required checks before landing it.
 
 Details: `Docs/Development/CI_REQUIRED_GATES.md`, "Merge Queue".
 
