@@ -2,12 +2,13 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Event
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -63,6 +64,9 @@ def test_stringified_id_lists_preserve_decimal_precision_and_database_range(valu
     assert error.value.errors()[0]["loc"] == ("dictionary_ids",)  # nosec B101
 
 
+# The first integer draw discovers constants across all imported modules. Allow
+# that one-time scan when this property runs after the full mounted API suite.
+@settings(deadline=timedelta(seconds=5))
 @given(st.lists(st.integers(1, 1000), min_size=1, max_size=15))
 def test_ordered_integral_selections_agree_across_all_representations(ids):
     repeated = ids + ids
