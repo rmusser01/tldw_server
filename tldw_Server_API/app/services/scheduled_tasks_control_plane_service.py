@@ -363,8 +363,9 @@ class ScheduledTasksControlPlaneService:
     ) -> ScheduledTask:
         reminders_db = self._collections_db(user_id)
         patch = payload.model_dump(exclude_unset=True)
-        row = reminders_db.update_reminder_task(task_id, patch)
+        reminders_db.update_reminder_task(task_id, patch)
         await self._reconcile_reminder_task_best_effort(task_id=task_id, user_id=user_id)
+        row = reminders_db.get_reminder_task(task_id)
         if patch:
             record_reminder_task_updated(
                 user_id=user_id,

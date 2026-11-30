@@ -180,3 +180,40 @@ def test_collections_postgres_backfills_notification_delivery_columns(
         severity="info",
     )
     assert notification.delivery_status == "pending"
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "postgresql"])
+def test_competing_partial_reminder_edits_preserve_a_valid_schedule(request, monkeypatch, tmp_path, engine):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    if engine == "postgresql":
+        _, db_name = request.getfixturevalue("isolated_test_environment")
+        db = CollectionsDatabase.from_backend(user_id="1", backend=_pg_backend(db_name))
+    else:
+        db = CollectionsDatabase.for_user(user_id=1)
+    try:
+        task_id = db.create_reminder_task(
+            title="Race", body=None, schedule_kind="one_time", run_at="2099-01-01T12:00:00Z",
+            cron="0 9 * * *", timezone="UTC",
+        )
+        ready = Barrier(2)
+
+        def edit(patch):
+            ready.wait(timeout=10)
+            try:
+                db.update_reminder_task(task_id, patch)
+            except ValueError as exc:
+                assert "cron" in str(exc)  # nosec B101
+                return False
+            return True
+
+        # Each edit is valid against the initial row. Their combination has no cron.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(edit, [{"schedule_kind": "recurring"}, {"cron": None}]))
+        assert sorted(results) == [False, True]  # nosec B101
+        row = db.get_reminder_task(task_id)
+        assert (row.schedule_kind, row.cron) in {("one_time", None), ("recurring", "0 9 * * *")}  # nosec B101
+    finally:
+        db.close()

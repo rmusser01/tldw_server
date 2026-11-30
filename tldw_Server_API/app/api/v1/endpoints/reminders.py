@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
     ReminderTaskResponse,
     ReminderTaskUpdateRequest,
 )
+from tldw_Server_API.app.core.reminder_schedule import InvalidReminderSchedule
 from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL, TASKS_READ
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (
@@ -142,12 +143,14 @@ async def update_task(
 ) -> ReminderTaskResponse:
     patch = payload.model_dump(exclude_unset=True)
     try:
-        updated = db.update_reminder_task(task_id, patch)
+        db.update_reminder_task(task_id, patch)
         await _reconcile_task_best_effort(task_id=task_id, user_id=int(db.user_id))
-        response = _row_to_response(updated)
+        response = _row_to_response(db.get_reminder_task(task_id))
         if patch:
             record_reminder_task_updated(user_id=db.user_id, task=response, patch=patch)
         return response
+    except InvalidReminderSchedule as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_not_found") from exc
 
