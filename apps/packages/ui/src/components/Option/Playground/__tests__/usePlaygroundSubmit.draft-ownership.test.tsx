@@ -17,6 +17,7 @@ import { useStoreMessageOption } from "@/store/option";
 import { conversationDraftKey } from "@/utils/chat-draft-address";
 import { createSidepanelChatHandoff } from "@/services/sidepanel-chat-handoff";
 import { useSidepanelChatHandoffImport } from "../hooks/useSidepanelChatHandoffImport";
+import { usePlaygroundAttachments } from "../hooks/usePlaygroundAttachments";
 import { usePlaygroundSubmit } from "../hooks/usePlaygroundSubmit";
 import { buildCompareModelMetaById, compareModelsSupportCapability } from "../compare-preflight";
 import { getCanonicalModelKey } from "@/hooks/playground/modelSelectorUtils";
@@ -71,6 +72,7 @@ vi.mock("@/services/background-proxy", async (importOriginal) => ({
 }));
 
 type Input = {
+  droppedFiles?: File[];
   draftEnabled?: boolean;
   draftReady?: boolean;
   visionSupported?: boolean;
@@ -110,6 +112,8 @@ const t = (key: string, fallback?: unknown) =>
 
 describe("Playground send owns only its captured composer draft", () => {
   const sendMessage = vi.fn();
+  const dropComplete = vi.fn();
+  const noFiles: File[] = [];
   const warnNotReady = vi.fn();
   const clearSelectedDocuments = vi.fn();
   const clearUploadedFiles = vi.fn();
@@ -149,6 +153,16 @@ describe("Playground send owns only its captured composer draft", () => {
           draftValue: composer.form.values.message,
           setMessageValue: composer.setMessageValue,
           t,
+        });
+        const attachments = usePlaygroundAttachments({
+          chatMode, captureImageOwnership: () => composer.captureDraftOwnership().isImageCurrent,
+          setFieldValue: composer.form.setFieldValue, handleFileUpload: async file => file,
+          notifyImageAttachmentDisabled: vi.fn()
+        });
+        const dropPending = attachments.useDroppedFiles(input.droppedFiles ?? noFiles, {
+          hasImage: () => Boolean(composer.form.getValues().image),
+          captureOwner: () => composer.captureDraftOwnership().isOwnerCurrent,
+          onComplete: dropComplete
         });
         const submissions = React.useRef<Array<Promise<void>>>([]);
         const form = {
@@ -191,6 +205,7 @@ describe("Playground send owns only its captured composer draft", () => {
           historySelection,
           markPromptAssistAttemptSaved: composer.markPromptAssistAttemptSaved,
           captureDraftOwnership: composer.captureDraftOwnership,
+          dropPending,
           captureCompletionGuard: input.draftReady === true
             ? () => composer.isDraftOwnerCurrent
             : composer.captureCompletionGuard,
@@ -269,6 +284,31 @@ describe("Playground send owns only its captured composer draft", () => {
         ),
       },
     );
+
+  it("sends exactly the image named as attached after a two-image drop", async () => {
+    const release = deferred<void>();
+    vi.stubGlobal("Image", class { src = ""; decode = () => release.promise });
+    try {
+      const view = mount();
+      await waitFor(() => expect(view.result.current.composer.captureDraftOwnership().isOwnerCurrent()).toBe(true));
+      act(() => view.result.current.composer.setMessageValue("Describe the first image"));
+      view.rerender({ droppedFiles: [new File(["A"], "first.png", {type: "image/png"}),
+        new File(["B"], "second.png", {type: "image/png"})] });
+      act(() => view.result.current.submit.submitForm());
+      await act(async () => { await view.result.current.submissions.current.at(-1); });
+      expect(sendMessage).not.toHaveBeenCalled();
+      await act(async () => release.resolve());
+      await waitFor(() => expect(dropComplete).toHaveBeenCalledWith(expect.objectContaining({
+        attached: ["first.png"], extraImages: ["second.png"]
+      })));
+      expect(view.result.current.composer.form.values.imageFilename).toBe("first.png");
+      act(() => view.result.current.submit.submitForm());
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+      expect(sendMessage.mock.calls[0][0]).toMatchObject({image: "data:image/png;base64,QQ=="});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   beforeEach(() => {
     localStorage.clear();
