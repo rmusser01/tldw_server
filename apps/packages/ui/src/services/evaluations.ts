@@ -112,6 +112,10 @@ export type CreateEvaluationPayload = {
   metadata?: Record<string, any>
 }
 
+export type UpdateEvaluationPayload = Partial<Omit<CreateEvaluationPayload, "dataset_id">> & {
+  dataset_id?: string | null
+}
+
 export type CreateRunPayload = {
   target_model: string
   config?: Record<string, any>
@@ -414,7 +418,7 @@ export async function getEvaluation(evalId: string) {
 
 export async function updateEvaluation(
   evalId: string,
-  payload: Partial<CreateEvaluationPayload>
+  payload: UpdateEvaluationPayload
 ) {
   return await apiSend<EvaluationDetail>({
     path: `/api/v1/evaluations/${encodeURIComponent(evalId)}` as any,

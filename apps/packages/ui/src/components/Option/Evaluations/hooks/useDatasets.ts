@@ -3,7 +3,8 @@
  * Handles dataset CRUD operations and queries
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMemo } from "react"
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
@@ -11,6 +12,7 @@ import {
   deleteDataset,
   getDataset,
   listDatasets,
+  type DatasetListResponse,
   type DatasetResponse,
   type DatasetSample
 } from "@/services/evaluations"
@@ -31,6 +33,45 @@ export function useDatasetsList(params?: { limit?: number; offset?: number }) {
     queryKey: ["evaluations", "datasets", params || { limit: 50, offset: 0 }],
     queryFn: () => listDatasets(params || { limit: 50, offset: 0 })
   })
+}
+
+export function useWizardDatasetOptions(enabled: boolean) {
+  const pageSize = 50
+  const pages = useInfiniteQuery({
+    queryKey: ["evaluations", "datasets", "wizard-options"],
+    enabled,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const response = await listDatasets({ limit: pageSize, offset: pageParam })
+      return ensureOk<{ data: DatasetListResponse }>(response).data
+    },
+    getNextPageParam: (page, _pages, offset) => {
+      const next = offset + pageSize
+      return page.data.length && (page.has_more ?? next < (page.total ?? 0)) ? next : undefined
+    }
+  })
+  const datasets = useMemo(() => {
+    // A live offset catalog can repeat a row after an insertion between requests.
+    const byId = new Map<string, DatasetResponse>()
+    for (const page of pages.data?.pages ?? []) {
+      for (const dataset of page.data) byId.set(dataset.id, dataset)
+    }
+    return Array.from(byId.values())
+  }, [pages.data])
+  return {
+    datasets,
+    loading: pages.isLoading,
+    pageAction: pages.hasNextPage || pages.isError
+      ? {
+          failed: pages.isError,
+          loading: pages.isFetching,
+          onClick: () => {
+            if (pages.isError && !pages.isFetchNextPageError) void pages.refetch()
+            else void pages.fetchNextPage({ cancelRefetch: false })
+          }
+        }
+      : undefined
+  }
 }
 
 export function useDatasetDetail(

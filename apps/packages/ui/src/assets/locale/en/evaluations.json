@@ -52,6 +52,8 @@
   "samplesJsonPlaceholder": "[{\"input\": {\"question\": \"Q1\"}, \"expected\": {\"answer\": \"A\"}}]",
   "datasetLabel": "Dataset (optional)",
   "datasetPlaceholder": "Select dataset",
+  "loadMoreDatasets": "Load more datasets",
+  "datasetChoicesError": "Unable to load dataset choices.",
   "datasetCreateSuccessTitle": "Dataset created",
   "datasetCreateSuccessDescription": "Your dataset is ready to use in evaluations.",
   "datasetCreateErrorTitle": "Failed to create dataset",
