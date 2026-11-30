@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 os.environ["TEST_MODE"] = "true"
 
 from fastapi import FastAPI
+
 from tldw_Server_API.app.api.v1.API_Deps import DB_Deps
 from tldw_Server_API.app.api.v1.endpoints import research
 from tldw_Server_API.app.api.v1.endpoints.research import router as research_router
@@ -31,8 +32,14 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.responses import FetchRespons
 from tldw_Server_API.tests.Web_Scraping.test_phase3_preflight_browser_analyzers import FakeBrowserPage, FakeBrowserProbe
 from tldw_Server_API.tests.WebSearch.test_phase6_compatibility import (
     ARTICLE_URL,
+)
+from tldw_Server_API.tests.WebSearch.test_phase6_compatibility import (
     phase6_config as phase6_config,
+)
+from tldw_Server_API.tests.WebSearch.test_phase6_compatibility import (
     phase6_dns as phase6_dns,
+)
+from tldw_Server_API.tests.WebSearch.test_phase6_compatibility import (
     phase6_llm as phase6_llm,
 )
 
