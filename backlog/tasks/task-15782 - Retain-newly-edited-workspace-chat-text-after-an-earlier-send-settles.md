@@ -26,6 +26,7 @@ Fix the Chat Workspace composer clearing the next message when an earlier send s
 Plan: reproduce through mounted controls on receiving dev; correct the composer ownership boundary; verify regression controls, native browser behavior and branch quality checks. ADR assessment: no new ADR. The change stays within existing client form state and preserves service and persistence contracts.
 Receiving dev 99bb66c1ae reproduced five mounted regressions with 27 existing controls passing. Open PRs #3071 and #3159 retain the unconditional same-workspace clear after their turn checks, as do #3269 and #3611. None of those heads owns this edit-revision fix. The draft has a revision, the pending send has a workspace lifetime, and successful sends remove only submitted staged source IDs through the normal workspace callback.
 Validation: 91/91 shared WebUI tests in all ten ChatWorkspace suites (33 panel tests). Chromium 145.0.7632.6 with the production panel and a controlled send boundary exercised a delayed send, editing while the Send button was disabled, Ctrl+Enter, an unchanged-success clear, and a stale failure after switching workspaces. Scoped TypeScript and ESLint passed; git diff --check, canonical Backlog and unique task ID checks passed. Bandit found no Python in this frontend-only change.
+Review and native verification are in https://github.com/rmusser01/tldw_server/pull/3791 against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
