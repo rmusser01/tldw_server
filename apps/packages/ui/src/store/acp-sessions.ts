@@ -3,6 +3,7 @@
  * Manages state for ACP (Agent Client Protocol) sessions
  */
 
+import { createContext, useContext } from "react"
 import { createWithEqualityFn } from "zustand/traditional"
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware"
 import type {
@@ -25,7 +26,10 @@ import { ACP_MESSAGE_UPDATE_TYPES, countACPUpdateMessages } from "@/services/acp
 // Storage Configuration
 // -----------------------------------------------------------------------------
 
-const STORAGE_KEY = "tldw-acp-sessions"
+const STORAGE_PREFIX = "tldw-acp-sessions:v2:"
+
+const sessionIsFresh = (updatedAt: Date, now: number) =>
+  now - updatedAt.getTime() < SESSION_CONFIG.SESSION_EXPIRY_MS
 
 const generateId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -148,13 +152,14 @@ const dateReviver = (key: string, value: unknown): unknown => {
   return value
 }
 
-const createACPStorage = (): StateStorage => {
+const createACPStorage = (isCurrent: () => boolean): StateStorage => {
   if (typeof window === "undefined") {
     return createMemoryStorage()
   }
 
   return {
     getItem: (name: string): string | null => {
+      if (!isCurrent()) return null
       const value = localStorage.getItem(name)
       if (!value) return null
       try {
@@ -165,10 +170,10 @@ const createACPStorage = (): StateStorage => {
       }
     },
     setItem: (name: string, value: string): void => {
-      localStorage.setItem(name, value)
+      if (isCurrent()) localStorage.setItem(name, value)
     },
     removeItem: (name: string): void => {
-      localStorage.removeItem(name)
+      if (isCurrent()) localStorage.removeItem(name)
     },
   }
 }
@@ -271,7 +276,10 @@ interface PersistedState {
   activeSessionId: string | null
 }
 
-export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
+export const createACPSessionsStore = (
+  owner: string | null,
+  isCurrent: () => boolean
+) => createWithEqualityFn<ACPSessionsStore>()(
   persist<ACPSessionsStore, [], [], PersistedState>(
     (set, get) => ({
       ...initialState,
@@ -859,8 +867,7 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
           let activeSessionId = state.activeSessionId
 
           for (const [id, session] of Object.entries(state.sessions)) {
-            const age = now - session.updatedAt.getTime()
-            if (age < SESSION_CONFIG.SESSION_EXPIRY_MS) {
+            if (sessionIsFresh(session.updatedAt, now)) {
               sessions[id] = session
             } else {
               // Session expired
@@ -879,14 +886,14 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
       },
     }),
     {
-      name: STORAGE_KEY,
+      name: owner ? STORAGE_PREFIX + owner : "acp-session-memory",
       // Baseline version so future shape changes can migrate instead of discarding
       // persisted state (see apps/FRONTEND_AUDIT.md §6 / TASK-12102).
       version: 1,
       migrate: (persisted) => persisted as any,
-      storage: createJSONStorage(() => createACPStorage()),
+      storage: createJSONStorage(() => owner ? createACPStorage(isCurrent) : createMemoryStorage()),
       partialize: (state): PersistedState => ({
-        // Only persist session metadata, not transient state like updates
+        // Retain session metadata and recent transcript context.
         sessions: Object.fromEntries(
           Object.entries(state.sessions).map(([id, session]) => [
             id,
@@ -913,17 +920,17 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
         if (state) {
           // Convert date strings back to Date objects
           const sessions: Record<string, ACPSession> = {}
+          const now = Date.now()
           for (const [id, session] of Object.entries(state.sessions)) {
+            const updatedAt = typeof session.updatedAt === "string" ? new Date(session.updatedAt) : session.updatedAt
+            if (!sessionIsFresh(updatedAt, now)) continue
             sessions[id] = {
               ...session,
               createdAt:
                 typeof session.createdAt === "string"
                   ? new Date(session.createdAt)
                   : session.createdAt,
-              updatedAt:
-                typeof session.updatedAt === "string"
-                  ? new Date(session.updatedAt)
-                  : session.updatedAt,
+              updatedAt,
               lastActivityAt:
                 typeof session.lastActivityAt === "string"
                   ? new Date(session.lastActivityAt)
@@ -944,15 +951,25 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
           }
           state.sessions = sessions
 
-          // Cleanup expired sessions on load
-          setTimeout(() => {
-            useACPSessionsStore.getState().cleanupExpiredSessions()
-          }, 0)
+          if (state.activeSessionId && !sessions[state.activeSessionId]) state.activeSessionId = null
         }
       },
     }
   )
 )
+
+// Standalone panels can use an in-memory store. Only a verified owner gets persistent storage.
+const standaloneStore = createACPSessionsStore(null, () => true)
+export const ACPSessionsStoreContext = createContext(standaloneStore)
+export const useACPSessionsStoreApi = () => useContext(ACPSessionsStoreContext)
+
+function useSessionSelection<T>(selector: (state: ACPSessionsStore) => T, equality?: (a: T, b: T) => boolean): T {
+  const useStore = useACPSessionsStoreApi()
+  return useStore(selector, equality)
+}
+
+// Keep the existing imperative standalone API for isolated consumers.
+export const useACPSessionsStore = Object.assign(useSessionSelection, standaloneStore)
 
 // Expose for debugging
 if (typeof window !== "undefined") {
