@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.AuthNZ.migrations import (
     apply_authnz_migrations,
     ensure_authnz_tables,
     migration_015_create_llm_usage_tables,
+    migration_077_create_sharing_tables,
 )
 
 pytestmark = pytest.mark.unit
@@ -67,8 +68,9 @@ def _create_legacy_users_db(
             """,
             (_LEGACY_SCHEMA_VERSION,),
         )
-        # Include the published usage schema before claiming migration 90.
+        # Include the usage and sharing schemas that later migrations expect from version 90.
         migration_015_create_llm_usage_tables(conn)
+        migration_077_create_sharing_tables(conn)
 
 
 def _profile_version(db_path: Path) -> str | None:
@@ -130,6 +132,7 @@ def _create_current_users_db_with_profile_definition(
             """
         )
         migration_015_create_llm_usage_tables(conn)
+        migration_077_create_sharing_tables(conn)
 
 
 def test_fresh_sqlite_schema_has_canonical_profile_version_default(tmp_path: Path) -> None:
@@ -325,6 +328,7 @@ def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
             """
         )
         migration_015_create_llm_usage_tables(conn)
+        migration_077_create_sharing_tables(conn)
 
     if target_version is None:
         ensure_authnz_tables(db_path)
