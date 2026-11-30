@@ -30,11 +30,11 @@ def _git_version() -> tuple[int, int]:
 needs_merge_tree = pytest.mark.skipif(_git_version() < (2, 38), reason="needs git 2.38+ (merge-tree --write-tree)")
 
 
-def _run(repo: Path, *args: str) -> str:
+def _run(repo: Path, *args: str, check: bool = True) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_NOSYSTEM": "1",
            "HOME": str(repo)}
-    return subprocess.run([GIT, "-C", str(repo), *args], capture_output=True, text=True, check=True,  # nosec B603
+    return subprocess.run([GIT, "-C", str(repo), *args], capture_output=True, text=True, check=check,  # nosec B603
                           env=env).stdout.strip()
 
 
@@ -73,7 +73,7 @@ def repo(tmp_path: Path) -> dict[str, str]:
     p3 = _commit(root, {"src/b.py": "different\n"}, "conflicts with the first member")
     _run(root, "checkout", "-q", "candidate")
     _run(root, "reset", "-q", "--hard", p1)
-    subprocess.run([GIT, "-C", str(root), "merge", "-q", "--no-ff", p3], capture_output=True, check=False)  # nosec B603
+    _run(root, "merge", "-q", "--no-ff", p3, check=False)  # conflicts; resolved by hand below
     (root / "src/b.py").write_text("resolved by hand\n", encoding="utf-8")
     _run(root, "add", "-A")
     _run(root, "commit", "-q", "-m", "resolved")
