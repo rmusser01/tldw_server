@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -9,9 +14,14 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
+from tldw_Server_API.app.core.Workflows.adapters.content import generation
 
 pytestmark = pytest.mark.integration
+_NATIVE = pytest.mark.parametrize("client_with_notes_studio_db", ["sqlite", "postgres"], indirect=True)
 
 
 async def _test_generation_adapter(request: dict[str, object], _context: dict[str, object]) -> dict[str, object]:
@@ -37,9 +47,14 @@ async def _test_diagram_adapter(_request: dict[str, object], _context: dict[str,
 
 
 @pytest.fixture()
-def client_with_notes_studio_db(tmp_path, monkeypatch):
+def client_with_notes_studio_db(tmp_path, monkeypatch, request):
     db_path = tmp_path / "notes_studio_integration.db"
-    db = CharactersRAGDB(str(db_path), client_id="notes_studio_user")
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if getattr(request, "param", "sqlite") == "postgres"
+        else None
+    )
+    db = CharactersRAGDB(str(db_path), client_id="1", backend=backend)
 
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -60,12 +75,14 @@ def client_with_notes_studio_db(tmp_path, monkeypatch):
             db=db,
             user_id=user_id,
             generation_adapter=_test_generation_adapter,
-            diagram_adapter=_test_diagram_adapter,
+            diagram_adapter=fastapi_app.state.diagram_adapter,
         )
 
     monkeypatch.setattr("tldw_Server_API.app.core.Notes.studio_service.NotesStudioService", _service_factory)
 
     fastapi_app = FastAPI()
+    fastapi_app.add_middleware(ChaChaOperationMiddleware)
+    fastapi_app.state.diagram_adapter = _test_diagram_adapter
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
 
     fastapi_app.dependency_overrides[get_request_user] = override_user
@@ -77,6 +94,9 @@ def client_with_notes_studio_db(tmp_path, monkeypatch):
         yield client
 
     fastapi_app.dependency_overrides.clear()
+    db.close_all_connections()
+    if backend is not None:
+        backend.get_pool().close_all()
 
 
 def _create_source_note(client: TestClient, *, title: str, content: str) -> str:
@@ -526,3 +546,163 @@ def test_notes_studio_derive_rejects_oversized_provider_override(
     )
 
     assert response.status_code == 422
+
+
+def _derive_for_edit(client):
+    excerpt = "First observation"
+    source_id = _create_source_note(client, title="Experiment", content=excerpt)
+    derived = client.post("/api/v1/notes/studio/derive", json={"source_note_id": source_id, "excerpt_text": excerpt})
+    assert derived.status_code == 201, derived.text  # nosec B101 - pytest assertion
+    return derived.json()["note"]
+
+
+@_NATIVE
+def test_regenerate_preserves_intro_and_literal_heading_lines(client_with_notes_studio_db):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    intro = "Introductory prose.  \nSecond line with a hard break above."
+    code = (
+        "    ## indented example\n\n````md\n# one\n## two  \n```\n## still inside\n````\n\n~~~rst\n## also literal\n~~~"
+    )
+    response = client.post(
+        f"{url}/regenerate",
+        json={
+            "expected_version": note["version"],
+            "current_markdown": f"# Field notes\n\n{intro}\n\n## Results\n\n{code}\n\n## Summary\n\nSaved",
+        },
+    )
+    assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+    state = client.get(url).json()
+    sections = state["studio_document"]["payload_json"]["sections"]
+    assert [(s["title"], s["content"]) for s in sections] == [  # nosec B101 - pytest assertion
+        ("Introduction", intro),
+        ("Results", code),
+        ("Summary", "Saved"),
+    ]
+    assert (  # nosec B101 - pytest assertion
+        state["note"]["content"]
+        == f"# Field notes\n\n## Introduction\n\n{intro}\n\n## Results\n\n{code}\n\n## Summary\n\nSaved"
+    )
+    assert state["is_stale"] is False  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+@pytest.mark.parametrize("changed_source", [False, True], ids=["unrelated-edit", "diagram-source-edited"])
+def test_regenerate_reconciles_diagram_committed_after_initial_read(
+    client_with_notes_studio_db, monkeypatch, changed_source
+):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    read = Event()
+    resume = Event()
+    rebuild = NotesStudioService._rebuild_studio_markdown
+
+    def pause_after_read(**kwargs):
+        result = rebuild(**kwargs)
+        read.set()
+        assert resume.wait(15)  # nosec B101 - pytest assertion
+        return result
+
+    monkeypatch.setattr(NotesStudioService, "_rebuild_studio_markdown", staticmethod(pause_after_read))
+    markdown = (
+        note["content"].replace("First observation", "New observation", 1)
+        if changed_source
+        else note["content"] + " (more detail)"
+    )
+    with TestClient(client.app) as second, ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(
+            second.post, f"{url}/regenerate", json={"expected_version": note["version"], "current_markdown": markdown}
+        )
+        try:
+            assert read.wait(15)  # nosec B101 - pytest assertion
+            generated = client.post(f"{url}/diagrams", json={"source_section_ids": ["notes-1"]})
+            assert generated.status_code == 200, generated.text  # nosec B101 - pytest assertion
+        finally:
+            resume.set()
+        edited = pending.result(timeout=15)
+    assert edited.status_code == 200, edited.text  # nosec B101 - pytest assertion
+    state = client.get(url).json()
+    assert state["note"]["content"] == markdown  # nosec B101 - pytest assertion
+    expected = None if changed_source else generated.json()["studio_document"]["diagram_manifest_json"]
+    assert state["studio_document"]["diagram_manifest_json"] == expected  # nosec B101 - pytest assertion
+    assert state["is_stale"] is False  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+@pytest.mark.parametrize("edit", ["first-regeneration", "regenerate", "ordinary-save", "second-diagram"])
+def test_late_provider_cannot_publish_over_a_new_revision(client_with_notes_studio_db, monkeypatch, edit):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    entered = Event()
+    resume = Event()
+    db = client.app.state.notes_studio_db
+    now = db.ctx.utc_now_iso()
+    monkeypatch.setattr(db.ctx, "utc_now_iso", lambda: now)
+    # Establish a real predecessor at the same stored millisecond as both competitors.
+    if edit != "first-regeneration":
+        assert client.post(f"{url}/diagrams", json={}).status_code == 200  # nosec B101 - pytest assertion
+
+    async def slow_diagram(_request, _context):
+        assert not db.get_connection().in_transaction  # nosec B101 - pytest assertion
+        entered.set()
+        assert await asyncio.to_thread(resume.wait, 15)  # nosec B101 - pytest assertion
+        return {"diagram": "graph TD; late-->diagram", "format": "mermaid"}
+
+    client.app.state.diagram_adapter = slow_diagram
+    with TestClient(client.app) as second, ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(second.post, f"{url}/diagrams", json={})
+        try:
+            assert entered.wait(15)  # nosec B101 - pytest assertion
+            if edit in {"first-regeneration", "regenerate"}:
+                newer = client.post(
+                    f"{url}/regenerate",
+                    json={"expected_version": note["version"], "current_markdown": "# New\n\n## Notes\n\nNew text"},
+                )
+            elif edit == "ordinary-save":
+                newer = client.patch(f"/api/v1/notes/{note['id']}", json={"content": "New author text"})
+            else:
+                client.app.state.diagram_adapter = _test_diagram_adapter
+                newer = client.post(f"{url}/diagrams", json={"diagram_type": "sequence"})
+            assert newer.status_code == 200, newer.text  # nosec B101 - pytest assertion
+            before = client.get(url).json()
+        finally:
+            resume.set()
+        late = pending.result(timeout=15)
+    assert late.status_code == 409, late.text  # nosec B101 - pytest assertion
+    assert client.get(url).json() == before  # nosec B101 - pytest assertion
+    assert before["is_stale"] == (edit == "ordinary-save")  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+def test_real_diagram_adapter_preserves_last_good_manifest_on_provider_failure(
+    client_with_notes_studio_db, monkeypatch
+):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    client.app.state.diagram_adapter = generation.run_diagram_generate_adapter
+    chat = AsyncMock(
+        side_effect=[
+            {"choices": [{"message": {"content": "graph TD; first-->valid"}}]},
+            {"choices": [{"message": {"content": "```mermaid\n  \n```"}}]},
+            RuntimeError("unavailable"),
+        ]
+    )
+    monkeypatch.setattr(generation, "perform_chat_api_call_async", chat)
+    local = client.post(f"{url}/diagrams", json={})
+    assert local.status_code == 200, local.text  # nosec B101 - pytest assertion
+    manifest = local.json()["studio_document"]["diagram_manifest_json"]
+    assert manifest["status"] == "ready" and manifest["diagram"].strip()  # nosec B101 - pytest assertion
+    chat.assert_not_awaited()
+    provider = {"provider": "openai", "model": "test-local"}
+    accepted = client.post(f"{url}/diagrams", json=provider)
+    assert accepted.status_code == 200, accepted.text  # nosec B101 - pytest assertion
+    good = client.get(url).json()
+    assert good["studio_document"]["diagram_manifest_json"]["diagram"] == "graph TD; first-->valid"  # nosec B101 - pytest assertion
+    for _ in range(2):
+        failed = client.post(f"{url}/diagrams", json=provider)
+        assert failed.status_code == 400, failed.text  # nosec B101 - pytest assertion
+        assert client.get(url).json() == good  # nosec B101 - pytest assertion

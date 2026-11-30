@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
+import re
+from collections import defaultdict, deque
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
@@ -13,6 +15,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
 NOTE_STUDIO_RENDER_VERSION = 1
 _CUE_SECTION_TITLES = {"cue", "cues", "key questions", "questions"}
 _SUMMARY_SECTION_TITLES = {"summary", "summaries"}
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _DEFAULT_SECTION_TITLES = {
     "cue": "Key Questions",
     "notes": "Notes",
@@ -40,22 +43,25 @@ def render_studio_markdown(payload: Mapping[str, Any]) -> str:
         block_lines: list[str] = [f"## {section_title}", ""]
         if kind == "cue":
             items = section.get("items") or []
-            bullet_items = [str(item).strip() for item in items if str(item).strip()]
+            bullet_items = [str(item) for item in items if str(item).strip()]
             if bullet_items:
-                block_lines.extend(f"- {item}" for item in bullet_items)
+                for item in bullet_items:
+                    first_line = item.partition("\n")[0]
+                    _, starts_with_code = next(_markdown_lines((first_line,)))
+                    block_lines.append(item if starts_with_code else f"- {item}")
             else:
                 block_lines.append("- Review the source excerpt.")
-            markdown_parts.append("\n".join(block_lines).strip())
+            markdown_parts.append("\n".join(block_lines))
             continue
 
-        content = str(section.get("content") or "").strip()
-        if content:
+        content = str(section.get("content") or "")
+        if content.strip():
             block_lines.append(content)
         else:
             block_lines.append("Content pending.")
-        markdown_parts.append("\n".join(block_lines).strip())
+        markdown_parts.append("\n".join(block_lines))
 
-    return "\n\n".join(markdown_parts).strip()
+    return "\n\n".join(markdown_parts)
 
 
 def canonical_studio_sections(sections: Any) -> list[dict[str, Any]]:
@@ -239,13 +245,12 @@ def _parse_studio_markdown(markdown: str) -> tuple[str | None, list[tuple[str, l
     current_title: str | None = None
     current_lines: list[str] = []
 
-    for raw_line in normalized.split("\n"):
-        line = raw_line.rstrip()
-        stripped = line.strip()
-        if current_title is None and title is None and stripped.startswith("# "):
+    for line, is_code in _markdown_lines(normalized.split("\n")):
+        stripped = line.lstrip(" ")
+        if not is_code and current_title is None and title is None and stripped.startswith("# "):
             title = stripped[2:].strip() or None
             continue
-        if stripped.startswith("## "):
+        if not is_code and stripped.startswith("## "):
             if current_title is not None:
                 section_blocks.append((current_title, _trim_blank_lines(current_lines)))
             current_title = stripped[3:].strip() or "Section"
@@ -259,12 +264,27 @@ def _parse_studio_markdown(markdown: str) -> tuple[str | None, list[tuple[str, l
     if current_title is not None:
         section_blocks.append((current_title, _trim_blank_lines(current_lines)))
 
-    if not section_blocks:
-        trimmed_preamble = _trim_blank_lines(preamble_lines)
-        if trimmed_preamble:
-            section_blocks.append((_DEFAULT_SECTION_TITLES["notes"], trimmed_preamble))
+    preamble = _trim_blank_lines(preamble_lines)
+    if preamble:
+        section_blocks.insert(0, ("Introduction" if section_blocks else _DEFAULT_SECTION_TITLES["notes"], preamble))
 
     return title, section_blocks
+
+
+def _markdown_lines(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
+    """Yield original lines and whether Markdown treats them as literal code."""
+    fence = ""
+    for line in lines:
+        marker = _FENCE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+            yield line, True
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+            yield line, True
+        else:
+            yield line, line.expandtabs(4).startswith("    ")
 
 
 def _trim_blank_lines(lines: list[str]) -> list[str]:
@@ -282,16 +302,12 @@ def _build_sections_from_blocks(
     *,
     existing_sections: Any,
 ) -> list[dict[str, Any]]:
-    existing_ids = _existing_ids_by_kind(existing_sections)
-    kind_counts: dict[str, int] = {}
+    headings = [(_infer_section_kind(title, i), title.strip()) for i, (title, _) in enumerate(section_blocks)]
+    identities = _section_identities_for_headings(headings, existing_sections)
     normalized_sections: list[dict[str, Any]] = []
 
-    for position, (title, lines) in enumerate(section_blocks):
-        kind = _infer_section_kind(title, position)
-        kind_counts[kind] = kind_counts.get(kind, 0) + 1
-        index = kind_counts[kind] - 1
-        title_text = str(title or "").strip() or _DEFAULT_SECTION_TITLES.get(kind, "Section")
-        section_id = _resolve_section_id(kind=kind, index=index, existing_ids=existing_ids)
+    for (kind, section_id), (title, lines) in zip(identities, section_blocks, strict=True):
+        title_text = title.strip() or _DEFAULT_SECTION_TITLES.get(kind, "Section")
         if kind == "cue":
             normalized_sections.append(
                 {
@@ -307,29 +323,46 @@ def _build_sections_from_blocks(
                 "id": section_id,
                 "kind": kind,
                 "title": title_text,
-                "content": "\n".join(_trim_blank_lines(lines)).strip(),
+                "content": "\n".join(_trim_blank_lines(lines)),
             }
         )
 
     return normalized_sections
 
 
-def _existing_ids_by_kind(existing_sections: Any) -> dict[str, list[str]]:
-    ids_by_kind: dict[str, list[str]] = {}
+def _section_identities_for_headings(headings: list[tuple[str, str]], existing_sections: Any) -> list[tuple[str, str]]:
+    """Keep the original kind and ID of matching headings before assigning other IDs."""
+    by_heading: dict[str, deque[tuple[str, str]]] = defaultdict(deque)
+    by_kind: dict[str, deque[str]] = defaultdict(deque)
     for index, section in enumerate(_iter_sections(existing_sections)):
-        kind = _normalize_section_kind(section.get("kind"), str(section.get("title") or ""), index)
-        section_id = str(section.get("id") or "").strip()
-        if not section_id:
-            continue
-        ids_by_kind.setdefault(kind, []).append(section_id)
-    return ids_by_kind
+        title = str(section.get("title") or "").strip()
+        kind = _normalize_section_kind(section.get("kind"), title, index)
+        section_id = str(section.get("id") or "")
+        if section_id.strip():
+            by_heading[title].append((kind, section_id))
+            by_kind[kind].append(section_id)
 
-
-def _resolve_section_id(*, kind: str, index: int, existing_ids: dict[str, list[str]]) -> str:
-    known_ids = existing_ids.get(kind) or []
-    if index < len(known_ids):
-        return known_ids[index]
-    return f"{kind}-{index + 1}"
+    matched = [by_heading[title].popleft() if by_heading[title] else None for _, title in headings]
+    reserved = {identity[1] for identity in matched if identity is not None}
+    occupied = {section_id for ids in by_kind.values() for section_id in ids}
+    counters: dict[str, int] = defaultdict(int)
+    identities = []
+    for (inferred_kind, _), match in zip(headings, matched, strict=True):
+        kind, section_id = match or (inferred_kind, None)
+        counters[kind] += 1
+        if section_id is None:
+            while by_kind[kind] and by_kind[kind][0] in reserved:
+                by_kind[kind].popleft()
+            if by_kind[kind]:
+                section_id = by_kind[kind].popleft()
+            else:
+                section_id = f"{kind}-{counters[kind]}"
+                while section_id in occupied:
+                    counters[kind] += 1
+                    section_id = f"{kind}-{counters[kind]}"
+                occupied.add(section_id)
+        identities.append((kind, section_id))
+    return identities
 
 
 def _infer_section_kind(title: str, position: int) -> str:
@@ -355,18 +388,21 @@ def _normalize_section_kind(kind: Any, title: str, position: int) -> str:
 def _parse_bullet_items(lines: list[str]) -> list[str]:
     items: list[str] = []
     current_item: str | None = None
-    for line in _trim_blank_lines(lines):
+    for line, is_code in _markdown_lines(_trim_blank_lines(lines)):
+        if is_code:
+            current_item = line if current_item is None else f"{current_item}\n{line}"
+            continue
         stripped = line.strip()
         if stripped.startswith("- ") or stripped.startswith("* "):
             if current_item is not None:
-                items.append(current_item.strip())
-            current_item = stripped[2:].strip()
+                items.append(current_item.rstrip("\n"))
+            current_item = line.lstrip()[2:]
             continue
-        if current_item is not None and stripped:
-            current_item = f"{current_item} {stripped}".strip()
+        if current_item is not None:
+            current_item = f"{current_item}\n{line}"
             continue
         if stripped:
             items.append(stripped)
     if current_item is not None:
-        items.append(current_item.strip())
+        items.append(current_item.rstrip("\n"))
     return items
