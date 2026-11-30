@@ -598,6 +598,11 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
 )
 async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, job_type):
     root_calls: list[dict[str, object]] = []
+    def _must_not_run(*_a, **_kw):
+        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+
+    for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
+        monkeypatch.setattr(jobs_worker, name, _must_not_run)
     monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("voyage-3", "voyage"))
     monkeypatch.setattr(
         jobs_worker,
@@ -615,6 +620,8 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
             "embedding_model": "voyage-3",
             "embedding_provider": "voyage",
             "content": "text",
+            "collection_name": "coll",
+            "document_id": "doc-1",
         },
     }
 

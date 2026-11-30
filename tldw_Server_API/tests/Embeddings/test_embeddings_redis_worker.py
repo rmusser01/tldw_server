@@ -145,6 +145,12 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
         sent.append((stream, dict(fields)))
 
     monkeypatch.setattr(client, "xadd", fake_xadd)
+
+    def _must_not_run(*_a, **_kw):
+        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+
+    for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
+        monkeypatch.setattr(redis_worker.jobs_worker, name, _must_not_run)
     monkeypatch.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *_a: ("voyage-3", "voyage"))
     monkeypatch.setattr(
         redis_worker.jobs_worker,
@@ -163,6 +169,8 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
             "embedding_model": "voyage-3",
             "embedding_provider": "voyage",
             "content": "text",
+            "collection_name": "coll",
+            "document_id": "doc-1",
         },
         client=client,
         streams=streams,

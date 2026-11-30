@@ -30,7 +30,12 @@ def _offline_tokenizer(monkeypatch):
         def encode(self, text, *args, **kwargs):
             return list(range(len(str(text).split()) or 1))
 
+    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import get_tokenizer
+
+    get_tokenizer.cache_clear()
     monkeypatch.setattr("tiktoken.encoding_for_model", lambda *a, **k: _Enc())
+    yield
+    get_tokenizer.cache_clear()
 
 
 @pytest.fixture

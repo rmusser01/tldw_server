@@ -877,14 +877,19 @@ def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, m
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-    from tldw_Server_API.app.api.v1.endpoints.media import reprocess as reprocess_endpoint
 
     monkeypatch.setenv("TEST_MODE", "1")
 
-    def _must_not_run(*_args, **_kwargs):
-        raise AssertionError("nothing may be deleted for an unimplemented provider")
+    writes: list[str] = []
 
-    monkeypatch.setattr(reprocess_endpoint, "_delete_embeddings_for_media", _must_not_run)
+    def _must_not_run(*_args, **_kwargs):
+        # recorded, not raised: the route swallows exceptions around some of these writes
+        writes.append("write")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _must_not_run)
+    for name in ("clear_unvectorized_chunks", "process_unvectorized_chunks", "update_media_reprocess_state"):
+        monkeypatch.setattr(MediaDatabase, name, _must_not_run)
+    monkeypatch.setattr("fastapi.BackgroundTasks.add_task", _must_not_run)
 
     db_path = tmp_path / "media.db"
     seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
@@ -919,6 +924,7 @@ def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, m
             )
             assert resp.status_code == 400, resp.text
             assert resp.json()["detail"] == "Provider 'voyage' not implemented"
+            assert writes == []
     finally:
         fastapi_app.dependency_overrides.pop(get_request_user, None)
         fastapi_app.dependency_overrides.pop(get_auth_principal, None)

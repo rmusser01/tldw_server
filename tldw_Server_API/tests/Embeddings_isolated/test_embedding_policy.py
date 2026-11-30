@@ -301,5 +301,8 @@ def test_fallback_chain_skips_unimplemented_providers():
     assert resolve_fallback_chain(
         "openai", settings_fallback_chain={"openai": ["voyage", "huggingface"]}
     ) == ["openai", "huggingface"]
+    assert resolve_fallback_chain(
+        "openai", settings_fallback_chain={"openai": ["Voyage", " mistral", "huggingface"]}
+    ) == ["openai", "huggingface"]
     assert resolve_fallback_chain("voyage") == ["voyage"]
     assert resolve_fallback_chain("openai", settings_fallback_chain={"openai": ["mlx"]}) == ["openai", "mlx"]

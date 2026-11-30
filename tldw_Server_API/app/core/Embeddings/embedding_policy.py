@@ -219,14 +219,10 @@ def resolve_fallback_chain(
     if isinstance(settings_fallback_chain, Mapping):
         chain = settings_fallback_chain.get(primary_provider)
         if isinstance(chain, list) and chain:
-            return _dedupe_provider_chain(
-                [primary_provider]
-                + [
-                    provider
-                    for provider in chain
-                    if isinstance(provider, str) and provider not in UNIMPLEMENTED_EMBEDDING_PROVIDERS
-                ]
+            deduped = _dedupe_provider_chain(
+                [primary_provider] + [provider for provider in chain if isinstance(provider, str)]
             )
+            return deduped[:1] + [p for p in deduped[1:] if p not in UNIMPLEMENTED_EMBEDDING_PROVIDERS]
     return _dedupe_provider_chain(DEFAULT_FALLBACK_CHAINS.get(primary_provider, [primary_provider]))
 
 
