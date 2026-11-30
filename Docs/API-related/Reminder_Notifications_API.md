@@ -131,7 +131,7 @@ Request:
 
 - `POST /api/v1/notifications/{notification_id}/snooze`
 - Permission: `notifications.control`
-- Creates the reminder task and dismisses the source notification from the active inbox.
+- Creates a one-time reminder and dismisses the notification in the same transaction. Snoozing it again replaces the previous active reminder and returns a new task ID.
 
 Request:
 
@@ -154,6 +154,8 @@ Response:
 
 - `DELETE /api/v1/notifications/{notification_id}/snooze`
 - Permission: `notifications.control`
+- Cancellation removes the active reminder owned by this notification. A queued job checks whether its task still exists before publishing. A delivery that has already committed stays in the inbox.
+- For older data without a stored task link, listing and cancellation use the same assignment. Explicit links take precedence. Dismissed notifications then claim matching reminders once in dismissal order, with the notification ID breaking ties.
 
 Response:
 
