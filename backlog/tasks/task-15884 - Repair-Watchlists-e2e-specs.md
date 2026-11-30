@@ -1,6 +1,6 @@
 ---
-id: TASK-15722
-title: Check audio providers before offering Watchlists audio
+id: TASK-15884
+title: Repair Watchlists e2e specs
 status: Done
 labels:
 - watchlists
@@ -10,25 +10,26 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Watchlists offers audio briefings when no speech provider can produce them, so the user finds out after the run. From TASK-15695.
+watchlists-demo-readiness drives dialogs that were removed and the ingest journey stops on the Notifications page object.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Audio options say when no speech provider is ready and link to the fix
-- [x] #2 An unknown provider state does not block audio
+- [x] #1 watchlists-demo-readiness passes
+- [x] #2 journeys/watchlist-ingest-notify passes
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Reuses useTldwAudioStatus in the setup wizard and monitor form. It informs and does not block, because a sample test already guards activation. Verified live with a forced unhealthy state.
+The journey failed because the inbox needs a verified connection. Fixes the specs exposed: overdue runs were called No problems found, the run confirmation ignored the theme, deprecated antd props. Watchlists web specs 8 of 8, extension watchlists.spec 14 of 14.
+Renumbered from TASK-15725, which dev also assigned.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Audio options say when no speech provider is ready and link to speech settings.
+The Watchlists e2e specs pass against the current page.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

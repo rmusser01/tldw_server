@@ -1,5 +1,5 @@
 ---
-id: TASK-15727
+id: TASK-15885
 title: Count each Watchlists article once in unread
 status: Done
 labels:
@@ -25,6 +25,7 @@ Unread is inflated: an article that cannot be read is recorded as a new unread i
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Rows stay as the per-run log; lists, smart counts and Watchlist summaries skip repeats outside a run or monitor scope (ADR not needed: no contract field changes, documented in Watchlists_API.md). New composite index on source and address prefix, since whole addresses can exceed a Postgres index row. 50,000 rows: counts in under a second. Also fixed: the smart-count query could not run on Postgres without a queue run. Ceiling: a failed row whose link later resolves to a different article address is not matched to the full text.
+Renumbered from TASK-15727, which dev also assigned.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

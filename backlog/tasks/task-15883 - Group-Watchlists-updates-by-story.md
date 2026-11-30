@@ -1,5 +1,5 @@
 ---
-id: TASK-15724
+id: TASK-15883
 title: Group Watchlists updates by story
 status: Done
 labels:
@@ -24,6 +24,7 @@ The same story from several feeds appears as separate updates. From TASK-15695.
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 GET /watchlists/items/stories. Claim clusters are usually absent (claims extraction and Media DB saving are off by default), so headlines work alone: four shared content words covering 80% of the shorter headline, different feeds, within 72 hours. Checked on 361 real articles: two stories, both right. Ceiling: one page of updates; the stop-word list is English.
+Renumbered from TASK-15724, which dev also assigned.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
