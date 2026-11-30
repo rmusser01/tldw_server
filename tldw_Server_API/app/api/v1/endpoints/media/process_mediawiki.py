@@ -19,6 +19,8 @@ from pydantic import ValidationError
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
+import tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wiki as _Media_Wiki
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import (
     guard_backpressure_and_quota,
@@ -35,6 +37,7 @@ from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     MediaWikiDumpOptionsForm,
     ProcessedMediaWikiPage,
 )
+from tldw_Server_API.app.api.v1.utils.streaming_response import DisconnectAwareStreamingResponse
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
@@ -44,8 +47,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wiki im
     MAX_MEDIAWIKI_FILE_SIZE_BYTES,
 )
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
-import tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wiki as _Media_Wiki
 
 router = APIRouter()
 
@@ -202,7 +203,7 @@ class _MediaWikiBody:
             await asyncio.shield(self._closing)
 
 
-class _MediaWikiResponse(StreamingResponse):
+class _MediaWikiResponse(DisconnectAwareStreamingResponse):
     """Own the staged file even when a disconnect prevents body iteration."""
 
     def __init__(self, body: _MediaWikiBody) -> None:
@@ -211,27 +212,7 @@ class _MediaWikiResponse(StreamingResponse):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            version = tuple(map(int, scope.get("asgi", {}).get("spec_version", "2.0").split(".")))
-            if scope["type"] != "http" or version < (2, 4):
-                await super().__call__(scope, receive, send)
-                return
-            # On ASGI 2.4+ Starlette normally discovers disconnect on the next send. Counting
-            # a large dump or a blocked send can otherwise keep this import running.
-            with anyio.CancelScope() as disconnected:
-
-                async def listen() -> None:
-                    try:
-                        await self.listen_for_disconnect(receive)
-                    finally:
-                        disconnected.cancel()
-
-                listener = asyncio.create_task(listen())
-                try:
-                    await super().__call__(scope, receive, send)
-                finally:
-                    listener.cancel()
-                    with anyio.CancelScope(shield=True), contextlib.suppress(asyncio.CancelledError):
-                        await listener
+            await super().__call__(scope, receive, send)
         finally:
             await self._body.aclose()
 
