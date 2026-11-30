@@ -504,12 +504,17 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
 
     for clip_id, old_id, replacement in plan:
         owner_client_id = owner_by_note_id[old_id]
+        # JSONB collapses duplicate keys, so verify the original JSON before rewriting it.
         invalid_payloads = backend.execute(
-            "SELECT COUNT(*) FROM sync_log "
-            "WHERE client_id = %s AND entity = %s AND entity_id = %s "
-            "AND (jsonb_typeof(payload::jsonb) IS DISTINCT FROM 'object' "
-            "OR jsonb_typeof(payload::jsonb -> 'id') IS DISTINCT FROM 'string' "
-            "OR (payload::jsonb ->> 'id') IS DISTINCT FROM %s)",
+            """
+            SELECT COUNT(*) FROM sync_log
+            WHERE client_id = %s AND entity = %s AND entity_id = %s
+              AND (CASE WHEN json_typeof(payload::json) = 'object'
+                        THEN (SELECT COUNT(*) FROM json_each(payload::json) AS field WHERE field.key = 'id')
+                        ELSE 0 END <> 1
+                   OR json_typeof(payload::json -> 'id') IS DISTINCT FROM 'string'
+                   OR (payload::json ->> 'id') IS DISTINCT FROM %s)
+            """,
             (owner_client_id, "notes", old_id, old_id),
             connection=conn,
         ).scalar

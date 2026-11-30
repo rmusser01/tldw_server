@@ -689,11 +689,12 @@ def test_postgres_v55_to_v56_verifies_sync_payload_is_an_object_and_rewritten() 
     preflight_index = next(
         index
         for index, statement in enumerate(statements)
-        if "jsonb_typeof(payload::jsonb) IS DISTINCT FROM 'object'" in statement
+        if "json_typeof(payload::json) = 'object'" in statement
     )
     preflight = statements[preflight_index]
-    assert "jsonb_typeof(payload::jsonb -> 'id') IS DISTINCT FROM 'string'" in preflight
-    assert "(payload::jsonb ->> 'id') IS DISTINCT FROM %s" in preflight
+    assert "json_each(payload::json) AS field WHERE field.key = 'id'" in preflight
+    assert "json_typeof(payload::json -> 'id') IS DISTINCT FROM 'string'" in preflight
+    assert "(payload::json ->> 'id') IS DISTINCT FROM %s" in preflight
     update_index = next(
         index for index, statement in enumerate(statements) if statement.startswith("UPDATE sync_log SET entity_id")
     )
@@ -767,31 +768,6 @@ def test_get_postgres_schema_version_can_lock_initializer_row() -> None:
 
     assert db._get_schema_version_postgres(object(), lock=True) == 55
     assert "FOR UPDATE" in backend.statement
-
-
-def test_postgres_v55_to_v56_refuses_hidden_non_cascading_note_references() -> None:
-    class _FilteredReferenceBackend(_OwnerAwareMigrationBackend):
-        def execute(self, statement: str, params=None, connection=None) -> QueryResult:
-            if "row_security_active(c.conrelid::regclass)" in statement:
-                return QueryResult(
-                    rows=[{
-                        "table_schema": "public",
-                        "table_name": "private_note_references",
-                        "column_name": "note_id",
-                        "on_update": "n",
-                        "rls_filters_reference": True,
-                    }],
-                    rowcount=1,
-                )
-            return super().execute(statement, params, connection)
-
-    db = CharactersRAGDB.__new__(CharactersRAGDB)
-    db._local = type("Local", (), {})()
-    db._backend = _FilteredReferenceBackend(legacy_row=True)
-    db._uses_shared_content_backend = False
-
-    with pytest.raises(SchemaError, match="non-cascading WebClipper note references.*under RLS"):
-        postgres_steps._migrate_from_v55_to_v56_postgres(db.ctx, object())
 
 
 def test_postgres_v55_to_v56_removes_legacy_identity_constraints_and_advances_version() -> None:

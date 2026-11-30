@@ -270,6 +270,91 @@ def test_postgres_web_clipper_v56_rolls_back_mismatched_placement(
         db_b.close_connection()
 
 
+def _create_legacy_clip(db: CharactersRAGDB, clip_id: str) -> None:
+    assert db.add_note(title="Legacy article", content="Body", note_id=clip_id)
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO note_clipper_documents(client_id, clip_id, note_id, clip_type) "
+            "VALUES (?, ?, ?, 'article')",
+            (db.client_id, clip_id, clip_id),
+        )
+
+
+def test_postgres_web_clipper_v56_refuses_hidden_non_cascading_note_references(
+    pg_restricted_backend: DatabaseBackend,
+) -> None:
+    backend = pg_restricted_backend
+    db = CharactersRAGDB(db_path=":memory:", client_id="910001", backend=backend)
+    clip_id = "legacy-hidden-reference"
+    try:
+        _create_legacy_clip(db, clip_id)
+        with backend.transaction() as conn:
+            conn.execute("CREATE TABLE private_note_references (note_id TEXT REFERENCES notes(id) ON UPDATE SET NULL)")
+            conn.execute("INSERT INTO private_note_references (note_id) VALUES (%s)", (clip_id,))
+            conn.execute("ALTER TABLE private_note_references ENABLE ROW LEVEL SECURITY")
+            conn.execute("ALTER TABLE private_note_references FORCE ROW LEVEL SECURITY")
+            assert conn.execute("SELECT note_id FROM private_note_references").fetchone() is None
+            postgres_schema._set_schema_version_postgres(db.ctx, conn, 55)
+
+        with pytest.raises(SchemaError, match="non-cascading WebClipper note references.*under RLS"), backend.transaction() as conn:
+            postgres_steps._migrate_from_v55_to_v56_postgres(db.ctx, conn)
+
+        with backend.transaction() as conn:
+            assert postgres_schema._get_schema_version_postgres(db.ctx, conn) == 55
+            conn.execute("ALTER TABLE private_note_references NO FORCE ROW LEVEL SECURITY")
+            assert conn.execute("SELECT note_id FROM private_note_references").fetchone() == {"note_id": clip_id}
+            conn.execute("ALTER TABLE private_note_references FORCE ROW LEVEL SECURITY")
+    finally:
+        db.close_connection()
+
+
+def test_postgres_web_clipper_v56_rolls_back_duplicate_sync_payload_ids(
+    pg_restricted_backend: DatabaseBackend,
+) -> None:
+    backend = pg_restricted_backend
+    db = CharactersRAGDB(db_path=":memory:", client_id="910001", backend=backend)
+    clip_id = "legacy-duplicate-sync-id"
+    malformed = '{"id":"other","id":"legacy-duplicate-sync-id"}'
+    try:
+        _create_legacy_clip(db, clip_id)
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO sync_log(entity, entity_id, operation, timestamp, client_id, version, payload) "
+                "VALUES ('notes', ?, 'create', CURRENT_TIMESTAMP, ?, 1, ?)",
+                (clip_id, db.client_id, malformed),
+            )
+        with backend.transaction() as conn:
+            postgres_schema._set_schema_version_postgres(db.ctx, conn, 55)
+
+        with pytest.raises(SchemaError, match="sync_log payload"), backend.transaction() as conn:
+            postgres_steps._migrate_from_v55_to_v56_postgres(db.ctx, conn)
+
+        with backend.transaction() as conn:
+            assert postgres_schema._get_schema_version_postgres(db.ctx, conn) == 55
+        document = db.get_note_clipper_document_by_clip_id(clip_id)
+        assert document is not None and document["note_id"] == clip_id
+
+        valid = {"id": clip_id, "metadata": {"id": "nested"}}
+        with db.transaction() as conn:
+            row = conn.execute("SELECT payload FROM sync_log WHERE entity_id = ?", (clip_id,)).fetchone()
+            assert row == {"payload": malformed}
+            conn.execute("UPDATE sync_log SET payload = ? WHERE entity_id = ?", (json.dumps(valid), clip_id))
+        with backend.transaction() as conn:
+            postgres_steps._migrate_from_v55_to_v56_postgres(db.ctx, conn)
+            assert postgres_schema._get_schema_version_postgres(db.ctx, conn) == 56
+
+        document = db.get_note_clipper_document_by_clip_id(clip_id)
+        assert document is not None and document["note_id"] != clip_id
+        with db.transaction() as conn:
+            row = conn.execute(
+                "SELECT payload FROM sync_log WHERE entity_id = ?", (document["note_id"],)
+            ).fetchone()
+            assert row is not None
+            assert json.loads(row["payload"]) == {**valid, "id": document["note_id"]}
+    finally:
+        db.close_connection()
+
+
 def test_postgres_web_clipper_same_clip_is_owner_isolated_by_rls(
     pg_restricted_backend: DatabaseBackend,
 ) -> None:
