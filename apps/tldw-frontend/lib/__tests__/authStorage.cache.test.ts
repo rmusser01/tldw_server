@@ -212,11 +212,11 @@ describe("stored-auth generation and the verified principal (decision 25, XP-16)
   const key = "verified-principal-key"
 
   const rememberNow = async () => {
-    const { captureVerifiedPrincipalGeneration, rememberVerifiedPrincipal } =
+    const { beginPrincipalVerification, rememberVerifiedPrincipal } =
       await import("@/services/tldw/verified-principal-reuse")
-    const generation = captureVerifiedPrincipalGeneration()
-    expect(generation).not.toBeNull()
-    rememberVerifiedPrincipal(key, generation!, principal)
+    const verification = beginPrincipalVerification()
+    expect(verification).not.toBeNull()
+    rememberVerifiedPrincipal(key, verification!, principal)
   }
 
   const takeNow = async () => {

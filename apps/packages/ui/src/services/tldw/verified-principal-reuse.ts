@@ -18,7 +18,8 @@ import type { TldwConfig } from "@/services/tldw/TldwApiClient"
  *    web app binds authStorage's, which advances on every signal that drops
  *    its stored-auth snapshot (#3435). Without a bound generation (the
  *    extension) nothing is reused;
- *  - until a logout, which forgets it.
+ *  - until a logout, which forgets it. A verification still in flight when
+ *    it is forgotten is not kept either.
  *
  * A caller that must observe a rotation, such as the bootstrap's own
  * check that decides a sign-out, never opts in.
@@ -37,20 +38,33 @@ type VerifiedPrincipal = {
   expiresAt: number
 }
 
+/** What a verification started under; read before its request is sent. */
+export type PrincipalVerification = {
+  generation: number
+  forgetEpoch: number
+}
+
 let readGeneration: (() => number) | null = null
 let verified: VerifiedPrincipal | null = null
+// Advances on every forget, so a verification started before it is not kept.
+let forgetEpoch = 0
+
+export const forgetVerifiedPrincipal = (): void => {
+  forgetEpoch += 1
+  verified = null
+}
 
 /** Tie reuse to the host's stored-auth generation; null turns reuse off. */
 export const bindVerifiedPrincipalGeneration = (
   read: (() => number) | null
 ): void => {
   readGeneration = read
-  verified = null
+  forgetVerifiedPrincipal()
 }
 
-/** The generation to remember a verification under, read before it starts. */
-export const captureVerifiedPrincipalGeneration = (): number | null =>
-  readGeneration ? readGeneration() : null
+/** Start a verification; null when nothing it verifies can be kept. */
+export const beginPrincipalVerification = (): PrincipalVerification | null =>
+  readGeneration ? { generation: readGeneration(), forgetEpoch } : null
 
 /** A credential-bound key, or null when the request has no credential. */
 export const verifiedPrincipalKey = (
@@ -77,12 +91,13 @@ export const verifiedPrincipalKey = (
 
 export const rememberVerifiedPrincipal = (
   key: string,
-  generation: number,
+  verification: PrincipalVerification,
   principal: object
 ): void => {
+  if (verification.forgetEpoch !== forgetEpoch) return
   verified = {
     key,
-    generation,
+    generation: verification.generation,
     principal: { ...principal },
     expiresAt: Date.now() + VERIFIED_PRINCIPAL_REUSE_MS
   }
@@ -100,8 +115,4 @@ export const takeVerifiedPrincipal = <T extends object>(key: string): T | null =
     return null
   }
   return current.key === key ? ({ ...current.principal } as T) : null
-}
-
-export const forgetVerifiedPrincipal = (): void => {
-  verified = null
 }

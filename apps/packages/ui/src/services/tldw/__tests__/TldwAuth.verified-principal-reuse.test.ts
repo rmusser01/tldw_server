@@ -127,6 +127,23 @@ describe("TldwAuthService verified principal reuse", () => {
     expect(authMeCalls()).toBe(2)
   })
 
+  it("does not keep a verification that resolves after a logout", async () => {
+    const auth = new TldwAuthService()
+    let resolveMe: (value: unknown) => void = () => {}
+    mocks.bgRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveMe = resolve })
+    )
+    const inFlight = auth.getCurrentUser()
+    await vi.waitFor(() => expect(authMeCalls()).toBe(1))
+
+    await auth.logout()
+    resolveMe(user(7))
+    await inFlight
+
+    await auth.getCurrentUser({ reuseRecentVerification: true })
+    expect(authMeCalls()).toBe(2)
+  })
+
   it("does not reuse a principal after the short window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     const auth = new TldwAuthService()

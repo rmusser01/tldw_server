@@ -14,7 +14,7 @@ import { clearFlashcardsGenerateHandoffs } from "@/services/tldw/flashcards-gene
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { clearStandaloneHtmlSessionRecords } from "@/services/tldw/standalone-html-session-records"
 import {
-  captureVerifiedPrincipalGeneration,
+  beginPrincipalVerification,
   forgetVerifiedPrincipal,
   rememberVerifiedPrincipal,
   takeVerifiedPrincipal,
@@ -556,8 +556,9 @@ export class TldwAuthService {
     options: { reuseRecentVerification?: boolean } = {}
   ): Promise<UserInfo> {
     const hostedMode = this.isHostedMode()
-    // Read before the config: any auth change from here on retires this check.
-    const generation = captureVerifiedPrincipalGeneration()
+    // Read before the config: an auth change or a forget (a logout) from here
+    // on retires this check.
+    const verification = beginPrincipalVerification()
     const config = await tldwClient.getConfig()
     if (!config && !hostedMode) {
       throw new Error('tldw server not configured')
@@ -587,8 +588,8 @@ export class TldwAuthService {
       if (reused) return reused
     }
     const me = await bgRequest<UserInfo>({ path: '/api/v1/auth/me', method: 'GET' })
-    if (reuseKey && generation !== null && me) {
-      rememberVerifiedPrincipal(reuseKey, generation, me)
+    if (reuseKey && verification && me) {
+      rememberVerifiedPrincipal(reuseKey, verification, me)
     }
     return me
   }
