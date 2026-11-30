@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
-from datetime import datetime, timezone
+import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
+import tldw_Server_API.app.core.Image_Generation.reference_images as _reference_images
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
@@ -22,15 +27,16 @@ from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
     ReferenceImageListItem,
     ReferenceImageListResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import FileArtifactsError, file_artifacts_http_status
-from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
+from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import (
+    DEFAULT_EXPORT_TTL_SECONDS,
+    FileArtifactsService,
+)
 from tldw_Server_API.app.core.Image_Generation.reference_images import (
     ReferenceImageOperationalError,
 )
-import tldw_Server_API.app.core.Image_Generation.reference_images as _reference_images
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -92,26 +98,44 @@ def _parse_iso_datetime(raw: str | None) -> datetime | None:
     return dt
 
 
-def _clear_export_state(
-    *,
+def _clean_export(
+    cdb: CollectionsDatabase,
+    ref: FileExportRef,
     user_id: int,
-    file_id: int,
-    row,
-    consumed_at: str | None,
-) -> None:
+    *,
+    action: str,
+    request_cleanup: bool = True,
+) -> bool:
+    """Attempt one durable cleanup without exposing local paths in errors."""
+    try:
+        if request_cleanup:
+            cdb.request_export_cleanup(ref)
+
+        def unlink(name: str) -> None:
+            _resolve_export_path_for_user(user_id, name)
+            # Remove the owner's named directory entry, even when it is a link to another export.
+            (DatabasePaths.get_user_temp_outputs_dir(user_id) / name).unlink()
+
+        _, deleted = cdb.clean_export_file(ref, unlink)
+        return bool(deleted)
+    except HTTPException:
+        logger.warning(f"{action}: invalid export path")
+    except Exception:
+        logger.warning(f"{action}: failed to delete export file")
+    return False
+
+
+def _copy_historical_export(source: PathlibPath, target: PathlibPath) -> None:
+    with source.open("rb") as reader, target.open("xb") as writer:
+        shutil.copyfileobj(reader, writer)
+
+
+def _finish_download(ref: FileExportRef, user_id: int, snapshot: FileExportRef | None = None) -> None:
     try:
         with CollectionsDatabase.for_user(user_id=user_id) as cdb:
-            cdb.update_file_artifact_export(
-                file_id,
-                export_status="none",
-                export_format=row.export_format,
-                export_storage_path=None,
-                export_bytes=row.export_bytes,
-                export_content_type=row.export_content_type,
-                export_job_id=row.export_job_id,
-                export_expires_at=row.export_expires_at,
-                export_consumed_at=consumed_at,
-            )
+            _clean_export(cdb, ref, user_id, action="files.export")
+            if snapshot:
+                cdb.clean_export_file(snapshot)
     except Exception:
         logger.warning("files.export: failed to clear export state")
 
@@ -221,54 +245,54 @@ async def export_file_artifact(
     expires_at = _parse_iso_datetime(getattr(row, "export_expires_at", None))
     now = datetime.now(timezone.utc)
     if expires_at is not None and expires_at <= now:
-        if row.export_storage_path:
-            try:
-                path = _resolve_export_path_for_user(user_id, row.export_storage_path)
-                if path.exists():
-                    path.unlink()
-            except Exception:
-                logger.warning("files.export: failed to delete expired export file")
-        _clear_export_state(
-            user_id=user_id,
-            file_id=file_id,
-            row=row,
-            consumed_at=None,
-        )
+        _clean_export(cdb, row.export_ref, user_id, action="files.export")
         raise HTTPException(status_code=404, detail="export_expired")
 
     path = _resolve_export_path_for_user(user_id, row.export_storage_path)
     if not path.exists():
-        _clear_export_state(
-            user_id=user_id,
-            file_id=file_id,
-            row=row,
-            consumed_at=None,
-        )
+        _clean_export(cdb, row.export_ref, user_id, action="files.export")
         raise HTTPException(status_code=404, detail="export_missing")
 
-    consumed_at_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    if not cdb.consume_file_artifact_export(file_id, consumed_at=consumed_at_iso):
-        raise HTTPException(status_code=409, detail="export_consumed")
+    filename = path.name
+    snapshot = None
+    recover_at = max(now + timedelta(seconds=DEFAULT_EXPORT_TTL_SECONDS), expires_at or now).isoformat()
+    if re.fullmatch(rf"file_{file_id}_[0-9a-f]{{32}}\.{re.escape(format)}", filename):
+        filename = f"file_{file_id}.{format}"
+    else:
+        # Historical producers reused the filename. Freeze those bytes before the conditional claim.
+        snapshot_name = f"download_{uuid4().hex}.{format}"
+        snapshot = cdb.track_detached_export(file_id, snapshot_name, due_at=recover_at)
+    claimed = False
+    try:
+        if snapshot:
+            target = DatabasePaths.get_user_temp_outputs_dir(user_id) / snapshot_name
+            await asyncio.to_thread(_copy_historical_export, path, target)
+            path = target
+        consumed_at_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        claimed = cdb.consume_file_artifact_export(
+            file_id,
+            consumed_at=consumed_at_iso,
+            expected=row.export_ref,
+            cleanup_due_at=recover_at,
+        )
+        if not claimed:
+            raise HTTPException(status_code=409, detail="export_consumed")
+    except FileNotFoundError:
+        _clean_export(cdb, row.export_ref, user_id, action="files.export")
+        raise HTTPException(status_code=404, detail="export_missing") from None
+    except OSError:
+        logger.warning("files.export: failed to copy historical export")
+        raise HTTPException(status_code=500, detail="storage_unavailable") from None
+    finally:
+        if snapshot and not claimed:
+            _clean_export(cdb, snapshot, user_id, action="files.export", request_cleanup=False)
 
     media_type = row.export_content_type or _EXPORT_MIME_TYPES.get(format, "application/octet-stream")
-    def _consume_export_file() -> None:
-        try:
-            if path.exists():
-                path.unlink()
-        except Exception:
-            logger.warning("files.export: failed to delete export file")
-        _clear_export_state(
-            user_id=user_id,
-            file_id=file_id,
-            row=row,
-            consumed_at=consumed_at_iso,
-        )
-
     return FileResponse(
         path=path,
         media_type=media_type,
-        filename=path.name,
-        background=BackgroundTask(_consume_export_file),
+        filename=filename,
+        background=BackgroundTask(_finish_download, row.export_ref, user_id, snapshot),
     )
 
 
@@ -291,17 +315,13 @@ async def delete_file_artifact(
             row = cdb.get_file_artifact(file_id, include_deleted=True)
         except KeyError:
             raise HTTPException(status_code=404, detail="file_artifact_not_found") from None
+        ok = cdb.retire_file_artifact(row.export_ref)
+        if not ok:
+            raise HTTPException(status_code=409, detail="file_artifact_changed")
         if row.export_storage_path:
-            try:
-                path = _resolve_export_path_for_user(user_id, row.export_storage_path)
-                if path.exists():
-                    path.unlink()
-                    fs_deleted = True
-            except HTTPException:
-                logger.warning("files.delete: invalid export path")
-            except Exception:
-                logger.warning("files.delete: failed to delete export file")
-    ok = cdb.delete_file_artifact(file_id, hard=hard)
+            fs_deleted = _clean_export(cdb, row.export_ref, user_id, action="files.delete", request_cleanup=False)
+    else:
+        ok = cdb.delete_file_artifact(file_id, hard=hard)
     if not ok:
         raise HTTPException(status_code=404, detail="file_artifact_not_found")
     return FileDeleteResponse(success=True, file_deleted=fs_deleted)
@@ -319,27 +339,18 @@ async def purge_file_artifacts(
 ) -> FileArtifactsPurgeResponse:
     user_id = int(current_user.id)
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    candidates = cdb.list_file_artifacts_for_purge(
+    candidates = cdb.list_file_artifact_purge_refs(
         now_iso=now,
         soft_deleted_grace_days=payload.soft_deleted_grace_days,
         include_retention=payload.include_retention,
     )
-    files_deleted = 0
+    files_deleted = removed = 0
     if payload.delete_files:
-        for file_id, storage_path in list(candidates.items()):
-            if not storage_path:
-                continue
-            try:
-                path = _resolve_export_path_for_user(user_id, storage_path)
-                if path.exists():
-                    path.unlink()
-                    files_deleted += 1
-            except HTTPException:
-                logger.warning("files.purge: invalid export path")
-            except Exception:
-                logger.warning("files.purge: failed to delete export file")
-
-    removed = 0
-    if candidates:
-        removed = cdb.delete_file_artifacts_by_ids(list(candidates.keys()))
+        for ref in candidates:
+            if cdb.retire_file_artifact(ref):
+                removed += 1
+                if ref.storage_path:
+                    files_deleted += int(_clean_export(cdb, ref, user_id, action="files.purge", request_cleanup=False))
+    else:
+        removed = cdb.delete_file_artifacts_by_ids([ref.file_id for ref in candidates])
     return FileArtifactsPurgeResponse(removed=removed, files_deleted=files_deleted)
