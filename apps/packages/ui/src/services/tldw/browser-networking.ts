@@ -176,9 +176,7 @@ export const resolveBrowserTransport = (
 export const buildBrowserHttpBase = (resolved: BrowserTransport): string =>
   resolved.mode === "quickstart" ? "" : resolved.apiOrigin
 
-export const buildBrowserWebSocketBase = (resolved: BrowserTransport): string => {
-  const origin =
-    resolved.mode === "quickstart" ? resolved.pageOrigin : resolved.apiOrigin
+export const buildWebSocketBaseFromHttpOrigin = (origin: string): string => {
   const parsedOrigin = parseHttpOrigin(origin)
 
   if (!parsedOrigin) {
@@ -187,6 +185,11 @@ export const buildBrowserWebSocketBase = (resolved: BrowserTransport): string =>
 
   return `${parsedOrigin.protocol === "https:" ? "wss:" : "ws:"}//${parsedOrigin.host}`
 }
+
+export const buildBrowserWebSocketBase = (resolved: BrowserTransport): string =>
+  buildWebSocketBaseFromHttpOrigin(
+    resolved.mode === "quickstart" ? resolved.pageOrigin : resolved.apiOrigin
+  )
 
 export const resolveWebUiQuickstartServerUrl = (
   input: ResolveBrowserTransportInput
