@@ -544,7 +544,8 @@ async def test_a_failed_notice_write_does_not_fail_the_take_back(lock_db, monkey
   - Per-user evaluation webhooks: after the take-back the owner's next evaluation posts its results (`evaluation.completed`, `evaluation.failed` and others) to a URL the intruder registered; the owner lists and unregisters them through `/api/v1/evaluations/webhooks` (`evaluations_webhooks.py`). Follow-up `TASK-NEW-1`.
   - Claims-monitoring delivery settings: an intruder's webhook, Slack webhook or email recipient keeps receiving the owner's claims alerts while `CLAIMS_ALERTS_SCHEDULER_ENABLED` is on; the owner edits the claims notification settings. Follow-up `TASK-NEW-1`.
   - Slack and Discord policy mappings (administrator-only), connector sources and OAuth accounts an intruder linked (they keep syncing data into the account), completion-webhook URLs inside workflow definitions (a workflow's run completion is posted to the URL its definition names; the owner edits the definition), meetings integration settings, reminders and reading digests (in-app delivery only), BYOK keys and MCP external credentials (used only when the owner's own requests or automations run). What PR 4a's pause does not reach is TASK-15852.
-  - Guardian and self-monitoring webhooks, organisation invites: not read in depth; Task 6 Step 6 checks them before the push.
+  - Organisation invites the account created (`org_invites.created_by`): a code made in the window stays valid until it expires or is used up, and lets someone join that organisation later; an organisation administrator deactivates it. Follow-up `TASK-NEW-1` (read on 2026-11-29).
+  - Self-monitoring rules (`Guardian_DB`, `webhook_url` and `trusted_contact_email` per rule): stored, and no per-rule sender was found in the code; the follow-up confirms it. Follow-up `TASK-NEW-1` (read on 2026-11-29).
 - Something a request already in flight creates after the sweep is not swept: a request that passed its lock check before the take-back's fresh lock can still create a schedule, trigger, Telegram link or share, and nothing re-runs the sweep (keys and SSO links have the same limit in ADR 104).
 - A failed `agent_trigger` step leaves an intruder-armed webhook endpoint live after the unlock: an enabled ACP trigger fires on an HMAC-signed outside call with no account credential (`core/Agent_Client_Protocol/triggers.py`, checks only `enabled` and the lock). The notice and the audit event name it, and nothing retries it. Failing closed for this kind only (leaving the account locked, as a failed SSO-link deletion does) is an owner choice the plan did not make.
 - The sweep writes no `share_audit_log` entry for a link or share it revokes; the owner's share audit does not show why it stopped.
@@ -564,7 +565,7 @@ Needs a running server or database (checked live before the final fix round):
 Settled only by the run of the test (Step 2 and 4 of each task):
 - That a `CancelledError` raised in an `asyncio.to_thread` worker reaches `clear_lock`'s caller and leaves the account locked (`test_a_cancelled_take_back_stays_locked_and_the_next_one_sweeps`).
 - That patching `DB_Manager.single_user_workflows_path` redirects `create_workflows_database()` for the whole test (`reset_content_backend` re-derives it); the path test catches it.
-- Whether guardian and organisation-invite settings can send or grant later (Task 6 Step 6).
+- Whether guardian and organisation-invite settings can send or grant later: read on 2026-11-29. An organisation invite grants later; a self-monitoring rule stores a webhook URL and a contact address with no per-rule sender found. Both are on the "Not swept" list and the follow-up task.
 
 ## Review history
 
