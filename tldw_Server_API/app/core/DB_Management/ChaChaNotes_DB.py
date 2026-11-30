@@ -995,7 +995,7 @@ class CharactersRAGDB:
         ) -> list[dict[str, Any]]: ...
 
         def get_message_metadata(
-            self, message_id: str, *, conn: Any | None = None, strict: bool = False
+            self, message_id: str, *, conn: Any | None = None, strict: bool = True
         ) -> dict[str, Any] | None: ...
 
         def create_note_studio_document(
