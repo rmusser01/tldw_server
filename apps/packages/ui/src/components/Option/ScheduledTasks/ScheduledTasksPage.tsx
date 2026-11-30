@@ -989,7 +989,7 @@ export const ScheduledTasksPage: React.FC = () => {
       {hasLoadedTasks && tasks.length > 0 ? (
         <ScheduledTaskTable
           tasks={tasks}
-          results={displayedResults}
+          results={resultsList}
           onCreateReminder={openCreateReminder}
           onInspectTask={openTaskDetail}
           onOpenTaskResults={openTaskResults}

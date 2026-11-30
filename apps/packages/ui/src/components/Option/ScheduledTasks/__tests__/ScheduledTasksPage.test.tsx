@@ -581,7 +581,7 @@ describe("ScheduledTasksPage", () => {
   })
 
   it("opens a Home-only finding by its direct link without listing it in Results", async () => {
-    fetchMock.mockResolvedValueOnce({
+    fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({
         paths: {
@@ -590,9 +590,9 @@ describe("ScheduledTasksPage", () => {
         }
       })
     })
-    mocks.listScheduledTasks.mockResolvedValue({ items: [], total: 0, partial: false, errors: [] })
+    mocks.listScheduledTasks.mockResolvedValue({ items: [automationTask()], total: 1, partial: false, errors: [] })
     mocks.listScheduledTaskResults.mockResolvedValue({ items: [], total: 0 })
-    mocks.getScheduledTaskResult.mockResolvedValue({
+    const homeOnlyFinding = {
       id: "result_home",
       definition_id: "definition_1",
       run_id: "run_home",
@@ -603,13 +603,22 @@ describe("ScheduledTasksPage", () => {
       answer_mode: "synthesized",
       visibility_destination: { home: true, results: false },
       review_state: "unread"
-    })
+    }
+    mocks.getScheduledTaskResult.mockResolvedValue(homeOnlyFinding)
 
-    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results&result_id=result_home")
+    const direct = renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=results&result_id=result_home")
 
     expect(await screen.findByText("Directly linked finding body.")).toBeInTheDocument()
     expect(mocks.getScheduledTaskResult).toHaveBeenCalledWith("result_home")
     expect(screen.queryByRole("button", { name: "Open signal for Home-only answer" })).not.toBeInTheDocument()
+
+    direct.unmount()
+    mocks.listScheduledTaskResults.mockResolvedValue({ items: [homeOnlyFinding], total: 1 })
+    renderWithQueryClient(<ScheduledTasksPage />, "/scheduled-tasks?tab=tasks")
+
+    await waitFor(() => expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 100, destination: undefined }))
+    expect(await screen.findByRole("button", { name: "Inspect Track answer" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "View results for Track answer" })).not.toBeInTheDocument()
   })
 
   it("marks an automation definition solved with the latest normalized result", async () => {
