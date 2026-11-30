@@ -27,6 +27,7 @@ def phase6_dns(monkeypatch):
 
     def resolve(host, **_kwargs):
         assert host in {
+            "a.4cdn.org",
             "api.exa.ai",
             "api.firecrawl.dev",
             "api.tavily.com",
@@ -273,6 +274,56 @@ def test_phase6_serper_exports():
         "site_blacklist: 'list[str] | str | None' = None, exactTerms: 'str | None' = None, "
         "excludeTerms: 'str | None' = None, serper_api_key: 'str | None' = None, "
         "serper_api_url: 'str | None' = None)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("explicit", "configured", "alias", "expected"),
+    [
+        (False, True, "yes", False),
+        ("enabled", True, "yes", False),
+        (None, "enabled", "yes", False),
+        (None, "yes", "enabled", True),
+        (None, None, "yes", True),
+        (1, None, "enabled", True),
+    ],
+    ids=["explicit-false", "explicit-enabled", "config-enabled", "config-yes", "env-yes", "numeric"],
+)
+def test_phase6_archive_option_precedence(
+    monkeypatch, phase6_config, phase6_dns, explicit, configured, alias, expected
+):
+    phase6_config["search_engines"]["4chan_include_archived"] = configured
+    monkeypatch.setenv("FOURCHAN_INCLUDE_ARCHIVED", alias)
+    fetch = Mock(return_value=[])
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    params = {"boards": ["g"]}
+    if explicit is not None:
+        params["include_archived"] = explicit
+    result = websearch.search_web_4chan("fixture", search_params=params)
+
+    expected_urls = ["https://a.4cdn.org/g/catalog.json"]
+    if expected:
+        expected_urls.append("https://a.4cdn.org/g/archive.json")
+    assert [call.kwargs["url"] for call in fetch.call_args_list] == expected_urls
+    assert result["include_archived"] is expected
+    assert "warnings" not in result
+    assert "error" not in result
+
+
+def test_phase6_fourchan_exports():
+    owner = import_module(f"{search_support.__package__}.search_providers.fourchan")
+    for name in ("search_web_4chan", "parse_4chan_results"):
+        exported = getattr(websearch, name)
+        assert exported is getattr(owner, name)
+        assert exported.__module__ == owner.__name__
+    assert owner.get_loaded_config is search_support.get_loaded_config
+    assert str(signature(websearch.search_web_4chan)) == (
+        "(search_query: 'str', result_count: 'int' = 10, "
+        "search_params: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'"
+    )
+    assert str(signature(websearch.parse_4chan_results)) == (
+        "(fourchan_search_results, web_search_results_dict)"
     )
 
 
