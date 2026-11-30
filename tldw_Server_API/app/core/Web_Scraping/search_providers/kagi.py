@@ -1,5 +1,7 @@
 """Kagi search adapter and result parser."""
 
+from __future__ import annotations
+
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,

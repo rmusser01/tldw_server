@@ -82,6 +82,19 @@ def test_phase6_kagi_uses_shared_config():
     assert websearch.parse_kagi_results is kagi.parse_kagi_results
 
 
+@pytest.mark.parametrize(
+    ("func", "expected"),
+    [
+        (websearch.search_web_kagi, "(query: 'str', limit: 'int' = 10) -> 'dict'"),
+        (websearch.parse_kagi_results, "(raw_results: 'dict', output_dict: 'dict') -> 'None'"),
+    ],
+)
+def test_phase6_kagi_facade_signature(func, expected):
+    from inspect import signature
+
+    assert str(signature(func)) == expected
+
+
 def test_phase6_kagi_denial_does_not_fetch(monkeypatch, phase6_config):
     decide = Mock(
         return_value=WebOutboundPolicyDecision(
