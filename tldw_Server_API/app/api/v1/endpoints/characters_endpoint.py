@@ -178,6 +178,7 @@ from tldw_Server_API.app.api.v1.schemas.world_book_schemas import (
     WorldBookStatistics,
     WorldBookUpdate,
     WorldBookWithEntries,
+    validate_bulk_entry_operation,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -2778,28 +2779,11 @@ async def import_world_book(
     try:
         service = WorldBookService(db)
 
-        world_book_id = service.import_world_book(
-            data={
-                "world_book": import_data.world_book,
-                "entries": import_data.entries
-            },
-            merge_on_conflict=import_data.merge_on_conflict
+        outcome = service.import_world_book_with_outcome(
+            {"world_book": import_data.world_book, "entries": import_data.entries},
+            merge_on_conflict=import_data.merge_on_conflict,
         )
-
-        # Get the imported/merged book
-        book = service.get_world_book(world_book_id)
-        if not book:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to retrieve world book after import"
-            )
-
-        return WorldBookImportResponse(
-            world_book_id=world_book_id,
-            name=book['name'],
-            entries_imported=len(import_data.entries),
-            merged=import_data.merge_on_conflict and book['version'] > 1
-        )
+        return WorldBookImportResponse(**outcome)
 
     except InputError as e:
         logger.warning(f"Input error importing world book: {e}")
@@ -2908,37 +2892,21 @@ async def get_world_book_statistics(
 @router.post("/world-books/entries/bulk", response_model=BulkOperationResponse,
              summary="Bulk operations on entries", tags=["World Books"])
 async def bulk_entry_operations(
-        operation: BulkEntryOperation,
+        operation: BulkEntryOperation = Depends(validate_bulk_entry_operation),
         db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
     """Perform bulk operations on world book entries."""
     try:
         service = WorldBookService(db)
 
-        affected_count = 0
-        failed_ids = []
-
-        for entry_id in operation.entry_ids:
-            try:
-                if operation.operation == "delete":
-                    success = service.delete_entry(entry_id)
-                elif operation.operation == "enable":
-                    success = service.update_entry(entry_id, enabled=True)
-                elif operation.operation == "disable":
-                    success = service.update_entry(entry_id, enabled=False)
-                elif operation.operation == "set_priority" and operation.priority is not None:
-                    success = service.update_entry(entry_id, priority=operation.priority)
-                else:
-                    success = False
-
-                if success:
-                    affected_count += 1
-                else:
-                    failed_ids.append(entry_id)
-
-            except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to perform {operation.operation} on entry {entry_id}: {e}")
-                failed_ids.append(entry_id)
+        affected = service.mutate_entries(
+            operation.entry_ids,
+            enabled={"enable": True, "disable": False}.get(operation.operation),
+            priority=operation.priority if operation.operation == "set_priority" else None,
+            delete=operation.operation == "delete",
+        )
+        affected_count = len(affected)
+        failed_ids = list(dict.fromkeys(entry_id for entry_id in operation.entry_ids if entry_id not in affected))
 
         message = f"Operation '{operation.operation}' completed: {affected_count} entries affected"
         if failed_ids:

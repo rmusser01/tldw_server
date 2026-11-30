@@ -106,16 +106,14 @@ async def test_world_book_negative_paths_and_duplicate_name():
             )
             assert r.status_code == 400
 
-            # Bulk operation set_priority missing 'priority' -> success false, failed ids include target
+            # A set_priority request requires the common value before considering individual IDs.
             r = await client.post(
                 "/api/v1/characters/world-books/entries/bulk",
                 headers=headers,
                 json={"entry_ids": [entry_id, 123456789], "operation": "set_priority"},
             )
-            assert r.status_code == 200
-            data = r.json()
-            assert data.get("success") is False
-            assert entry_id in data.get("failed_ids", [])
+            assert r.status_code == 422  # nosec B101
+            assert r.json()["detail"][0]["loc"] == ["body", "priority"]  # nosec B101
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
