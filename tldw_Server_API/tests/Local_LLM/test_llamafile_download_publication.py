@@ -483,3 +483,71 @@ async def test_cancel_scope_returns_after_its_transfer_thread_and_discards_candi
     assert observed == [True]  # nosec B101 - pytest assertion
     assert target.read_bytes() == OLD  # nosec B101 - pytest assertion
     assert set(target.parent.iterdir()) == {target}  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize("stage", ["transfer", "extract"])
+def test_loop_shutdown_keeps_staging_owned_until_the_worker_exits(manager, monkeypatch, stage):
+    kind = "model" if stage == "transfer" else "zip"
+    target = _installed(manager, kind)
+    _release(monkeypatch, kind)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def wait_for_shutdown():
+        started.set()
+        if not release.wait(10):
+            raise TimeoutError("waiting for cancellation of pending loop tasks")
+
+    def receive(*, dest, **_kwargs):
+        if stage == "transfer":
+            wait_for_shutdown()
+            # The real shared downloader creates the destination's parent after
+            # its initial egress checks, even if shutdown started during lookup.
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        _write_asset(dest, kind, NEW)
+        if stage == "transfer":
+            finished.set()
+
+    monkeypatch.setattr(http_client, "download", receive)
+    if stage == "extract":
+        extract = manager.llamafile._extract_llamafile_from_zip
+
+        def paused_extract(archive, output):
+            try:
+                wait_for_shutdown()
+                extract(archive, output)
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(manager.llamafile, "_extract_llamafile_from_zip", paused_extract)
+
+    observed = []
+
+    async def request():
+        try:
+            await _acquire(manager, kind, target)
+        finally:
+            observed.append(finished.is_set())
+
+    async def unblock_during_shutdown(active):
+        try:
+            await asyncio.Future()
+        finally:
+            # An abandoned caller exits during shutdown. An owning caller remains
+            # blocked until this peer releases the native file operation.
+            await asyncio.wait((active,), timeout=0.1)
+            release.set()
+
+    async def application():
+        # asyncio.run() cancels every pending asyncio Task on return.
+        active = asyncio.create_task(request())
+        peer = asyncio.create_task(unblock_during_shutdown(active))
+        assert await asyncio.to_thread(started.wait, 10)  # nosec B101 - pytest assertion
+        return active, peer
+
+    try:
+        active, _ = asyncio.run(application())
+    finally:
+        release.set()
+    assert active.cancelled() and observed == [True]  # nosec B101 - pytest assertion
+    assert target.read_bytes() == OLD  # nosec B101 - pytest assertion
+    assert set(target.parent.iterdir()) == {target}  # nosec B101 - pytest assertion

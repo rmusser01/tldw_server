@@ -15,11 +15,8 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any, Optional
-
-import anyio
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
 
@@ -69,23 +66,6 @@ _LLAMAFILE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 ########################################################################################################################
 #
 # Functions:
-
-
-async def _finish_staging_io(operation: Coroutine[Any, Any, None]) -> None:
-    """Keep the attempt's directory until its in-flight filesystem work has stopped."""
-    work = asyncio.create_task(operation)
-    try:
-        await asyncio.shield(work)
-    except asyncio.CancelledError:
-        # Both the central HTTP downloader and ZIP preparation write from threads.
-        # Draining just this step prevents late writes after staging cleanup.
-        with anyio.CancelScope(shield=True):
-            while not work.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.wait((work,))
-        if not work.cancelled():
-            work.exception()  # Observe any late error while preserving caller cancellation.
-        raise
 
 
 class LlamafileHandler(BaseLLMHandler):
@@ -268,7 +248,7 @@ class LlamafileHandler(BaseLLMHandler):
         with tempfile.TemporaryDirectory(prefix=".llamafile-", dir=destination.parent) as work_dir:
             candidate = Path(work_dir) / "candidate"
             transfer = Path(work_dir) / "release.zip" if zipped else candidate
-            await _finish_staging_io(http_utils.async_stream_download(url, str(transfer)))
+            await http_utils.async_stream_download(url, str(transfer))
 
             def prepare() -> None:
                 if zipped:
@@ -280,7 +260,7 @@ class LlamafileHandler(BaseLLMHandler):
                     os.chmod(candidate, 0o755)  # nosec B103 - install the verified executable
 
             if zipped or expected_hash or executable:
-                await _finish_staging_io(asyncio.to_thread(prepare))
+                await http_utils.run_download_io(prepare)
             candidate.replace(destination)
 
     # --- Llamafile Executable Management ---
