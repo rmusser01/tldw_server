@@ -47,6 +47,7 @@ import { tldwRequest } from "@/services/tldw/request-core"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError, servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { getAuthConnectionRevision } from "./auth-connection-target"
 import { appendPathQuery } from "@/services/tldw/path-utils"
 import { inferUploadMediaTypeFromUrl } from "@/services/tldw/media-routing"
 import {
@@ -1738,15 +1739,6 @@ export interface SandboxWorkspaceDiagnosticsResponse {
   links: SandboxWorkspaceDiagnosticsLinks
 }
 
-// Cookie-session owners can change without changing the connection config.
-// One watcher fences all client instances without retaining each instance.
-let domainCacheAccountRevision = 0
-const stopWatchingDomainCacheAccount = watchChatAccountChanges(invalidated => {
-  if (invalidated) domainCacheAccountRevision += 1
-})
-const domainCacheHot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
-domainCacheHot?.dispose(stopWatchingDomainCacheAccount)
-
 type TldwProvidersStatus = {
   providers: Array<{
     name: string
@@ -1766,7 +1758,7 @@ let providersStatusCache: { revision: number; at: number; value: TldwProvidersSt
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
-  const revision = domainCacheAccountRevision
+  const revision = getAuthConnectionRevision()
   const now = Date.now()
   if (
     providersStatusCache &&
@@ -1784,7 +1776,7 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
         path: '/api/v1/config/providers',
         method: 'GET'
       })) as TldwProvidersStatus
-      if (revision !== domainCacheAccountRevision)
+      if (revision !== getAuthConnectionRevision())
         throw createServicePromptScopeChangedError()
       providersStatusCache = { revision, at: Date.now(), value }
       return value
@@ -1978,14 +1970,14 @@ export class TldwApiClientBase {
   }
 
   async getDomainCacheRevision(): Promise<number> {
-    const accountRevision = domainCacheAccountRevision
+    const accountRevision = getAuthConnectionRevision()
     const startedRevision = this.domainCacheRevision
     try {
       // getConfig alone may retain a previous server or API-key connection.
       await this.initialize()
       const initializedConfig = this.config
       const config = await this.ensureConfigForRequest(true, initializedConfig)
-      if (accountRevision !== domainCacheAccountRevision ||
+      if (accountRevision !== getAuthConnectionRevision() ||
           !connectionAuthoritiesMatch(initializedConfig, this.config)) {
         throw createServicePromptScopeChangedError()
       }
@@ -2008,7 +2000,7 @@ export class TldwApiClientBase {
   assertDomainCacheRevision(revision: number): void {
     // Keep the final check synchronous with cache reads and publication.
     if (revision !== this.domainCacheRevision ||
-        this.domainCacheAccountRevision !== domainCacheAccountRevision) {
+        this.domainCacheAccountRevision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
     }
   }
