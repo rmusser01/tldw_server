@@ -472,6 +472,8 @@ The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `l
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
+Each user can select one default item view per Watchlist and one default job output preset across their Watchlists. Creating or updating a preference with `is_default: true` switches that default in one transaction. A failed switch keeps the previous selection. Setting the current default to `false` or deleting it leaves the scope without a default. When upgrading data with multiple historical defaults, the first previously listed default survives, ordered by `updated_at` descending and then by `id` descending. The upgrade preserves all preferences and their timestamps.
+
 Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4 supports selecting and queueing evidence; it does not create defensible report artifacts, immutable evidence snapshots, weak-evidence warnings, or a full report builder. Those are Stage 5 responsibilities.
 
 ## Ingestion and persistence
