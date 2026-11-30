@@ -122,6 +122,7 @@ This document outlines the current API design for the TL;DW Server (tldw_server)
   - `POST /api/v1/prompts/collections/create`, `GET /api/v1/prompts/collections/{collection_id}`
   - `POST /api/v1/prompts/templates/variables`, `POST /api/v1/prompts/templates/render`
   - `POST /api/v1/prompts/bulk/delete`, `POST /api/v1/prompts/bulk/keywords`
+    Each keyword edit commits its removals and additions together. The response counts successful prompts and lists the IDs that failed.
   - `GET /api/v1/prompts/keywords`, `POST /api/v1/prompts/keywords`
 - Sync
   - `POST /api/v1/sync/send`, `GET /api/v1/sync/get`
