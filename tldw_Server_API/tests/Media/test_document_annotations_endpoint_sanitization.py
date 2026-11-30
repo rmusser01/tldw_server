@@ -118,7 +118,7 @@ class _FailingAnnotationsDb:
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
 
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         media_id: int,
         include_deleted: bool = False,
@@ -161,7 +161,7 @@ class _MediaOnlyAnnotationsDb:
     def transaction(self):
         yield
 
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         media_id: int,
         include_deleted: bool = False,
