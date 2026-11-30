@@ -101,27 +101,27 @@ export const FontSizeProvider = ({
         font-size: calc(1.5rem * var(--font-scale));
       }
       
-      /* Scale all elements within prose */
+      /* The prose container already applies the preference. Keep its hierarchy in em. */
       .prose h1 {
-        font-size: calc(2.25em * var(--font-scale));
+        font-size: 2.25em;
       }
       .prose h2 {
-        font-size: calc(1.5em * var(--font-scale));
+        font-size: 1.5em;
       }
       .prose h3 {
-        font-size: calc(1.25em * var(--font-scale));
+        font-size: 1.25em;
       }
       .prose h4 {
-        font-size: calc(1em * var(--font-scale));
+        font-size: 1em;
       }
       .prose p, .prose ul, .prose ol, .prose blockquote {
-        font-size: calc(1em * var(--font-scale));
+        font-size: 1em;
       }
       .prose figcaption {
-        font-size: calc(0.875em * var(--font-scale));
+        font-size: 0.875em;
       }
       .prose code {
-        font-size: calc(0.875em * var(--font-scale));
+        font-size: 0.875em;
       }
     `;
     
