@@ -216,6 +216,8 @@ Import normalization behavior:
 
 ## Reading Digests
 
+At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
+
 ### Create schedule
 
 `POST /api/v1/reading/digests/schedules`

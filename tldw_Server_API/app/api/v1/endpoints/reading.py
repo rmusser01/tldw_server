@@ -1552,7 +1552,7 @@ async def get_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     return _digest_schedule_response(schedule)
@@ -1570,7 +1570,7 @@ async def update_reading_digest_schedule(
     collections_db=Depends(get_collections_db_for_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     if body.cron:
@@ -1583,7 +1583,7 @@ async def update_reading_digest_schedule(
         patch["filters"] = filters_payload
     if not patch:
         return _digest_schedule_response(schedule)
-    svc.update(schedule_id, patch)
+    svc.update(schedule_id, patch, user_id=int(current_user.id))
     updated = collections_db.get_reading_digest_schedule(schedule_id)
     return _digest_schedule_response(updated)
 
@@ -1598,10 +1598,10 @@ async def delete_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, bool]:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
-    ok = svc.delete(schedule_id)
+    ok = svc.delete(schedule_id, user_id=int(current_user.id))
     return {"ok": bool(ok)}
 
 

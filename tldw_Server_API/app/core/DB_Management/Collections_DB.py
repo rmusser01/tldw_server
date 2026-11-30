@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     load_content_db_settings,
 )
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.tag_identity import (
     COLLECTION_TAGS,
     ensure_tag_identity,
@@ -7650,11 +7651,60 @@ class CollectionsDatabase:
             KeyError: Schedule not found.
             DatabaseError: Query failure.
         """
-        q = "SELECT * FROM reading_digest_schedules WHERE id = ? AND user_id = ?"
-        row = self.backend.execute(q, (schedule_id, self.user_id)).first
-        if not row:
+        schedule = self.find_reading_digest_schedule(schedule_id)
+        if schedule is None:
             raise KeyError("reading_digest_schedule_not_found")
-        return self._reading_digest_row_from_db(row)
+        return schedule
+
+    def find_reading_digest_schedule(self, schedule_id: str) -> ReadingDigestScheduleRow | None:
+        """Distinguish an absent schedule from a failed owner lookup or query."""
+        query = "SELECT * FROM reading_digest_schedules WHERE id = ? AND user_id = ?"
+        row = self.backend.execute(query, (schedule_id, self.user_id)).first
+        return self._reading_digest_row_from_db(row) if row else None
+
+    def list_reading_digest_owner_ids_page(self, *, after: str | None, limit: int) -> list[str]:
+        """Discover only enabled schedule owners in the shared store for the background scheduler."""
+        scope = get_scope()
+        if self.backend.backend_type != BackendType.POSTGRESQL or scope is None or not scope.is_admin:
+            raise PermissionError("reading_digest_owner_discovery_requires_service_scope")
+        query = "SELECT DISTINCT user_id FROM reading_digest_schedules WHERE enabled = ?"
+        params: list[Any] = [True]
+        if after is not None:
+            query += " AND user_id > ?"
+            params.append(after)
+        query += " ORDER BY user_id LIMIT ?"
+        rows = self.backend.execute(query, (*params, min(1000, max(1, limit)))).rows
+        return [str(row["user_id"]) for row in rows]
+
+    def list_enabled_reading_digest_schedules_page(
+        self, *, after: str | None, limit: int
+    ) -> list[ReadingDigestScheduleRow]:
+        """Page one owner's enabled schedules across tenants by immutable schedule ID."""
+        query = "SELECT * FROM reading_digest_schedules WHERE user_id = ? AND enabled = ?"
+        enabled = self._coerce_bool_flag(True, postgres=self.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [self.user_id, enabled]
+        if after is not None:
+            query += " AND id > ?"
+            params.append(after)
+        query += " ORDER BY id LIMIT ?"
+        rows = self.backend.execute(query, (*params, min(1000, max(1, limit)))).rows
+        return [self._reading_digest_row_from_db(row) for row in rows]
+
+    def record_reading_digest_timer_page(self, timers: list[tuple[ReadingDigestScheduleRow, str]]) -> None:
+        """Save next fires for the scanned revisions without overwriting a racing edit or due claim."""
+        enabled = self._coerce_bool_flag(True, postgres=self.backend_type == BackendType.POSTGRESQL)
+        now = _utcnow_iso()
+        with self.transaction() as conn:
+            self.backend.execute_many(
+                "UPDATE reading_digest_schedules SET next_run_at = ?, updated_at = ? "
+                "WHERE user_id = ? AND id = ? AND enabled = ? AND updated_at = ? "
+                "AND COALESCE(next_run_at, '') = COALESCE(?, '')",
+                [
+                    (next_run, now, self.user_id, row.id, enabled, row.updated_at, row.next_run_at)
+                    for row, next_run in timers
+                ],
+                connection=conn,
+            )
 
     def list_reading_digest_schedules(
         self,
