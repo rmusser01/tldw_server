@@ -10,6 +10,7 @@ references:
 - TASK-15723.220
 - TASK-15723.221
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3812
 ---
 
 ## Description
@@ -32,6 +33,7 @@ Baseline origin/dev 99bb66c1ae. The canonical backend GET returns a full list, s
 Source detail and tracked items now distinguish pending, successful empty, authentication required, denied, missing and temporary failure. Each read has an independent retry. A transient refresh retains the last success; an authoritative 401, 403 or 404 clears it so a later transient failure cannot redisplay revoked data. Tracked rows are fetched only after the parent detail is readable.
 Filtered results are paged locally in groups of 50 with the shared keyboard-accessible Pagination component. The current API returns an entire array. Source switches reset filters, page shrinkage clamps to the last available page, and a removed reattach action returns keyboard focus to the tracked-items region when the user is still there.
 Red on origin/dev 99bb66c1ae: source 503 presented as missing, tracked-item 403 appeared empty, initial pending reads lacked a status, and 500 paths mounted at once. Four additional cases reproduced the stale-cache sequence success, denial, temporary failure. All 87 shared Vitest tests and two WebUI tests passed. Three FastAPI/SQLite tests passed for listing paths, reattaching a detached row, and the subsequent sync. Chromium 145 exercised status 403, item retry after 503, 5,000 paths with 50 rows on the first and last pages, filtering, the actual reattach POST for row 5,000, focus after removal, true empty, revoked cache followed by 503, and navigation back from 404. Scoped TypeScript, ESLint, locale mirror and diff checks passed. Bandit found no Python in the touched frontend scope. Existing API and documentation contracts remain applicable.
+Pull request #3812 targets dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
