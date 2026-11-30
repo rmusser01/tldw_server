@@ -17,6 +17,12 @@ Use these pages when you want to transcribe audio, generate speech, check voice 
 
 Speech workflows depend on backend capability. STT may require local models, accelerated runtimes, or provider configuration. TTS may require provider keys, local runtime setup, voice catalogs, or audio conversion support. Audiobook Studio builds on TTS plus project/chapter state, so it is more sensitive to provider readiness and long-running job behavior.
 
+## Finding an audiobook download
+
+Open the completed job and use the download link on the chapter or merged recording you want. Each job keeps its own files, even when you reuse the book and item titles. Downloads retain their readable filenames. If an active output already has the same title and format, the Outputs list adds the project number to the new entry. Earlier downloads continue to use their stored paths.
+
+For tagged manuscripts, use the chapter IDs returned by the preview when selecting chapters to narrate. The first occurrence of an explicit ID keeps it. A repeated ID receives a numbered suffix, and the preview warns about the collision. It reserves explicit IDs throughout the manuscript before assigning generated names.
+
 ## Recovery Tips
 
 - If transcription models do not load, confirm the backend advertises the expected STT provider and check server logs.
