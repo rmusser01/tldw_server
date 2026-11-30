@@ -32,6 +32,7 @@ def manager(request, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBS_QUARANTINE_THRESHOLD", "2")
     if request.param == "postgres":
         return JobManager(backend="postgres", db_url=request.getfixturevalue("jobs_pg_dsn"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
     return JobManager(tmp_path / "resource-lifecycle.db", backend="sqlite")
 
 
@@ -194,6 +195,7 @@ def test_completion_head_release_failure_rolls_back_and_retries(
     successor = scenario.admit()
     assert successor["resource_generation"] == job["resource_generation"] + 1
     after = snapshot(manager)
+    assert after["job_resource_request_receipts"] == completed["job_resource_request_receipts"]
     calls.clear()
     assert manager.complete_job(job["id"], **args)  # Same-token replay must not release the successor.
     assert snapshot(manager) == after
