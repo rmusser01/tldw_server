@@ -2463,7 +2463,10 @@ END;
         include_archived: bool = False,
         include_deleted: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        *,
+        name: str | None = None,
+        archived_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         List boards for the user with pagination.
@@ -2473,6 +2476,8 @@ END;
             include_deleted: If True, include soft-deleted boards.
             limit: Maximum number of boards to return.
             offset: Number of boards to skip.
+            name: Case-insensitive literal substring of the board name.
+            archived_only: Return archived boards exclusively.
 
         Returns:
             Tuple of (list of boards, total count).
@@ -2483,8 +2488,13 @@ END;
                 conditions = ["user_id = ?"]
                 params: list[Any] = [self.user_id]
 
-                if not include_archived:
+                if archived_only:
+                    conditions.append("archived = 1")
+                elif not include_archived:
                     conditions.append("archived = 0")
+                if name:
+                    conditions.append("instr(lower(name), lower(?)) > 0")
+                    params.append(name)
                 if not include_deleted:
                     conditions.append("deleted = 0")
 
@@ -2502,7 +2512,7 @@ END;
                            deleted, deleted_at, version, metadata
                     FROM kanban_boards
                     WHERE {where_clause}
-                    ORDER BY updated_at DESC
+                    ORDER BY updated_at DESC, id DESC
                     LIMIT ? OFFSET ?
                 """.format_map(locals())  # nosec B608
                 params.extend([limit, offset])
