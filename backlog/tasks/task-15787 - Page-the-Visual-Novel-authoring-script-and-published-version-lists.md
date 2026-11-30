@@ -6,6 +6,8 @@ labels:
 - webui
 - visual-novels
 - bug
+references:
+- https://github.com/rmusser01/tldw_server/pull/3794
 ---
 
 ## Description
@@ -27,6 +29,7 @@ The /vn-scripts workbench discards next_offset from both the selected author’s
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Historical audit TASK-15723.120 at 6fb5d1cb. Current dev 99bb66c1ae still discards pagination in VNScriptsWorkbench.tsx; listVNScripts and listVNScriptVersions already accept offsets and the authenticated endpoints return next_offset. Checked 141 open PRs and complete file lists for 14 large PRs; no competing script workbench changes. The asset monitor is a separate upstream disposition for .119. ADR required: no. This uses the existing owner-scoped offset API, current workbench layout and native buttons. Plan: capture failing mounted script and version flows, retain server cursors and request ownership, then exercise retry, stale completion and native navigation.
 Five mounted regressions failed before implementation because the script and version page controls were absent. A separate delayed template version failure erased a newer published first page and was reproduced before guarding its completion. All 64 script workbench and API-client tests passed, including seven new cases and a single-page compatibility assertion. Full VN Scripts API coverage plus the SQLite scale fixture passed 41/41. The latter created 26 scripts, saved and published 51 revisions, verified distinct owner-scoped reads across offsets 25 and 50, and verified the alternate owner has no scripts or access to these versions. Native Chromium replayed those HTTP responses through the real Next.js /vn-scripts route, retried a 503 with Space, and opened the last script using Enter. Initial Strict Mode script reads were 0,0; one continuation read used offset 25. Version offsets were 0,50,50 for the first script and 0 for the selected last script. Scoped TypeScript and ESLint passed. The canonical task format suite passed 4/4. Bandit scanned the touched directories; all three production/test files are TypeScript and it found no Python input.
+Published implementation 57975b42320d10b391fd038894e92b1698985057 in PR #3794 against dev. The review includes the frontend, SQLite, and Chromium verification results.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
