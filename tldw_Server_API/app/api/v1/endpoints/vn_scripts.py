@@ -405,10 +405,7 @@ async def validate_draft(
     files_repo: AuthnzGeneratedFilesRepo = Depends(_generated_files_repo),
     profile_store: VNPolicyProfileStore = Depends(_profile_store),
 ) -> VNScriptValidationResponse:
-    """Validate a supplied preview or refresh diagnostics for the current saved revision.
-
-    A change to the saved revision or its script validation inputs returns a conflict (409).
-    """
+    """Validate a draft without publishing."""
     try:
         script = service.get_script(script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
