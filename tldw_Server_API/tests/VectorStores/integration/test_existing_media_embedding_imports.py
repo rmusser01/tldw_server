@@ -247,6 +247,20 @@ def test_explicit_selection_includes_vectors_without_media_row_alongside_live_me
     assert rows(manager, dest) == rows(manager, SOURCE)  # nosec B101
 
 
+def test_missing_stub_collection_keeps_raw_and_strict_lookup_contracts(library, monkeypatch):
+    from chromadb.errors import NotFoundError
+
+    client, _, mid, dest = library
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "1")
+    manager = ChromaDBManager(user_id="1", user_embedding_config=jobs_worker._embedding_config_for_user())
+    with pytest.raises(KeyError):
+        manager.client.get_collection(name=SOURCE)
+    with pytest.raises(NotFoundError):
+        manager.get_existing_collection_strict(SOURCE)
+    response = import_existing(client, dest, media_ids=[mid])
+    assert response.status_code == 200 and response.json()["upserted"] == 0  # nosec B101
+
+
 @pytest.mark.parametrize("missing", [True, False])
 def test_absent_source_and_storage_failure_have_distinct_batch_results(library, monkeypatch, missing):
     from chromadb.errors import InternalError
