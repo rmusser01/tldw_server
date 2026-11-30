@@ -57,7 +57,7 @@ cache:
   # Redis cache settings (if type: redis)
   redis:
     url: redis://localhost:6379/1
-    key_prefix: embeddings:v5:
+    key_prefix: "embeddings:v5:"
     ttl_seconds: 3600
     max_connections: 50
 
