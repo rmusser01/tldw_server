@@ -3306,88 +3306,60 @@ class MessageStore:
             logger.warning(f"add_message_metadata failed for message {message_id}: {e}")
             return False
 
+    def _message_metadata_from_row(self, row: Any) -> dict[str, Any]:
+        """Decode the same three metadata columns on both backends."""
+        return {
+            "tool_calls": self._metadata_json_value(self._row_value(row, "tool_calls_json")),
+            "extra": self._metadata_json_value(self._row_value(row, "extra_json", 1)),
+            "last_modified": self._row_value(row, "last_modified", 2),
+        }
+
     def get_message_metadata(
         self,
         message_id: str,
         *,
         conn: Any | None = None,
-        strict: bool = False,
+        strict: bool = True,
     ) -> dict[str, Any] | None:
-        """Fetch metadata; strict reads distinguish unavailable data from legacy rows."""
+        """Return stored metadata or None for a missing row. Best-effort readers can opt out of errors."""
         try:
             self._ctx.db.ensure_message_metadata_table()
-            if conn is not None:
-                cursor = conn.execute(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
-            else:
-                cursor = self._ctx.execute_query(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
+            query = "SELECT tool_calls_json, extra_json, last_modified FROM message_metadata WHERE message_id = ?"
+            cursor = (
+                self._ctx.execute_query(query, (message_id,), read_only=True)
+                if conn is None else conn.execute(query, (message_id,))
+            )
             row = cursor.fetchone()
-            if not row:
-                return None
-            tc = self._row_value(row, "tool_calls_json")
-            ex = self._row_value(row, "extra_json", 1)
-            lm = self._row_value(row, "last_modified", 2)
-            return {
-                "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
-                "extra": self._metadata_json_value(ex) if ex is not None else None,
-                "last_modified": lm,
-            }
+            return self._message_metadata_from_row(row) if row is not None else None
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             if strict:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch metadata for multiple messages in a single query."""
+        """Read an arbitrary-size selection through the connection-owning facade."""
         if not message_ids:
             return {}
-
         try:
             self._ctx.db.ensure_message_metadata_table()
-            if self._ctx.backend_type == BackendType.SQLITE:
-                placeholders = ",".join(["?"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                cursor = self._ctx.execute_query(query, tuple(message_ids))
-                rows = cursor.fetchall()
+            # One bound JSON array avoids a placeholder for every message in a chat export.
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                selection = "SELECT jsonb_array_elements_text(CAST(? AS JSONB))"
             else:
-                placeholders = ",".join(["%s"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                result = self._ctx.backend.execute(query, tuple(message_ids))
-                rows = result.fetchall()
-
-            metadata_by_message_id: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                try:
-                    message_id = str(row["message_id"])
-                    tc = row["tool_calls_json"]
-                    ex = row["extra_json"]
-                    lm = row["last_modified"]
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    message_id = str(row[0])
-                    tc = row[1]
-                    ex = row[2]
-                    lm = row[3]
-                metadata_by_message_id[message_id] = {
-                    "tool_calls": json.loads(tc) if tc else None,
-                    "extra": json.loads(ex) if ex else None,
-                    "last_modified": lm,
-                }
-            return metadata_by_message_id
-        except _CHACHA_NONCRITICAL_EXCEPTIONS:
-            return {}
+                selection = "SELECT value FROM json_each(?)"
+            cursor = self._ctx.execute_query(
+                "SELECT tool_calls_json, extra_json, last_modified, message_id "  # nosec B608
+                f"FROM message_metadata WHERE message_id IN ({selection})",
+                (json.dumps(message_ids),),
+                read_only=True,
+                log_params=False,
+            )
+            return {
+                str(self._row_value(row, "message_id", 3)): self._message_metadata_from_row(row)
+                for row in cursor.fetchall()
+            }
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
 
     def _get_message_metadata_for_merge(
         self,
@@ -3410,13 +3382,7 @@ class MessageStore:
         if row is None:
             # The conversation lock serializes first writes on both backends.
             return {}
-        tool_calls = self._row_value(row, "tool_calls_json")
-        extra = self._row_value(row, "extra_json", 1)
-        return {
-            "tool_calls": self._metadata_json_value(tool_calls) if tool_calls is not None else None,
-            "extra": self._metadata_json_value(extra) if extra is not None else None,
-            "last_modified": self._row_value(row, "last_modified", 2),
-        }
+        return self._message_metadata_from_row(row)
 
     def set_message_metadata_extra(
         self,

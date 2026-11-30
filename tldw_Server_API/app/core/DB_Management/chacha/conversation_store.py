@@ -279,36 +279,23 @@ class ConversationStore:
         """Fetch settings, returning None only for a missing row; raise on read failure."""
         try:
             self._ensure_conversation_settings_table()
-            if self._ctx.backend_type == BackendType.SQLITE:
-                cursor = self._ctx.execute_query(
-                    "SELECT settings_json, settings_version, last_modified "
-                    "FROM conversation_settings WHERE conversation_id = ?",
-                    (conversation_id,),
-                )
-                row = cursor.fetchone()
-                if not row:
-                    return None
-                settings_json, settings_version, last_modified = row
-            else:
-                result = self._ctx.backend.execute(
-                    "SELECT settings_json, settings_version, last_modified "
-                    "FROM conversation_settings WHERE conversation_id = %s",
-                    (conversation_id,),
-                )
-                row = result.first
-                if not row:
-                    return None
-                settings_json = row["settings_json"]
-                settings_version = row["settings_version"]
-                last_modified = row["last_modified"]
-
-            settings = json.loads(settings_json)
+            cursor = self._ctx.execute_query(
+                "SELECT settings_json, settings_version, last_modified "
+                "FROM conversation_settings WHERE conversation_id = ?",
+                (conversation_id,),
+                read_only=True,
+            )
+            row = self._result_row_to_dict(cursor.fetchone(), cursor)
+            if row is None:
+                return None
+            stored = row["settings_json"]
+            settings = json.loads(stored) if isinstance(stored, str) else stored
             if not isinstance(settings, dict):
                 raise CharactersRAGDBError("Stored conversation settings must be an object")
             return {
                 "settings": settings,
-                "settings_version": settings_version,
-                "last_modified": last_modified,
+                "settings_version": row["settings_version"],
+                "last_modified": row["last_modified"],
             }
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"get_conversation_settings failed for {conversation_id}: {exc}")
