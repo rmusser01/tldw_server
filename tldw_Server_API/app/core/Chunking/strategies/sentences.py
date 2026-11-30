@@ -315,19 +315,20 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
 
         logger.debug(f"Split text into {len(sentences_with_spans)} sentences")
 
+        joiner = '' if self.language in {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'} else ' '
         combined = sentences_with_spans
+        if joiner:
+            # PySBD can include separator whitespace in a sentence's source span.
+            combined = [(sentence.strip(), start, end) for sentence, start, end in combined]
         if options.get('combine_short', False):
             try:
                 min_length = int(options.get('min_sentence_length', 10))
             except (TypeError, ValueError):
                 min_length = 10
-            combined = self._combine_short_sentences_with_spans(sentences_with_spans, min_length)
-        # Ensure we operate on a copy to avoid mutating shared state
-        combined = list(combined)
+            combined = self._combine_short_sentences_with_spans(combined, min_length)
 
         records: list[dict[str, Any]] = []
         step = max(1, max_size - overlap)
-        no_space_languages = {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'}
 
         for i in range(0, len(combined), step):
             window = combined[i:i + max_size]
@@ -337,11 +338,7 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
             end_char = window[-1][2]
             with contextlib.suppress(_SENTENCE_NONCRITICAL_EXCEPTIONS):
                 end_char = self._expand_end_to_grapheme_boundary(text, end_char, options=options)
-            sentences_only = [item[0] for item in window]
-            if self.language in no_space_languages:
-                chunk_text = ''.join(sentences_only).strip()
-            else:
-                chunk_text = ' '.join(sentences_only).strip()
+            chunk_text = joiner.join(item[0] for item in window).strip()
             records.append({
                 'text': chunk_text,
                 'start_char': start_char,

@@ -63,6 +63,27 @@ def test_working_segmenter_keeps_abbreviation_and_repeated_offsets(monkeypatch):
     _assert_public_sentences("  Dr. Lee left.\tAgain.\nAgain. ", expected, "en")
 
 
+@pytest.mark.parametrize("combine_short", [False, True])
+def test_native_tokenizer_padding_preserves_source_and_normalized_views(monkeypatch, combine_short):
+    segments = ["Dr. Lee left.\t  ", "Again.\n", "Again."]
+    source = "".join(segments)
+    monkeypatch.setitem(sys.modules, "pysbd", _pysbd(lambda text: segments))
+    chunker = Chunker()
+    options = {
+        "method": "sentences",
+        "max_size": 3,
+        "overlap": 0,
+        "combine_short": combine_short,
+        "min_sentence_length": 99,
+    }
+    expected = ["Dr. Lee left. Again. Again."]
+    assert chunker.chunk_text(source, **options) == expected
+    assert list(chunker.chunk_text_generator(source, **options)) == expected
+    assert [r.text for r in chunker.chunk_text_with_metadata(source, align_text_to_source=False, **options)] == expected
+    (aligned,) = chunker.chunk_text_with_metadata(source, **options)
+    assert (aligned.text, aligned.metadata.start_char, aligned.metadata.end_char) == (source, 0, len(source))
+
+
 @pytest.mark.parametrize(
     ("language", "source", "expected"),
     [
