@@ -26,7 +26,7 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 - [x] #3 The App token exists only in security-required.yml's queue-land job: merge-queue environment, dev-ref dispatch only, both switches on, create-github-app-token pinned by SHA with permission-contents: write. Its one write is a non-forced PATCH of refs/heads/dev, after land re-verifies the candidate with the built-in token
 - [x] #4 frontend-license-gate.yml judges a batch candidate member by member, each with its own author (license_gate_batch.py, protected policy code). The pull_request_target audit job skips only the queue's own batch PR
 - [x] #5 Guard, plan, action, workflow-shape and license-batch tests run in backend-required's contract step
-- [ ] #6 The owner settings in the runbook are applied, and the trial (T1-T7) passes before MERGE_QUEUE_BATCH=on
+- [ ] #6 The owner settings in the runbook are applied, and the trial (T1-T8) passes before MERGE_QUEUE_BATCH=on
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,7 +45,7 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 - frontend-license-gate.yml gains the batch input, the dispatch job's batch != 'true' guard, the audit job's skip of the queue batch PR, and the batch job.
 - backend-required.yml's contract step lists the five new test files.
 
-**Waking.** A passing required run wakes nothing: each gate tick fires on failure only. A candidate is therefore followed by watch kicks: a kick with wait_run=watch-<run id> waits, polling once a minute for at most 9 minutes, then decides. Once TASK-15788's aggregate queue-tick also fires on success for queue/batch heads, the chain can become a fallback.
+**Waking.** A passing required run wakes nothing: each gate tick fires on failure only. A candidate is therefore followed by watch kicks: a kick with wait_run=watch-<run id> waits, polling once a minute for at most 7 minutes, then decides. Once TASK-15788's aggregate queue-tick also fires on success for queue/batch heads, the chain can become a fallback.
 
 **Failure policy.** Red sends every member solo: a batch-solo comment on its head, after which it is not batched again. This was modelled at 1.6x for a batch of 4 at the measured p=0.08 and f=0.04, against 1.5x for halving and 1.7x for suspect-first, and it needs no state between batches.
 
@@ -59,7 +59,7 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
   - A foreign PR from queue/batch pauses batching.
 - I3, no stuck states.
   - The manifest records land_at, land_attempts and license_dispatches.
-  - A green candidate handed over but not landed after LAND_GRACE (5 minutes) goes solo.
+  - A green candidate handed over but not landed goes solo (round 2 replaced the 5-minute LAND_GRACE: see N2).
   - A license status missing after 2 dispatches goes solo.
   - The kick runs verify_landing before the hand-over.
   - queue-land exits 1 when it does not land.
@@ -79,6 +79,28 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
   - The leaked-key consequences now include pushes to armed PR branches and releases, and the runbook suggests an optional tag ruleset.
   - The runbook's rollback and step order are fixed.
   - _assert_exact_queue_land is also called from test_merge_queue_batch_workflows.py.
+
+**Second review round (2026-11-29, verdict "ready for the owner's runbook: with fixes").** Fixed as new commits; each item has tests.
+- N1, runbook T2. The trial workflow goes onto queue-trial first (D'), so H, X and D' differ only outside .github/workflows/ and no answer can come from the App's missing Workflows permission. T2a and T2c are relative to D'.
+- N2, slow landings. The manifest records land_run, the kick's run id. While that run is live the batch watches it, however long queue-land waits for a runner. A finished run with dev not at the candidate hands over once more (LAND_TRIES = 2), then solo. LAND_GRACE is gone.
+- N3, waking after a refusal. The kick dispatches a watch kick on its own run after the hand-over; it waits in the kick's concurrency group and decides as soon as queue-land ends.
+- N4a, transient errors. A transient GhError keeps the batch: with a batch open (or possibly opened) the pass returns its decisions and wakes a watch-0 kick; with none, the one-at-a-time pass runs. _abandon deletes queue/batch only after reading the PRs from it, and never while someone else's PR is open from it.
+- N4b, could not check. batch_trees raises TreeCheckError for "could not check" (git failed, timed out, missing, network, branch moved) and returns mismatches as problems. verify_landing files "could not check" under state (a hold); the license batch mode publishes nothing for it (verdict unchecked), so the status goes stale and is re-dispatched.
+- Holds. A state problem at hand-over is recorded (holds), a watch-0 kick looks again, and the third hold sends the members solo (HOLD_CAP = 3), so no state problem can stall a batch.
+- GraphQL 502 on dev's one-at-a-time path: not retried in process. Gh.graphql makes one call, and run() lets GhError end the job; the next event retries. Reported separately, not changed here.
+- Minor items.
+  - M1: every git command has a timeout, and one candidate's whole check is bounded at TREE_BUDGET_S (300 s). The kick budget test counts it.
+  - M2: BATCH_ERRORS (GhError, LookupError, ValueError, TypeError, AttributeError, OSError) take the fallback; git missing or timing out is TreeCheckError.
+  - M3: a persistent batch-path error is a ::warning:: and a job-summary line.
+  - M4: verify_landing reads queue/batch, dev and the members again after the tree check.
+  - M5: run() does not settle again a front the batch pass settled.
+  - M6: decide_batch's first check after the manifest is "landed" (dev at the candidate): a no-op.
+  - M7: T2c and T2d must be refused by their own rules.
+  - M8: T5 creates a ref at the merge it gets back and expects each status exactly (201, 422, 204).
+  - M9: verify_landing refuses while dev's pull_request rule has a parameter outside PR_RULE_PARAMETERS, requires thread resolution, names required reviewers, or disallows merge commits. T8 stages the unattributed-changes check with a GITHUB_TOKEN rebase of a trial PR, the queue's own case.
+  - M10: the trial is step 3, before any dev ruleset edit, and ends by deleting app.pem.
+  - M11: merge_problems requires exactly two parents, and git runs with no system or global config and no attributes.
+  - M12: with batching off, main makes no batch call and skips a leftover watch value.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -86,14 +108,15 @@ Spec: Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md. ADR-111 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Batching is built behind MERGE_QUEUE_BATCH, which ships unset, so the queue is unchanged until the owner applies the runbook's settings, runs the trial, and switches it on.
 
-Verification (2026-11-30, local):
-- tldw_Server_API/tests/CI: 1650 passed, 6 skipped after the review fixes (1383 passed, 6 skipped before the new files). The new files add 263 tests:
-  - test_merge_queue_batch_plan: 78;
-  - test_merge_queue_batch_actions: 122, of which 44 are the off-switch table;
+Verification (2026-11-29, local, after the second review round):
+- tldw_Server_API/tests/CI: 1687 passed, 6 skipped (1650 after the first round; 1383 passed, 6 skipped before the new files). The batch files hold 300 tests:
+  - test_merge_queue_batch_plan: 82;
+  - test_merge_queue_batch_actions: 146, of which 44 are the off-switch table;
   - test_merge_queue_batch_guards: 14;
-  - test_merge_queue_batch_workflows: 11;
-  - test_merge_queue_batch_trees: 11 (real git);
-  - test_license_gate_batch: 27.
+  - test_merge_queue_batch_workflows: 12;
+  - test_merge_queue_batch_trees: 18 (real git);
+  - test_license_gate_batch: 28.
+- batch_trees with the pinned configuration re-merged the last 118 checkable first-parent merges on dev to their own trees (0 mismatches).
 - actionlint 1.7.12 with shellcheck 0.11.0 is clean on every workflow.
 - ruff is clean on the new files.
 - bandit -q reports nothing on merge_queue_batch.py, license_gate_batch.py, batch_trees.py and merge_queue.py.

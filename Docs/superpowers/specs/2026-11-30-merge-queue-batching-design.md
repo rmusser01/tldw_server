@@ -55,11 +55,18 @@ steps.
 Only one thing is in flight at a time: one candidate, or one front PR on the one-at-a-time path. That path is
 unchanged.
 
-**Batching never stops the queue.** Any GitHub error on the batch path abandons the batch, best-effort:
+**Batching never stops the queue.** Errors on the batch path are of two kinds.
 
-- the build's claim is released;
-- the batch PR is closed and `queue/batch` deleted;
-- the one-at-a-time pass runs in the same queue run.
+- **Transient** (`merge_queue._transient`: a 5xx, a rate limit, a network failure; 502s do happen here). The batch
+  is kept. With a batch open, or possibly opened by this pass, the pass ends with the decisions taken so far, so the
+  one-at-a-time pass leaves the members alone, and a `watch-0` kick tries again. With no batch open, the
+  one-at-a-time pass runs.
+- **Anything else** (GitHub refused, an answer the queue cannot read, a local failure such as the output file). It
+  is shown as a workflow warning and a job-summary line, and abandons the batch, best-effort:
+  - the build's claim is released;
+  - the batch PR is closed, which deletes `queue/batch`; a stale `queue/batch` with no PR is deleted, but only once
+    the PRs from it were read, since deleting it closes any PR from it;
+  - the one-at-a-time pass runs in the same queue run.
 
 An open PR from `queue/batch` that the queue did not open pauses batching.
 
@@ -118,6 +125,7 @@ A PR is not batchable when:
 | State | Action |
 |---|---|
 | No readable manifest | Close the batch PR; the one-at-a-time pass runs in the same queue run |
+| `dev` is at the candidate | **Landed**: nothing to do. GitHub marks the batch PR and the members merged, and their events wake the next pass |
 | `queue/batch` or the PR head is not the manifest's candidate | Rebuild |
 | A member left the line or has a new head | Rebuild without it; close if fewer than 2 remain |
 | `dev` moved | Rebuild the same members on the new tip |
@@ -125,8 +133,12 @@ A PR is not batchable when:
 | License status missing, last dispatch older than 15 minutes | Dispatch the license batch mode again; after 2 dispatches, solo |
 | A required run has not appeared 10 minutes after the build | Rebuild once (`no-run`), then solo |
 | Running or missing | Watch |
-| All green, already handed over (`land_attempts` ≥ 1) | Watch for up to 5 minutes (`LAND_GRACE`). After that, `dev` has not moved, so the fast-forward was refused or never ran: solo |
-| All green | In the kick: verify (section 7). A tree or chain problem goes solo; a state problem waits for the next pass; otherwise record `land_at` and the attempt, and hand over. Elsewhere: wake a kick |
+| All green, already handed over (`land_attempts` ≥ 1), and that hand-over's run (`land_run`) is still live | Watch that run. `queue-land` may wait a long time for a runner; no fixed grace applies |
+| All green, handed over, that run finished, `dev` not at the candidate | The fast-forward was refused or failed. Hand over once more (`LAND_TRIES` = 2); after the second, solo |
+| All green | In the kick: verify (section 7). A tree or chain mismatch goes solo. A state problem (including a tree check that could not run) is a *hold*: recorded in the manifest, with a `watch-0` kick to look again; the third hold goes solo (`HOLD_CAP`). Otherwise record `land_at`, the attempt and `land_run` (this run's id), hand over, and dispatch a watch kick on this run. Elsewhere: wake a kick |
+
+The watch kick on the hand-over's own run waits in the kick's concurrency group until that run, `queue-land` included,
+has finished, and then decides at once: landed, hand over again, or solo. A refused landing wakes nothing else.
 
 Rebuilds re-read every kept member's title, labels, review decision and base, and drop any member that is no longer
 batchable. A label such as `ci:full` added mid-batch drops that member.
@@ -143,9 +155,11 @@ one-at-a-time path. Every build uses its own scratch branch and deletes it.
 **Waking.** A passing required run wakes nothing: the gate ticks fire on failure only. A candidate's progress is
 therefore followed by *watch kicks*: the normal kick, dispatched with `wait_run=watch-<run id>`.
 
-- A watch kick waits, polling once a minute and for 7 minutes at most, for one live required run on the candidate, then
-  runs the queue. With an UNKNOWN front's settling (2 minutes) and the 4-minute pass, it fits the kick's 15-minute
-  timeout.
+- A watch kick waits, polling once a minute and for 7 minutes at most, for one live required run on the candidate (or
+  the hand-over's run), then runs the queue. After that wait a kick makes one pass: the one-at-a-time pass with an
+  UNKNOWN front settled once (2 minutes; a front the batch pass settled is not settled again) and its 4-minute
+  budget, or a hand-over, whose tree check is bounded as a whole at 5 minutes (`TREE_BUDGET_S`). Either fits the
+  kick's 15-minute timeout.
 - `watch-0` sleeps 3 minutes.
 - GitHub keeps one kick running and one pending, so a chain costs one runner at a time.
 - A failed gate's tick still wakes a kick as today.
@@ -164,11 +178,19 @@ path. `frontend-license-gate.yml` gains:
     two-parent merge whose second parent is the head of exactly one open PR into `dev`.
   - `evaluate` diffs each merge against its first parent: exactly the paths that member brought in. It judges those
     paths with **that member's** author.
-  - Anything that does not resolve fails closed. The pending and publish steps are the audit job's, verbatim.
-- **Every merge is re-merged.** `evaluate` clones the candidate's full history blobless. For every member,
-  `git merge-tree --write-tree <first parent> <second parent>` must equal the merge's tree (`batch_trees.py`), or the
-  job fails closed. Without this, a hand-made merge on `queue/batch` with an owner PR's head as its second parent
-  could carry protected changes, since an owner's member is never diffed.
+  - Anything that does not resolve fails closed. The pending and publish steps are the audit job's, verbatim, except
+    that the publisher skips an `unchecked` verdict.
+- **Every merge is re-merged.** `evaluate` clones the candidate's full history blobless. Every member's merge must
+  have exactly its two parents, and `git merge-tree --write-tree <first parent> <second parent>` must equal its tree
+  (`batch_trees.py`), or the job fails closed. Without this, a hand-made merge on `queue/batch` with an owner PR's
+  head as its second parent could carry protected changes, since an owner's member is never diffed.
+  - git runs with no system or global configuration and reads no attributes (no file, the empty tree), so neither
+    the runner's settings nor a `merge=` attribute on the candidate can change what a merge gives.
+  - Every git command has a timeout, and one candidate's whole check is bounded at 5 minutes.
+  - *Could not check* is kept apart from a mismatch. A clone, a blob fetch or a timeout that fails says nothing
+    about the candidate: the verdict is `unchecked` and nothing is published, so the status stays pending, goes
+    stale after 15 minutes, and the queue dispatches the batch mode again (two dispatches in all, then solo). A
+    network blip never fails a batch.
 - **The non-batch dispatch job refuses the batch PR** with an error and posts nothing.
 - **A narrower audit job.** The `pull_request_target` audit job skips only the queue's own batch PR (head `queue/batch`,
   this repository, author `github-actions[bot]`), so a human edit to it cannot post a racing result.
@@ -185,12 +207,15 @@ path. `frontend-license-gate.yml` gains:
   - the manifest, `queue/batch` and the batch PR head all name the candidate;
   - dev's tip is the manifest's base;
   - the candidate is exactly base + one merge per member, in order;
-  - every member's merge is the clean merge of its parents. This is checked on a blobless clone with
-    `git merge-tree`, as in section 6;
+  - every member's merge is the clean merge of exactly its two parents. This is checked on a blobless clone with
+    `git merge-tree`, as in section 6. A mismatch sends the members solo; a check that could not run is a hold;
   - every member is still armed, ready, same-repo, user-authored and on the same head, with base `dev`, no solo
     label, and no blocking review decision;
   - every judged context is `passed` on the candidate;
-  - dev's rules require no context the queue does not judge.
+  - dev's rules require no context the queue does not judge;
+  - dev's `pull_request` rules hold only parameters ADR-111 weighs, with thread resolution off, no named required
+    reviewers, and merge commits allowed;
+  - after the tree check, `queue/batch`, `dev` and every member are read again, so the write follows a fresh read.
 - **`queue-land` exits 1 whenever it does not land**, so a refusal shows red.
 - **What GitHub does not check on members.** For an indirect merge, GitHub checks no per-member rule. The candidate's
   checks cover the combined tree; `dev` requires no conversation resolution.
@@ -200,7 +225,7 @@ path. `frontend-license-gate.yml` gains:
 | File | Change |
 |---|---|
 | `Helper_Scripts/ci/merge_queue_batch.py` (new) | Everything above |
-| `Helper_Scripts/ci/merge_queue.py` | `run(batch_mode=…)` lets `advance` go first when set. `main` passes `MERGE_QUEUE_BATCH` and runs a watch kick's wait when batching is on. Its `__main__` block runs `main()` in the importable module, so `python -m` cannot leave the batch code with a second, unconfigured copy |
+| `Helper_Scripts/ci/merge_queue.py` | `run(batch_mode=…)` lets `advance` go first when set, and does not settle again a front `advance` settled. `main` passes `MERGE_QUEUE_BATCH` and runs a watch kick's wait when batching is on. Its `__main__` block runs `main()` in the importable module, so `python -m` cannot leave the batch code with a second, unconfigured copy |
 | `Helper_Scripts/ci/license_gate_batch.py` (new), `check_frontend_license_gate.py` | Section 6; the new script is protected |
 | `Helper_Scripts/ci/batch_trees.py` (new) | The blobless clone and the `git merge-tree` re-merge of every member (sections 6 and 7); protected |
 | `.github/workflows/security-required.yml` | `queue-kick`: step id, `outputs.land`, batch env, `MERGE_QUEUE_LANDER`. New `queue-land` job |
@@ -232,16 +257,19 @@ The runbook has the steps.
   their checks count on the candidate.
 - **T2.** The App's non-forced ref update with the PR-rule bypass is accepted with green checks on the candidate and
   refused without them. This is the documented behaviour for classic protection; for rulesets it is to be verified.
-  The App's forced update and its delete are both refused.
+  The App's forced update and its delete are both refused, each by its own rule. The trial's commits change no
+  workflow file, so the App's missing Workflows permission cannot be the reason for any answer.
 - **T3.** The members and the draft PR are marked merged right after the fast-forward, and their `closed` events run
   `merge-queue.yml`.
 - **T4.** The App's ref update starts `push` workflows.
 - **T5.** With `GITHUB_TOKEN`:
   - creating a `queue/` ref at dev's tip works;
-  - `POST /merges` onto a `queue/` branch works;
+  - `POST /merges` onto a `queue/` branch works, and a ref created at the merge it returns works;
   - moving a stale `queue/` ref across a dev workflow change is refused, which is why `queue/batch` is never moved;
   - a racing claim's `POST git/refs` answers 422 "already exists".
 - **T6.** CodeRabbit and Qodo leave the draft batch PR alone once configured.
 - **T7.** The license batch status on the candidate satisfies `frontend-license-gate-dev` for the update.
-- **T8.** `reviewDecision` reads `REVIEW_REQUIRED` while a ruleset's required approval is missing, and, where one can be
-  observed, while the unattributed-changes approval is.
+- **T8.** `reviewDecision` reads `REVIEW_REQUIRED` while a ruleset's required approval is missing. For the
+  unattributed-changes approval, the trial stages the queue's own case: a trial PR rebased with `GITHUB_TOKEN`, as the
+  one-at-a-time path rebases. If the merge box then asks for an approval, `reviewDecision` must read
+  `REVIEW_REQUIRED` too.

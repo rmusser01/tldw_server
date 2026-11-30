@@ -524,10 +524,12 @@ on one CI cycle and lands them together:
 - **Green.** The queue kick re-checks everything, including that each merge is the clean merge of its parents. Its
   `queue-land` job then fast-forwards `dev` to the candidate with the merge queue App's token, never forced. GitHub
   checks dev's required statuses on that update and marks every member (and the batch PR) merged.
-- **Red, refused or stuck.** A red batch, a landing that did not happen within 5 minutes, or a license status missing
-  after 2 dispatches gives every member one `batch-solo` comment. Each then goes through the one-at-a-time path, which
-  retries a failure once and evicts on the second.
-- **Errors.** Any error on the batch path closes the batch, and the one-at-a-time pass runs.
+- **Red, refused or stuck.** A red batch, a landing refused twice, a candidate held from landing three times, or a
+  license status missing after 2 dispatches gives every member one `batch-solo` comment. Each then goes through the
+  one-at-a-time path, which retries a failure once and evicts on the second. A hand-over waits as long as its
+  `queue-land` run is live (it may wait for a runner); a kick queued behind that run decides as soon as it ends.
+- **Errors.** A transient GitHub error (a 5xx, a rate limit) keeps the batch, and a watch kick tries again. Any other
+  error on the batch path shows as a `Merge queue batch` warning, closes the batch, and the one-at-a-time pass runs.
 - **Waking.** A passing required run wakes nothing, so watch kicks (`wait_run=watch-<run id>`) follow a candidate, one
   at a time.
 
