@@ -882,3 +882,38 @@ def test_media_identity_owner_refusal_rolls_back_entire_schema_change(migrated_r
         and "ux_media_owner_url" not in names
         and "ux_media_clone_url" not in names
     )  # nosec B101 -- rejected migration commits neither new indexes nor removal of old guarantees.
+
+
+def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime):
+    """An owner installs the schema once. A new unprivileged pool can generate, read and delete."""
+    from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+    runtime = migrated_runtime.backend
+    flags = runtime.execute(
+        "SELECT has_schema_privilege(current_user,'public','CREATE') AS ddl, has_table_privilege(current_user,'db_schema_version','UPDATE') AS can_migrate"
+    ).first
+    assert flags == {"ddl": False, "can_migrate": False}  # nosec B101
+    policies = runtime.execute("""SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity
+        AND relname IN ('generated_documents','generation_jobs','user_prompt_configs','user_prompts')""").rows
+    assert {r["relname"] for r in policies} == {
+        "generated_documents",
+        "generation_jobs",
+        "user_prompt_configs",
+        "user_prompts",
+    }  # nosec B101
+    with chacha_operation(independent=True):
+        a = CharactersRAGDB(":memory:", client_id="101", backend=runtime)
+        b = CharactersRAGDB(":memory:", client_id="202", backend=runtime)
+        try:
+            first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
+            doc_id = first.create_manual_document(title="DML only", content="stored")
+            assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
+            assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
+            assert other.delete_generated_document(doc_id) is False  # nosec B101
+            # A plain table read exercises the database policy independently of the store's owner predicates.
+            assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+            assert first.delete_generated_document(doc_id)  # nosec B101
+        finally:
+            a.close_all_connections()
+            b.close_all_connections()
