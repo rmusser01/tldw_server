@@ -216,21 +216,18 @@ function runStreamUrl(sessionId: string, afterId: number): string {
   return `${baseUrl}/research/runs/${encodeURIComponent(sessionId)}/events/stream${toQuery({ after_id: afterId })}`;
 }
 
-async function readResearchRunStream(
+function readResearchRunStream(
   signal: AbortSignal,
   sessionId: string,
   afterId: number,
   onEvent: (event: ResearchRunStreamEvent) => void
-): Promise<{ cursor: number; terminalSeen: boolean }> {
+): Promise<void> {
   const headers = buildAuthHeaders('GET');
   if (afterId > 0) {
     headers['Last-Event-ID'] = String(afterId);
   }
 
-  let cursor = afterId;
-  let terminalSeen = false;
-
-  await streamStructuredSSE(
+  return streamStructuredSSE(
     runStreamUrl(sessionId, afterId),
     {
       method: 'GET',
@@ -238,22 +235,8 @@ async function readResearchRunStream(
       credentials: 'include',
       signal,
     },
-    (event) => {
-      if (typeof event.id === 'number' && Number.isFinite(event.id) && event.id > cursor) {
-        cursor = event.id;
-      }
-      if (event.event === 'terminal') {
-        terminalSeen = true;
-      }
-      onEvent({
-        event: event.event,
-        id: event.id,
-        payload: event.payload,
-      });
-    }
+    onEvent
   );
-
-  return { cursor, terminalSeen };
 }
 
 export function listResearchRuns(limit?: number, sessionId?: string): Promise<ResearchRunListItem[]> {
@@ -312,30 +295,33 @@ export function subscribeResearchRunEvents(
   const controller = new AbortController();
   const reconnectDelayMs = Math.max(250, options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS);
   let cursor = Math.max(0, options.afterId ?? 0);
+  let terminalSeen = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const receive = (event: ResearchRunStreamEvent) => {
+    if (controller.signal.aborted || terminalSeen) return;
+    options.onEvent(event);
+    if (typeof event.id === 'number' && Number.isFinite(event.id) && event.id > cursor) {
+      cursor = event.id;
+    }
+    terminalSeen = event.event === 'terminal';
+  };
 
   const run = async () => {
-    while (!controller.signal.aborted) {
-      try {
-        const next = await readResearchRunStream(
-          controller.signal,
-          options.sessionId,
-          cursor,
-          options.onEvent
-        );
-        cursor = next.cursor;
-        if (next.terminalSeen) {
-          break;
-        }
-      } catch (error) {
-        if (controller.signal.aborted) {
-          break;
-        }
-        options.onError?.(error);
-        await new Promise((resolve) => setTimeout(resolve, reconnectDelayMs));
+    try {
+      while (!controller.signal.aborted && !terminalSeen) {
+        await readResearchRunStream(controller.signal, options.sessionId, cursor, receive);
       }
+    } catch (error) {
+      if (controller.signal.aborted || terminalSeen) return;
+      options.onError?.(error);
+      if (!controller.signal.aborted) reconnectTimer = setTimeout(run, reconnectDelayMs);
     }
   };
 
   void run();
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    clearTimeout(reconnectTimer);
+  };
 }
