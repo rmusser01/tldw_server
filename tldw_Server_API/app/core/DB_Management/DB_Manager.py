@@ -592,7 +592,9 @@ def get_paginated_trash_files(*args, **kwargs):
         page = kwargs.get('page', 1)
         results_per_page = kwargs.get('results_per_page', 50)
         if hasattr(db_instance, "get_paginated_trash_list"):
-            return db_instance.get_paginated_trash_list(page=page, results_per_page=results_per_page)
+            term = (kwargs.get("search") or "").strip()
+            search_arg = {"search": term} if term else {}
+            return db_instance.get_paginated_trash_list(page=page, results_per_page=results_per_page, **search_arg)
         raise AttributeError("MediaDatabase instance does not expose a paginated trash list API")
     elif db_type == 'elasticsearch':
         _raise_elasticsearch_not_supported("get_paginated_trash_files")

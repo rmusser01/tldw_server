@@ -134,6 +134,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         page: int = 1,
         results_per_page: int = 50,
+        *,
+        search: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         """Return paginated trashed media rows."""
 

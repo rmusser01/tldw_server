@@ -34,7 +34,7 @@ vi.mock('react-router-dom', () => ({
 }))
 
 vi.mock('@tanstack/react-query', () => ({
-  keepPreviousData: {},
+  useQueryClient: () => ({ resetQueries: mocks.refetch }),
   useQuery: () => ({
     data: mocks.queryData,
     isLoading: false,
@@ -215,7 +215,7 @@ describe('MediaTrashPage Stage 2 and Stage 3 coverage', () => {
       }
     }
 
-    render(<MediaTrashPage />)
+    const { rerender } = render(<MediaTrashPage />)
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select item 1' }))
     expect(screen.getByText('1 selected')).toBeInTheDocument()
@@ -223,6 +223,8 @@ describe('MediaTrashPage Stage 2 and Stage 3 coverage', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search trash' }), {
       target: { value: 'Beta' }
     })
+    mocks.queryData = { items: [mocks.queryData.items[1]], pagination: { total_items: 1, total_pages: 1 } }
+    rerender(<MediaTrashPage />)
 
     await waitFor(() => {
       expect(screen.queryByText('Alpha doc')).not.toBeInTheDocument()
