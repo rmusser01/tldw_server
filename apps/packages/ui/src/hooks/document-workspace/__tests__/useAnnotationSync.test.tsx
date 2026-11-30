@@ -178,6 +178,25 @@ describe("useAnnotationSyncOnClose", () => {
     expect(forceSync).not.toHaveBeenCalled()
   })
 
+  it("persists on pagehide even before async transport preparation finishes", async () => {
+    renderOnClose()
+    act(() => window.dispatchEvent(new Event("pagehide")))
+    expect(storedValues()).toContain('"ann-1"')
+    await settle()
+  })
+
+  it("preserves pending annotations on route unmount and after a keepalive rejection", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 405 }))
+    const reader = renderOnClose()
+    await settle()
+    act(() => window.dispatchEvent(new Event("pagehide")))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(storedValues()).toContain('"ann-1"')
+    localStorage.clear()
+    reader.unmount()
+    expect(storedValues()).toContain('"ann-1"')
+  })
+
   it.each([
     [
       "single-user API key",

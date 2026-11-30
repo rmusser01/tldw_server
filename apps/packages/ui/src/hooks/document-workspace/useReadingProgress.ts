@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { tldwClient } from "@/services/tldw"
 import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
@@ -11,6 +11,12 @@ import {
   shouldRetryDocumentWorkspaceQuery
 } from "./request-retry"
 import { useDocumentOperation } from "./useDocumentOperation"
+import {
+  persistPendingPosition,
+  readPendingPosition,
+  savePosition,
+  type ReadingPosition
+} from "./pending-reading-progress"
 
 export interface ReadingProgress {
   media_id: number
@@ -26,14 +32,6 @@ export interface ReadingProgressNotFound {
   media_id: number
   has_progress: false
 }
-type Progress = {
-  current_page: number
-  total_pages: number
-  zoom_level?: number
-  view_mode?: ViewMode
-  cfi?: string
-  percentage?: number
-}
 const progressKey = (
   owner: QuickIngestOperation | null,
   mediaId: number | null
@@ -45,6 +43,14 @@ const progressKey = (
     mediaId
   ] as const
 
+const queuedResponse = (mediaId: number, progress: ReadingPosition) => ({
+  ...progress,
+  media_id: mediaId,
+  has_progress: true,
+  pendingSave: true,
+  percent_complete: progress.percentage ?? (progress.current_page / progress.total_pages) * 100
+})
+
 /** A cold read belongs to its captured account and still-active document. */
 export function useReadingProgress(mediaId: number | null) {
   const owner = useDocumentOperation()
@@ -52,22 +58,41 @@ export function useReadingProgress(mediaId: number | null) {
     (s) => s.state.isConnected && s.state.mode !== "demo"
   )
   const applied = useRef(new Set<string>())
+  const queuedOnOpen = useMemo(
+    () => owner && mediaId !== null ? readPendingPosition(owner, mediaId) : null,
+    [owner, mediaId]
+  )
   const query = useQuery({
     queryKey: progressKey(owner, mediaId),
     queryFn: async ({ signal }) => {
       if (!owner || mediaId === null) return null
       owner.assertCurrent()
-      const response = await tldwClient.getReadingProgress(mediaId, {
+      const options = {
         requestScope: owner.requestScope,
         signal: AbortSignal.any([owner.signal, signal])
-      })
+      }
+      const pending = readPendingPosition(owner, mediaId)
+      if (pending) {
+        try {
+          // A reader can leave again while this write is pending. The verified
+          // owner keeps it ordered with the next position during that transition.
+          const saved = await savePosition(owner, mediaId, pending)
+          options.signal.throwIfAborted()
+          return { ...saved, pendingSave: false, has_progress: true }
+        } catch (error) {
+          owner.assertCurrent()
+          if (options.signal.aborted) throw error
+          return queuedResponse(mediaId, pending)
+        }
+      }
+      const response = await tldwClient.getReadingProgress(mediaId, options)
       owner.assertCurrent()
       if (response.media_id !== mediaId)
         throw new Error("Reading position belongs to another document")
-      return response
+      return { ...response, pendingSave: false }
     },
     enabled: Boolean(owner) && mediaId !== null && available,
-    staleTime: 60000,
+    staleTime: queuedOnOpen ? 0 : 60000,
     retry: (count, error) =>
       Boolean(owner?.isCurrent()) &&
       shouldRetryDocumentWorkspaceQuery(count, error, 1),
@@ -85,9 +110,12 @@ export function useReadingProgress(mediaId: number | null) {
       state.setProgressHealth("error")
       return
     }
-    const response = query.data
+    // An in-app reopen can still have a cached server page from before the failed save.
+    const response = (query.isFetching || !available) && queuedOnOpen
+      ? queuedResponse(mediaId, queuedOnOpen)
+      : query.data
     if (!response) return
-    state.setProgressHealth("ok")
+    state.setProgressHealth(response.pendingSave ? "error" : "ok")
     const key = JSON.stringify(progressKey(owner, mediaId))
     if (response.has_progress === false || applied.current.has(key)) return
     const local = state.openDocuments.find(
@@ -114,7 +142,7 @@ export function useReadingProgress(mediaId: number | null) {
       }
       applied.current.add(key)
     }
-  }, [owner, mediaId, query.data, query.isError])
+  }, [available, owner, mediaId, query.data, query.isError, query.isFetching, queuedOnOpen])
   return query
 }
 
@@ -122,24 +150,14 @@ export function useReadingProgress(mediaId: number | null) {
 export function useUpdateReadingProgress() {
   const owner = useDocumentOperation()
   const queryClient = useQueryClient()
-  type Variables = { mediaId: number; progress: Progress }
+  type Variables = { mediaId: number; progress: ReadingPosition }
   const mutation = useMutation({
-    mutationFn: async (
-      variables: Variables & { owner: QuickIngestOperation }
-    ) => {
-      variables.owner.assertCurrent()
-      const saved = await tldwClient.updateReadingProgress(
-        variables.mediaId,
-        variables.progress,
-        variables.owner
-      )
-      variables.owner.assertCurrent()
-      return saved
-    },
-    onSuccess: (_saved, variables) => {
+    mutationFn: (variables: Variables & { owner: QuickIngestOperation }) =>
+      savePosition(variables.owner, variables.mediaId, variables.progress),
+    onSuccess: (saved, variables) => {
       if (variables.owner.isCurrent())
-        void queryClient.invalidateQueries({
-          queryKey: progressKey(variables.owner, variables.mediaId)
+        queryClient.setQueryData(progressKey(variables.owner, variables.mediaId), {
+          ...saved, pendingSave: false, has_progress: true
         })
     }
   })
@@ -179,20 +197,45 @@ export function useReadingProgressAutoSave(
   const cfi = useDocumentWorkspaceStore((s) => s.currentCfi)
   const percentage = useDocumentWorkspaceStore((s) => s.currentPercentage)
   const { mutateAsync, isPending, error } = useUpdateReadingProgress()
+  const initialViewer = useMemo(
+    () => useDocumentWorkspaceStore.getState().openDocuments
+      .find((doc) => doc.id === mediaId)?.viewerState,
+    [mediaId]
+  )
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saved = useRef(new Map<string, string>())
   const missing = useRef(new Set<string>())
   const inflight = useRef<Promise<unknown> | null>(null)
-  const forceSave = useCallback(async () => {
+  const forceSave = useCallback(async (onExit = false) => {
     if (timer.current) clearTimeout(timer.current)
-    if (
-      !readReady ||
-      !owner?.isCurrent() ||
-      !available ||
-      !mediaId ||
-      totalPages === 0
-    )
-      return
+    if (!owner?.isCurrent() || !mediaId || (!readReady && !onExit)) return
+    const state = useDocumentWorkspaceStore.getState()
+    const live = onExit && state.activeDocumentId === mediaId ? state : null
+    const pages = live?.totalPages ?? totalPages
+    if (!pages) return
+    const currentCfi = live ? live.currentCfi : cfi
+    const progress: ReadingPosition = {
+      current_page: live?.currentPage ?? currentPage,
+      total_pages: pages,
+      zoom_level: live?.zoomLevel ?? zoomLevel,
+      view_mode: live?.viewMode ?? viewMode,
+      ...(currentCfi ? { cfi: currentCfi, percentage: live?.currentPercentage ?? percentage } : {})
+    }
+    // Page counts can arrive before the initial position. Only checkpoint an
+    // explicitly changed viewer in that interval, leaving an untouched tab alone.
+    if (!readReady && (
+      !initialViewer ||
+      (initialViewer.currentPage === progress.current_page &&
+        initialViewer.zoomLevel === progress.zoom_level &&
+        initialViewer.viewMode === progress.view_mode &&
+        (initialViewer.currentCfi ?? null) === (currentCfi ?? null))
+    )) return
+    const key = JSON.stringify(progressKey(owner, mediaId))
+    const snapshot = JSON.stringify(progress)
+    if (missing.current.has(key) || (saved.current.get(key) === snapshot && !inflight.current)) return
+    if ((onExit || readPendingPosition(owner, mediaId)) && !persistPendingPosition(owner, mediaId, progress))
+      state.setProgressHealth("error")
+    if (!available) return
     while (inflight.current) {
       try {
         await inflight.current
@@ -201,15 +244,6 @@ export function useReadingProgressAutoSave(
       }
       if (!owner.isCurrent()) return
     }
-    const key = JSON.stringify(progressKey(owner, mediaId))
-    const progress: Progress = {
-      current_page: currentPage,
-      total_pages: totalPages,
-      zoom_level: zoomLevel,
-      view_mode: viewMode,
-      ...(cfi ? { cfi, percentage } : {})
-    }
-    const snapshot = JSON.stringify(progress)
     if (saved.current.get(key) === snapshot || missing.current.has(key)) return
     const task = mutateAsync({ mediaId, progress })
     inflight.current = task
@@ -224,6 +258,7 @@ export function useReadingProgressAutoSave(
       if (inflight.current === task) inflight.current = null
     }
   }, [
+    initialViewer,
     readReady,
     owner,
     available,
@@ -247,29 +282,27 @@ export function useReadingProgressAutoSave(
   return { isSaving: isPending, forceSave, error }
 }
 
-/** Flush the previous document callback; unload delivery remains best effort. */
+/** Checkpoint before the page or its verified document operation is retired. */
 export function useReadingProgressSaveOnClose(
   mediaId: number | null,
-  forceSave: () => void | Promise<void>
+  forceSave: (onExit?: boolean) => void | Promise<void>
 ) {
   const current = useRef({ mediaId, forceSave })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = current.current
     current.current = { mediaId, forceSave }
     if (previous.mediaId !== mediaId)
-      void Promise.resolve()
-        .then(previous.forceSave)
-        .catch(() => {})
+      void Promise.resolve(previous.forceSave(true)).catch(() => {})
   }, [mediaId, forceSave])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const finish = () => {
-      void Promise.resolve()
-        .then(() => current.current.forceSave())
-        .catch(() => {})
+      void Promise.resolve(current.current.forceSave(true)).catch(() => {})
     }
     window.addEventListener("beforeunload", finish)
+    window.addEventListener("pagehide", finish)
     return () => {
       window.removeEventListener("beforeunload", finish)
+      window.removeEventListener("pagehide", finish)
       finish()
     }
   }, [])
