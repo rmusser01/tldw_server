@@ -12,7 +12,7 @@ import re
 import uuid as uuid_module
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _flatten_params,
 )
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 # File categories (used for file_category field)
 FILE_CATEGORY_TTS_AUDIO = "tts_audio"
@@ -139,6 +140,15 @@ class AuthnzGeneratedFilesRepo:
     def _is_postgres(self) -> bool:
         """Detect whether the current AuthNZ backend is PostgreSQL."""
         return getattr(self.db_pool, "pool", None) is not None
+
+    def _expiry_parameter(self, expires_at: datetime | None) -> datetime | str | None:
+        """Bind UTC as a native timezone-free timestamp on PostgreSQL and ISO text on SQLite."""
+        if expires_at is None:
+            return None
+        instant = parse_iso_utc(expires_at)
+        if instant is None:
+            raise ValueError("Invalid generated-file expiry")
+        return instant.replace(tzinfo=None) if self._is_postgres() else instant.isoformat()
 
     @contextlib.asynccontextmanager
     async def vn_item_transaction(
@@ -286,7 +296,7 @@ class AuthnzGeneratedFilesRepo:
                         file_uuid, user_id, org_id, team_id, filename, original_filename,
                         storage_path, mime_type, file_size_bytes, checksum,
                         file_category, source_feature, source_ref, folder_tag, tags_json,
-                        is_transient, expires_at, retention_policy,
+                        is_transient, self._expiry_parameter(expires_at), retention_policy,
                     )
                     return self._normalize_record(row)
                 else:
@@ -305,7 +315,7 @@ class AuthnzGeneratedFilesRepo:
                             file_uuid, user_id, org_id, team_id, filename, original_filename,
                             storage_path, mime_type, file_size_bytes, checksum,
                             file_category, source_feature, source_ref, folder_tag, tags_json,
-                            1 if is_transient else 0, expires_at.isoformat() if expires_at else None,
+                            1 if is_transient else 0, self._expiry_parameter(expires_at),
                             retention_policy, now_iso, now_iso,
                         ),
                     )
@@ -567,7 +577,7 @@ class AuthnzGeneratedFilesRepo:
         if expires_at is not None:
             param_idx += 1
             updates.append("expires_at = " + (f"${param_idx}" if self._is_postgres() else "?"))
-            params.append(expires_at.isoformat() if expires_at else None)
+            params.append(self._expiry_parameter(expires_at))
 
         if not updates:
             return await self.get_file_by_id(file_id)
@@ -965,25 +975,29 @@ class AuthnzGeneratedFilesRepo:
                     rows = await conn.fetch(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP
+                        WHERE expires_at IS NOT NULL AND expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                           AND is_deleted = FALSE
-                        ORDER BY expires_at
+                        ORDER BY expires_at, id
                         LIMIT $1
                         """,
                         limit,
                     )
                     return [self._normalize_record(row) for row in rows]
                 else:
-                    now_iso = datetime.now(timezone.utc).isoformat()
+                    await conn.enable_utc_timestamp_comparison()
+                    cutoff = datetime.now(timezone.utc)
+                    # Both SQLite writers store calendar dates in ISO order. Every valid
+                    # UTC offset is less than a day, so later local dates cannot be due.
+                    latest_local_day = (cutoff.date() + timedelta(days=2)).isoformat()
                     cursor = await conn.execute(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < ?
-                          AND is_deleted = 0
-                        ORDER BY expires_at
+                        WHERE expires_at < ? AND is_deleted = 0
+                          AND tldw_utc_iso(expires_at) < ?
+                        ORDER BY tldw_utc_iso(expires_at), id
                         LIMIT ?
                         """,
-                        (now_iso, limit),
+                        (latest_local_day, cutoff.isoformat(timespec="microseconds"), limit),
                     )
                     rows = await cursor.fetchall()
                     cols = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -994,7 +1008,6 @@ class AuthnzGeneratedFilesRepo:
 
     async def get_old_trashed_files(self, days_old: int = 30, limit: int = 100) -> list[dict[str, Any]]:
         """Get files that have been in trash for more than specified days."""
-        from datetime import timedelta
         cutoff = datetime.now(timezone.utc) - timedelta(days=days_old)
 
         try:
