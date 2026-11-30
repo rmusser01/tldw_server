@@ -10,6 +10,7 @@ labels:
 references:
 - TASK-15723.403
 - https://github.com/rmusser01/tldw_server/pull/3732
+- https://github.com/rmusser01/tldw_server/pull/3821
 ---
 
 ## Description
@@ -38,6 +39,7 @@ Upstream 661b76c144 / 4755c56047: the actual Bold color setting updated both pro
 After the direct composer implementation, a mounted set/remove/clear fixture found that Storage.clear bypassed the shared watch path. Complete this independently confirmed part of audit .403 as a separate commit in the same follow-up PR.
 Completed the clear case in a second commit. Plasmo area clears publish removed values, including the WXT Reset Settings writer. Separate session watchers stay isolated; a foreign raw clear reconciles current values. Native two-tab Chromium confirmed Plasmo clear, WXT local clear, foreign native clear, sync/session isolation and no browser errors.
 Final candidate verification: 583 shared UI tests, 271 WebUI extension/layout tests, four real settings/Markdown/shell fixtures, native three-tab composer and two-tab storage journeys. Scoped TypeScript, ESLint, whitespace, canonical task format and ID checks passed.
+Review PR #3821 includes the mounted composer synchronization and the WebUI settings reset. Both were verified in native Chromium and with the scoped TypeScript, lint and Vitest checks recorded above.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
