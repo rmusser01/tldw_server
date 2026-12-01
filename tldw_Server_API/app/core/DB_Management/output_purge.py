@@ -21,11 +21,12 @@ from .Collections_DB import (
 
 @dataclass
 class PurgeState:
-    """The durable request. A null file or false history flag is already satisfied."""
+    """The original file choice and the evidence required to finish history delivery."""
 
     token: str
     file: list[int] | str | None
-    history: bool
+    history: bool = True
+    linked_history: bool = False
 
     @classmethod
     def decode(cls, raw: str) -> PurgeState:
@@ -34,6 +35,7 @@ class PurgeState:
             not isinstance(data, dict)
             or not isinstance(data.get("token"), str)
             or type(data.get("history")) is not bool
+            or type(data.get("linked_history", False)) is not bool
         ):
             raise ValueError("invalid_output_cleanup_state")
         file = data.get("file")
@@ -43,10 +45,14 @@ class PurgeState:
             and not (isinstance(file, list) and len(file) == 4 and all(type(x) is int for x in file))
         ):
             raise ValueError("invalid_output_cleanup_file")
-        return cls(data["token"], file, data["history"])
+        return cls(data["token"], file, data["history"], data.get("linked_history", False))
 
     def encode(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"))
+        fields = asdict(self)
+        if not self.linked_history:
+            # Preserve the canonical bytes of existing pending rows until a link is observed.
+            del fields["linked_history"]
+        return json.dumps(fields, separators=(",", ":"))
 
 
 def pending(db: CollectionsDatabase) -> list[int]:
@@ -116,7 +122,6 @@ def admit(
     now_iso: str,
     grace_days: int,
     include_retention: bool,
-    mark_history: bool,
     delete_files: bool,
     describe_file: Callable[[str], list[int] | str | None],
 ) -> PurgeState | None:
@@ -125,7 +130,17 @@ def admit(
         if not row:
             return None
         if row["purge_state"] is not None:
-            return PurgeState.decode(row["purge_state"])
+            state = PurgeState.decode(row["purge_state"])
+            if not state.history:
+                # Earlier manual admissions skipped linked history. Promote them under
+                # the same lock so even an older competing worker loses its stale fence.
+                state.history = True
+                db.backend.execute(
+                    "UPDATE outputs SET purge_state=? WHERE user_id=? AND id=?",
+                    (state.encode(), db.user_id, output_id),
+                    connection=connection,
+                )
+            return state
         if expected_path is None or row["storage_path"] != expected_path:
             return None
         now = _output_instant(now_iso)
@@ -155,7 +170,7 @@ def admit(
                     (json.dumps(file), db.user_id, other["id"]),
                     connection=connection,
                 )
-        state = PurgeState(uuid4().hex, file if delete_files else None, mark_history)
+        state = PurgeState(uuid4().hex, file if delete_files else None)
         db.backend.execute(
             "UPDATE outputs SET deleted=TRUE, deleted_at=NULL, retention_until=NULL, purge_state=? "
             "WHERE user_id=? AND id=?",
@@ -202,7 +217,18 @@ def finish_file(
     return removed
 
 
-def current(db: CollectionsDatabase, output_id: int, state: PurgeState) -> bool:
+def confirm_history_owner(db: CollectionsDatabase, output_id: int, state: PurgeState, watermark: int) -> bool:
+    """Fence the delivery and remember a live link before it can be lost during an outage."""
+    if watermark and not state.linked_history:
+        previous = state.encode()
+        state.linked_history = True
+        return (
+            db.backend.execute(
+                "UPDATE outputs SET purge_state=? WHERE user_id=? AND id=? AND purge_state=?",
+                (state.encode(), db.user_id, output_id, previous),
+            ).rowcount
+            == 1
+        )
     return bool(
         db.backend.execute(
             "SELECT 1 FROM outputs WHERE user_id=? AND id=? AND purge_state=?",

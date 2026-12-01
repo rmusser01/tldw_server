@@ -140,7 +140,7 @@ def _purge_outputs(cdb: CollectionsDatabase, user_id: int, delete_files: bool, g
             logger.debug("metrics increment failed for select_deleted_candidates_failed")
     return purge_candidates(
         cdb, paths, now_iso=now, grace_days=grace_days, include_retention=True,
-        delete_files=delete_files, mark_history=True, media_context=managed_media_database,
+        delete_files=delete_files, media_context=managed_media_database,
     )
 
 

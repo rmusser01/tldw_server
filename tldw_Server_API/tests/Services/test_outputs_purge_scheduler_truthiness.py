@@ -348,6 +348,10 @@ async def test_failed_effect_keeps_locator_and_reports_safe_phase(monkeypatch, t
         elif failure == "open_media":
             monkeypatch.setattr(scheduler, "managed_media_database", denied)
         elif failure == "history":
+            with scheduler.managed_media_database(
+                "seed-history", db_path=str(scheduler.DatabasePaths.get_media_db_path(7))
+            ) as media:
+                media.create_tts_history_entry(user_id="7", output_id=output.id, text_hash="test")
             monkeypatch.setattr(MediaDatabase, "mark_tts_history_artifacts_deleted_for_output", denied)
         else:
             monkeypatch.setattr(output_cleanup.store, "finish", denied)

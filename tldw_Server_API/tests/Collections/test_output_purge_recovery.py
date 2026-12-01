@@ -402,7 +402,6 @@ def test_concurrent_shared_path_cleanup_respects_both_admitted_options(reopen, m
             grace_days=30,
             include_retention=True,
             delete_files=delete_files,
-            mark_history=False,
         )
 
     with ThreadPoolExecutor(max_workers=2) as workers:
@@ -470,7 +469,6 @@ def _exit_before_final_delete(db_path, output_path):
         grace_days=30,
         include_retention=True,
         delete_files=True,
-        mark_history=False,
     )
 
 
