@@ -75,6 +75,7 @@ export interface ScheduledTaskResultItem {
   reviewState?: ScheduledTaskReviewState | null
   reviewAvailable: boolean
   retryAvailable: boolean
+  resultsVisible?: boolean
   answer?: string | null
   answerMode?: string | null
   confidenceLabel?: string | null
@@ -640,6 +641,7 @@ export const mapScheduledTaskApiResults = (
       reviewState: apiResult.review_state,
       reviewAvailable: canMutate && signalKind === "result",
       retryAvailable: false,
+      resultsVisible: apiResult.visibility_destination?.results !== false,
       answer: answerToDisplayText(apiResult.answer),
       answerMode: apiResult.answer_mode,
       confidenceLabel,
@@ -981,7 +983,9 @@ export const buildScheduledTaskAutomationHomeItemsFromNotifications = (
   )
 
   return mergeScheduledTaskNotificationTargets(
-    notifications.map(normalizeScheduledTaskNotificationTarget)
+    notifications
+      .filter((notification) => notification.kind !== "automation_run_succeeded")
+      .map(normalizeScheduledTaskNotificationTarget)
   )
     .filter((target) => target.signalKind === "result" || target.signalKind === "failure")
     .map((target) => {
