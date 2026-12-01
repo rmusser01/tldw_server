@@ -230,9 +230,10 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
 
     setActiveDocument: (id: number | null) => {
       set((state) => {
+        if (state.activeDocumentId === id) return state
         // Save current document's viewer state before switching
         let updatedOpenDocs = state.openDocuments
-        if (state.activeDocumentId !== null && state.activeDocumentId !== id) {
+        if (state.activeDocumentId !== null) {
           updatedOpenDocs = state.openDocuments.map((d) =>
             d.id === state.activeDocumentId
               ? { ...d, viewerState: captureViewerState(state) }
