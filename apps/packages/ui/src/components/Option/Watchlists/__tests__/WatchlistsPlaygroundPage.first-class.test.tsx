@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
 import { useTutorialStore } from "@/store/tutorials"
 import { getTutorialById } from "@/tutorials"
+import type { WatchlistTab } from "@/types/watchlists"
 import { setViewport } from "./test-utils/viewport"
 
 const container = {
@@ -24,20 +25,11 @@ const container = {
 
 const mocks = vi.hoisted(() => {
   const state = {
-    activeTab: "sources" as
-      | "overview"
-      | "sources"
-      | "jobs"
-      | "runs"
-      | "items"
-      | "alerts"
-      | "outputs"
-      | "templates"
-      | "settings",
+    activeTab: "sources" as WatchlistTab,
     pollingActive: false,
     selectedWatchlistId: null as number | null,
-    setActiveTab: vi.fn((next: string) => {
-      state.activeTab = next as typeof state.activeTab
+    setActiveTab: vi.fn((next: WatchlistTab) => {
+      state.activeTab = next
     }),
     setSelectedWatchlistId: vi.fn((nextId: number | null) => {
       state.selectedWatchlistId = nextId
