@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
+_ExemplarResult = TypeVar("_ExemplarResult")
 _EXEMPLAR_INSERT = (
     "INSERT INTO persona_exemplars("
     "id, persona_id, user_id, kind, content, tone, scenario_tags_json, capability_tags_json, "
@@ -1438,9 +1439,18 @@ class PersonaStateStore:
         )
 
     def import_persona_exemplars(
-        self, *, persona_id: str, user_id: str, candidates: list[dict[str, Any]]
-    ) -> list[dict[str, Any]] | None:
-        """Insert and read back one ordered transcript batch, or return None for an unavailable owner/profile."""
+        self,
+        *,
+        persona_id: str,
+        user_id: str,
+        candidates: list[dict[str, Any]],
+        project: Callable[[dict[str, Any]], _ExemplarResult] | None = None,
+    ) -> list[dict[str, Any]] | list[_ExemplarResult] | None:
+        """Return an ordered batch, or None for an unavailable profile.
+
+        Build any requested result projection before committing so an unreadable
+        draft also rolls back its siblings.
+        """
         if len(candidates) > 10:
             raise InputError("A transcript import accepts at most ten exemplars.")  # noqa: TRY003
         owner_query = "SELECT id FROM persona_profiles WHERE id = ? AND user_id = ? AND deleted = FALSE"
@@ -1471,7 +1481,8 @@ class PersonaStateStore:
                         by_id[exemplar["id"]] = exemplar
                 if len(by_id) != len(ids):
                     raise NotFoundError("Failed to load imported persona exemplar")  # noqa: TRY003
-                return [by_id[exemplar_id] for exemplar_id in ids]
+                ordered = [by_id[exemplar_id] for exemplar_id in ids]
+                return [project(row) for row in ordered] if project is not None else ordered
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError("Failed to import persona exemplars") from exc  # noqa: TRY003
 

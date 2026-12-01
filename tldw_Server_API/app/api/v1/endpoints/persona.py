@@ -5258,11 +5258,15 @@ async def import_persona_exemplars(
             max_candidates=payload.max_candidates,
         )
         exemplars = await _run_persona_db_call(
-            db.import_persona_exemplars, persona_id=persona_id, user_id=user_id, candidates=candidate_rows,
+            db.import_persona_exemplars,
+            persona_id=persona_id,
+            user_id=user_id,
+            candidates=candidate_rows,
+            project=_persona_exemplar_to_response,
         )
         if exemplars is None:
             raise HTTPException(status_code=404, detail="Persona profile not found")
-        return [_persona_exemplar_to_response(exemplar) for exemplar in exemplars]
+        return exemplars
     except NotFoundError as exc:
         raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar") from exc
     except HTTPException:
