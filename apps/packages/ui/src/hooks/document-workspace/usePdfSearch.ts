@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useReducer, useRef } from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import type { DocumentProps } from "react-pdf"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
+import { clearPdfHighlights, highlightPdfPage } from "./pdfSearchHighlights"
 
 export interface SearchResult {
   page: number
@@ -184,6 +185,7 @@ export function usePdfSearch(
   const search = useCallback(
     (query: string) => {
       if (!searchIndex || !query.trim()) {
+        pendingScrollPageRef.current = null
         setSearchResults([])
         return
       }
@@ -225,63 +227,36 @@ export function usePdfSearch(
     [searchIndex, setSearchResults, searchMatchCase, searchWordBoundary]
   )
 
-  /**
-   * Highlight matching text spans in the PDF text layer.
-   */
+  const clearHighlights = useCallback(() => {
+    clearPdfHighlights(highlightedElementsRef.current)
+    highlightedElementsRef.current = []
+  }, [])
+
   const highlightMatches = useCallback(
     (query: string, activeIndex: number = -1, scrollToActive = true) => {
-      // Clear previous highlights
-      highlightedElementsRef.current.forEach((el) => {
-        el.classList.remove("pdf-search-match", "pdf-search-match-active")
-      })
-      highlightedElementsRef.current = []
-
-      if (!query.trim()) return
-
-      const regex = buildSearchRegex(query, searchMatchCase, searchWordBoundary)
-
-      // Find all text spans in the PDF text layer
-      const textLayers = document.querySelectorAll(".react-pdf__Page__textContent")
-
-      textLayers.forEach((layer) => {
-        const spans = layer.querySelectorAll("span")
-
-        spans.forEach((span) => {
-          const text = span.textContent || ""
-          // Reset lastIndex for each span since we reuse the regex
-          regex.lastIndex = 0
-          if (regex.test(text)) {
-            span.classList.add("pdf-search-match")
-            highlightedElementsRef.current.push(span as HTMLElement)
-          }
-        })
-      })
-
-      // Highlight active result
-      if (activeIndex >= 0 && activeIndex < searchResults.length) {
-        const activeResult = searchResults[activeIndex]
-        // Find the specific element for the active result on its page
-        const pageContainer = document.querySelector(
-          `[data-page-number="${activeResult.page}"]`
+      clearHighlights()
+      if (!query.trim() || !searchIndex) return
+      const active = searchResults[activeIndex]
+      for (const layer of document.querySelectorAll(".react-pdf__Page__textContent")) {
+        const page = Number(layer.closest<HTMLElement>("[data-page-number]")?.dataset.pageNumber)
+        const pageText = searchIndex.pageTexts.get(page)
+        const items = searchIndex.pageItems.get(page)
+        if (!items || !pageText) continue
+        const activeElement = highlightPdfPage(
+          layer,
+          items,
+          findMatches(pageText, query, searchMatchCase, searchWordBoundary),
+          query.length,
+          active?.page === page ? active.matchIndex : -1,
+          highlightedElementsRef.current
         )
-        if (pageContainer) {
-          const textLayer = pageContainer.querySelector(".react-pdf__Page__textContent")
-          if (textLayer) {
-            const spans = textLayer.querySelectorAll("span.pdf-search-match")
-            // Mark the first match on this page as active (simplified logic)
-            const activeSpan = spans[0]
-            if (activeSpan) {
-              activeSpan.classList.add("pdf-search-match-active")
-              if (scrollToActive) {
-                pendingScrollPageRef.current = null
-                activeSpan.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
-              }
-            }
-          }
+        if (activeElement && scrollToActive) {
+          pendingScrollPageRef.current = null
+          activeElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         }
       }
     },
-    [searchResults, searchMatchCase, searchWordBoundary]
+    [clearHighlights, searchIndex, searchResults, searchMatchCase, searchWordBoundary]
   )
 
   /** Navigate immediately if the layer is ready, otherwise on its render event. */
@@ -307,14 +282,6 @@ export function usePdfSearch(
     navigateToResult(activeSearchIndex === 0 ? searchResults.length - 1 : activeSearchIndex - 1)
   }, [activeSearchIndex, searchResults.length, navigateToResult])
 
-  /** Clear all highlights. */
-  const clearHighlights = useCallback(() => {
-    highlightedElementsRef.current.forEach((el) => {
-      el.classList.remove("pdf-search-match", "pdf-search-match-active")
-    })
-    highlightedElementsRef.current = []
-  }, [])
-
   // Virtual pages create their text layers after navigation/search effects.
   // Reapply highlights when rendering finishes, without jumping on user scroll.
   useEffect(() => {
@@ -329,7 +296,7 @@ export function usePdfSearch(
       document.removeEventListener("pdf-text-layer-rendered", onTextLayerReady)
       clearHighlights()
     }
-  }, [searchOpen, searchQuery, activeSearchIndex, highlightMatches, clearHighlights])
+  }, [pdfDocumentRef, searchOpen, searchQuery, activeSearchIndex, highlightMatches, clearHighlights])
 
   /**
    * Open search overlay.
@@ -374,10 +341,10 @@ export function usePdfSearch(
 
   // Perform search when debounced query changes
   useEffect(() => {
-    if (searchOpen && debouncedQuery) {
-      search(debouncedQuery)
+    if (searchOpen && (!searchQuery.trim() || searchQuery === debouncedQuery)) {
+      search(searchQuery)
     }
-  }, [searchOpen, debouncedQuery, search])
+  }, [searchOpen, searchQuery, debouncedQuery, search])
 
   // Update highlights when results change
   useEffect(() => {
