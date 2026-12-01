@@ -40,9 +40,9 @@ export interface UseComposerAttachmentsOptions {
 
   /**
    * Called for non-image files. Omit for image-only surfaces (Sidepanel);
-   * those use `onNonImageRejected` instead.
+   * those use `onNonImageRejected` instead. Return false if the file was declined.
    */
-  onDocumentUpload?: (file: File) => Promise<void>
+  onDocumentUpload?: (file: File) => Promise<void | boolean>
 
   /**
    * If true and `chatMode === "rag"`, image attachments are blocked and
@@ -67,6 +67,22 @@ export interface UseComposerAttachmentsOptions {
   onImageReadError?: (error: unknown) => void
 }
 
+export type ChatDropResult = {
+  attached: string[]
+  extraImages: string[]
+  rejected: string[]
+  overLimit: string[]
+}
+
+type DropOptions = {
+  hasImage?: () => boolean
+  captureOwner?: () => () => boolean
+  onComplete?: (result: ChatDropResult | null) => void
+}
+
+const DROP_LIMIT = 5
+const alwaysCurrent = () => true
+
 export interface UseComposerAttachmentsResult {
   /** Ref for the hidden <input type="file" accept="image/*"> trigger. */
   inputRef: React.RefObject<HTMLInputElement | null>
@@ -87,8 +103,92 @@ export interface UseComposerAttachmentsResult {
   handleImageUpload: () => void
   /** Clicks the file input ref. */
   handleDocumentUpload: () => void
-  /** Effect-style hook to process dropped files once. */
-  useDroppedFiles: (droppedFiles: File[]) => void
+  /** Processes each drop once and stays true until the form can be submitted. */
+  useDroppedFiles: (droppedFiles: File[], options?: DropOptions) => boolean
+}
+
+function useFileDropBatch(
+  files: File[],
+  options: DropOptions | undefined,
+  processFile: (file: File, isCurrent: () => boolean) => Promise<boolean>,
+  chatMode: string,
+  ragBlocksImages: boolean
+) {
+  const active = React.useRef<File[] | null>(null)
+  const batch = React.useRef<{
+    files: File[]
+    ownsDraft: () => boolean
+    done: Promise<ChatDropResult | null>
+  } | null>(null)
+  const [finished, setFinished] = React.useState<File[] | null>(null)
+  const handlers = React.useRef({ options, processFile, chatMode, ragBlocksImages })
+  React.useLayoutEffect(() => {
+    handlers.current = { options, processFile, chatMode, ragBlocksImages }
+    const pending = batch.current
+    if (pending && active.current === pending.files && !pending.ownsDraft()) {
+      active.current = null
+      setFinished(pending.files)
+      options?.onComplete?.(null)
+    }
+  }, [options, processFile, chatMode, ragBlocksImages])
+
+  React.useEffect(() => {
+    if (!files.length) {
+      batch.current = null
+      setFinished(null)
+      return
+    }
+    active.current = files
+    const current = handlers.current
+    const drop = current.options
+    const ownerIsCurrent = drop?.captureOwner?.() ?? alwaysCurrent
+    const ownsDraft = () => ownerIsCurrent() && handlers.current.chatMode === current.chatMode
+    const isCurrent = () => active.current === files && ownsDraft()
+    const imagesAllowed = !current.ragBlocksImages || current.chatMode !== "rag"
+    const processDrop = async (): Promise<ChatDropResult | null> => {
+      const result: ChatDropResult = {
+        attached: [], extraImages: [], rejected: [],
+        overLimit: files.slice(DROP_LIMIT).map(file => file.name)
+      }
+      let attachedImage = false
+      for (const file of files.slice(0, DROP_LIMIT)) {
+        if (!isCurrent()) return null
+        const image = Boolean(inferImageAttachmentMimeType(file))
+        if (image && imagesAllowed && (attachedImage || drop?.hasImage?.())) {
+          result.extraImages.push(file.name)
+          continue
+        }
+        try {
+          if (await current.processFile(file, isCurrent)) {
+            result.attached.push(file.name)
+            if (image) attachedImage = true
+          } else {
+            result.rejected.push(file.name)
+          }
+        } catch {
+          result.rejected.push(file.name)
+        }
+      }
+      return isCurrent() ? result : null
+    }
+
+    // A StrictMode effect replay subscribes to the same drop without reading it twice.
+    if (batch.current?.files !== files) batch.current = { files, ownsDraft, done: processDrop() }
+    let subscribed = true
+    void batch.current.done.then(result => {
+      if (!subscribed || active.current !== files) return
+      const report = isCurrent() ? result : null
+      active.current = null
+      setFinished(files)
+      drop?.onComplete?.(report)
+    })
+    return () => {
+      subscribed = false
+      active.current = null
+    }
+  }, [files])
+
+  return files.length > 0 && finished !== files
 }
 
 export function useComposerAttachments(
@@ -109,49 +209,49 @@ export function useComposerAttachments(
 
   const inputRef = React.useRef<HTMLInputElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
-  const processedFilesRef = React.useRef<WeakSet<File>>(new WeakSet())
   const imageReadRevision = React.useRef(0)
 
   const processFile = React.useCallback(
-    async (file: File) => {
+    async (file: File, batchCurrent = alwaysCurrent): Promise<boolean> => {
       const fileType = normalizeAttachmentMimeType(file.type)
       const imageMimeType = inferImageAttachmentMimeType(file)
 
       if (!imageMimeType && otherUnsupportedTypes.includes(fileType)) {
         onUnsupportedType?.(file)
-        return
+        return false
       }
 
       if (imageMimeType) {
         if (ragBlocksImages && chatMode === "rag") {
           onImageBlockedInRagMode?.()
-          return
+          return false
         }
         const readRevision = ++imageReadRevision.current
         const isCurrent = captureImageOwnership()
-        if (!isCurrent()) return
+        if (!isCurrent() || !batchCurrent()) return false
         try {
           const base64 = await toBase64(file)
-          if (readRevision !== imageReadRevision.current || !isCurrent()) return
+          if (readRevision !== imageReadRevision.current || !isCurrent() || !batchCurrent()) return false
           const normalizedImage = normalizeImageDataUrlMime(base64, imageMimeType)
           const preview = new Image()
           preview.src = normalizedImage
           await preview.decode()
-          if (readRevision !== imageReadRevision.current || !isCurrent()) return
+          if (readRevision !== imageReadRevision.current || !isCurrent() || !batchCurrent()) return false
           setImageField(normalizedImage)
           onImageAccepted?.(file)
+          return true
         } catch (error) {
-          if (readRevision === imageReadRevision.current && isCurrent()) onImageReadError?.(error)
+          if (readRevision === imageReadRevision.current && isCurrent() && batchCurrent()) onImageReadError?.(error)
         }
-        return
+        return false
       }
 
       // Non-image file
       if (onDocumentUpload) {
-        await onDocumentUpload(file)
-      } else {
-        onNonImageRejected?.(file)
+        return (await onDocumentUpload(file)) !== false
       }
+      onNonImageRejected?.(file)
+      return false
     },
     [
       chatMode,
@@ -201,29 +301,8 @@ export function useComposerAttachments(
     fileInputRef.current?.click()
   }, [])
 
-  const useDroppedFiles = (droppedFiles: File[]) => {
-    React.useEffect(() => {
-      if (droppedFiles.length === 0) return
-      let cancelled = false
-      const run = async () => {
-        for (const file of droppedFiles) {
-          if (cancelled) return
-          if (processedFilesRef.current.has(file)) continue
-          try {
-            processedFilesRef.current.add(file)
-            await processFile(file)
-          } catch (error) {
-            processedFilesRef.current.delete(file)
-            console.error("Failed to process dropped file:", file.name, error)
-          }
-        }
-      }
-      void run()
-      return () => {
-        cancelled = true
-      }
-    }, [droppedFiles])
-  }
+  const useDroppedFiles = (files: File[], options?: DropOptions) =>
+    useFileDropBatch(files, options, processFile, chatMode, ragBlocksImages)
 
   return {
     inputRef,

@@ -182,6 +182,13 @@
   "drop": {
     "hint": "Drop files to attach them to your message",
     "readySingle": "{{name}} ready to send",
+    "attachedSingle": "Attached {{name}}.",
+    "attachedMultiple": "Attached {{count}} files.",
+    "preparing": "Preparing dropped files…",
+    "extraImages": "Each message supports one image. Send {{names}} separately.",
+    "rejected": "Could not attach {{names}}.",
+    "overLimit": "Drop {{names}} separately. Up to five files can be dropped at once.",
+    "busy": "Wait for this drop to finish, then try {{names}} again.",
     "readyMultiple": "{{count}} files ready to send",
     "unsupported": "That file type isn't supported. Try images or text-based files.",
     "defaultFileName": "File",

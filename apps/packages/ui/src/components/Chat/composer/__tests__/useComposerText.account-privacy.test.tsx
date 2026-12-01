@@ -92,17 +92,12 @@ describe.each([false, true])("composer account ownership using the real draft re
   beforeEach(() => { vi.stubGlobal("Image", class { src = ""; decode = () => Promise.resolve() }); vi.useFakeTimers(); localStorage.clear(); sessionStorage.clear(); authority.user = "alice"; authority.org = null; authority.error = null; authority.resolveOnce = null })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-  it("keeps the next dropped image after the previous image commits", async () => {
+  it("keeps the first dropped image with its matching filename after the real form commits", async () => {
     const readers: FileReader[] = []
-    let secondStarted: () => void
-    const secondRead = new Promise<void>((resolve) => {
-      secondStarted = resolve
-    })
     vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
       this: FileReader
     ) {
       readers.push(this)
-      if (readers.length === 2) secondStarted!()
     })
     const { result, rerender } = renderHook(
       ({ files }: { files: File[] }) => {
@@ -136,19 +131,12 @@ describe.each([false, true])("composer account ownership using the real draft re
         value: "data:image/png;base64,b2xk"
       })
       readers[0].dispatchEvent(new ProgressEvent("load"))
-      // Start the real sequential next read before React commits the first image.
-      await secondRead
-    })
-    await act(async () => {
-      Object.defineProperty(readers[1], "result", {
-        value: "data:image/png;base64,bmV3"
-      })
-      readers[1].dispatchEvent(new ProgressEvent("load"))
       await Promise.resolve()
     })
     await settle()
-    expect(result.current.form.values.image).toBe("data:image/png;base64,bmV3")
-    expect(result.current.form.values.imageFilename).toBe("new.png")
+    expect(readers).toHaveLength(1)
+    expect(result.current.form.values.image).toBe("data:image/png;base64,b2xk")
+    expect(result.current.form.values.imageFilename).toBe("old.png")
   })
 
   it.each(["logout", "reset", "typing"])(

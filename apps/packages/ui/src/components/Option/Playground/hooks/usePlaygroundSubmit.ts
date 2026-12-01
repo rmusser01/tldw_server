@@ -61,6 +61,7 @@ export type UsePlaygroundSubmitDeps = {
   captureHistorySelection: () => () => boolean
   isSending: boolean
   isConnectionReady: boolean
+  dropPending?: boolean
   draftReady: boolean
   webSearch: boolean
   chatMode: string
@@ -168,6 +169,7 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
     isSending,
     isConnectionReady,
     draftReady,
+    dropPending,
     webSearch,
     chatMode,
     systemPrompt,
@@ -316,6 +318,10 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
   const submitForm = (options?: { ignorePinnedResults?: boolean }) => {
     if (getSubmitDisabledReason?.()) return
     form.onSubmit(async (value: any) => {
+      if (dropPending) {
+        notificationApi.info({ message: t("playground:drop.preparing", "Preparing dropped files…") })
+        return
+      }
       if (!connectionReadyRef.current) {
         notificationApi.info({ message: t("playground:composer.connectionRequired", "Connect to your tldw server before sending. Your draft has not been queued.") })
         return
