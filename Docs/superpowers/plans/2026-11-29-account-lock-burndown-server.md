@@ -13,7 +13,7 @@ Save as: `Docs/superpowers/plans/2026-11-29-account-lock-burndown-server.md` (th
 
 **Tech Stack:** FastAPI, pydantic v2, SQLite and PostgreSQL (asyncpg, psycopg), pytest; TypeScript, React, Next.js, vitest and Testing Library (the link page and the shared UI's auth service).
 
-**Spec:** `backlog/tasks/task-15680 - MFA-enrolment-needs-the-password-magic-link-sign-in-and-unlock-need-an-MFA-step.md`, `task-15702 - Pause-the-background-work-the-account-lock-does-not-reach-yet.md`, `task-15703 - An-int-owner-user-id-breaks-Jobs-quota-and-fair-share-checks-on-PostgreSQL.md`, and `Docs/ADR/104-account-security-lock.md`. Binding: `/Users/macbook-dev/.cache/t13950-ledgers/2026-11-29-lock-burndown/plan/decisions.md`, the review `review-1.md` and the rulings `review-1-rulings.md` beside it. Research with file and line: `../research/`. Line numbers are hints only.
+**Spec:** `backlog/tasks/task-15680 - MFA-enrolment-needs-the-password-magic-link-sign-in-and-unlock-need-an-MFA-step.md`, `task-15852 - Pause-the-background-work-the-account-lock-does-not-reach-yet.md`, `task-15853 - An-int-owner-user-id-breaks-Jobs-quota-and-fair-share-checks-on-PostgreSQL.md`, and `Docs/ADR/104-account-security-lock.md`. Binding: `/Users/macbook-dev/.cache/t13950-ledgers/2026-11-29-lock-burndown/plan/decisions.md`, the review `review-1.md` and the rulings `review-1-rulings.md` beside it. Research with file and line: `../research/`. Line numbers are hints only.
 
 **Order with the other plan.** This is PR A of two. PR B (`2026-11-29-account-lock-burndown-clients.md`: the zone designator, admin-ui, the WebUI minors, two test-infrastructure tasks) relies on nothing here. Both edit `apps/tldw-frontend/routes/auth-magic-link.tsx` and `apps/packages/ui/src/components/Option/Settings/ActiveSessionsSettings.tsx` in different places; the order of work is PR A then PR B, and whichever merges second resolves the overlap.
 
@@ -529,6 +529,20 @@ Model: standard (sonnet), run by the coordinator.
 - [ ] **Step 5: Close the tasks.** TASK-15680, TASK-15852, TASK-15853: `task edit <id> --check-ac ...` for every criterion that holds, the DoD items that hold, `--final-summary` (what changed, the test proving each criterion, the PostgreSQL pass and skip counts, the owner's answer; for TASK-15853 that the tests call `create_job(owner_user_id=7)` directly, as the four producers do), `--status Done`. Commit `docs(authnz): ADR 104 and the guides record MFA on emailed links and the rest of the pause; close TASK-15680, TASK-15852, TASK-15853`.
 - [ ] **Step 6: Review before the PR.** A clean-subagent `/superpowers:requesting-code-review` on `origin/dev...HEAD`; fix what it finds (each fix its own commit with a TASK id) and rerun the affected Step 4 runs.
 - [ ] **Step 7: PR.** Push; open against `dev`. Body: Behaviour changes; the owner's answer and what was built; "CI on dev runs static checks only (ADR-106); the tests below were run locally" with every run's counts and skips; Task 5's `t5base` findings; what was not run (the live checks in Not verified); the shard check; bandit; "The hosted frontend keeps its own link page: until it adapts, an account with MFA on sees a generic refusal there; that repository is not edited."; the new Backlog tasks; that PR B follows; the Change summary from the owner. Post the review outcome on the PR.
+
+## Changes during execution (2026-11-30)
+
+A pre-flight scan checked this plan against the code two days after it was written (1 blocker, 14 to fix, 10 notes). What changed, and what the build found:
+
+- **Landing.** "Never arm or mention auto-merge" (Global Constraints) no longer holds: since 2026-11-30 (ADR-111) an agent session lands a pull request to `dev` only by arming it for the merge queue.
+- **Built by the coordinating session**, task by task with tests first, because the subagent models were over their weekly limit; each task was reviewed by a reviewer with no part in building it. Task 5's code was written before its tests were run; the failing run was made afterwards against the previous commit's application code (13 failed for the expected reasons, the guards passed).
+- **Task 2.** Beyond the plan's letter: the second round also joins a read another caller started, so several waiters all see a lock set while the read ran; a failed start of the refresh thread keeps its 30-second back-off; a first read hung past its deadline logs the one "not applied yet" warning without a wait; the settings key and generation are read again in the second round.
+- **Task 3.** The WebSub push check uses the subscription's owner, not the user id in the callback path: a push to another user's path with a valid token would otherwise still be written into the blocked account.
+- **Task 4.** `_mirror_audio_skip` wraps its whole body, the mirror call included.
+- **Task 5.** The two routes take the pool as a route dependency (`Depends(get_db_pool)`): two more `get_db_pool()` calls in `auth.py` would have passed the endpoint getter ratchet's ceiling. The backup-code read is not in the 503 list (the check swallows its error and answers `mfa_invalid`). The lock mail's sentence about the token field is shown only on a link that is not a take-back. The inbox notice and the Active sessions notice say "if two-factor authentication was on, it was turned off": both are shown for accounts that never had it. A take-back link redeemed in the instant its window closes is recorded as a known limit in ADR 104, not fixed.
+- **Task 6.** A third test covers the message for MFA that could not be turned off.
+- **Task 7.** The page says "turns off two-factor authentication". The 429 line is shown only when a code was sent. One test more: the code field goes away when the link itself is refused.
+- **Task 8.** A third follow-up task (`TASK-NEW-4`) carries the minors the reviews left open, including those of TASK-15851 recorded on TASK-15852.
 
 ## What this pull request does not do
 
