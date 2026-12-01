@@ -87,6 +87,17 @@ def test_preexisting_unreserved_file_never_becomes_job_output(tmp_path, monkeypa
     assert other.read_bytes() == b"an independent prior download"
 
 
+def test_transition_offsets_keep_authored_milliseconds(tmp_path):
+    paths = [tmp_path / f"slide-{i}.mp4" for i in range(3)]
+    args = render._build_transition_video_command(
+        ffmpeg_path="ffmpeg", video_paths=paths, effective_durations_seconds=[1.013, .018, 1],
+        boundary_transitions=["fade", "fade"], output_path=tmp_path / "video.mp4", output_format="mp4",
+    )
+    graph = args[args.index("-filter_complex") + 1]
+    assert "offset=1.013[" in graph
+    assert "offset=1.031[" in graph
+
+
 def test_only_x264_cut_segments_use_stillimage(tmp_path):
     def command(format_name):
         return render._build_segment_command(
@@ -215,6 +226,7 @@ def test_concurrent_job_publication_keeps_winner_bytes(tmp_path, monkeypatch, sa
     if same_job:
         assert left.output_path == right.output_path
         assert left.byte_size == right.byte_size == len(left.output_path.read_bytes())
+        assert left.output_path.read_bytes() in {b"first", b"second"}
     else:
         assert left.output_path != right.output_path
         assert [p.read_bytes() for p in (left.output_path, right.output_path)] == [b"first", b"second"]

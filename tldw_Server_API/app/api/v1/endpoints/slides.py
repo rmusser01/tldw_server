@@ -440,29 +440,30 @@ def _normalize_presentation_studio_timing_mode(value: Any, *, has_manual_duratio
     return normalized
 
 
-def _normalize_slide_studio_metadata(metadata: dict[str, Any]) -> None:
+def _normalize_slide_studio_metadata(metadata: dict[str, Any], *, validate_timing: bool) -> None:
     studio = metadata.get("studio")
     if studio is None:
         return
     if not isinstance(studio, dict):
         raise HTTPException(status_code=422, detail="slide_studio_metadata_invalid")
 
-    try:
-        manual_duration_ms = validate_render_duration_ms(studio.get("manual_duration_ms"))
-        audio = studio.get("audio")
-        if isinstance(audio, dict):
-            validate_render_duration_ms(audio.get("duration_ms"))
-    except PresentationRenderError as exc:
-        raise HTTPException(status_code=422, detail=exc.code) from exc
+    if validate_timing:
+        try:
+            manual_duration_ms = validate_render_duration_ms(studio.get("manual_duration_ms"))
+            audio = studio.get("audio")
+            if isinstance(audio, dict):
+                validate_render_duration_ms(audio.get("duration_ms"))
+        except PresentationRenderError as exc:
+            raise HTTPException(status_code=422, detail=exc.code) from exc
+        studio["manual_duration_ms"] = round(manual_duration_ms) if manual_duration_ms is not None else None
     studio["transition"] = _normalize_presentation_studio_transition(studio.get("transition"))
-    studio["manual_duration_ms"] = round(manual_duration_ms) if manual_duration_ms is not None else None
     studio["timing_mode"] = _normalize_presentation_studio_timing_mode(
         studio.get("timing_mode"),
-        has_manual_duration=manual_duration_ms is not None,
+        has_manual_duration=studio.get("manual_duration_ms") not in (None, ""),
     )
 
 
-def _normalize_slides(slides: list[Slide]) -> list[Slide]:
+def _normalize_slides(slides: list[Slide], *, validate_timing: bool = True) -> list[Slide]:
     orders = [slide.order for slide in slides]
     if any(order < 0 for order in orders):
         raise HTTPException(status_code=422, detail="slide_order_negative")
@@ -475,7 +476,7 @@ def _normalize_slides(slides: list[Slide]) -> list[Slide]:
             slide.metadata = {}
         if not isinstance(slide.metadata, dict):
             raise HTTPException(status_code=422, detail="slide_metadata_invalid")
-        _normalize_slide_studio_metadata(slide.metadata)
+        _normalize_slide_studio_metadata(slide.metadata, validate_timing=validate_timing)
         _validate_slide_images(slide.metadata)
     return ordered
 
@@ -870,7 +871,7 @@ def _template_to_response(template: SlidesTemplate) -> SlidesTemplateResponse:
     slides: list[Slide] | None = None
     if slides_payload:
         try:
-            slides = _normalize_slides([_slide_from_obj(item) for item in slides_payload])
+            slides = _normalize_slides([_slide_from_obj(item) for item in slides_payload], validate_timing=False)
         except HTTPException as exc:
             raise HTTPException(status_code=500, detail="template_slides_invalid") from exc
     return SlidesTemplateResponse(
@@ -1055,7 +1056,7 @@ def _resolve_presentation_visual_style_application(
 
 def _normalize_template_slides(slides_payload: list[Any]) -> list[Slide]:
     try:
-        return _normalize_slides([_slide_from_obj(item) for item in slides_payload])
+        return _normalize_slides([_slide_from_obj(item) for item in slides_payload], validate_timing=False)
     except HTTPException as exc:
         raise HTTPException(status_code=500, detail="template_slides_invalid") from exc
 
@@ -1101,7 +1102,7 @@ def _restore_structured_snapshot(
     studio_data = (
         restored.studio_data if isinstance(restored.studio_data, dict) or restored.studio_data is None else None
     )
-    slides = _normalize_slides(restored.slides)
+    slides = _normalize_slides(restored.slides, validate_timing=False)
     title = restored.title.strip()
     if not title:
         raise HTTPException(status_code=422, detail="title_required")
@@ -1938,7 +1939,7 @@ async def reorder_presentation(
     expected_version = _parse_etag(if_match)
 
     slides_raw = json.loads(row.slides)
-    slides = _normalize_slides([_slide_from_obj(item) for item in slides_raw])
+    slides = _normalize_slides([_slide_from_obj(item) for item in slides_raw], validate_timing=False)
     order = request.order
     if len(order) != len(slides):
         raise HTTPException(status_code=422, detail="invalid_reorder_length")
@@ -2848,7 +2849,7 @@ async def export_presentation(
 
     slides_raw = json.loads(row.slides)
     slides = [_slide_from_obj(item) for item in slides_raw]
-    slides = _normalize_slides(slides)
+    slides = _normalize_slides(slides, validate_timing=False)
     settings = _deserialize_settings(row.settings)
     visual_style_snapshot = _deserialize_visual_style_snapshot(getattr(row, "visual_style_snapshot", None))
     try:

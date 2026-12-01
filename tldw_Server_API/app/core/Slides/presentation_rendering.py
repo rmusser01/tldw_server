@@ -854,7 +854,7 @@ def _build_transition_video_command(
                 filter_parts.append(f"[{current_label}][{next_label}]concat=n=2:v=1:a=0[{output_label}]")
             else:
                 filter_parts.append(
-                    f"[{current_label}][{next_label}]xfade=transition={boundary_transition}:duration={_TRANSITION_DURATION_SECONDS:.2f}:offset={cumulative_offset:.2f}[{output_label}]"
+                    f"[{current_label}][{next_label}]xfade=transition={boundary_transition}:duration={_TRANSITION_DURATION_SECONDS:.2f}:offset={cumulative_offset:.3f}[{output_label}]"
                 )
             current_label = output_label
         command.extend(["-filter_complex", ";".join(filter_parts), "-map", f"[{current_label}]"])

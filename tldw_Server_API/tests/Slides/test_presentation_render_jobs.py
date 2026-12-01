@@ -126,6 +126,32 @@ def test_slide_writes_reject_invalid_render_timing(render_jobs_client, field, va
     }
 
 
+@pytest.mark.parametrize("format_", ["json", "markdown"])
+def test_historical_timing_survives_export_and_reorder(render_jobs_client, tmp_path, format_):
+    client, _, _ = render_jobs_client
+    presentation_id, _ = _create_presentation(client)
+    db = SlidesDatabase(db_path=tmp_path / "Slides.db", client_id="1")
+    try:
+        row = db.get_presentation_by_id(presentation_id)
+        slides = json.loads(row.slides)
+        historical = {"timing_mode": "manual", "manual_duration_ms": 300001, "audio": {"duration_ms": "unknown"}}
+        slides[0]["metadata"]["studio"] = historical
+        db.update_presentation(
+            presentation_id=presentation_id, update_fields={"slides": json.dumps(slides)}, expected_version=row.version,
+        )
+    finally:
+        db.close_connection()
+    url = f"/api/v1/slides/presentations/{presentation_id}"
+    current = client.get(url)
+    assert current.status_code == 200
+    exported = client.get(url + "/export", params={"format": format_})
+    assert exported.status_code == 200, exported.text
+    reordered = client.post(url + "/reorder", json={"order": [0]}, headers={"If-Match": current.headers["ETag"]})
+    assert reordered.status_code == 200, reordered.text
+    studio = reordered.json()["slides"][0]["metadata"]["studio"]
+    assert {key: studio[key] for key in historical} == historical
+
+
 @pytest.fixture(params=["sqlite", "postgres"])
 def render_jobs_store(request, tmp_path, monkeypatch, render_jobs_client):
     """Use native output storage, mounted Jobs submissions and the real render worker."""

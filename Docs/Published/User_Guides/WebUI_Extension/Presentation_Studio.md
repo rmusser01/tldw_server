@@ -9,9 +9,9 @@ These project kinds cannot be converted in place. Their editing and export contr
 
 ## Rendering structured slides
 
-A render job produces an MP4 with H.264 and AAC or a WebM with VP9 and Opus. Use the returned output ID to download that render. Submitting the same presentation version twice creates two independent downloads. A worker retry returns the existing output for its job. If you delete an output, a retried job respects that deletion. Submit a new render job to create another download.
+A render job produces an MP4 with H.264 and AAC or a WebM with VP9 and Opus. Submission returns a `job_id`. Poll `GET /api/v1/slides/render-jobs/{job_id}` until the job completes, then download the video from its `download_url`. The completed job also includes the `output_id`. Submitting the same presentation version twice creates two independent downloads. Worker retries reuse the original job’s output. Submit a new job if you need another copy after deleting a render.
 
-Manual and audio durations use milliseconds. Supply a finite value from 1 through 300,000, or leave the duration empty to use automatic timing. The renderer can probe a narration asset or estimate the time from speaker notes. A presentation can contain up to 200 slides and one hour of rendered content. An over-budget presentation fails before video encoding starts.
+In the slide editor, enter a manual hold in whole seconds, from 1 through 300, or select automatic timing. The API accepts `manual_duration_ms` and narration `audio.duration_ms` in milliseconds, from 1 through 300,000. With automatic timing the renderer can probe narration or estimate time from speaker notes. Each render job accepts up to 200 slides and one hour of video. Jobs over either limit fail before encoding.
 
 ## Important Security Boundary
 
