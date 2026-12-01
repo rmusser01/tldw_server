@@ -350,7 +350,7 @@ class FileArtifactsService:
         while abandoned := await asyncio.to_thread(store.abandoned, after):
             for generation, settings in abandoned:
                 try:
-                    await abandon_job_export(self._user_id_int, generation, settings, partial(store.needs_retirement, generation))
+                    await abandon_job_export(self._user_id_int, generation, settings, store)
                     await asyncio.to_thread(store.mark_retired, generation)
                 except Exception as exc:
                     logger.warning("file_artifacts: terminal cleanup failed error_type={}", type(exc).__name__)
@@ -392,7 +392,7 @@ class FileArtifactsService:
             FileExportHandoffs(self._cdb).publish, intent,
             install=lambda: install_export_file(destination, source=source),
             storage_path=filename, byte_count=record["file_size_bytes"], content_type=record["mime_type"],
-            expires_at=expiry.isoformat(), updated_at=updated,
+            expires_at=expiry.replace(microsecond=0).isoformat(), updated_at=updated,
         ))
         try:
             return await asyncio.shield(publication)

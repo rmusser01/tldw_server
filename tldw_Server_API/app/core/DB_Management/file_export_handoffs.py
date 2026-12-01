@@ -180,7 +180,7 @@ class FileExportHandoffs:
             "SELECT i.generation, i.settings_json FROM file_export_handoffs i "
             "LEFT JOIN file_artifacts f ON f.id = i.file_id AND f.user_id = i.user_id "
             "WHERE i.user_id = ? AND i.generation > ? AND i.published = FALSE AND i.retired = FALSE "
-            "AND (f.id IS NULL OR f.deleted = TRUE OR f.export_status = 'none') ORDER BY i.generation LIMIT ?",
+            "AND (f.id IS NULL OR f.deleted = TRUE OR f.export_status <> 'pending') ORDER BY i.generation LIMIT ?",
             (self.db.user_id, after, limit),
         ).rows
         return [(row["generation"], json.loads(row["settings_json"])) for row in rows]
@@ -190,17 +190,34 @@ class FileExportHandoffs:
             self.db.backend.execute(
                 "SELECT 1 FROM file_export_handoffs i LEFT JOIN file_artifacts f ON f.id = i.file_id AND f.user_id = i.user_id "
                 "WHERE i.user_id = ? AND i.generation = ? AND i.published = FALSE AND i.retired = FALSE "
-                "AND (f.id IS NULL OR f.deleted = TRUE OR f.export_status = 'none')",
+                "AND (f.id IS NULL OR f.deleted = TRUE OR f.export_status <> 'pending')",
                 (self.db.user_id, generation),
             ).first
             is not None
         )
 
+    def clean_unreferenced_download(self, generation: str, filename: str, remove: Callable[[], None]) -> None:
+        """A replacement published under the same physical name keeps its download."""
+        with self.db.transaction() as conn:
+            self.db.backend.execute(
+                "UPDATE file_artifacts SET export_status = export_status WHERE user_id = ? "
+                "AND id = (SELECT file_id FROM file_export_handoffs WHERE generation = ? AND user_id = ?)",
+                (self.db.user_id, generation, self.db.user_id),
+                connection=conn,
+            )
+            used = self.db.backend.execute(
+                "SELECT 1 FROM file_artifacts WHERE user_id = ? AND deleted = FALSE AND export_storage_path = ? LIMIT 1",
+                (self.db.user_id, filename),
+                connection=conn,
+            ).first
+            if used is None:
+                remove()
+
     def mark_retired(self, generation: str) -> None:
         self.db.backend.execute(
             "UPDATE file_export_handoffs SET retired = TRUE WHERE generation = ? AND user_id = ? AND published = FALSE "
             "AND NOT EXISTS (SELECT 1 FROM file_artifacts f WHERE f.id = file_export_handoffs.file_id "
-            "AND f.user_id = file_export_handoffs.user_id AND f.deleted = FALSE AND f.export_status <> 'none')",
+            "AND f.user_id = file_export_handoffs.user_id AND f.deleted = FALSE AND f.export_status = 'pending')",
             (generation, self.db.user_id),
         )
 

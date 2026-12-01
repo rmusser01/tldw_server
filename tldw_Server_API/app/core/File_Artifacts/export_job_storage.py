@@ -15,6 +15,7 @@ from uuid import UUID
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
@@ -88,7 +89,7 @@ async def abandon_job_export(
     user_id: int,
     generation: str,
     settings: dict[str, Any],
-    still_abandoned: Callable[[], bool],
+    handoffs: FileExportHandoffs,
 ) -> None:
     """Remove an unpublished generation's files and refund only its own registration."""
     _, _, folder = _file_kind(settings["file_type"], settings["format"])
@@ -100,22 +101,21 @@ async def abandon_job_export(
     relative = Path(folder) / filename
     service = await get_storage_service()
     async with service.file_export_transaction(user_id) as (bound, repo):
-        if not await asyncio.to_thread(still_abandoned):
+        if not await asyncio.to_thread(handoffs.needs_retirement, generation):
             return
         record = await repo.get_file_by_uuid(generation)
         if record and (record["user_id"] != user_id or record["storage_path"] != relative.as_posix()):
             raise StorageError("File export registration changed owner or path")
 
-        def remove_files() -> None:
-            for root, name in (
-                (DatabasePaths.get_user_temp_outputs_dir(user_id), Path(filename)),
-                (DatabasePaths.get_user_outputs_dir(user_id), relative),
-            ):
-                path = _contained_file(root, name)
-                path.unlink(missing_ok=True)
-                path.with_name(f".{path.name}.part").unlink(missing_ok=True)
+        def remove_path(path: Path) -> None:
+            path.unlink(missing_ok=True)
+            path.with_name(f".{path.name}.part").unlink(missing_ok=True)
 
-        await asyncio.to_thread(remove_files)
+        download = _contained_file(DatabasePaths.get_user_temp_outputs_dir(user_id), Path(filename))
+        await asyncio.to_thread(
+            handoffs.clean_unreferenced_download, generation, filename, lambda: remove_path(download)
+        )
+        await asyncio.to_thread(remove_path, _contained_file(DatabasePaths.get_user_outputs_dir(user_id), relative))
         if record:
             await bound.unregister_generated_file(record["id"], hard_delete=True)
 
