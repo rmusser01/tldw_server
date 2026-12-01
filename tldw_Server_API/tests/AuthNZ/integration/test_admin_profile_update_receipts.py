@@ -43,7 +43,7 @@ class Profiles:
         response.raise_for_status()
         return response.json()
 
-    async def patch(self, key: str, value: str | None, version: str, *, dry_run: bool = False) -> httpx.Response:
+    async def update(self, key: str, value: str | None, version: str, *, dry_run: bool = False) -> httpx.Response:
         return await self.client.patch(
             f"/api/v1/admin/users/{self.target}/profile",
             headers=self.admin,
@@ -119,12 +119,12 @@ async def test_admin_email_validation_and_dry_run(profiles: Profiles) -> None:
     other_before = await profiles.get(profiles.other)
     original = before["profile_version"]
 
-    preview = await profiles.patch(EMAIL, "New.Profile@EXAMPLE.COM", original, dry_run=True)
+    preview = await profiles.update(EMAIL, "New.Profile@EXAMPLE.COM", original, dry_run=True)
     preview.raise_for_status()
     assert preview.json() == {"applied": [EMAIL], "skipped": [], "profile_version": original}  # nosec B101
     assert await profiles.get(profiles.target) == before  # nosec B101
 
-    update = await profiles.patch(EMAIL, "New.Profile@EXAMPLE.COM", original)
+    update = await profiles.update(EMAIL, "New.Profile@EXAMPLE.COM", original)
     update.raise_for_status()
     committed = await profiles.get(profiles.target)
     assert committed["user"]["email"] == "new.profile@example.com"  # nosec B101
@@ -132,7 +132,7 @@ async def test_admin_email_validation_and_dry_run(profiles: Profiles) -> None:
     assert revision(committed) > revision(before)  # nosec B101
 
     for dry_run in (True, False):
-        invalid = await profiles.patch(EMAIL, "invalid address", committed["profile_version"], dry_run=dry_run)
+        invalid = await profiles.update(EMAIL, "invalid address", committed["profile_version"], dry_run=dry_run)
         assert invalid.status_code == 422  # nosec B101
         assert invalid.json()["error_code"] == "profile_update_invalid"  # nosec B101
         assert invalid.json()["errors"] == [{"key": EMAIL, "message": "invalid_email"}]  # nosec B101
@@ -143,14 +143,14 @@ async def test_admin_email_validation_and_dry_run(profiles: Profiles) -> None:
 async def test_admin_can_reuse_committed_receipt_to_clear_preference(profiles: Profiles) -> None:
     before = await profiles.get(profiles.target)
     other_before = await profiles.get(profiles.other)
-    created = await profiles.patch(PREFERENCE, "reader", before["profile_version"])
+    created = await profiles.update(PREFERENCE, "reader", before["profile_version"])
     created.raise_for_status()
     set_profile = await profiles.get(profiles.target)
     assert set_profile["preferences"][PREFERENCE] == "reader"  # nosec B101
     assert set_profile["profile_version"] == created.json()["profile_version"]  # nosec B101
     assert revision(set_profile) > revision(before)  # nosec B101
 
-    cleared = await profiles.patch(PREFERENCE, None, created.json()["profile_version"])
+    cleared = await profiles.update(PREFERENCE, None, created.json()["profile_version"])
     cleared.raise_for_status()
     after = await profiles.get(profiles.target)
     assert after["profile_version"] == cleared.json()["profile_version"]  # nosec B101
@@ -158,7 +158,7 @@ async def test_admin_can_reuse_committed_receipt_to_clear_preference(profiles: P
     assert PREFERENCE not in after["preferences"]  # nosec B101
     assert not any(entry["key"] == PREFERENCE for entry in after["raw_overrides"]["user"])  # nosec B101
 
-    stale = await profiles.patch(PREFERENCE, "stale", created.json()["profile_version"])
+    stale = await profiles.update(PREFERENCE, "stale", created.json()["profile_version"])
     assert stale.status_code == 409  # nosec B101
     assert stale.json()["error_code"] == "profile_version_mismatch"  # nosec B101
     assert await profiles.get(profiles.target) == after  # nosec B101
@@ -182,7 +182,7 @@ async def test_two_identity_writes_in_one_sqlite_second(profiles: Profiles, monk
     initial = await profiles.get(profiles.target)
     current = initial
     for email in ("first@example.com", "second@example.com"):
-        updated = await profiles.patch(EMAIL, email, current["profile_version"])
+        updated = await profiles.update(EMAIL, email, current["profile_version"])
         updated.raise_for_status()
         committed = await profiles.get(profiles.target)
         assert committed["profile_version"] == updated.json()["profile_version"]  # nosec B101
@@ -192,6 +192,6 @@ async def test_two_identity_writes_in_one_sqlite_second(profiles: Profiles, monk
             await profiles.pool.fetchval("SELECT updated_at FROM users WHERE id = ?", profiles.target) == fixed_second
         )  # nosec B101
         current = updated.json()
-    rejected = await profiles.patch(EMAIL, "stale@example.com", initial["profile_version"])
+    rejected = await profiles.update(EMAIL, "stale@example.com", initial["profile_version"])
     assert rejected.status_code == 409  # nosec B101
     assert (await profiles.get(profiles.target))["user"]["email"] == "second@example.com"  # nosec B101
