@@ -335,7 +335,8 @@ def test_concurrent_render_workers_publish_independent_or_idempotent_receipts(
 
 
 @pytest.mark.parametrize("already_encoding", [False, True])
-def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, already_encoding):
+@pytest.mark.parametrize("lost_acknowledgement", [False, True])
+def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, already_encoding, lost_acknowledgement):
     """Acknowledgement loss or an overlapping worker must not revive a deleted output."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -374,11 +375,16 @@ def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, al
             # The paused encoder keeps its callback. Let the first delivery finish.
             monkeypatch.setattr(case.renderer, "_run_ffmpeg_command", encode)
         try:
-            with monkeypatch.context() as failure:
-                failure.setattr(CollectionsDatabase, "create_output_artifact", lost_ack)
-                with pytest.raises(RuntimeError, match="acknowledgement lost"):
-                    run()
-            (row,) = first_registered
+            if lost_acknowledgement:
+                with monkeypatch.context() as failure:
+                    failure.setattr(CollectionsDatabase, "create_output_artifact", lost_ack)
+                    with pytest.raises(RuntimeError, match="acknowledgement lost"):
+                        run()
+                (row,) = first_registered
+            else:
+                receipt = run()
+                with case.db() as db:
+                    row = db.get_output_artifact(receipt["output_id"])
             url = f"/api/v1/outputs/{row.id}"
             assert case.client.delete(url).status_code == 200
             assert case.client.get(url + "/download").status_code == 404
@@ -396,6 +402,7 @@ def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, al
         rows, total = db.list_output_artifacts(job_id=job["id"], include_deleted=True)
         assert total == 1
         assert [r.id for r in rows] == [row.id]
+    assert {p.name for p in case.out.glob("*.mp4")} == {row.storage_path}
     assert not list(case.out.glob(".presentation-render/*.pending"))
 
 
