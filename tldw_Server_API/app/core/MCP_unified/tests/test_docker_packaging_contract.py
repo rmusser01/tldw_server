@@ -1,5 +1,5 @@
+import re
 from pathlib import Path
-
 
 DOCKER_README = Path("tldw_Server_API/app/core/MCP_unified/docker/README.md")
 DOCKERFILE = Path("tldw_Server_API/app/core/MCP_unified/docker/Dockerfile")
@@ -75,7 +75,9 @@ def test_root_dockerfile_installs_standalone_mcp_package_source() -> None:
     _ensure(ROOT_DOCKERFILE.exists(), "Root production Dockerfile is missing")
     dockerfile = ROOT_DOCKERFILE.read_text(encoding="utf-8")
     copy_index = dockerfile.find("COPY apps/mcp-unified/src /app/apps/mcp-unified/src")
-    install_index = dockerfile.find("pip install --prefix=/install .")
+    # The root package may be installed with extras, e.g. ".[TTS_kitten_tts]" (TASK-15614).
+    install_match = re.search(r'pip install --prefix=/install "?\.(?:\[[^\]]*\])?"?(?=\s|$)', dockerfile)
+    install_index = install_match.start() if install_match else -1
 
     _ensure(copy_index >= 0, "Root Docker image must copy standalone MCP Unified source")
     _ensure(install_index >= 0, "Root Docker image must install the root package")

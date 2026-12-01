@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 
+from loguru import logger
+
 
 def create_share_library_links(conn: sqlite3.Connection) -> None:
     """Keep existing share handles and extend their scope to imported tokens."""
     original = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='shared_workspaces'").fetchone()
     if not original:
-        raise RuntimeError("Workspace sharing tables must be migrated before recipient library links")
+        # Like migrations 104-110: a database that never had the tables has nothing to extend.
+        logger.info("Migration 111: shared_workspaces table not present; skipping")
+        return
 
     conn.execute("SAVEPOINT recipient_library_schema")
     try:
