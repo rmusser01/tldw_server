@@ -1276,5 +1276,71 @@
   },
   "help_reload": {
     "message": "പേജ് വീണ്ടും ലോഡ് ചെയ്യുക"
+  },
+  "back": {
+    "message": "തിരികെ"
+  },
+  "clear": {
+    "message": "മായ്ക്കുക"
+  },
+  "disabled": {
+    "message": "പ്രവർത്തനരഹിതം"
+  },
+  "enabled": {
+    "message": "പ്രവർത്തനക്ഷമം"
+  },
+  "no": {
+    "message": "ഇല്ല"
+  },
+  "yes": {
+    "message": "അതെ"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / പേജ്"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "{{count}} മിനിറ്റിനുള്ളിൽ"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "{{count}} മണിക്കൂറിനുള്ളിൽ"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "{{count}} ദിവസത്തിനുള്ളിൽ"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} മിനിറ്റ് മുമ്പ്"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} മിനിറ്റ് മുമ്പ്"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} മണിക്കൂർ മുമ്പ്"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} മണിക്കൂർ മുമ്പ്"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} ദിവസം മുമ്പ്"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} ദിവസം മുമ്പ്"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "{{count}} മിനിറ്റിനുള്ളിൽ"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "{{count}} മിനിറ്റിനുള്ളിൽ"
+  },
+  "relativeTime_inHours_one": {
+    "message": "{{count}} മണിക്കൂറിനുള്ളിൽ"
+  },
+  "relativeTime_inHours_other": {
+    "message": "{{count}} മണിക്കൂറിനുള്ളിൽ"
+  },
+  "relativeTime_inDays_one": {
+    "message": "{{count}} ദിവസത്തിനുള്ളിൽ"
+  },
+  "relativeTime_inDays_other": {
+    "message": "{{count}} ദിവസത്തിനുള്ളിൽ"
   }
 }

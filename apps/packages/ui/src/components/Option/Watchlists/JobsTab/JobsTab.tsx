@@ -854,7 +854,7 @@ export const JobsTab: React.FC = () => {
         <Alert
           type={editLoadError?.severity ?? "info"}
           showIcon
-          title={editLoadError?.title ?? t("common:loading", "Loading…")}
+          title={editLoadError?.title ?? t("common:loading.title", "Loading…")}
           description={editLoadError?.description}
           action={
             <Space>

@@ -554,12 +554,36 @@
     "agoShort": "前",
     "minutesAgoShort": "{{count}}分钟前",
     "hoursAgoShort": "{{count}}小时前",
-    "daysAgoShort": "{{count}}天前"
+    "daysAgoShort": "{{count}}天前",
+    "inMinutesShort": "{{count}}分钟后",
+    "inHoursShort": "{{count}}小时后",
+    "inDaysShort": "{{count}}天后",
+    "minutesAgo_one": "{{count}}分钟前",
+    "minutesAgo_other": "{{count}}分钟前",
+    "hoursAgo_one": "{{count}}小时前",
+    "hoursAgo_other": "{{count}}小时前",
+    "daysAgo_one": "{{count}}天前",
+    "daysAgo_other": "{{count}}天前",
+    "inMinutes_one": "{{count}}分钟后",
+    "inMinutes_other": "{{count}}分钟后",
+    "inHours_one": "{{count}}小时后",
+    "inHours_other": "{{count}}小时后",
+    "inDays_one": "{{count}}天后",
+    "inDays_other": "{{count}}天后"
   },
   "help": {
     "loadFailed": "无法加载帮助。请重新连接，保存修改，然后重新加载页面。",
     "loading": "正在加载帮助…",
     "confirmReload": "重新加载此页面？未保存的修改可能会丢失。",
     "reload": "重新加载页面"
+  },
+  "back": "返回",
+  "clear": "清除",
+  "disabled": "已禁用",
+  "enabled": "已启用",
+  "no": "否",
+  "yes": "是",
+  "pagination": {
+    "itemsPerPage": "{{count}} 条/页"
   }
 }

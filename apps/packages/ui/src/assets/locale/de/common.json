@@ -554,12 +554,36 @@
     "agoShort": "vor",
     "minutesAgoShort": "vor {{count}}m",
     "hoursAgoShort": "vor {{count}}h",
-    "daysAgoShort": "vor {{count}}d"
+    "daysAgoShort": "vor {{count}}d",
+    "inMinutesShort": "in {{count}}m",
+    "inHoursShort": "in {{count}}h",
+    "inDaysShort": "in {{count}}d",
+    "minutesAgo_one": "vor {{count}} Minute",
+    "minutesAgo_other": "vor {{count}} Minuten",
+    "inMinutes_one": "in {{count}} Minute",
+    "inMinutes_other": "in {{count}} Minuten",
+    "hoursAgo_one": "vor {{count}} Stunde",
+    "hoursAgo_other": "vor {{count}} Stunden",
+    "inHours_one": "in {{count}} Stunde",
+    "inHours_other": "in {{count}} Stunden",
+    "daysAgo_one": "vor {{count}} Tag",
+    "daysAgo_other": "vor {{count}} Tagen",
+    "inDays_one": "in {{count}} Tag",
+    "inDays_other": "in {{count}} Tagen"
   },
   "help": {
     "loadFailed": "Die Hilfe konnte nicht geladen werden. Stelle die Verbindung wieder her, speichere deine Änderungen und lade die Seite neu.",
     "loading": "Hilfe wird geladen…",
     "confirmReload": "Diese Seite neu laden? Nicht gespeicherte Änderungen können verloren gehen.",
     "reload": "Seite neu laden"
+  },
+  "back": "Zurück",
+  "clear": "Leeren",
+  "disabled": "Deaktiviert",
+  "enabled": "Aktiviert",
+  "no": "Nein",
+  "yes": "Ja",
+  "pagination": {
+    "itemsPerPage": "{{count}} / Seite"
   }
 }

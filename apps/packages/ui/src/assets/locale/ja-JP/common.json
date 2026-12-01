@@ -554,12 +554,36 @@
     "agoShort": "前",
     "minutesAgoShort": "{{count}}分前",
     "hoursAgoShort": "{{count}}時間前",
-    "daysAgoShort": "{{count}}日前"
+    "daysAgoShort": "{{count}}日前",
+    "inMinutesShort": "{{count}}分後",
+    "inHoursShort": "{{count}}時間後",
+    "inDaysShort": "{{count}}日後",
+    "minutesAgo_one": "{{count}}分前",
+    "minutesAgo_other": "{{count}}分前",
+    "hoursAgo_one": "{{count}}時間前",
+    "hoursAgo_other": "{{count}}時間前",
+    "daysAgo_one": "{{count}}日前",
+    "daysAgo_other": "{{count}}日前",
+    "inMinutes_one": "{{count}}分後",
+    "inMinutes_other": "{{count}}分後",
+    "inHours_one": "{{count}}時間後",
+    "inHours_other": "{{count}}時間後",
+    "inDays_one": "{{count}}日後",
+    "inDays_other": "{{count}}日後"
   },
   "help": {
     "loadFailed": "ヘルプを読み込めませんでした。再接続して変更を保存してから、ページを再読み込みしてください。",
     "loading": "ヘルプを読み込み中…",
     "confirmReload": "このページを再読み込みしますか？保存されていない変更が失われる可能性があります。",
     "reload": "ページを再読み込み"
+  },
+  "back": "戻る",
+  "clear": "クリア",
+  "disabled": "無効",
+  "enabled": "有効",
+  "no": "いいえ",
+  "yes": "はい",
+  "pagination": {
+    "itemsPerPage": "{{count}} 件/ページ"
   }
 }

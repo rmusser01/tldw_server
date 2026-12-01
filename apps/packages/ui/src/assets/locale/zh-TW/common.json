@@ -554,12 +554,36 @@
     "agoShort": "前",
     "minutesAgoShort": "{{count}}分鐘前",
     "hoursAgoShort": "{{count}}小時前",
-    "daysAgoShort": "{{count}}天前"
+    "daysAgoShort": "{{count}}天前",
+    "inMinutesShort": "{{count}}分鐘後",
+    "inHoursShort": "{{count}}小時後",
+    "inDaysShort": "{{count}}天後",
+    "minutesAgo_one": "{{count}}分鐘前",
+    "minutesAgo_other": "{{count}}分鐘前",
+    "hoursAgo_one": "{{count}}小時前",
+    "hoursAgo_other": "{{count}}小時前",
+    "daysAgo_one": "{{count}}天前",
+    "daysAgo_other": "{{count}}天前",
+    "inMinutes_one": "{{count}}分鐘後",
+    "inMinutes_other": "{{count}}分鐘後",
+    "inHours_one": "{{count}}小時後",
+    "inHours_other": "{{count}}小時後",
+    "inDays_one": "{{count}}天後",
+    "inDays_other": "{{count}}天後"
   },
   "help": {
     "loadFailed": "無法載入說明。請重新連線，儲存修改，然後重新載入頁面。",
     "loading": "正在載入說明…",
     "confirmReload": "重新載入此頁面？未儲存的修改可能會遺失。",
     "reload": "重新載入頁面"
+  },
+  "back": "返回",
+  "clear": "清除",
+  "disabled": "已停用",
+  "enabled": "已啟用",
+  "no": "否",
+  "yes": "是",
+  "pagination": {
+    "itemsPerPage": "{{count}} 條/頁"
   }
 }

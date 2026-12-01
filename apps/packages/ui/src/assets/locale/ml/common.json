@@ -555,12 +555,36 @@
     "agoShort": "മുമ്പ്",
     "minutesAgoShort": "{{count}} മിനിറ്റ് മുമ്പ്",
     "hoursAgoShort": "{{count}} മണിക്കൂർ മുമ്പ്",
-    "daysAgoShort": "{{count}} ദിവസം മുമ്പ്"
+    "daysAgoShort": "{{count}} ദിവസം മുമ്പ്",
+    "inMinutesShort": "{{count}} മിനിറ്റിനുള്ളിൽ",
+    "inHoursShort": "{{count}} മണിക്കൂറിനുള്ളിൽ",
+    "inDaysShort": "{{count}} ദിവസത്തിനുള്ളിൽ",
+    "minutesAgo_one": "{{count}} മിനിറ്റ് മുമ്പ്",
+    "minutesAgo_other": "{{count}} മിനിറ്റ് മുമ്പ്",
+    "hoursAgo_one": "{{count}} മണിക്കൂർ മുമ്പ്",
+    "hoursAgo_other": "{{count}} മണിക്കൂർ മുമ്പ്",
+    "daysAgo_one": "{{count}} ദിവസം മുമ്പ്",
+    "daysAgo_other": "{{count}} ദിവസം മുമ്പ്",
+    "inMinutes_one": "{{count}} മിനിറ്റിനുള്ളിൽ",
+    "inMinutes_other": "{{count}} മിനിറ്റിനുള്ളിൽ",
+    "inHours_one": "{{count}} മണിക്കൂറിനുള്ളിൽ",
+    "inHours_other": "{{count}} മണിക്കൂറിനുള്ളിൽ",
+    "inDays_one": "{{count}} ദിവസത്തിനുള്ളിൽ",
+    "inDays_other": "{{count}} ദിവസത്തിനുള്ളിൽ"
   },
   "help": {
     "loadFailed": "സഹായം ലോഡ് ചെയ്യാനായില്ല. വീണ്ടും കണക്റ്റ് ചെയ്ത് മാറ്റങ്ങൾ സേവ് ചെയ്ത ശേഷം പേജ് വീണ്ടും ലോഡ് ചെയ്യുക.",
     "loading": "സഹായം ലോഡ് ചെയ്യുന്നു…",
     "confirmReload": "ഈ പേജ് വീണ്ടും ലോഡ് ചെയ്യണോ? സേവ് ചെയ്യാത്ത മാറ്റങ്ങൾ നഷ്ടപ്പെട്ടേക്കാം.",
     "reload": "പേജ് വീണ്ടും ലോഡ് ചെയ്യുക"
+  },
+  "back": "തിരികെ",
+  "clear": "മായ്ക്കുക",
+  "disabled": "പ്രവർത്തനരഹിതം",
+  "enabled": "പ്രവർത്തനക്ഷമം",
+  "no": "ഇല്ല",
+  "yes": "അതെ",
+  "pagination": {
+    "itemsPerPage": "{{count}} / പേജ്"
   }
 }

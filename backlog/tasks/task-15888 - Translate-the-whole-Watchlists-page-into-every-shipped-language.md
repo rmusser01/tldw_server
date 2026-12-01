@@ -32,6 +32,9 @@ ADR check: no new ADR; copy and i18n wiring only.
 - The runtime ICU wrapper (i18n/icu-format.ts) resolves _one/_other through Intl.PluralRules. No translated string has an apostrophe directly before a brace, which ICU would treat as a quote.
 - Tests: shared watchlistsT helper renders English plural forms from the locale in component tests. The translation contract now requires every English key in every language and English copy for every literal key in the Watchlists code.
 - Known: tsc reports three type errors in Watchlists tests this change does not touch (WatchlistsPlaygroundPage.first-class, pipeline-wizard-sources, run-notifications), already present on dev.
+- A live walk of every tab in de, ru, ar, ja-JP, fr and zh (populated Watchlist) found English relative times and Enabled/Disabled. The relative-time keys lived only in common, but the page's t is bound to the watchlists namespace, so dateFormatters now prefixes them with common:. The long forms (minutesAgo and the rest, as plurals), enabled, disabled, back, clear, yes, no and pagination.itemsPerPage were missing from common in every language, English included; they are added and translated. JobsTab now uses common:loading.title, because common:loading is an object. After the fix the walk found no Watchlists English in those languages.
+- Verified: web Watchlists e2e 8 passed; extension Watchlists e2e 14 passed; Watchlists + locale + common-locale Vitest 1,738 passed; Watchlists PostgreSQL suite 861 passed (on #3956's branch, same Watchlists code).
+- Out of scope, left as is: the tutorials namespace exists only in English (the 'New to this page?' tour card), and common is missing about 344 keys in other languages (e.g. the header 'Search commands').
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -41,10 +44,10 @@ ADR check: no new ADR; copy and i18n wiring only.
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

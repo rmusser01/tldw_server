@@ -1273,5 +1273,143 @@
   },
   "help_reload": {
     "message": "إعادة تحميل الصفحة"
+  },
+  "back": {
+    "message": "رجوع"
+  },
+  "clear": {
+    "message": "مسح"
+  },
+  "disabled": {
+    "message": "معطّل"
+  },
+  "enabled": {
+    "message": "مفعّل"
+  },
+  "no": {
+    "message": "لا"
+  },
+  "yes": {
+    "message": "نعم"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / صفحة"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "خلال {{count}}د"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "خلال {{count}}س"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "خلال {{count}}ي"
+  },
+  "relativeTime_minutesAgo_zero": {
+    "message": "منذ {{count}} دقيقة"
+  },
+  "relativeTime_inMinutes_zero": {
+    "message": "خلال {{count}} دقيقة"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "منذ دقيقة واحدة"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "خلال دقيقة واحدة"
+  },
+  "relativeTime_minutesAgo_two": {
+    "message": "منذ دقيقتين"
+  },
+  "relativeTime_inMinutes_two": {
+    "message": "خلال دقيقتين"
+  },
+  "relativeTime_minutesAgo_few": {
+    "message": "منذ {{count}} دقائق"
+  },
+  "relativeTime_inMinutes_few": {
+    "message": "خلال {{count}} دقائق"
+  },
+  "relativeTime_minutesAgo_many": {
+    "message": "منذ {{count}} دقيقة"
+  },
+  "relativeTime_inMinutes_many": {
+    "message": "خلال {{count}} دقيقة"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "منذ {{count}} دقيقة"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "خلال {{count}} دقيقة"
+  },
+  "relativeTime_hoursAgo_zero": {
+    "message": "منذ {{count}} ساعة"
+  },
+  "relativeTime_inHours_zero": {
+    "message": "خلال {{count}} ساعة"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "منذ ساعة واحدة"
+  },
+  "relativeTime_inHours_one": {
+    "message": "خلال ساعة واحدة"
+  },
+  "relativeTime_hoursAgo_two": {
+    "message": "منذ ساعتين"
+  },
+  "relativeTime_inHours_two": {
+    "message": "خلال ساعتين"
+  },
+  "relativeTime_hoursAgo_few": {
+    "message": "منذ {{count}} ساعات"
+  },
+  "relativeTime_inHours_few": {
+    "message": "خلال {{count}} ساعات"
+  },
+  "relativeTime_hoursAgo_many": {
+    "message": "منذ {{count}} ساعة"
+  },
+  "relativeTime_inHours_many": {
+    "message": "خلال {{count}} ساعة"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "منذ {{count}} ساعة"
+  },
+  "relativeTime_inHours_other": {
+    "message": "خلال {{count}} ساعة"
+  },
+  "relativeTime_daysAgo_zero": {
+    "message": "منذ {{count}} يوم"
+  },
+  "relativeTime_inDays_zero": {
+    "message": "خلال {{count}} يوم"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "منذ يوم واحد"
+  },
+  "relativeTime_inDays_one": {
+    "message": "خلال يوم واحد"
+  },
+  "relativeTime_daysAgo_two": {
+    "message": "منذ يومين"
+  },
+  "relativeTime_inDays_two": {
+    "message": "خلال يومين"
+  },
+  "relativeTime_daysAgo_few": {
+    "message": "منذ {{count}} أيام"
+  },
+  "relativeTime_inDays_few": {
+    "message": "خلال {{count}} أيام"
+  },
+  "relativeTime_daysAgo_many": {
+    "message": "منذ {{count}} يومًا"
+  },
+  "relativeTime_inDays_many": {
+    "message": "خلال {{count}} يومًا"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "منذ {{count}} يوم"
+  },
+  "relativeTime_inDays_other": {
+    "message": "خلال {{count}} يوم"
   }
 }
