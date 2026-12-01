@@ -578,4 +578,3 @@ def test_candidate_hints_keep_the_unimplemented_check_without_the_runtime_list(m
 
     assert candidate["status"] == "disallowed_provider"
     assert candidate["status_reason"] == "Provider 'voyage' not implemented for embeddings."
-

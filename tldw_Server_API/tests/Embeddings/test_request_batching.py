@@ -1152,4 +1152,3 @@ async def test_batch_failure_logs_type_not_text(monkeypatch, path):
     text = "".join(lines)
     assert "RuntimeError" in text
     assert "sk-LEAKED" not in text and "input text" not in text
-
