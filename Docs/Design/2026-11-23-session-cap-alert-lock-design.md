@@ -298,6 +298,17 @@ Built by the burn-down server PR (TASK-15680, TASK-15852, TASK-15853); ADR 104 h
 - **The refresh thread.** Every read of the blocked accounts runs in one daemon thread. An off-loop caller waits for what is left of the read's deadline and of its own, and once more for a second read when the first was invalidated while it ran. A hung read is replaced once per 30 seconds.
 - **Jobs owner.** `CreateJobCommand` turns any owner into text, so an int owner no longer breaks the quota and per-user limit checks on PostgreSQL.
 
+## Changes from the burn-down clients plan (2026-11-29)
+
+The plan (`Docs/superpowers/plans/2026-11-29-account-lock-burndown-clients.md`) closes TASK-15699, TASK-15700 and TASK-15684.
+
+- **Times carry their zone.** `SessionResponse` and `APIKeyMetadata` use one annotated type, `UtcDatetime` (`core/Utils/iso_datetime.py`), so `/auth/sessions`, `/users/sessions`, `/users/api-keys` and the admin routes that share those schemas send times ending in `Z`. The WebUI keeps its read-as-UTC rule for older servers.
+- **admin-ui.** The users list gets a "Locked" badge and an "Unlock account" action through the privileged-action dialog. The user detail page is not changed.
+- **WebUI minors.** A 423 after a token refresh ends the session. Refusals take the keyboard focus on the link page and in the form that mails a link, except while the two-factor code field is on screen. After a sign-in whose navigation fails, Sign in only navigates again. The reset page clears its fields, offers the link's address to a password manager, shows the rules on a bare 400 and ties its errors to their fields. Active sessions hides an emptied keys section's heading, names same-name keys apart, leaves out an empty address line, points 401 and 403 at signing in again and uses `h2` under the settings layout's `h1`. Server Admin formats the lock time. A mailed link's connection is checked again before it is written. The Sentry scrub redacts a `token` key.
+- **Criterion 4 of TASK-15700 amended.** "The sessions list is fetched once per load" is true of the page already; concurrent identical GETs share one request, and the banner and the notification subscription fetch on their own schedule by design. A test pins that the page asks once.
+- **The PostgreSQL test fault (TASK-15684) had a different cause than the plan guessed.** Not the deferred heavy startup: the app's provider-override refresh service asks for the AuthNZ pool on the app's loop every 5 seconds, and `get_db_pool()` then closes the pool a test holds on the test loop. `isolated_test_environment` stops that service once the test app is up.
+- **The suite speed-up is not in this plan's pull request.** It is filed as TASK-NEW-1 and gets a pull request of its own: its template-database lever changes how every AuthNZ SQLite test builds its schema, and its before and after need a machine that runs nothing else.
+
 ## Left to the builder
 
 - Exact SQL, index choice for the live-session predicate, and migration numbering.
