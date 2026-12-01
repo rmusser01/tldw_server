@@ -852,8 +852,12 @@ async def test_native_main_transfer_cumulative_eof_matches_actual_wire_without_d
             SimpleNamespace(url=bases[0] + path, domain="127.0.0.1"),
             {"web_scraper_retry_count": 1, "web_scraper_retry_timeout": 5},
         ).for_enhanced_browser([])
+        # Chromium close with a cross-origin frame can exceed the 1s default grace on loaded runners (TASK-15452).
         browser = GuardedArticleBrowser(
-            egress_guard=Guard(), context=RuntimeRequestContext(), transport_decision=_legacy_allowed
+            egress_guard=Guard(),
+            context=RuntimeRequestContext(),
+            transport_decision=_legacy_allowed,
+            cleanup_grace_s=5,
         )
         parent = CrawlContext(CrawlLimits(), clock=time.monotonic)
         browser.bind_parent(parent, RuntimeRequestContext())

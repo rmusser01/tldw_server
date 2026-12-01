@@ -1,4 +1,3 @@
-import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -791,7 +790,9 @@ def test_media_listing_keeps_rows_with_unreadable_metadata() -> None:
     """Deeply nested metadata does not prevent the source file from being listed."""
     db = MediaDatabase(db_path=":memory:", client_id="media-listing")
     try:
-        depth = sys.getrecursionlimit() + 1
+        # Too deep for every supported CPython's JSON decoder: since 3.12 the C scanner ignores
+        # sys.getrecursionlimit() (3.12 stops near 8,000 levels; 3.14 parses 100,000).
+        depth = 1_000_000
         media_id, _, _ = db.add_media_with_keywords(
             title="Media with unreadable metadata",
             content="body",
