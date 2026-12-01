@@ -8,6 +8,11 @@
     "help": { "open": "Open Watchlists help", "title": "Watchlists help" }
   },
   "title": "Watchlists",
+  "catalog": {
+    "workspacePages": "Watchlist pages",
+    "rulePages": "Rule pages",
+    "pageOf": "Page {{page}} of {{pages}}"
+  },
   "description": "Monitor RSS feeds, websites, and forums. Create scheduled monitors to automatically scrape and process content.",
   "offline": "Server is offline. Please connect to use Watchlists.",
   "betaNotice": "Beta Feature",

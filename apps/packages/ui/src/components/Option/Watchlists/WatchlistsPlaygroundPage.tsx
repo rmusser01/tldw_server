@@ -40,6 +40,7 @@ import {
   exportRunsCsv,
   fetchWatchlistRuns,
   fetchWatchlists,
+  getWatchlist,
   triggerWatchlistRun,
   updateWatchlist,
   updateWatchlistJob,
@@ -57,7 +58,8 @@ import type {
   WatchlistPriority,
   WatchlistRun,
   WatchlistSourceCreate,
-  WatchlistStatus
+  WatchlistStatus,
+  WatchlistTab
 } from "@/types/watchlists"
 import {
   WatchlistSetupWizard,
@@ -100,11 +102,13 @@ import {
 } from "./watchlist-selection"
 import { restoreFocusToElement } from "./shared/focus-management"
 import { AllWatchlists } from "./shared/AllWatchlists"
+import { FIRST_CATALOG_PAGE, useWatchlistsCatalog, WatchlistsCatalogPagination } from "./shared/WatchlistsCatalog"
+import { getWatchlistsErrorStatus } from "./shared/watchlists-error"
 import { WatchlistSubViews } from "./shared/WatchlistSubViews"
 import { WatchlistSwitcher, type WatchlistChoice } from "./shared/WatchlistSwitcher"
 
 const RUN_NOTIFICATIONS_POLL_MS = 15_000
-const WATCHLISTS_PAGE = { page: 1, size: 100, include_summary: true }
+const WATCHLISTS_PAGE = { ...FIRST_CATALOG_PAGE, include_summary: true }
 const EMPTY_WATCHLISTS: WatchlistContainer[] = []
 const RUN_NOTIFICATIONS_PAGE_SIZE = 25
 const RUN_NOTIFICATIONS_REDUCED_PAGE_SIZE = 10
@@ -350,16 +354,29 @@ const WatchlistsPage: React.FC = () => {
   const activeTab = useWatchlistsStore((s) => s.activeTab)
   const runsPollingActive = useWatchlistsStore((s) => s.pollingActive)
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
-  const containersQuery = useWatchlistsQuery("containers", WATCHLISTS_PAGE,
-    ({ signal }) => fetchWatchlists(WATCHLISTS_PAGE, signal))
-  const watchlists = Array.isArray(containersQuery.data?.items) ? containersQuery.data.items : EMPTY_WATCHLISTS
-  const watchlistsLoading = containersQuery.isLoading
-  const watchlistsError = containersQuery.isError
-    ? t("watchlists:containers.fetchError", "Failed to load Watchlists")
-    : null
+  const catalog = useWatchlistsCatalog("containers", null, fetchWatchlists, true, WATCHLISTS_PAGE)
+  const firstPage = catalog.first.data
+  const firstItems = Array.isArray(firstPage?.items) ? firstPage.items : EMPTY_WATCHLISTS
+  const watchlists = Array.isArray(catalog.query.data?.items) ? catalog.query.data.items : EMPTY_WATCHLISTS
+  const requestedId = selectedWatchlistId ?? readLastWatchlistId()
+  const listed = watchlists.find(item => item.id === requestedId) ?? firstItems.find(item => item.id === requestedId)
+  const needsLookup = requestedId != null && !listed && firstPage != null && firstPage.total > firstItems.length
+  const target = useWatchlistsQuery("container", { id: requestedId }, async ({ signal }) => {
+    try {
+      return await getWatchlist(requestedId!, signal)
+    } catch (error) {
+      const status = getWatchlistsErrorStatus(error)
+      if (status === 404 || status === 410) return null
+      throw error
+    }
+  }, { enabled: needsLookup })
+  const requestedWatchlist = listed ?? (needsLookup ? target.data : null)
+  const selectedWatchlist = selectedWatchlistId === requestedWatchlist?.id ? requestedWatchlist : null
+  const selectionPending = needsLookup && !target.isSuccess
+  const selectionError = needsLookup && target.isError
   const overviewQuery = useWatchlistsQuery("overview", { watchlist_id: selectedWatchlistId },
     ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), {
-      enabled: watchlists.some((watchlist) => watchlist.id === selectedWatchlistId)
+      enabled: selectedWatchlist != null
     })
   const overviewHealth = overviewQuery.data?.health
   const setQueryData = useSetWatchlistsQueryData()
@@ -417,20 +434,12 @@ const WatchlistsPage: React.FC = () => {
     pendingHelpActionRef.current = null
     action?.()
   }, [])
-  const selectedWatchlist = React.useMemo(
-    () =>
-      Array.isArray(watchlists)
-        ? watchlists.find((watchlist) => watchlist.id === selectedWatchlistId) || null
-        : null,
-    [selectedWatchlistId, watchlists]
-  )
-
   useEffect(() => {
-    if (!containersQuery.data) return
-    const nextId = resolvePreferredWatchlistId(watchlists, selectedWatchlistId, readLastWatchlistId())
+    if (!firstPage || selectionPending) return
+    const nextId = requestedWatchlist?.id ?? resolvePreferredWatchlistId(firstItems, selectedWatchlistId, readLastWatchlistId())
     if (nextId !== selectedWatchlistId) setSelectedWatchlistId(nextId)
     else if (nextId != null) writeLastWatchlistId(nextId)
-  }, [containersQuery.data, selectedWatchlistId, setSelectedWatchlistId, watchlists])
+  }, [firstPage, firstItems, requestedWatchlist, selectionPending, selectedWatchlistId, setSelectedWatchlistId])
 
   useHeldDocumentTitle(
     selectedWatchlist
@@ -438,18 +447,30 @@ const WatchlistsPage: React.FC = () => {
       : t("watchlists:title", "Watchlists")
   )
 
-  const cacheWatchlist = useCallback((watchlist: WatchlistContainer) => {
+  const catalogPage = catalog.pagination.page
+  const updateVisibleCatalogPages = useCallback((
+    update: (data: PaginatedResponse<WatchlistContainer> | undefined, page: number) => PaginatedResponse<WatchlistContainer> | undefined
+  ) => {
+    for (const page of new Set([1, catalogPage])) {
+      setQueryData<PaginatedResponse<WatchlistContainer>>("containers", { ...WATCHLISTS_PAGE, page }, current => update(current, page))
+    }
+  }, [catalogPage, setQueryData])
+
+  const cacheWatchlist = useCallback((watchlist: WatchlistContainer, added = true) => {
     if (!isCurrentAccount()) return
-    setQueryData<PaginatedResponse<WatchlistContainer>>("containers", WATCHLISTS_PAGE, (current) => {
-      if (!current || !Array.isArray(current.items)) return { items: [watchlist], total: 1 }
-      const exists = current.items.some(item => item.id === watchlist.id)
-      return exists
-        ? { ...current, items: current.items.map(item => item.id === watchlist.id ? watchlist : item) }
-        : { ...current, items: [watchlist, ...current.items], total: current.total + 1 }
+    setQueryData<WatchlistContainer>("container", { id: watchlist.id }, () => watchlist)
+    updateVisibleCatalogPages((current, page) => {
+      if (!current) return page === 1 ? { items: [watchlist], total: 1 } : current
+      if (current.items.some(item => item.id === watchlist.id)) {
+        return { ...current, items: current.items.map(item => item.id === watchlist.id ? watchlist : item) }
+      }
+      if (!added) return current
+      const items = page === 1 ? [watchlist, ...current.items].slice(0, FIRST_CATALOG_PAGE.size) : current.items
+      return { ...current, items, total: current.total + 1 }
     })
     setSelectedWatchlistId(watchlist.id)
     void invalidate("containers", "overview")
-  }, [invalidate, isCurrentAccount, setQueryData, setSelectedWatchlistId])
+  }, [invalidate, isCurrentAccount, setQueryData, setSelectedWatchlistId, updateVisibleCatalogPages])
 
   const openCreateWatchlistForm = useCallback(() => {
     setSetupWizardOpen(true)
@@ -492,7 +513,7 @@ const WatchlistsPage: React.FC = () => {
       if (watchlistFormMode === "edit" && selectedWatchlist) {
         const updated = await updateWatchlist(selectedWatchlist.id, payload)
         if (!isCurrentAccount()) return
-        cacheWatchlist(updated)
+        cacheWatchlist(updated, false)
         notification.success({
           message: t("watchlists:containers.updated", "Watchlist updated"),
           placement: "bottomRight",
@@ -539,11 +560,12 @@ const WatchlistsPage: React.FC = () => {
       if (!isCurrentAccount()) return
       setDeleteConfirmOpen(false)
       setWatchlistFormOpen(false)
-      setQueryData<PaginatedResponse<WatchlistContainer>>("containers", WATCHLISTS_PAGE, (current) => current && ({
+      updateVisibleCatalogPages(current => current && ({
         ...current,
         items: current.items.filter((item) => item.id !== watchlist.id),
         total: Math.max(0, current.total - 1)
       }))
+      setQueryData<WatchlistContainer | null>("container", { id: watchlist.id }, () => null)
       void invalidate("containers", "overview", "jobs")
       const key = `watchlists-deleted-${watchlist.id}`
       const undo = async () => {
@@ -585,7 +607,7 @@ const WatchlistsPage: React.FC = () => {
     } finally {
       setDeleting(false)
     }
-  }, [cacheWatchlist, invalidate, isCurrentAccount, notification, selectedWatchlist, setQueryData, t])
+  }, [cacheWatchlist, invalidate, isCurrentAccount, notification, selectedWatchlist, setQueryData, t, updateVisibleCatalogPages])
 
   const createSetupSources = useCallback(async (
     watchlistId: number,
@@ -1775,18 +1797,25 @@ const WatchlistsPage: React.FC = () => {
     ],
     [overviewBadges.outputs, overviewBadges.runs, overviewBadges.sources, t]
   )
-  const showingAll = activeTab === "all" && watchlists.length > 0
-  const selectWatchlist = (choice: WatchlistChoice) => {
+  const showingAll = activeTab === "all" && firstItems.length > 0
+  const switcherWatchlists = selectedWatchlist && !watchlists.some(item => item.id === selectedWatchlist.id)
+    ? [selectedWatchlist, ...watchlists]
+    : watchlists
+  const selectWatchlist = (choice: WatchlistChoice, tab?: WatchlistTab) => {
     if (choice === "all") {
       setActiveTab("all")
       return
     }
+    const next = switcherWatchlists.find(item => item.id === choice)
+    if (!next) return
+    setQueryData<WatchlistContainer>("container", { id: choice }, () => next)
     setSelectedWatchlistId(choice)
-    if (activeTab === "all") setActiveTab("overview")
+    if (tab) setActiveTab(tab)
+    else if (activeTab === "all") setActiveTab("overview")
   }
   const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null) && !showingAll
   const renderWatchlistContainerShell = (): React.ReactNode => {
-    if (watchlistsLoading && (!Array.isArray(watchlists) || watchlists.length === 0)) {
+    if (catalog.first.isLoading || (selectionPending && !selectionError)) {
       return (
         <DesignSystemAlert
           variant="info"
@@ -1802,7 +1831,7 @@ const WatchlistsPage: React.FC = () => {
       )
     }
 
-    if (watchlistsError && (!Array.isArray(watchlists) || watchlists.length === 0)) {
+    if ((catalog.first.isError && !firstPage) || selectionError) {
       return (
         <DesignSystemAlert
           variant="error"
@@ -1811,10 +1840,10 @@ const WatchlistsPage: React.FC = () => {
           title={t("watchlists:containers.errorTitle", "Watchlists unavailable")}
           action={{
             label: t("watchlists:errors.retry", "Retry"),
-            onClick: () => void containersQuery.refetch()
+            onClick: () => void (selectionError ? target : catalog.first).refetch()
           }}
         >
-          {watchlistsError}
+          {t("watchlists:containers.fetchError", "Failed to load Watchlists")}
         </DesignSystemAlert>
       )
     }
@@ -1870,11 +1899,17 @@ const WatchlistsPage: React.FC = () => {
         {/* The selector shows the name; the heading keeps it in the page outline. */}
         {!showingAll && <h2 className="sr-only">{selectedWatchlist.name}</h2>}
         <WatchlistSwitcher
-          watchlists={watchlists}
+          watchlists={switcherWatchlists}
+          hasOtherPages={catalog.pagination.pages > 1}
           value={showingAll ? "all" : selectedWatchlistId}
           onSelect={selectWatchlist}
-          onOpen={() => void containersQuery.refetch()}
+          onOpen={() => void catalog.query.refetch()}
         />
+        <WatchlistsCatalogPagination label={t("watchlists:catalog.workspacePages", "Watchlist pages")} {...catalog.pagination} />
+        {catalog.pagination.page > 1 && catalog.query.isError && (
+          <DesignSystemAlert variant="error" title={t("watchlists:containers.fetchError", "Failed to load Watchlists")}
+            action={{ label: t("watchlists:errors.retry", "Retry"), onClick: () => void catalog.query.refetch() }} />
+        )}
         {!showingAll && details.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {details.map((detail) => <Tag key={detail} className="m-0">{detail}</Tag>)}
@@ -1974,13 +2009,7 @@ const WatchlistsPage: React.FC = () => {
         </div>
 
         {showingAll && (
-          <AllWatchlists
-            watchlists={watchlists}
-            onOpen={(watchlistId, tab) => {
-              setSelectedWatchlistId(watchlistId)
-              setActiveTab(tab)
-            }}
-          />
+          <AllWatchlists watchlists={watchlists} onOpen={selectWatchlist} />
         )}
 
         {watchlistViewsAvailable && activeTab !== "overview" && (

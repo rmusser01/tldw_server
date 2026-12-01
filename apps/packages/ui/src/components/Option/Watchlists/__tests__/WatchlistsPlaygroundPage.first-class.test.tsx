@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
 import { useTutorialStore } from "@/store/tutorials"
 import { getTutorialById } from "@/tutorials"
+import type { WatchlistTab } from "@/types/watchlists"
 import { setViewport } from "./test-utils/viewport"
 
 const container = {
@@ -24,20 +25,11 @@ const container = {
 
 const mocks = vi.hoisted(() => {
   const state = {
-    activeTab: "sources" as
-      | "overview"
-      | "sources"
-      | "jobs"
-      | "runs"
-      | "items"
-      | "alerts"
-      | "outputs"
-      | "templates"
-      | "settings",
+    activeTab: "sources" as WatchlistTab,
     pollingActive: false,
     selectedWatchlistId: null as number | null,
-    setActiveTab: vi.fn((next: string) => {
-      state.activeTab = next as typeof state.activeTab
+    setActiveTab: vi.fn((next: WatchlistTab) => {
+      state.activeTab = next
     }),
     setSelectedWatchlistId: vi.fn((nextId: number | null) => {
       state.selectedWatchlistId = nextId
@@ -52,6 +44,7 @@ const mocks = vi.hoisted(() => {
     createWatchlistSourceMock: vi.fn(),
     fetchWatchlistRunsMock: vi.fn(),
     fetchWatchlistsMock: vi.fn(),
+    getWatchlistMock: vi.fn(),
     updateWatchlistMock: vi.fn(),
     deleteWatchlistMock: vi.fn(),
     fetchWatchlistJobsMock: vi.fn(),
@@ -198,6 +191,7 @@ vi.mock("@/services/watchlists", () => ({
   createWatchlistSource: (...args: unknown[]) => mocks.createWatchlistSourceMock(...args),
   fetchWatchlistRuns: (...args: unknown[]) => mocks.fetchWatchlistRunsMock(...args),
   fetchWatchlists: (...args: unknown[]) => mocks.fetchWatchlistsMock(...args),
+  getWatchlist: (...args: unknown[]) => mocks.getWatchlistMock(...args),
   updateWatchlist: (...args: unknown[]) => mocks.updateWatchlistMock(...args),
   updateWatchlistJob: (...args: unknown[]) => mocks.updateWatchlistJobMock(...args),
   fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobsMock(...args),
@@ -468,6 +462,114 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
 
     await waitFor(() => expect(mocks.deleteWatchlistMock).toHaveBeenCalledWith(container.id))
     expect(mocks.updateWatchlistJobMock).toHaveBeenCalledWith(3, { active: false })
+  })
+
+  const catalog = Array.from({ length: 101 }, (_, i) => ({ ...container, id: 1000 + i, name: `Workspace ${i + 1}` }))
+  const serveCatalog = () => {
+    mocks.fetchWatchlistsMock.mockImplementation(async ({ page, size }) => ({
+      items: catalog.slice((page - 1) * size, page * size), total: catalog.length
+    }))
+  }
+
+  it("restores a saved workspace beyond the first catalog page and browses later workspaces on demand", async () => {
+    serveCatalog()
+    localStorage.setItem("watchlists:last-selected:v1", "1100")
+    mocks.getWatchlistMock.mockResolvedValue(catalog[100])
+    const view = render(<WatchlistsPlaygroundPage />)
+    await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(1100))
+    view.rerender(<WatchlistsPlaygroundPage />)
+    expect(await screen.findByRole("heading", { name: "Workspace 101" })).toBeInTheDocument()
+    expect(mocks.state.setSelectedWatchlistId).not.toHaveBeenCalledWith(1000)
+    expect(mocks.getWatchlistMock).toHaveBeenCalledWith(1100, expect.any(AbortSignal))
+    expect(mocks.fetchWatchlistsMock.mock.calls.map(([p]) => p)).toEqual([{ page: 1, size: 100, include_summary: true }])
+
+    const selector = screen.getByTestId("watchlists-container-selector")
+    fireEvent.change(selector, { target: { value: "1000" } })
+    view.rerender(<WatchlistsPlaygroundPage />)
+    await screen.findByRole("heading", { name: "Workspace 1" })
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Watchlist pages" })).getByRole("button", { name: "Next" }))
+    await waitFor(() => expect(within(selector).getByRole("option", { name: "Workspace 101" })).toBeInTheDocument())
+    expect(screen.getByRole("heading", { name: "Workspace 1" })).toBeInTheDocument()
+    fireEvent.change(selector, { target: { value: "1100" } })
+    view.rerender(<WatchlistsPlaygroundPage />)
+    expect(await screen.findByRole("heading", { name: "Workspace 101" })).toBeInTheDocument()
+    expect(mocks.fetchWatchlistsMock.mock.calls.map(([p]) => p)).toEqual([
+      { page: 1, size: 100, include_summary: true },
+      { page: 2, size: 100, include_summary: true }
+    ])
+  })
+
+  it("opens a watchlist from the final page of All watchlists while preserving the active selection during paging", async () => {
+    serveCatalog()
+    mocks.state.activeTab = "all"
+    mocks.state.selectedWatchlistId = 1000
+    render(<WatchlistsPlaygroundPage />)
+    const all = await screen.findByTestId("watchlists-all")
+    await within(all).findByRole("button", { name: "Workspace 1" })
+    const nav = screen.getByRole("navigation", { name: "Watchlist pages" })
+    fireEvent.click(within(nav).getByRole("button", { name: "Next" }))
+    const last = await within(all).findByRole("button", { name: "Workspace 101" })
+    expect(within(all).queryByRole("button", { name: "Workspace 1" })).not.toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-container-selector")).toHaveValue("all")
+    expect(mocks.state.setSelectedWatchlistId).not.toHaveBeenCalled()
+    fireEvent.click(last)
+    expect(mocks.state.setSelectedWatchlistId).toHaveBeenLastCalledWith(1100)
+    expect(mocks.state.setActiveTab).toHaveBeenLastCalledWith("overview")
+  })
+
+  it("retries a transient saved-workspace lookup without substituting a first-page workspace", async () => {
+    serveCatalog()
+    mocks.state.selectedWatchlistId = 1100
+    mocks.getWatchlistMock.mockRejectedValueOnce(Object.assign(new Error("Service unavailable"), { status: 503 })).mockResolvedValueOnce(catalog[100])
+    render(<WatchlistsPlaygroundPage />)
+    const alert = await screen.findByTestId("watchlists-container-error")
+    expect(mocks.state.setSelectedWatchlistId).not.toHaveBeenCalled()
+    expect(screen.queryByText("Sources tab")).not.toBeInTheDocument()
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
+    expect(await screen.findByRole("heading", { name: "Workspace 101" })).toBeInTheDocument()
+    expect(mocks.getWatchlistMock).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchWatchlistsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the current workspace usable while retrying a failed catalog page", async () => {
+    mocks.state.selectedWatchlistId = 1000
+    mocks.fetchWatchlistsMock.mockResolvedValueOnce({ items: catalog.slice(0, 100), total: 101 })
+      .mockRejectedValueOnce(new Error("Temporary page failure"))
+      .mockResolvedValueOnce({ items: catalog.slice(100), total: 101 })
+    render(<WatchlistsPlaygroundPage />)
+    const nav = await screen.findByRole("navigation", { name: "Watchlist pages" })
+    fireEvent.click(within(nav).getByRole("button", { name: "Next" }))
+    const alert = await screen.findByRole("alert", { name: "" })
+    expect(screen.getByRole("heading", { name: "Workspace 1" })).toBeInTheDocument()
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
+    await within(screen.getByTestId("watchlists-container-selector")).findByRole("option", { name: "Workspace 101" })
+    expect(mocks.fetchWatchlistsMock.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 2])
+  })
+
+  it("ignores an old target lookup after the current workspace changes", async () => {
+    serveCatalog()
+    mocks.state.selectedWatchlistId = 1100
+    let complete!: (value: typeof catalog[number]) => void
+    mocks.getWatchlistMock.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    const view = render(<WatchlistsPlaygroundPage />)
+    await waitFor(() => expect(mocks.getWatchlistMock).toHaveBeenCalledOnce())
+    mocks.state.selectedWatchlistId = 1000
+    view.rerender(<WatchlistsPlaygroundPage />)
+    await screen.findByRole("heading", { name: "Workspace 1" })
+    await act(async () => complete(catalog[100]))
+    expect(screen.getByRole("heading", { name: "Workspace 1" })).toBeInTheDocument()
+    expect(mocks.state.setSelectedWatchlistId).not.toHaveBeenCalledWith(1100)
+  })
+
+  it("falls back to an available workspace when the saved off-page workspace was deleted", async () => {
+    serveCatalog()
+    mocks.state.selectedWatchlistId = 7000
+    mocks.getWatchlistMock.mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 }))
+    const view = render(<WatchlistsPlaygroundPage />)
+    await waitFor(() => expect(mocks.state.setSelectedWatchlistId).toHaveBeenCalledWith(1000))
+    view.rerender(<WatchlistsPlaygroundPage />)
+    expect(await screen.findByRole("heading", { name: "Workspace 1" })).toBeInTheDocument()
+    expect(mocks.getWatchlistMock).toHaveBeenCalledExactlyOnceWith(7000, expect.any(AbortSignal))
   })
 
   it("selects the preferred active Watchlist when the list loads", async () => {
