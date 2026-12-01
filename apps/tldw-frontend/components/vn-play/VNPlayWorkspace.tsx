@@ -136,11 +136,13 @@ function canViewDebugForCurrentUser(): boolean {
 type VNPlayWorkspaceProps = {
   initialSessionId?: number;
   generationInspectorRoute?: boolean;
+  onInspectSession?: (sessionId: number) => void;
 };
 
 export default function VNPlayWorkspace({
   generationInspectorRoute = false,
   initialSessionId,
+  onInspectSession,
 }: VNPlayWorkspaceProps = {}) {
   const [sessions, setSessions] = useState<VNPlaySession[]>([]);
   const [selectedSession, setSelectedSession] = useState<VNPlaySession | null>(null);
@@ -228,8 +230,8 @@ export default function VNPlayWorkspace({
         if (cancelled) return;
         setSessions(nextSessions);
         setSelectedSession(
-          initialSessionId
-            ? nextSessions.find((session) => session.id === initialSessionId) ?? nextSessions[0] ?? null
+          generationInspectorRoute
+            ? nextSessions.find((session) => session.id === initialSessionId) ?? null
             : nextSessions[0] ?? null
         );
       } catch (loadError) {
@@ -247,15 +249,7 @@ export default function VNPlayWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [initialSessionId]);
-
-  useEffect(() => {
-    if (!initialSessionId || sessions.length === 0) return;
-    setSelectedSession((previous) => {
-      if (previous?.id === initialSessionId) return previous;
-      return sessions.find((session) => session.id === initialSessionId) ?? previous;
-    });
-  }, [initialSessionId, sessions]);
+  }, [generationInspectorRoute, initialSessionId]);
 
   useEffect(() => {
     if (!selectedSessionId) {
@@ -326,6 +320,14 @@ export default function VNPlayWorkspace({
     return sessions.filter((session) => session.mode === modeFilter);
   }, [modeFilter, sessions]);
 
+  const selectSession = useCallback((session: VNPlaySession) => {
+    if (onInspectSession) {
+      onInspectSession(session.id);
+      return;
+    }
+    setSelectedSession(session);
+  }, [onInspectSession]);
+
   const handleNewSession = useCallback((mode: VNPlayMode) => {
     setDialogMode(mode);
     setIsDialogOpen(true);
@@ -337,7 +339,7 @@ export default function VNPlayWorkspace({
     try {
       const created = await createVNPlaySession(request);
       setSessions((previous) => [created, ...previous.filter((session) => session.id !== created.id)]);
-      setSelectedSession(created);
+      selectSession(created);
       setEvents([]);
       setCheckpoints([]);
       setBranches([]);
@@ -352,7 +354,7 @@ export default function VNPlayWorkspace({
     } finally {
       setIsCreating(false);
     }
-  }, []);
+  }, [selectSession]);
 
   const reloadSessionCollections = useCallback(async (
     sessionId: number,
@@ -683,7 +685,15 @@ export default function VNPlayWorkspace({
           </div>
         </header>
 
+        {generationInspectorRoute && (
+          <Link className="text-sm font-medium text-primary hover:underline" href="/vn-play">
+            Back to sessions
+          </Link>
+        )}
         {isLoading && <p className="text-sm text-text-muted">Loading VN play sessions...</p>}
+        {generationInspectorRoute && !isLoading && !error && !selectedSession && (
+          <p role="status">Session {initialSessionId} was not found.</p>
+        )}
         {error && (
           <div className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
             {error}
@@ -722,7 +732,7 @@ export default function VNPlayWorkspace({
             selectedSessionId={selectedSession?.id}
             sessions={filteredSessions}
             onModeFilterChange={setModeFilter}
-            onSelectSession={setSelectedSession}
+            onSelectSession={selectSession}
           />
 
           <section className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
