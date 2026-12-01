@@ -1930,8 +1930,8 @@ def test_captured_regeneration_replay_respects_the_live_companion(tmp_path, monk
         assert asyncio.run(service.regenerate_note_markdown(**args)) == repaired  # nosec B101 - pytest assertion
 
 
-@pytest.mark.parametrize("diagnosed", [False, True], ids=["accepted-legacy-manifest", "retained-legacy-diagnostic"])
-def test_regenerate_after_real_v62_migration_preserves_accepted_or_diagnosed_state(tmp_path, diagnosed):
+@pytest.mark.parametrize("legacy", ["accepted-legacy-manifest", "missing-graph", "trimmed-graph"])
+def test_regenerate_after_real_v62_migration_preserves_accepted_or_diagnosed_state(tmp_path, legacy):
     import sqlite3
 
     from tldw_Server_API.tests.ChaChaNotesDB.test_notes_moodboard_studio_sync_migration_v61 import (
@@ -1949,16 +1949,18 @@ def test_regenerate_after_real_v62_migration_preserves_accepted_or_diagnosed_sta
     manifest["render_hash"] = diagram_render_hash(
         diagram_type="flowchart", context="Notes\nAccepted content", diagram=manifest["diagram"]
     )
-    if diagnosed:
+    if legacy == "missing-graph":
         # The first Studio writer stored canonical_source.sections without source_graph.
         manifest["canonical_source"] = {"sections": manifest.pop("source_graph")}
-    with sqlite3.connect(path) as legacy:
-        (raw,) = legacy.execute(
+    with sqlite3.connect(path) as connection:
+        (raw,) = connection.execute(
             "SELECT payload_json FROM note_studio_documents WHERE note_id=?", (STUDIO_NOTE_ID,)
         ).fetchone()
         payload = json.loads(raw)
         payload["sections"][0]["title"] = "Notes"
-        legacy.execute(
+        if legacy == "trimmed-graph":
+            payload["sections"][0]["content"] = "  Accepted content  "
+        connection.execute(
             "UPDATE note_studio_documents SET payload_json=?, diagram_manifest_json=? WHERE note_id=?",
             (json.dumps(payload), json.dumps(manifest), STUDIO_NOTE_ID),
         )
@@ -1971,7 +1973,7 @@ def test_regenerate_after_real_v62_migration_preserves_accepted_or_diagnosed_sta
         regen = service.regenerate_note_markdown(
             note_id=STUDIO_NOTE_ID, expected_version=note["version"], current_markdown=markdown
         )
-        if diagnosed:
+        if legacy != "accepted-legacy-manifest":
             assert prior["source_diagnostic_code"] == "legacy_studio_payload_invalid"  # nosec B101 - pytest assertion
             with pytest.raises(ConflictError, match="legacy"):
                 asyncio.run(regen)

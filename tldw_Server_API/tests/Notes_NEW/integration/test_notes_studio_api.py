@@ -74,7 +74,7 @@ def client_with_notes_studio_db(tmp_path, monkeypatch, request):
         return service_cls(
             db=db,
             user_id=user_id,
-            generation_adapter=_test_generation_adapter,
+            generation_adapter=fastapi_app.state.generation_adapter,
             diagram_adapter=fastapi_app.state.diagram_adapter,
         )
 
@@ -82,6 +82,7 @@ def client_with_notes_studio_db(tmp_path, monkeypatch, request):
 
     fastapi_app = FastAPI()
     fastapi_app.add_middleware(ChaChaOperationMiddleware)
+    fastapi_app.state.generation_adapter = _test_generation_adapter
     fastapi_app.state.diagram_adapter = _test_diagram_adapter
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
 
@@ -737,3 +738,99 @@ def test_real_diagram_adapter_preserves_last_good_manifest_on_provider_failure(
         failed = client.post(f"{url}/diagrams", json=provider)
         assert failed.status_code == 400, failed.text  # nosec B101 - pytest assertion
         assert client.get(url).json() == good  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+def test_code_first_cue_items_survive_two_persisted_regenerations(client_with_notes_studio_db):
+    client = client_with_notes_studio_db
+    items = ["A question", "````md\n## fenced heading\n- literal bullet\n````", "    ## indented code", "A final question"]
+
+    async def generate(request, context):
+        result = await _test_generation_adapter(request, context)
+        result["payload"]["sections"][0]["items"] = items
+        return result
+
+    client.app.state.generation_adapter = generate
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    for _ in range(2):
+        response = client.post(f"{url}/regenerate", json={"expected_version": note["version"]})
+        assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+        state = client.get(url).json()
+        sections = state["studio_document"]["payload_json"]["sections"]
+        assert [section["id"] for section in sections] == ["cue-1", "notes-1", "summary-1"]  # nosec B101 - pytest assertion
+        assert sections[0]["items"] == items  # nosec B101 - pytest assertion
+        note = state["note"]
+
+
+@_NATIVE
+@pytest.mark.parametrize("diagram_source", ["custom-cue", "notes-1"])
+def test_renaming_a_custom_cue_keeps_its_identity_and_validates_the_diagram_title(
+    client_with_notes_studio_db, diagram_source
+):
+    client = client_with_notes_studio_db
+    original = {"id": "custom-cue", "kind": "cue", "title": "Field prompts", "items": ["Which finding matters?"]}
+
+    async def generate(request, context):
+        result = await _test_generation_adapter(request, context)
+        result["payload"]["sections"][0] = original
+        return result
+
+    client.app.state.generation_adapter = generate
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    accepted = client.post(f"{url}/diagrams", json={"source_section_ids": [diagram_source]})
+    assert accepted.status_code == 200, accepted.text  # nosec B101 - pytest assertion
+    manifest = accepted.json()["studio_document"]["diagram_manifest_json"]
+    edited = note["content"].replace("## Field prompts", "Added preamble.\n\n## Observations to revisit")
+    response = client.post(f"{url}/regenerate", json={"expected_version": note["version"], "current_markdown": edited})
+    assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+    saved = client.get(url).json()["studio_document"]
+    assert saved["payload_json"]["sections"][1] == {**original, "title": "Observations to revisit"}  # nosec B101 - pytest assertion
+    assert saved["diagram_manifest_json"] == (None if diagram_source == "custom-cue" else manifest)  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+def test_diagram_request_checks_the_complete_padded_source_id_length(client_with_notes_studio_db):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    at_limit = "notes-1".rjust(128)
+    accepted = client.post(f"{url}/diagrams", json={"source_section_ids": [at_limit]})
+    assert accepted.status_code == 200, accepted.text  # nosec B101 - pytest assertion
+    before = client.get(url).json()
+    assert before["studio_document"]["diagram_manifest_json"]["source_section_ids"] == ["notes-1"]  # nosec B101 - pytest assertion
+    too_long = client.post(f"{url}/diagrams", json={"source_section_ids": [at_limit + " "]})
+    assert too_long.status_code == 422, too_long.text  # nosec B101 - pytest assertion
+    assert client.get(url).json() == before  # nosec B101 - pytest assertion
+
+
+@_NATIVE
+@pytest.mark.parametrize("padding", ["  ", "\n  "], ids=["spaces", "outer-line-breaks"])
+def test_unrelated_edit_retains_exact_padded_graph_and_selected_edit_invalidates_it(
+    client_with_notes_studio_db, padding
+):
+    client = client_with_notes_studio_db
+    content = padding + "Exact source text" + padding[::-1]
+    selected = {"id": "notes-1", "kind": "notes", "title": "  Field notes  ", "content": content}
+
+    async def generate(request, context):
+        result = await _test_generation_adapter(request, context)
+        result["payload"]["sections"][1] = selected
+        return result
+
+    client.app.state.generation_adapter = generate
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    accepted = client.post(f"{url}/diagrams", json={"source_section_ids": [selected["id"]]})
+    assert accepted.status_code == 200, accepted.text  # nosec B101 - pytest assertion
+    manifest = accepted.json()["studio_document"]["diagram_manifest_json"]
+    assert manifest["source_graph"] == [selected]  # nosec B101 - pytest assertion
+    unchanged = note["content"] + "\nNew summary line."
+    edits = [(unchanged, manifest), (unchanged.replace(content, "Exact source text"), None)]
+    for markdown, expected in edits:
+        response = client.post(f"{url}/regenerate", json={"expected_version": note["version"], "current_markdown": markdown})
+        assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+        state = client.get(url).json()
+        assert state["studio_document"]["diagram_manifest_json"] == expected  # nosec B101 - pytest assertion
+        note = state["note"]
