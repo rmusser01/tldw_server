@@ -22,6 +22,7 @@ import {
 } from "@/services/watchlists"
 import { Alert } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useDebounce } from "@/hooks/useDebounce"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type {
@@ -123,17 +124,6 @@ const severityColor = (severity: WatchlistContentAlertSeverity): string => {
   return "default"
 }
 
-const useDebouncedValue = <T,>(value: T, delayMs: number): T => {
-  const [debounced, setDebounced] = useState(value)
-
-  useEffect(() => {
-    const timer = globalThis.setTimeout(() => setDebounced(value), delayMs)
-    return () => globalThis.clearTimeout(timer)
-  }, [delayMs, value])
-
-  return debounced
-}
-
 export const AlertsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
@@ -151,7 +141,7 @@ export const AlertsTab: React.FC = () => {
   const [searchText, setSearchText] = useState("")
   const [alertsPage, setAlertsPage] = useState(1)
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null)
-  const debouncedSearchText = useDebouncedValue(searchText, ALERTS_FILTER_DEBOUNCE_MS)
+  const debouncedSearchText = useDebounce(searchText, ALERTS_FILTER_DEBOUNCE_MS)
 
   const alertParams = {
     status: statusFilter === "all" ? undefined : statusFilter,

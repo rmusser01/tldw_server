@@ -301,7 +301,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 14
+      "count": 9
     }
   },
   "packages/ui/src/components/Option/ChunkingPlayground/MediaSelector.tsx": {

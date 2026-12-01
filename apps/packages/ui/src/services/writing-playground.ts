@@ -853,17 +853,19 @@ export async function createWritingSession(
   return await sessionsClient.create<WritingSessionResponse>(input)
 }
 
-export async function getWritingSession(id: string): Promise<WritingSessionResponse> {
-  return await sessionsClient.get<WritingSessionResponse>(id)
+export async function getWritingSession(id: string, signal?: AbortSignal): Promise<WritingSessionResponse> {
+  return await sessionsClient.get<WritingSessionResponse>(id, undefined, { abortSignal: signal })
 }
 
 export async function updateWritingSession(
   id: string,
   input: WritingSessionUpdate,
-  expectedVersion: number
+  expectedVersion: number,
+  signal?: AbortSignal
 ): Promise<WritingSessionResponse> {
   return await sessionsClient.update<WritingSessionResponse>(id, input, {
-    headers: buildExpectedVersionHeaders(expectedVersion)
+    headers: buildExpectedVersionHeaders(expectedVersion),
+    abortSignal: signal
   })
 }
 
