@@ -146,6 +146,9 @@ def test_historical_timing_survives_export_and_reorder(render_jobs_client, tmp_p
     assert current.status_code == 200
     exported = client.get(url + "/export", params={"format": format_})
     assert exported.status_code == 200, exported.text
+    if format_ == "json":
+        exported_studio = exported.json()["slides"][0]["metadata"]["studio"]
+        assert {key: exported_studio[key] for key in historical} == historical
     reordered = client.post(url + "/reorder", json={"order": [0]}, headers={"If-Match": current.headers["ETag"]})
     assert reordered.status_code == 200, reordered.text
     studio = reordered.json()["slides"][0]["metadata"]["studio"]

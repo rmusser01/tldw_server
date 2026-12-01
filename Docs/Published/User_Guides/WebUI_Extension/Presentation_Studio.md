@@ -9,9 +9,13 @@ These project kinds cannot be converted in place. Their editing and export contr
 
 ## Rendering structured slides
 
-A render job produces an MP4 with H.264 and AAC or a WebM with VP9 and Opus. Submission returns a `job_id`. Poll `GET /api/v1/slides/render-jobs/{job_id}` until the job completes, then download the video from its `download_url`. The completed job also includes the `output_id`. Submitting the same presentation version twice creates two independent downloads. Worker retries reuse the original job’s output. Submit a new job if you need another copy after deleting a render.
+To render a structured presentation, send `POST /api/v1/slides/presentations/{presentation_id}/render-jobs` with the presentation’s current `ETag` in the `If-Match` header. Send `{"format":"mp4"}` for H.264/AAC or `{"format":"webm"}` for VP9/Opus.
+
+Submission returns a `job_id`. Poll `GET /api/v1/slides/render-jobs/{job_id}` until the job completes, then download the video from its `download_url`. The completed job also includes the `output_id`. Submitting the same presentation version twice creates two independent downloads. Worker retries reuse the original job’s output. Submit a new job if you need another copy after deleting a render.
 
 Hard deletion and retention purges permanently remove the output from the listing. The file deletion option controls whether its video stays on disk. Collections retains the owner, render job identity and opaque file token so a late worker honors the removal.
+
+On PostgreSQL deployments with separate migration and serving roles, run the Collections schema upgrade as the table owner before starting the updated workers. The serving role needs `SELECT` and `INSERT` on `public.removed_presentation_renders` to look up and record removals.
 
 In the slide editor, enter a manual hold in whole seconds, from 1 through 300, or select automatic timing. The API accepts `manual_duration_ms` and narration `audio.duration_ms` in milliseconds, from 1 through 300,000. With automatic timing the renderer can probe narration or estimate time from speaker notes. Each render job accepts up to 200 slides and one hour of video. Jobs over either limit fail before encoding.
 
