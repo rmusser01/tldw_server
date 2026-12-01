@@ -286,7 +286,7 @@ The take-back sweep is built as `Docs/superpowers/plans/2026-11-28-account-lock-
 - **A plain unlock sweeps nothing (owner decision).** Only the link to the previous address proves that the account was taken.
 - **Links of a locked or deactivated owner are refused (owner decision)**, with one check shared with the background pause.
 - **The owner is told in the inbox, not in the mail.** The unlock mail is sent before the link is redeemed and cannot list what the take-back did. The Active sessions page points to the notifications.
-- **Not swept:** share links to single chat conversations, per-user evaluation webhooks and claims-monitoring delivery settings (follow-up TASK-NEW-1), and the outbound settings ADR 104 lists under Known limits.
+- **Not swept:** share links to single chat conversations, per-user evaluation webhooks and claims-monitoring delivery settings (follow-up TASK-15893), and the outbound settings ADR 104 lists under Known limits.
 
 ## Left to the builder
 
