@@ -1,12 +1,12 @@
 # ADR-117 — Resume admitted output retention cleanup from its owner row
 
-**Status** Proposed
+**Status:** Proposed
 
-**Date** 2026-11-30
+**Date:** 2026-11-30
 
-**Decision owner** Collections and Outputs maintainers
+**Decision owner:** Collections and Outputs maintainers
 
-**Related task** TASK-15721.1121
+**Related task:** TASK-15721.1121
 
 ## Decision
 
@@ -22,7 +22,7 @@ The purge rechecks the current deadline under a row write lock before admitting 
 
 A file is unlinked only if the request asked for removal and the regular file still matches the original identity under the owner’s output directory. A missing file already satisfies removal. Cooperating retention workers serialize decisions about a shared owner filename. A deliberate keep transfers protection for that exact file generation to the other current references. When all of them request removal, the last responsible worker unlinks it once. Transient filesystem errors before identification leave the live deadline available for fresh admission or renewal. An unsafe path retains its locator. A later sweep preserves a changed file identity. External programs writing directly to the directory do not participate in the database lock.
 
-Scheduled cleanup also clears the original TTS artifact links. It bounds delivery by the linked history IDs before rechecking the output token. This protects new history if a competing worker finishes and SQLite reuses the output ID. The Media update runs outside the Collections write transaction, including deployments that colocate the tables. Only the worker that deletes the original row reports its removal.
+Scheduled cleanup also clears the original TTS artifact links. It bounds delivery by the linked history IDs before rechecking the output token. This protects new history if a competing worker finishes and SQLite reuses the output ID. Additional links observed after delivery leave the original output available for another sweep. The Media update runs outside the Collections write transaction, including deployments that colocate the tables. Only the worker that deletes the original row reports its removal.
 
 This rule governs retention in the legacy output store. The draft Reading ownership and output-file journal in [PR #2903](https://github.com/rmusser01/tldw_server/pull/2903) remains responsible for its activated storage namespaces and owned Reading artifacts.
 

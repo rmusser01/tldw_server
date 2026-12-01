@@ -91,11 +91,21 @@ def _shared_rows(db: CollectionsDatabase, connection: Any, output_id: int, store
     name = Path(stored).name.lower()
     suffix = "%/" + name.replace("^", "^^").replace("%", "^%").replace("_", "^_")
     return db.backend.execute(
-        "SELECT id, purge_state FROM outputs WHERE user_id=? AND id<>? "
+        "SELECT id, storage_path, purge_state FROM outputs WHERE user_id=? AND id<>? "
         "AND (LOWER(storage_path)=? OR LOWER(storage_path) LIKE ? ESCAPE '^')",
         (db.user_id, output_id, name, suffix),
         connection=connection,
     ).rows
+
+
+def _references_file(
+    stored: str,
+    other: str,
+    identity: list[int] | str | None,
+    describe: Callable[[str], list[int] | str | None],
+) -> bool:
+    """Validate a candidate alias using the owner's actual file generation."""
+    return isinstance(identity, list) and (stored == other or describe(other) == identity)
 
 
 def admit(
@@ -134,8 +144,12 @@ def admit(
             else 0
         )
         file = describe_file(expected_path) if delete_files or shared or size is None else None
-        if shared and file is not None:
-            for other in shared:
+        if size is None:
+            if not isinstance(file, list):
+                raise ValueError("audiobook_output_size_unavailable")
+            size = file[2]
+        for other in shared:
+            if _references_file(expected_path, other["storage_path"], file, describe_file):
                 db.backend.execute(
                     "UPDATE outputs SET purge_keep_identity=? WHERE user_id=? AND id=?",
                     (json.dumps(file), db.user_id, other["id"]),
@@ -148,8 +162,6 @@ def admit(
             (state.encode(), db.user_id, output_id),
             connection=connection,
         )
-        if size is None and isinstance(file, list):
-            size = file[2]
         if size:
             db.update_audiobook_output_usage(-size, connection=connection)
         return state
@@ -160,15 +172,18 @@ def finish_file(
     output_id: int,
     state: PurgeState,
     resolve_file: Callable[[str, list[int] | str], bool],
+    describe_file: Callable[[str], list[int] | str | None],
 ) -> bool:
     """Serialize file disposal and its acknowledgement across competing sweepers."""
     with _locked(db, output_id) as (connection, row):
         if not row or row["purge_state"] != state.encode() or state.file is None:
             return False
 
-        retained = row["purge_keep_identity"] == json.dumps(state.file)
+        retained = isinstance(state.file, list) and row["purge_keep_identity"] == json.dumps(state.file)
         if not retained:
             for other in _shared_rows(db, connection, output_id, row["storage_path"]):
+                if not _references_file(row["storage_path"], other["storage_path"], state.file, describe_file):
+                    continue
                 if other["purge_state"] is None:
                     retained = True
                     break

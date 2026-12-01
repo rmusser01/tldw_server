@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaError
-from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError, StorageUnavailableError
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services.outputs_service import normalize_output_storage_path
 
@@ -63,9 +63,13 @@ def purge_candidates(
     def describe(stored: str) -> list[int] | str | None:
         try:
             return _identity(_file(user_id, stored))
-        except StoragePathValidationError:
+        except StorageUnavailableError:
+            raise
+        except StoragePathValidationError as exc:
             # Explicitly unsafe paths retain a locator. A transient OSError rolls back
             # admission, leaving the live row and any subsequent renewal intact.
+            if isinstance(exc.__cause__, (OSError, StorageUnavailableError)):
+                raise
             return "unverified"
 
     def unlink(stored: str, expected: list[int] | str) -> bool:
@@ -107,7 +111,7 @@ def purge_candidates(
                 continue
             if state.file is not None:
                 stage = "file_delete_failed"
-                files_deleted += int(store.finish_file(db, output_id, state, unlink))
+                files_deleted += int(store.finish_file(db, output_id, state, unlink, describe))
                 if state.file is not None:
                     continue
             if state.history:
@@ -128,6 +132,10 @@ def purge_candidates(
                         output_id=output_id,
                         max_history_id=watermark,
                     )
+                    # A producer can commit another link while this bounded delivery is in
+                    # progress. Keep the original output for the next sweep in that case.
+                    if media.get_tts_history_output_watermark(user_id=db.user_id, output_id=output_id):
+                        continue
             stage = "db_delete_failed"
             removed += int(store.finish(db, output_id, state))
         except _RETRYABLE as exc:

@@ -561,3 +561,92 @@ def test_new_generation_does_not_delegate_its_removal_to_an_older_file_identity(
 
     assert purge(reopen()) == stats(2, 1)  # nosec B101
     assert not file.exists()  # nosec B101
+
+
+@pytest.mark.parametrize("renew", [False, True])
+def test_unavailable_output_directory_leaves_the_original_cleanup_eligible(reopen, monkeypatch, renew):
+    db = reopen()
+    output_id, path = seed(db)
+
+    def unavailable(owner):
+        raise PermissionError("temporary output directory outage")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(DatabasePaths, "get_user_outputs_dir", unavailable)
+        assert purge(db) == stats()  # nosec B101
+    assert db.get_output_artifact(output_id).id == output_id  # nosec B101
+    if renew:
+        with client(db) as http:
+            assert http.patch(f"/api/v1/outputs/{output_id}", json={"retention_until": FUTURE}).status_code == 200  # nosec B101
+    assert purge(reopen()) == (stats() if renew else stats(1, 1))  # nosec B101
+    assert path.exists() is renew  # nosec B101
+
+
+@pytest.mark.parametrize("same_entry", [False, True])
+def test_case_variant_references_follow_the_file_identity(reopen, tmp_path, monkeypatch, same_entry):
+    from tldw_Server_API.app.services import output_cleanup as cleanup
+
+    db = reopen()
+    first = db.create_output_artifact(
+        type_="summary", title="first", format_="md", storage_path="Report.md", retention_until=PAST
+    )
+    second = db.create_output_artifact(
+        type_="summary", title="second", format_="md", storage_path="report.md", retention_until=FUTURE
+    )
+    upper = tmp_path / "first-file"
+    lower = upper if same_entry else tmp_path / "second-file"
+    upper.write_bytes(b"first")
+    if not same_entry:
+        lower.write_bytes(b"second")
+    # Model both volume semantics with real files on hosts using either default.
+    monkeypatch.setattr(cleanup, "_file", lambda owner, stored: {"Report.md": upper, "report.md": lower}[stored])
+    assert purge(db) == stats(1, int(not same_entry))  # nosec B101
+    assert upper.exists() is same_entry  # nosec B101
+    assert lower.read_bytes() == (b"first" if same_entry else b"second")  # nosec B101
+    assert db.get_output_artifact(second.id).id != first.id  # nosec B101
+
+
+@pytest.mark.parametrize("delete_files", [False, True])
+def test_unverified_legacy_audiobook_size_preserves_its_quota_and_locator(reopen, tmp_path, delete_files):
+    db = reopen()
+    outside = tmp_path / "legacy-outside.mp3"
+    outside.write_bytes(b"offlimits")
+    book = db.create_output_artifact(
+        type_="audiobook_audio", title="old", format_="mp3", storage_path="old.mp3", retention_until=PAST
+    )
+    db.backend.execute("UPDATE outputs SET storage_path=? WHERE id=?", (str(outside), book.id))
+    db.set_audiobook_output_usage(27)
+    assert purge(db, delete_files=delete_files) == stats()  # nosec B101
+    assert db.get_output_artifact(book.id).id == book.id  # nosec B101
+    assert db.get_audiobook_output_usage() == 27  # nosec B101
+    db.backend.execute("UPDATE outputs SET metadata_json=? WHERE id=?", ('{"byte_size":9}', book.id))
+    # Metadata-only cleanup can now reconcile the charge without accessing the external path.
+    assert purge(reopen(), delete_files=False) == stats(1)  # nosec B101
+    assert db.get_audiobook_output_usage() == 18 and outside.read_bytes() == b"offlimits"  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_history_insert_during_delivery_keeps_the_original_row_recoverable(reopen, monkeypatch):
+    db = reopen()
+    output_id, path = seed(db)
+    history_path = str(DatabasePaths.get_media_db_path(OWNER))
+    with scheduler.managed_media_database("seed", db_path=history_path) as media:
+        original = media.create_tts_history_entry(user_id=str(OWNER), output_id=output_id, text_hash="first")
+    mark = MediaDatabase.mark_tts_history_artifacts_deleted_for_output
+    late_ids = []
+
+    def append_during_mark(media, **kwargs):
+        late_ids.append(media.create_tts_history_entry(user_id=str(OWNER), output_id=output_id, text_hash="late"))
+        return mark(media, **kwargs)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(MediaDatabase, "mark_tts_history_artifacts_deleted_for_output", append_during_mark)
+        assert await scheduler._purge_for_user(OWNER, True, 30) == (0, 1)  # nosec B101
+    assert db.get_output_artifact(output_id, include_deleted=True).id == output_id  # nosec B101
+    assert purge(reopen(), delete_files=False, include_retention=False) == stats(1)  # nosec B101
+    with scheduler.managed_media_database("observe", db_path=history_path, initialize=False) as media:
+        assert all(
+            media.get_tts_history_entry(user_id=str(OWNER), history_id=row)["output_id"] is None
+            for row in (original, *late_ids)
+        )  # nosec B101
+    assert not path.exists()  # nosec B101
