@@ -976,7 +976,7 @@ function UsersPageContent() {
         admin_password: approval.adminPassword,
       });
       if (result.unlocked) {
-        success('Account unlocked', `${name} can sign in again.`);
+        success('Account unlocked', `${name} is no longer locked.`);
       } else {
         info('Not locked', 'This account was not locked.');
       }

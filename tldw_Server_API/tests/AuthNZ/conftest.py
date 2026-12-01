@@ -1408,7 +1408,8 @@ async def isolated_test_environment(monkeypatch, tmp_path):
         # on its own loop; the app's shutdown calls the same function again and finds nothing to stop.
         # Startup's own refresh also turned the store's expiry back on, so a later read (GET /health does one)
         # would start a recovery that asks for the pool on the app's loop too. The healthy empty store that
-        # never expires, which every test starts with (tests/conftest.py), is put back.
+        # never expires, which every test starts with (tests/conftest.py), is put back. A test that makes the
+        # app refresh the store itself (the admin provider-override routes do) turns the expiry on again.
         from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
             set_llm_provider_overrides_cache_for_tests,
             shutdown_llm_provider_override_recovery,

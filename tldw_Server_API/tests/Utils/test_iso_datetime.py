@@ -86,3 +86,12 @@ def test_utc_datetime_reads_space_separated_and_fractional_times(value):
     assert parsed.tzinfo is not None and parsed.utcoffset() == timedelta(0)
     assert (parsed.hour, parsed.minute, parsed.second) == (8, 2, 58)
     assert adapter.dump_json(parsed).decode().endswith('Z"')
+
+
+@pytest.mark.unit
+def test_api_key_audit_entries_carry_their_zone():
+    from tldw_Server_API.app.api.v1.schemas.api_key_schemas import APIKeyAuditEntry
+
+    entry = APIKeyAuditEntry(id=1, api_key_id=2, action="created", created_at="2026-11-29 08:02:58")
+    assert '"created_at":"2026-11-29T08:02:58Z"' in entry.model_dump_json()
+    assert APIKeyAuditEntry(id=1, api_key_id=2, action="created").created_at is None

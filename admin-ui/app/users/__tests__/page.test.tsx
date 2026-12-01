@@ -641,7 +641,7 @@ describe('UsersPage', () => {
 
       await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
 
-      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Account unlocked', 'Dana can sign in again.'));
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Account unlocked', 'Dana is no longer locked.'));
       expect(privilegedActionMock).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Unlock Account', confirmText: 'Unlock' }),
       );

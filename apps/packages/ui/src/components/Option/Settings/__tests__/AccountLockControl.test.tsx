@@ -258,7 +258,7 @@ describe("AccountLockControl", () => {
     await renderControl()
     await confirmLock()
     expect(
-      await screen.findByText("Your sign-in has ended. Sign in again, then lock the account.")
+      await screen.findByText("Could not lock the account. Sign in again, then try once more.")
     ).toBeInTheDocument()
     expect(sessionsList).not.toHaveBeenCalled()
   })

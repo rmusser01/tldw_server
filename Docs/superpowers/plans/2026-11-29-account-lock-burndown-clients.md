@@ -252,8 +252,21 @@ Model: standard (sonnet), run by the coordinator.
 - [ ] **Step 6: Review before the PR.** A clean-subagent `/superpowers:requesting-code-review` on `origin/dev...HEAD`; fix what it finds (each fix its own commit with a TASK id) and rerun the affected Step 4 runs.
 - [ ] **Step 7: PR.** Push; open against `dev`; arm it for the merge queue once the review outcome is posted. Body: Behaviour changes; the amended criteria and why; "CI on dev runs static checks only (ADR-106); the tests below were run locally" with every run's counts and skips; Task 6's 20 runs and outcome (and why there were no restarts); Task 7's before and after; what was not run (a clean-install `verify:openapi`, the live checks in Not verified); the frontend gates against their base; the shard check; bandit; that PR A came first; the Change summary from the owner. Post the review outcome on the PR.
 
+## Changes during execution (2026-12-01)
+
+- **Built by the coordinating session**, task by task with tests first, because the subagent models were over their weekly limit; the tasks and the whole range were reviewed by reviewers with no part in building them.
+- **Task 7 is not in this pull request.** It is filed as `TASK-NEW-1` and gets a pull request of its own: its template-database lever changes how every AuthNZ SQLite test builds its schema, and its before and after need four full coverage runs on a machine that runs nothing else. Task 8's Backlog step files the task without closing it.
+- **Task 6.** The traced run named the caller the pre-flight inferred: task `llm-provider-overrides-refresh-service`. After the review the fixture does a second thing: it puts back the healthy override store that never expires. Startup had turned its expiry back on, so a later read could still start a recovery that asks for the pool on the app's loop. A test in `test_isolated_database_teardown.py` pins both. The first series of fresh-process runs was stopped at 8 of 8 passed when the fixture changed; the 20 runs of criterion 3 are on the final fixture. Task 8's PostgreSQL run covers every file that uses the fixture (it is used far beyond `tests/AuthNZ/integration`, and `tests/AuthNZ_Postgres` does not use it).
+- **Task 5.** The session line goes only when the stored access token has expired and the refresh token is missing or expired too: an access token lasts 30 minutes, a session 7 days. An empty address in the form that mails a link moves the keyboard into the field. The Sentry scrub also covers a token in a JSON string, in a list of pairs and in other letter cases.
+- **Task 4.** The status line of the suspended-keys section stays the same element when the heading goes (a status element swapped for a new one is not announced by every screen reader). The web-refresh tests collect the two expected diagnostics in one place, by their exact first argument, and fail on any other console output.
+- **Task 3.** `onAccountLocked` does not read the stored connection again, as its Interfaces line says. It remembers the config `getConfig` last handed the request (the rotated one after a refresh) and ends that session only while its tokens are still the stored ones. Reading the connection again and comparing the user would have signed out a newer sign-in of the same account when a 423 arrived late; the review before the push found that.
+- **The review before the push** also changed: the lock request's 401 and 403 message (a 403 is not always an ended sign-in), the admin console's success text (an unlocked account can still be deactivated), the key audit log's time (it carries its zone too), and records.
+- **Task 2.** A fifth test covers a failed unlock.
+- **Task 1.** PostgreSQL sent the times without a zone too (its columns are `TIMESTAMP`), not only SQLite.
+
 ## What this pull request does not do
 
+- Build the suite speed-up of Task 7 (see "Changes during execution").
 - Change the AuthNZ coverage job's 45-minute limit or its workflow.
 - Add a shared in-flight promise to `listAuthSessions`, or cache the sessions list.
 - Remove the WebUI's read-as-UTC rule.

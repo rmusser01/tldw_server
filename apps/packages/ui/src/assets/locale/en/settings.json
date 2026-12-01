@@ -492,7 +492,7 @@
     "lockInteractive": "Sign in from a browser to lock the account.",
     "lockCheckFailed": "Could not check whether the account can be locked. Reload the page to try again.",
     "lockFailed": "Could not lock the account. Try again.",
-    "lockSignInAgain": "Your sign-in has ended. Sign in again, then lock the account.",
+    "lockSignInAgain": "Could not lock the account. Sign in again, then try once more.",
     "keysTitle": "Suspended API keys",
     "keysIntro": "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are.",
     "keysColName": "Name",

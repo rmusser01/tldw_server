@@ -607,15 +607,18 @@ describe("background proxy web token refresh", () => {
       expect(await currentConfig()).not.toHaveProperty("accessToken")
     })
 
-    // The first case is a guard that passed before the change too. Both pin that the sign-out never
-    // reaches another account: another user, or the same user id on another server.
+    // The sign-out ends the session that was refused and no other: not another user's, not the same user
+    // id's on another server, and not a newer sign-in of the same account (the owner unlocked in another tab
+    // while this answer was on its way). The first case is a guard that passed before the change too.
     it.each([
-      ["another user", "https://api.example.com", 43],
-      ["the same user id on another server", "https://other.example.com", 42]
-    ])("leaves another account's session alone when a retry answers 423 (%s)", async (_case, serverUrl, userId) => {
+      ["another user", "https://api.example.com", jwtForUser(43)],
+      ["the same user id on another server", "https://other.example.com", jwtForUser(42)],
+      ["a newer sign-in of the same account", "https://api.example.com",
+        `header.${btoa(JSON.stringify({ sub: "42", jti: "new-sign-in" }))}.signature`]
+    ])("leaves another session alone when a retry answers 423 (%s)", async (_case, serverUrl, accessToken) => {
       const other = {
         serverUrl, authMode: "multi-user" as const,
-        accessToken: jwtForUser(userId), refreshToken: "other-refresh"
+        accessToken, refreshToken: "other-refresh"
       }
       refreshThenLocked(() => { mocks.store.tldwConfig = other }) // a second tab signed another account in
       const { bgRequest } = await importProxy()

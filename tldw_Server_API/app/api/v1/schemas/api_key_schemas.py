@@ -1,6 +1,5 @@
 """Pydantic schemas for API key management endpoints."""
 
-from datetime import datetime
 from typing import Any, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -82,7 +81,7 @@ class APIKeyAuditEntry(BaseModel):
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
     details: Optional[Any] = None
-    created_at: Optional[datetime] = None
+    created_at: Optional[UtcDatetime] = None
 
 
 class APIKeyAuditListResponse(BaseModel):

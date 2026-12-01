@@ -246,7 +246,7 @@ export const AccountLockControl = (): JSX.Element | null => {
             : lockError === "signed-out"
               ? t(
                   "settings:activeSessions.lockSignInAgain",
-                  "Your sign-in has ended. Sign in again, then lock the account."
+                  "Could not lock the account. Sign in again, then try once more."
                 )
               : t("settings:activeSessions.lockFailed", "Could not lock the account. Try again.")}
         </Alert>
