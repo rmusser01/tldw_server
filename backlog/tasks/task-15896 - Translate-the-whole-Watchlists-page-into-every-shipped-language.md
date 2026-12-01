@@ -1,5 +1,5 @@
 ---
-id: TASK-15888
+id: TASK-15896
 title: Translate the whole Watchlists page into every shipped language
 status: Done
 labels:
@@ -35,6 +35,7 @@ ADR check: no new ADR; copy and i18n wiring only.
 - A live walk of every tab in de, ru, ar, ja-JP, fr and zh (populated Watchlist) found English relative times and Enabled/Disabled. The relative-time keys lived only in common, but the page's t is bound to the watchlists namespace, so dateFormatters now prefixes them with common:. The long forms (minutesAgo and the rest, as plurals), enabled, disabled, back, clear, yes, no and pagination.itemsPerPage were missing from common in every language, English included; they are added and translated. JobsTab now uses common:loading.title, because common:loading is an object. After the fix the walk found no Watchlists English in those languages.
 - Verified: web Watchlists e2e 8 passed; extension Watchlists e2e 14 passed; Watchlists + locale + common-locale Vitest 1,738 passed; Watchlists PostgreSQL suite 861 passed (on #3956's branch, same Watchlists code).
 - Out of scope, left as is: the tutorials namespace exists only in English (the 'New to this page?' tour card), and common is missing about 344 keys in other languages (e.g. the header 'Search commands').
+Renumbered from TASK-15888 on 2026-11-30: dev took that ID for the Web Clipper upgrade repair while this PR was open.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
