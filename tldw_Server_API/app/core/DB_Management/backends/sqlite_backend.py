@@ -22,6 +22,7 @@ from loguru import logger as _loguru_logger
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema
 from .base import (
@@ -84,6 +85,16 @@ def _sqlite_allows_creation(db_path: str) -> bool:
         return True
     mode = _url.parse_qs(_url.urlparse(db_path).query).get("mode", [""])[0]
     return mode not in {"rw", "ro"}
+
+
+def _utc_iso(value: object) -> str | None:
+    """A lexically sortable UTC instant, including microseconds, for SQLite comparisons."""
+    try:
+        instant = parse_iso_utc(value)
+    except OverflowError:
+        # An offset can move a year 1 or 9999 local date outside the UTC range.
+        return None
+    return instant.isoformat(timespec="microseconds") if instant is not None else None
 
 
 class SQLiteConnectionPool(ConnectionPool):
@@ -188,6 +199,7 @@ class SQLiteConnectionPool(ConnectionPool):
 
             # Register once on the real handle before any statement can use it.
             conn.create_function("h1_sha256", 1, history_sha256, deterministic=True)
+            conn.create_function("tldw_utc_iso", 1, _utc_iso, deterministic=True)
             # SQLite's built-in LOWER handles ASCII only.
             conn.create_function(
                 "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
