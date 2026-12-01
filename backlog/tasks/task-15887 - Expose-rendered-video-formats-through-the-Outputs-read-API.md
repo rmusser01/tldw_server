@@ -36,12 +36,25 @@ Both source merge orders with [Slides PR #3959](https://github.com/rmusser01/tld
 
 All 113 adjacent Collections, Outputs service and presentation rendering tests passed without skips. Compiled three touched Python modules. Ruff retained its two baseline findings, Bandit remained at zero, and the new test module passes Ruff format. The repository file hooks and all 15 canonical backlog gates passed. Human Change summary reserved in the regular dev PR. In Progress pending merge.
 [PR #3962](https://github.com/rmusser01/tldw_server/pull/3962) now includes dev at bff63e70e67bc652369d715215377298ed508323 in [6ba3512c0f](https://github.com/rmusser01/tldw_server/commit/6ba3512c0f778f52ea6f603a6a31641a10331870). A newly merged dev API change touched the same generated fingerprint. Regeneration from the actual combined FastAPI app, followed by an independent whole-schema comparison against the exact clean dev app, found only the two video values on the stored output enum and the MP4/WebM response media types on the two existing download GETs. The canonical path union matched byte-for-byte. The corrected fingerprint is a52a7b256a60e12737edadcd321c0151cde4c545af850dda71735c530f5aee42 across 2,162 paths and 3,356 schemas. All 15 SQLite/PostgreSQL contract checks passed again. Previously verified 113 neighboring tests and four native FFmpeg-to-HTTP combinations also passed. In Progress pending merge.
+
+[PR #3962](https://github.com/rmusser01/tldw_server/pull/3962) incorporated dev a86a71b0ad with an ordinary merge. Git identified one conflict, in the generated fingerprint. The source and tests merged cleanly. [Integration commit](https://github.com/rmusser01/tldw_server/commit/722cc4707aefbbebf2cdaa8e9400ccb5c71fd558)
+
+Verified OpenAPI SHA-256 values in order of integration
+
+- Original dev `436fa06f44` → `1f9321ee469b8860c25fcbf472eadc2ae974af2f90161206bf6b6e7ad187a1e9`. The first video source `613ed5de83` → `a3691b1742cc81ebe7ce08c896e06961e5a18b7815ff3b43700c599e70dc9e4f`.
+- Earlier dev `bff63e70e6` → `ee32f250c6dd7cb5ee9edc84d78bb4ad0fdf0789d503a804795ae00a3cf474bd`. The resulting contract at the previous PR head `88bcc6b489` → `a52a7b256a60e12737edadcd321c0151cde4c545af850dda71735c530f5aee42`.
+- Watchlists dev `7c45e15e4d` → `ee32f250c6dd7cb5ee9edc84d78bb4ad0fdf0789d503a804795ae00a3cf474bd`. Account security dev `a86a71b0ad` → `5254d834abd29ea9056833e36f716490f0be57d9e454efa4204637cd6790da43`.
+- The regenerated contract on this PR `722cc4707a` → `228d8759f6f04eee00ff7c86d44b166543d7458f60b029b1f502e0afd7ba5836`.
+
+CI Python 3.12.12 exported each complete FastAPI app independently. Across 2,162 paths and 3,356 schemas, the only semantic changes from dev a86a71b0ad were adding mp4 and webm to the stored OutputArtifact response format and video/mp4 and video/webm to both existing download GET responses. Both canonical path unions matched the tracked dev declaration byte-for-byte. The project package generator refreshed the local rich TypeScript declarations with openapi-typescript 7.13.0, and the canonical fingerprint and path drift checks passed.
+
+All 15 mounted contract cases passed on both Python 3.12.12 and 3.14.3 with real SQLite and PostgreSQL 18.1. All 113 adjacent Collections, Outputs and Slides tests passed. All four native FFmpeg/ffprobe combinations passed with Slides PR #3959 at 89fa4edbd6. They covered MP4 H.264/AAC and WebM VP9/Opus on both stores, compared byte-identical GET responses by ID and name, checked HEAD MIME and length, and replayed the Jobs receipt. No test was skipped. Three Python files compiled. Ruff retained its two dev diagnostics, Bandit found zero, the regression module passed Ruff format, all 15 backlog gates passed, and the normal source and fast pre-push hooks passed. The generated contract follows Docs/ADR/069-frontend-api-contract-package.md. In Progress pending merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-[PR #3962](https://github.com/rmusser01/tldw_server/pull/3962) exposes saved MP4 and WebM outputs in detail and list responses, serves the registered MIME types and bytes by ID and name, and retains the manual creation formats. Every supported real database/codec pairing passed a render-to-HTTP download. All 15 output contract tests passed on the dev-integrated source, and the checked-in path set matches dev. In Progress pending merge.
+[PR #3962](https://github.com/rmusser01/tldw_server/pull/3962) exposes stored MP4 and WebM in Outputs detail and list responses and serves the registered MIME type and bytes by ID and name. The manual creation and conversion formats remain supported as before. The current [dev integration](https://github.com/rmusser01/tldw_server/commit/722cc4707aefbbebf2cdaa8e9400ccb5c71fd558) passed all 15 mounted SQLite/PostgreSQL tests on each supported test runtime, all 113 adjacent cases and all four real codec/storage combinations. The path union matches dev and the complete schema comparison covers both video response types. In Progress pending merge.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
