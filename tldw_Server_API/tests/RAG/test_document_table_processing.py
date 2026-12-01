@@ -7,7 +7,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from tldw_Server_API.app.core.RAG.rag_service.table_serialization import TableProcessor
+from tldw_Server_API.app.core.RAG.rag_service.table_serialization import (
+    Table,
+    TableFormat,
+    TableParser,
+    TableProcessor,
+    TableSerializer,
+)
 
 
 @pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
@@ -92,7 +98,49 @@ def test_mismatched_delimiter_does_not_hide_the_next_header_or_split_escaped_pip
     assert info["start_pos"] == len(malformed)
     assert info["original_length"] == len(table)
     assert enriched[:info["start_pos"] + info["original_length"]] == malformed + table
-    assert "Mint" in enriched[len(malformed + table):]
+    assert info["table_info"]["headers"] == ["Item | Name"]
+    assert "Item | Name: Mint" in enriched[len(malformed + table):]
+
+
+@pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
+def test_generated_search_text_preserves_header_and_value_boundaries(method):
+    raw = "| Label \\| name | Qty |\r\n| --- | --- |\r\n| Tea \\| leaf | 12 |\r\n"
+    text, (info,) = TableProcessor(method).process_document_tables(raw + "Next.")
+    assert info["table_info"]["headers"] == ["Label | name", "Qty"]
+    assert info["table_info"]["num_columns"] == 2
+    assert text[:info["original_length"]] == raw
+    assert text[info["end_pos"]:] == "Next."
+    generated = text[info["original_length"]:info["end_pos"]]
+    if method in ("entities", "hybrid"):
+        assert "Label | name: Tea | leaf; Qty: 12" in generated
+    if method in ("sentences", "hybrid"):
+        assert "Label | name is Tea | leaf, Qty is 12" in generated
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    (r"|left\|right|tail|", ["left|right", "tail"]),
+    (r"|left\\|right|tail|", ["left\\", "right", "tail"]),
+    (r"|left\\\|right|tail|", [r"left\|right", "tail"]),
+    (r"|C:\temp\notes|\\server\share|", [r"C:\temp\notes", r"\\server\share"]),
+    ("||right|", ["", "right"]),
+    ("|left||", ["left", ""]),
+])
+def test_markdown_values_follow_pipe_escape_parity_without_shifting_other_cells(row, expected):
+    header = "|" + "|".join(f"Name{i}" for i in range(len(expected))) + "|"
+    delimiter = "|" + "---|" * len(expected)
+    parsed = TableParser.parse_markdown_table("\n".join((header, delimiter, row)))
+    assert parsed.rows == [expected]
+
+
+@given(st.lists(st.sampled_from(["A|B", r"A\|B", r"A\\|B", "|", "", r"C:\tmp", r"\\server\share", "茶"]),
+                min_size=1, max_size=6))
+def test_rendered_markdown_reparses_literal_pipes_and_backslashes(values):
+    table = Table(headers=["Item | ID", *[f"Cell {i}" for i in range(1, len(values))]],
+                  rows=[values], format=TableFormat.MARKDOWN)
+    markdown = TableSerializer.table_to_markdown(table)
+    reparsed = TableParser.parse_markdown_table(markdown)
+    assert reparsed.headers == table.headers
+    assert reparsed.rows == table.rows
 
 
 def test_indented_code_stays_verbatim():

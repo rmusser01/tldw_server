@@ -109,6 +109,41 @@ class Table:
         return result
 
 
+def _markdown_cells(line: str) -> list[str]:
+    """Split a Markdown row without treating a backslash-escaped pipe as a column boundary."""
+    row = line.strip().removeprefix("|")
+    if "\\" not in row:
+        return [cell.strip() for cell in row.removesuffix("|").split("|")]
+
+    cells: list[str] = []
+    fragments: list[str] = []
+    pieces = row.split("|")
+    for piece in pieces[:-1]:
+        prefix = piece.rstrip("\\")
+        backslashes = len(piece) - len(prefix)
+        fragments.append(prefix + "\\" * (backslashes // 2))
+        if backslashes % 2:
+            fragments.append("|")
+        else:
+            cells.append("".join(fragments).strip())
+            fragments.clear()
+    if fragments or pieces[-1] or not cells:
+        fragments.append(pieces[-1])
+        cells.append("".join(fragments).strip())
+    return cells
+
+
+def _escape_markdown_cell(value: str) -> str:
+    """Keep literal pipes and their preceding backslashes inside the emitted cell."""
+    if "|" not in value:
+        return value
+    pieces = value.split("|")
+    for index, piece in enumerate(pieces[:-1]):
+        backslashes = len(piece) - len(piece.rstrip("\\"))
+        pieces[index] += "\\" * (backslashes + 1)
+    return "|".join(pieces)
+
+
 class TableParser:
     """Parse tables from various formats."""
 
@@ -171,11 +206,7 @@ class TableParser:
         if len(lines) < 2:
             raise InvalidMarkdownTableError
 
-        # Parse header
-        header_line = lines[0]
-        # Remove leading/trailing pipes and split
-        header_line = header_line.strip('|').strip()
-        headers = [cell.strip() for cell in header_line.split('|')]
+        headers = _markdown_cells(lines[0])
 
         # Skip separator line
         separator_idx = 1
@@ -188,9 +219,7 @@ class TableParser:
         rows = []
         for line in lines[separator_idx + 1:]:
             if line:
-                # Remove leading/trailing pipes and split
-                line = line.strip('|').strip()
-                cells = [cell.strip() for cell in line.split('|')]
+                cells = _markdown_cells(line)
 
                 # Ensure row has same number of columns as header
                 while len(cells) < len(headers):
@@ -482,12 +511,12 @@ class TableSerializer:
 
         # Add headers
         if table.headers:
-            lines.append("| " + " | ".join(table.headers) + " |")
+            lines.append("| " + " | ".join(map(_escape_markdown_cell, table.headers)) + " |")
             lines.append("| " + " | ".join(["---"] * len(table.headers)) + " |")
 
         # Add rows
         for row in table.rows:
-            lines.append("| " + " | ".join(row) + " |")
+            lines.append("| " + " | ".join(map(_escape_markdown_cell, row)) + " |")
 
         return "\n".join(lines)
 
@@ -504,8 +533,7 @@ def _markdown_table_spans(text: str) -> Iterator[tuple[int, int]]:
     while match := _TABLE_START.search(text, pos):
         # An escaped pipe inside a header is cell content. A malformed pair
         # must not consume the body of a valid table that follows it.
-        header = re.sub(r"\\.", "", match["header"])
-        if header.count("|") != match["delimiter"].count("|"):
+        if len(_markdown_cells(match["header"])) != match["delimiter"].count("|") - 1:
             pos = match.start("delimiter")
             continue
         body = _TABLE_BODY.match(text, match.end())
