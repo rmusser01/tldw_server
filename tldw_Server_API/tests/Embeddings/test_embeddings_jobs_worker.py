@@ -785,4 +785,3 @@ async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_i
     text = "".join(messages)
     for name in ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY"):
         assert name in text
-
