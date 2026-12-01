@@ -64,10 +64,19 @@ const claimId = (value: unknown): string | null => {
   return null
 }
 
-const sessionLine = (accessToken: string, link: Claims): string | null => {
+// A token without `exp` counts as live.
+const expired = (token: string): boolean => {
+  const exp = decodeJwtPayload(token)?.exp
+  return typeof exp === "number" && exp * 1000 <= Date.now()
+}
+
+const sessionLine = (accessToken: string, refreshToken: unknown, link: Claims): string | null => {
+  // No line for a session that is over: its access token has expired and nothing can renew it. An
+  // access token lasts minutes and the refresh token days, so an expired access token alone is the
+  // usual state of a browser that is still signed in.
+  const renewable = typeof refreshToken === "string" && refreshToken !== "" && !expired(refreshToken)
+  if (expired(accessToken) && !renewable) return null
   const current = decodeJwtPayload(accessToken)
-  // An expired token is no session: the server would refuse it. A token without `exp` keeps its line.
-  if (typeof current?.exp === "number" && current.exp * 1000 <= Date.now()) return null
   const sub = claimId(current?.sub)
   if (sub !== null && sub === claimId(link?.user_id)) {
     return "This browser is already signed in to this account."
@@ -189,7 +198,7 @@ const MagicLinkLanding = () => {
         const config = await tldwClient.getConfig()
         const accessToken = config?.authMode === "multi-user" ? config.accessToken : undefined
         if (!cancelled && typeof accessToken === "string" && accessToken) {
-          const line = sessionLine(accessToken, claims)
+          const line = sessionLine(accessToken, config?.refreshToken, claims)
           if (line) setSession(line)
         }
       } catch {
@@ -205,7 +214,9 @@ const MagicLinkLanding = () => {
   const redeemed = React.useRef(false)
 
   // Signed in; the button stays disabled while the page navigates away. A navigation that fails gives
-  // the button back, and the next press only navigates.
+  // the button back, and the next press only navigates. Only a rejection is a failure: Next resolves
+  // `false` when another navigation took over and never settles when it falls back to a full page load,
+  // and in both cases the page is leaving.
   const leave = async () => {
     try {
       if (claims?.purpose === "account_unlock") {

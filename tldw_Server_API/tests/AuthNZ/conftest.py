@@ -1406,11 +1406,16 @@ async def isolated_test_environment(monkeypatch, tmp_path):
         # get_db_pool() then closes the pool a fixture or test holds on the test loop and builds another, so a
         # statement in flight dies 60 seconds later and later ones see a closed pool (TASK-15684). Stop it here,
         # on its own loop; the app's shutdown calls the same function again and finds nothing to stop.
+        # Startup's own refresh also turned the store's expiry back on, so a later read (GET /health does one)
+        # would start a recovery that asks for the pool on the app's loop too. The healthy empty store that
+        # never expires, which every test starts with (tests/conftest.py), is put back.
         from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+            set_llm_provider_overrides_cache_for_tests,
             shutdown_llm_provider_override_recovery,
         )
 
         client.portal.call(shutdown_llm_provider_override_recovery)
+        client.portal.call(set_llm_provider_overrides_cache_for_tests, {})
         yield client, db_name
 
     # 8. Cleanup: reset singletons again

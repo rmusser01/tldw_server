@@ -25,7 +25,6 @@ import {
   type DirectRuntimeStorage
 } from "@/services/tldw/direct-browser-config"
 import {
-  hasInvalidatedRefreshSession,
   hasNewerCurrentAccessToken,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
@@ -779,7 +778,9 @@ export const createDirectRuntime = (
     // Signs this browser out: the marker drops the tokens at config resolution
     // and its config-updated event sends the shell to /login.
     // The config is read again: a refresh since this request began rotated the tokens
-    // the marker is keyed to. Another account's sign-in meanwhile is left alone.
+    // the marker is keyed to. Another account's sign-in meanwhile is left alone: another
+    // user, or the same user id on another server. A session that was already ended has
+    // no tokens left, so its principal differs too and nothing is written twice.
     onAccountLocked: async () => {
       if (!originalConfig) return
       const current = servicePromptConfig
@@ -787,8 +788,8 @@ export const createDirectRuntime = (
         : await resolveDirectConfig(storage)
       const principal = (config: Pick<TldwConfig, "authMode" | "accessToken">) =>
         deriveScopedUserId({ authMode: config.authMode, accessToken: config.accessToken })
-      if (!current || principal(current) !== principal(originalConfig)) return
-      if (await hasInvalidatedRefreshSession(storage, current)) return
+      if (!current || !servicePromptTargetsMatch(current, originalConfig)) return
+      if (principal(current) !== principal(originalConfig)) return
       if (await invalidateRefreshSessionIfCurrent(storage, current, assertCurrent)) noteAccountLocked()
     }
   }

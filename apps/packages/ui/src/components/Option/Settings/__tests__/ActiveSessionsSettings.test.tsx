@@ -178,6 +178,7 @@ describe("ActiveSessionsSettings", () => {
   it("asks for the sessions list once when the page loads", async () => {
     await renderPage()
     await screen.findByText("Safari on iOS")
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0))) // effects that follow the data
     expect(list).toHaveBeenCalledTimes(1)
   })
 

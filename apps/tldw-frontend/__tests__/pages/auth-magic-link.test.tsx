@@ -374,9 +374,21 @@ describe("/auth/magic-link", () => {
     }
   })
 
-  it("shows no session line when this browser's token has expired", async () => {
+  it("keeps the session line when the access token has expired and the refresh token has not", async () => {
+    // The usual state of a browser left alone for half an hour: the next request renews the access token.
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
-      accessToken: link({ sub: "8", username: "bob", exp: 1 }) })
+      accessToken: link({ sub: "8", username: "bob", exp: 1 }),
+      refreshToken: link({ sub: "8", exp: Math.floor(Date.now() / 1000) + 600 }) })
+    render(<MagicLinkPage />)
+    expect(await screen.findByText(/This browser is signed in to bob\./)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["has no refresh token", undefined],
+    ["has an expired refresh token", link({ sub: "8", exp: 2 })]
+  ])("shows no session line when this browser's token has expired and it %s", async (_case, refreshToken) => {
+    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+      accessToken: link({ sub: "8", username: "bob", exp: 1 }), refreshToken })
     render(<MagicLinkPage />)
     await screen.findByRole("button", { name: "Sign in" })
     await waitFor(() => expect(clientMock.getConfig).toHaveBeenCalled())

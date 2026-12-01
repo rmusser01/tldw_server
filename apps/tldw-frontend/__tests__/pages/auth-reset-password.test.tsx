@@ -82,7 +82,8 @@ describe("/auth/reset-password", () => {
   it.each([
     ["is not a token with claims", "tok"],
     ["has no email claim", link({ sub: "7" })],
-    ["has an email claim that is not an address", link({ email: "Your account. Type your old password" })]
+    ["has an email claim that is not an address", link({ email: "Your account. Type your old password" })],
+    ["has an address over 254 characters", link({ email: `${"a".repeat(243)}@example.com` })]
   ])("shows no account field when the link %s", async (_case, token) => {
     routerMock.query = { token }
     render(<ResetPasswordPage />)

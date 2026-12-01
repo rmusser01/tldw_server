@@ -30,6 +30,21 @@ describe("scrubTokens", () => {
     })
   })
 
+  it("redacts a token in a JSON string, in a list of pairs and in other letter cases", () => {
+    expect(scrubTokens({
+      body: '{"token":"abc","new_password":"x"}',
+      query_string: [["token", "abc"], ["x", "1"]],
+      url: "/auth/magic-link?Token=abc&TOKEN=def"
+    })).toEqual({
+      body: '{"token":"[redacted]","new_password":"x"}',
+      query_string: [["token", "[redacted]"], ["x", "1"]],
+      url: "/auth/magic-link?Token=[redacted]&TOKEN=[redacted]"
+    })
+    expect(scrubTokens('{"access_token":"keep","accessToken":"keep"}')).toBe(
+      '{"access_token":"keep","accessToken":"keep"}'
+    )
+  })
+
   it("does not touch access_token or similar names", () => {
     expect(scrubTokens("access_token=keep")).toBe("access_token=keep")
   })

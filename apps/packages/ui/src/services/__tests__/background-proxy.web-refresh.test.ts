@@ -49,6 +49,12 @@ vi.mock("@/services/tldw/runtime-auth-override", async (importOriginal) => ({
   }
 }))
 
+// Sign-out clears the Flashcards hand-offs, which live in a store this environment does not have.
+vi.mock("@/services/tldw/flashcards-generate-handoff", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/tldw/flashcards-generate-handoff")>(),
+  clearFlashcardsGenerateHandoffs: async () => {}
+}))
+
 const importProxy = async () => import("@/services/background-proxy")
 
 const collectStream = async (stream: AsyncGenerator<string>) => {
@@ -62,10 +68,11 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("background proxy web token refresh", () => {
-  // The request layer logs every failed request, and these tests make requests fail on purpose. Those lines
-  // are collected instead of printed; any other console output fails the test that produced it.
-  const EXPECTED_LOG =
-    /^\[tldw:(request|capabilities-cache)\]|^Could not clear private Flashcards transfers during sign-out\./
+  // The request layer logs every failed request (console.warn("[tldw:request]", method, path, status,
+  // message)), and these tests make requests fail on purpose; the capabilities cache logs its periodic
+  // diagnostics. Those two are collected instead of printed. Any other console output fails the test that
+  // produced it, a configuration warning that starts with the same prefix included.
+  const EXPECTED_LOG = new Set<unknown>(["[tldw:request]", "[tldw:capabilities-cache]"])
   const consoleSpies: { mockRestore: () => void }[] = []
   let unexpectedLogs: string[] = []
 
@@ -600,11 +607,15 @@ describe("background proxy web token refresh", () => {
       expect(await currentConfig()).not.toHaveProperty("accessToken")
     })
 
-    // guard: passes before the change too; it pins that the sign-out never reaches another account
-    it("leaves another account's session alone when a retry answers 423", async () => {
+    // The first case is a guard that passed before the change too. Both pin that the sign-out never
+    // reaches another account: another user, or the same user id on another server.
+    it.each([
+      ["another user", "https://api.example.com", 43],
+      ["the same user id on another server", "https://other.example.com", 42]
+    ])("leaves another account's session alone when a retry answers 423 (%s)", async (_case, serverUrl, userId) => {
       const other = {
-        serverUrl: "https://api.example.com", authMode: "multi-user" as const,
-        accessToken: jwtForUser(43), refreshToken: "other-refresh"
+        serverUrl, authMode: "multi-user" as const,
+        accessToken: jwtForUser(userId), refreshToken: "other-refresh"
       }
       refreshThenLocked(() => { mocks.store.tldwConfig = other }) // a second tab signed another account in
       const { bgRequest } = await importProxy()
@@ -841,7 +852,7 @@ describe("background proxy web token refresh", () => {
     unexpectedLogs = []
     for (const method of ["warn", "error", "log", "info", "debug"] as const) {
       consoleSpies.push(vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
-        if (!EXPECTED_LOG.test(String(args[0]))) {
+        if (!EXPECTED_LOG.has(args[0])) {
           unexpectedLogs.push(`console.${method}: ${args.map(String).join(" ")}`)
         }
       }))
