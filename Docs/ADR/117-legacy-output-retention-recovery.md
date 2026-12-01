@@ -10,7 +10,7 @@
 
 ## Decision
 
-For manual and scheduled legacy retention purges, Collections keeps the original owner and output ID until the requested file and history effects complete. A nullable field on the output records the admitted request, its file identity and a unique token. Every later manual or scheduled purge resumes that work under the first request’s options.
+For manual and scheduled legacy retention purges, Collections keeps the original owner and output ID until the requested file disposition and cleanup of existing TTS history links complete. A nullable field records the admitted request, its file identity and a unique token. Every later purge resumes that work under the original file policy.
 
 ## Context
 
@@ -22,7 +22,7 @@ The purge rechecks the current deadline under a row write lock before admitting 
 
 A file is unlinked only if the request asked for removal and the regular file still matches the original identity under the owner’s output directory. A missing file already satisfies removal. Cooperating retention workers serialize decisions about a shared owner filename. A deliberate keep transfers protection for that exact file generation to the other current references. When all of them request removal, the last responsible worker unlinks it once. Transient filesystem errors before identification leave the live deadline available for fresh admission or renewal. An unsafe path retains its locator. A later sweep preserves a changed file identity. External programs writing directly to the directory do not participate in the database lock.
 
-Scheduled cleanup also clears the original TTS artifact links. It bounds delivery by the linked history IDs before rechecking the output token. This protects new history if a competing worker finishes and SQLite reuses the output ID. Additional links observed after delivery leave the original output available for another sweep. The Media update runs outside the Collections write transaction, including deployments that colocate the tables. Only the worker that deletes the original row reports its removal.
+Both purge entry points clear existing TTS links. A noncreating Media session verifies whether a SQLite database and native history table already exist. An absent store or table satisfies this step for an output with no previously observed history. Database and permission errors defer disposal. Once a live link has been observed, the cleanup records that fact before delivery and waits through a disappearing database or table. A bounded history update and recheck of the output token protect new history if a competing worker finishes and SQLite reuses the output ID. Additional links observed after delivery leave the original output available for another sweep. The Media update runs outside the Collections write transaction, including deployments that colocate the tables. Only the worker that deletes the original row reports its removal.
 
 This rule governs retention in the legacy output store. The draft Reading ownership and output-file journal in [PR #2903](https://github.com/rmusser01/tldw_server/pull/2903) remains responsible for its activated storage namespaces and owned Reading artifacts.
 

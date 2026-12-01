@@ -877,7 +877,7 @@ async def purge_outputs(
     try:
         removed, files_deleted = await run_in_threadpool(
             purge_candidates, cdb, paths, now_iso=now, grace_days=payload.soft_deleted_grace_days,
-            include_retention=payload.include_retention, delete_files=payload.delete_files, mark_history=False,
+            include_retention=payload.include_retention, delete_files=payload.delete_files,
         )
     except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
         logger.error("outputs.purge: DB delete failed")

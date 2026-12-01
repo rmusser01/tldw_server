@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 import stat
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 
 from loguru import logger
@@ -14,6 +16,8 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaDatabaseFileNotFound
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError, StorageUnavailableError
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services.outputs_service import normalize_output_storage_path
@@ -46,6 +50,20 @@ def _deferred(event: str, exc: Exception) -> None:
         logger.debug("Output retention failure metric unavailable")
 
 
+@contextmanager
+def _existing_media_history(
+    user_id: int, media_context: Callable[..., AbstractContextManager[MediaDbLike]]
+) -> Iterator[MediaDbLike | None]:
+    """Open existing owner storage for delivery, yielding None for a confirmed absent SQLite file."""
+    path = DatabasePaths.get_media_db_path(user_id)
+    with ExitStack() as stack:
+        try:
+            media = stack.enter_context(media_context("outputs_purge", db_path=str(path), existing_only=True))
+        except MediaDatabaseFileNotFound:
+            media = None
+        yield media
+
+
 def purge_candidates(
     db: CollectionsDatabase,
     paths: dict[int, str],
@@ -54,7 +72,6 @@ def purge_candidates(
     grace_days: int,
     include_retention: bool,
     delete_files: bool,
-    mark_history: bool,
     media_context=managed_media_database,
 ) -> tuple[int, int]:
     """Resume admitted work with its saved options and return actual row/file removals."""
@@ -103,7 +120,6 @@ def purge_candidates(
                 now_iso=now_iso,
                 grace_days=grace_days,
                 include_retention=include_retention,
-                mark_history=mark_history,
                 delete_files=delete_files,
                 describe_file=describe,
             )
@@ -114,18 +130,14 @@ def purge_candidates(
                 files_deleted += int(store.finish_file(db, output_id, state, unlink, describe))
                 if state.file is not None:
                     continue
-            if state.history:
-                stage = "open_media_failed"
-                with media_context(
-                    "outputs_purge",
-                    db_path=str(DatabasePaths.get_media_db_path(user_id)),
-                    initialize=False,
-                ) as media:
-                    stage = "history_update_failed"
+            stage = "open_media_failed"
+            with _existing_media_history(user_id, media_context) as media:
+                stage = "history_update_failed"
+                if media is not None and media.has_tts_history_table():
                     watermark = media.get_tts_history_output_watermark(user_id=db.user_id, output_id=output_id)
                     # SQLite can reuse the output ID after a competing worker finishes. A later
                     # history entry can never match an earlier, still-current output's watermark.
-                    if not store.current(db, output_id, state):
+                    if not store.confirm_history_owner(db, output_id, state, watermark):
                         continue
                     media.mark_tts_history_artifacts_deleted_for_output(
                         user_id=db.user_id,
@@ -136,6 +148,8 @@ def purge_candidates(
                     # progress. Keep the original output for the next sweep in that case.
                     if media.get_tts_history_output_watermark(user_id=db.user_id, output_id=output_id):
                         continue
+                elif state.linked_history:
+                    raise StorageUnavailableError("previously_linked_output_history_unavailable")
             stage = "db_delete_failed"
             removed += int(store.finish(db, output_id, state))
         except _RETRYABLE as exc:

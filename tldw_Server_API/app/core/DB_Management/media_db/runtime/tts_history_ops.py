@@ -328,6 +328,16 @@ def soft_delete_tts_history_entry(
         return False
 
 
+def has_tts_history_table(self) -> bool:
+    """Check native catalog presence without creating history or suppressing database errors."""
+    query = (
+        "SELECT to_regclass('public.tts_history') IS NOT NULL AS present"
+        if self.backend_type == BackendType.POSTGRESQL
+        else "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tts_history') AS present"
+    )
+    return bool(self.execute_query(query).fetchone()["present"])
+
+
 def get_tts_history_output_watermark(self, *, user_id: str, output_id: int) -> int:
     """Bound delivery to the monotonically allocated history IDs linked to this output."""
     row = self.execute_query(
@@ -490,6 +500,7 @@ __all__ = [
     "update_tts_history_favorite",
     "soft_delete_tts_history_entry",
     "get_tts_history_output_watermark",
+    "has_tts_history_table",
     "mark_tts_history_artifacts_deleted_for_output",
     "mark_tts_history_artifacts_deleted_for_file_id",
     "purge_tts_history_for_user",
