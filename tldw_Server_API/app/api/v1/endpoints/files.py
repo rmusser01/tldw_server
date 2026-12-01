@@ -131,7 +131,9 @@ async def create_file_artifact(
     service = FileArtifactsService(cdb, user_id=current_user.id)
     request_id = getattr(getattr(http_request, "state", None), "request_id", None) or http_request.headers.get("X-Request-ID")
     try:
-        artifact, status_code = await service.create_artifact(request, request_id=request_id)
+        artifact, status_code = await service.create_artifact(
+            request, request_id=request_id, idempotency_key=http_request.headers.get("Idempotency-Key"),
+        )
     except FileArtifactsError as exc:
         raise _file_artifacts_http_exception(exc) from exc
     response.status_code = status_code

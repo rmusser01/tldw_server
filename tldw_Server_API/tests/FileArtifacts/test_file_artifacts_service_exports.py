@@ -222,17 +222,16 @@ async def test_enqueue_export_job_failure_log_omits_raw_ids_and_error(monkeypatc
     job_manager = MagicMock()
     job_manager.create_job.side_effect = RuntimeError("enqueue leaked /private/raw-enqueue-token")
     service = FileArtifactsService(cdb, user_id=1, job_manager=job_manager)
-    adapter = SimpleNamespace(file_type="data_table", export_formats={"csv"})
-
-    with pytest.raises(FileArtifactsError, match="export_job_enqueue_failed"):
-        await service._handle_export(
-            adapter=adapter,
-            structured={"columns": ["Name"], "rows": [["Ada"]]},
-            file_id=24681357,
-            export_req=FileExportRequest(format="csv", mode="url", async_mode="async"),
-            options=FileCreateOptions(persist=True),
-            request_id="request-raw-token",
-        )
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportIntent
+    job_manager.get_job_or_archived_by_uuid.return_value = None
+    intent = FileExportIntent(
+        24681357, "4c7bccfd-95ab-436e-8250-e94e6eb79443",
+        {"format":"csv", "file_type":"data_table", "max_bytes":1000, "ttl":30,
+         "request_id":"request-raw-token", "queue":"default"}, None, False,
+    )
+    with pytest.raises(FileArtifactsError) as failure:
+        service.dispatch_export(intent)
+    assert failure.value.code == "export_job_enqueue_failed"  # nosec B101
 
     logger_mock.error.assert_called_once_with(
         "file_artifacts: failed to enqueue export job error_type={}",
