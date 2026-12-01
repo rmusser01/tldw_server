@@ -1,8 +1,10 @@
 """Native state revision, history and persistent-chat contracts."""
 
+import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import character_memory, persona
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
@@ -44,11 +47,8 @@ def api(request, tmp_path, monkeypatch):
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(persona.router, prefix="/api/v1/persona")
     app.include_router(character_memory.router, prefix="/api/v1/characters")
-    arrived = threading.Event()
 
     async def current_user(request: Request):
-        if request.headers.get("X-Competing-Revision"):
-            arrived.set()
         user_id = int(request.headers.get("X-Test-Owner", "21"))
         return User(id=user_id, username=f"state-owner-{user_id}", is_active=True)
 
@@ -67,7 +67,6 @@ def api(request, tmp_path, monkeypatch):
                 app=app,
                 client=client,
                 url=f"{PROFILES}/{pid}/state",
-                arrived=arrived,
             )
     finally:
         observer.close_all_connections()
@@ -285,15 +284,55 @@ def test_rejected_transition_rolls_back_all_row_versions_and_retries(api, failur
     assert result.json()["soul_md"] == ("restore-me" if failure == "restore-target" else "new soul")
 
 
+def _trace_sqlite_writer_begin(monkeypatch):
+    """Signal when the next writer's native connection executes BEGIN IMMEDIATE."""
+    attempting = threading.Event()
+    begin = ChaChaNotes_DB.begin_immediate_if_needed
+
+    def trace(sql):
+        if sql.strip().upper() == "BEGIN IMMEDIATE":
+            attempting.set()
+
+    def observed_begin(conn):
+        conn.set_trace_callback(trace)
+        try:
+            return begin(conn)
+        finally:
+            conn.set_trace_callback(None)
+
+    monkeypatch.setattr(ChaChaNotes_DB, "begin_immediate_if_needed", observed_begin)
+    return attempting
+
+
+def _wait_for_profile_lock(reader, winner_pid, contender):
+    """Observe a separate PostgreSQL session blocked by the winning state writer."""
+    deadline = time.monotonic() + 8
+    while not contender.done() and time.monotonic() < deadline:
+        waiting = reader.execute_query(
+            "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND ? = ANY(pg_blocking_pids(pid))",
+            (winner_pid,),
+            read_only=True,
+        ).fetchone()
+        if waiting:
+            assert "FROM persona_profiles" in waiting["query"] and "FOR UPDATE" in waiting["query"]
+            return
+        time.sleep(0.01)
+    pytest.fail("The competing state request never blocked on the winning profile transaction")
+
+
 @pytest.mark.parametrize("competitor", ["replace", "restore"])
 def test_overlapping_state_writes_return_their_own_committed_revisions(api, monkeypatch, competitor):
     _put(api, DOCS)
     _seed(api, [("restorable", "persona_state_soul", True, False)])
     entered, release = threading.Event(), threading.Event()
     insert = PersonaStateStore.add_persona_memory_entry
+    winner_pid = None
 
     def pause_first(store, payload):
+        nonlocal winner_pid
         if payload.get("content") == "first writer":
+            if api.pg:
+                winner_pid = store.get_connection().info.backend_pid
             entered.set()
             if not release.wait(12):
                 raise RuntimeError("First writer was not released")
@@ -305,14 +344,23 @@ def test_overlapping_state_writes_return_their_own_committed_revisions(api, monk
         try:
             assert entered.wait(8)
             observed = other.get(api.url)
+            if not api.pg:
+                attempting = _trace_sqlite_writer_begin(monkeypatch)
             second = pool.submit(
                 other.request,
                 "PUT" if competitor == "replace" else "POST",
                 api.url if competitor == "replace" else api.url + "/restore",
                 json={"soul_md": "second writer"} if competitor == "replace" else {"entry_id": "restorable"},
-                headers={"X-Competing-Revision": "1"},
             )
-            assert api.arrived.wait(8)
+            if api.pg:
+                _wait_for_profile_lock(api.reader, winner_pid, second)
+            else:
+                assert attempting.wait(8), "The competing request never attempted its write transaction"
+                with closing(sqlite3.connect(api.db.db_path_str, timeout=0)) as probe:
+                    with pytest.raises(sqlite3.OperationalError) as blocked:
+                        probe.execute("BEGIN IMMEDIATE")
+                    assert blocked.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            assert not second.done(), "The competing request returned while the first writer held the lock"
         finally:
             release.set()
         first_response, second_response = first.result(timeout=15), second.result(timeout=15)
