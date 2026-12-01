@@ -24,13 +24,24 @@ describe("scrubTokens", () => {
     expect(data.url).toBe("/auth/magic-link?token=abc")
   })
 
+  it("redacts a value stored under a token key", () => {
+    expect(scrubTokens({ query: { token: "abc" }, access_token: "keep", extra: [{ token: 42 }] })).toEqual({
+      query: { token: "[redacted]" }, access_token: "keep", extra: [{ token: "[redacted]" }]
+    })
+  })
+
   it("does not touch access_token or similar names", () => {
     expect(scrubTokens("access_token=keep")).toBe("access_token=keep")
   })
 
-  it("the client config passes the scrub to Sentry", async () => {
+  it.each([
+    ["client", () => import("../sentry.client.config")],
+    ["server", () => import("../sentry.server.config")],
+    ["edge", () => import("../sentry.edge.config")]
+  ])("the %s config passes the scrub to Sentry", async (_name, load) => {
+    vi.mocked(init).mockClear()
     vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", "https://k@example.com/1")
-    await import("../sentry.client.config")
+    await load()
     expect(init).toHaveBeenCalledWith(expect.objectContaining({
       beforeSend: scrubTokens, beforeSendTransaction: scrubTokens, beforeBreadcrumb: scrubTokens }))
   })

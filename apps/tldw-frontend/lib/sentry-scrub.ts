@@ -10,8 +10,10 @@ const isPlainObject = (value: object): boolean => {
 
 /**
  * A copy of `value` in which every string, in plain objects and arrays at any
- * depth, has its `token=` values replaced by `token=[redacted]`. Circular data
- * is copied as circular; the input is never changed.
+ * depth, has its `token=` values replaced by `token=[redacted]`, and every
+ * value stored under the key `token` (a parsed query) is `[redacted]`. Other
+ * keys, `access_token` included, keep their values. Circular data is copied as
+ * circular; the input is never changed.
  */
 export function scrubTokens<T>(value: T): T {
   const copies = new WeakMap<object, unknown>()
@@ -23,7 +25,7 @@ export function scrubTokens<T>(value: T): T {
     if (known) return known
     const copy = (Array.isArray(item) ? [] : {}) as Record<string, unknown>
     copies.set(item, copy)
-    for (const [key, child] of Object.entries(item)) copy[key] = scrub(child)
+    for (const [key, child] of Object.entries(item)) copy[key] = key === "token" ? "[redacted]" : scrub(child)
     return copy
   }
   return scrub(value) as T

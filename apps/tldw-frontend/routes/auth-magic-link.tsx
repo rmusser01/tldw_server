@@ -64,8 +64,10 @@ const claimId = (value: unknown): string | null => {
   return null
 }
 
-const sessionLine = (accessToken: string, link: Claims): string => {
+const sessionLine = (accessToken: string, link: Claims): string | null => {
   const current = decodeJwtPayload(accessToken)
+  // An expired token is no session: the server would refuse it. A token without `exp` keeps its line.
+  if (typeof current?.exp === "number" && current.exp * 1000 <= Date.now()) return null
   const sub = claimId(current?.sub)
   if (sub !== null && sub === claimId(link?.user_id)) {
     return "This browser is already signed in to this account."
@@ -170,6 +172,14 @@ const MagicLinkLanding = () => {
     codeField.current?.select()
   }, [codeAsked, pending, refusal])
 
+  // A refusal takes the keyboard, so a screen reader user lands on it and not at the top of the page.
+  // While the code field is on screen the effect above keeps the keyboard there instead.
+  const refusalLine = React.useRef<HTMLParagraphElement>(null)
+  React.useEffect(() => {
+    if (!refusal || (codeAsked && refusal.retry)) return
+    refusalLine.current?.focus()
+  }, [refusal, codeAsked])
+
   React.useEffect(() => {
     if (!token) return
     let cancelled = false
@@ -179,7 +189,8 @@ const MagicLinkLanding = () => {
         const config = await tldwClient.getConfig()
         const accessToken = config?.authMode === "multi-user" ? config.accessToken : undefined
         if (!cancelled && typeof accessToken === "string" && accessToken) {
-          setSession(sessionLine(accessToken, claims))
+          const line = sessionLine(accessToken, claims)
+          if (line) setSession(line)
         }
       } catch {
         // No line: it is context, not a condition of signing in.
@@ -190,8 +201,33 @@ const MagicLinkLanding = () => {
     }
   }, [token, claims])
 
+  // Set once the server has accepted the link: it is spent, so the button must not redeem it again.
+  const redeemed = React.useRef(false)
+
+  // Signed in; the button stays disabled while the page navigates away. A navigation that fails gives
+  // the button back, and the next press only navigates.
+  const leave = async () => {
+    try {
+      if (claims?.purpose === "account_unlock") {
+        noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
+        await router.replace("/settings/sessions")
+      } else {
+        await router.replace("/")
+      }
+    } catch {
+      busy.current = false
+      setPending(false)
+    }
+  }
+
   const redeem = async () => {
     if (!token || busy.current) return
+    if (redeemed.current) {
+      busy.current = true
+      setPending(true)
+      await leave()
+      return
+    }
     // A code typed or pasted with spaces ("123 456") is sent without them.
     const sentCode = codeAsked ? code.replace(/\s+/g, "") : ""
     if (codeAsked && !sentCode) {
@@ -224,13 +260,8 @@ const MagicLinkLanding = () => {
       setPending(false)
       return
     }
-    // Signed in; the button stays disabled while the page navigates away.
-    if (claims?.purpose === "account_unlock") {
-      noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
-      void router.replace("/settings/sessions")
-    } else {
-      void router.replace("/")
-    }
+    redeemed.current = true
+    await leave()
   }
 
   return (
@@ -247,7 +278,7 @@ const MagicLinkLanding = () => {
             <p className="text-sm text-text">{linkLine(claims)}</p>
             {session ? <p className="text-sm text-text-muted">{session}</p> : null}
             {refusal ? (
-              <p role="alert" className="text-sm text-danger">
+              <p ref={refusalLine} tabIndex={-1} role="alert" className="text-sm text-danger">
                 {refusal.text}
               </p>
             ) : null}
