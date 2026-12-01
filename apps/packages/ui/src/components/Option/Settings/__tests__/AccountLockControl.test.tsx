@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { Modal } from "antd"
+import { ConfigProvider, Modal } from "antd"
 import { createInstance } from "i18next"
 import { I18nextProvider } from "react-i18next"
 import { MemoryRouter, Route, Routes } from "react-router-dom"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import commonEn from "@/assets/locale/en/common.json"
 import settingsEn from "@/assets/locale/en/settings.json"
@@ -79,8 +79,14 @@ const confirmLock = async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "Lock account" }))
 }
 
+// Without motion the confirmation leaves the DOM when it closes, so a test can see that it closed.
+beforeAll(() => ConfigProvider.config({ theme: { token: { motion: false } } }))
+// antd ignores a falsy theme here: an empty one is the reset.
+afterAll(() => ConfigProvider.config({ theme: {} }))
+
 afterEach(() => {
   Modal.destroyAll()
+  vi.restoreAllMocks()
 })
 
 beforeEach(() => {
@@ -235,8 +241,26 @@ describe("AccountLockControl", () => {
     const { onOk } = confirm.mock.calls[0][0]
     void onOk?.()
     void onOk?.()
-    await waitFor(() => expect(lock).toHaveBeenCalledTimes(1))
-    confirm.mockRestore()
+    expect(lock).toHaveBeenCalledTimes(1) // no wait: the second call must find the first one pending
+  })
+
+  it("leaves out the unlock-link line when no address is listed", async () => {
+    availability.mockResolvedValue({ available: true, reason: null, sent_to: [] })
+    await renderControl()
+    fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Every session of this account ends, including this one.")
+    expect(dialog).not.toHaveTextContent("An unlock link goes to")
+  })
+
+  it.each([401, 403])("asks to sign in again when the lock request answers %i", async (status) => {
+    lock.mockRejectedValue({ status })
+    await renderControl()
+    await confirmLock()
+    expect(
+      await screen.findByText("Your sign-in has ended. Sign in again, then lock the account.")
+    ).toBeInTheDocument()
+    expect(sessionsList).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -290,7 +314,7 @@ describe("AccountLockControl", () => {
     await renderControl()
     fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }))
-    // jsdom never finishes antd's close animation, so the dialog stays in the DOM.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(lock).not.toHaveBeenCalled()
     expect(screen.queryByText("sign-in page")).toBeNull()
   })

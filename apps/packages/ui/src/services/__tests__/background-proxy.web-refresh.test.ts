@@ -62,6 +62,13 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("background proxy web token refresh", () => {
+  // The request layer logs every failed request, and these tests make requests fail on purpose. Those lines
+  // are collected instead of printed; any other console output fails the test that produced it.
+  const EXPECTED_LOG =
+    /^\[tldw:(request|capabilities-cache)\]|^Could not clear private Flashcards transfers during sign-out\./
+  const consoleSpies: { mockRestore: () => void }[] = []
+  let unexpectedLogs: string[] = []
+
   describe("X02 document GET lifetime", () => {
     let listeners: [string, EventListenerOrEventListenerObject][]
     let restoreListenerSpy: () => void
@@ -831,6 +838,14 @@ describe("background proxy web token refresh", () => {
   })
 
   beforeEach(() => {
+    unexpectedLogs = []
+    for (const method of ["warn", "error", "log", "info", "debug"] as const) {
+      consoleSpies.push(vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        if (!EXPECTED_LOG.test(String(args[0]))) {
+          unexpectedLogs.push(`console.${method}: ${args.map(String).join(" ")}`)
+        }
+      }))
+    }
     vi.resetModules()
     vi.useRealTimers()
     delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
@@ -971,6 +986,8 @@ describe("background proxy web token refresh", () => {
       process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = originalDeploymentMode
     }
     vi.unstubAllGlobals()
+    for (const spy of consoleSpies.splice(0)) spy.mockRestore()
+    expect(unexpectedLogs).toEqual([])
   })
 
   it.each(["openapi", "probe"] as const)(

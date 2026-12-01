@@ -168,6 +168,32 @@ describe("ActiveSessionsSettings", () => {
     expect(screen.queryByText(/Your account is unlocked/)).toBeNull()
   })
 
+  it("titles the page with an h2 under the settings layout's h1", async () => {
+    await renderPage()
+    expect(await screen.findByRole("heading", { level: 2, name: "Active sessions" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull()
+  })
+
+  // guard: passes before; the page itself asks once, and the criterion's other fetches are other components'
+  it("asks for the sessions list once when the page loads", async () => {
+    await renderPage()
+    await screen.findByText("Safari on iOS")
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  // guard: both clicks land before a state update; only the ref stops the second
+  it("sends one reset-link request when the button is clicked twice", async () => {
+    authMock.getCurrentUser.mockReturnValue(new Promise(() => {}))
+    sessionStorage.setItem("tldw:unlock-landing", landing("taken_back"))
+    await renderPage()
+    const button = await screen.findByRole("button", { name: "Email me a link to set a new password" })
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(authMock.getCurrentUser).toHaveBeenCalledTimes(1)
+  })
+
   it("Email me a link to set a new password mails the signed-in address", async () => {
     const user = userEvent.setup()
     authMock.getCurrentUser.mockResolvedValue({ id: 1, username: "alice", email: "alice@example.com", is_active: true })
@@ -312,7 +338,7 @@ describe("ActiveSessionsSettings", () => {
       )
     )
     expect(list).toHaveBeenCalledTimes(2)
-    expect(screen.getByRole("heading", { level: 1, name: "Active sessions" })).toHaveFocus()
+    expect(screen.getByRole("heading", { level: 2, name: "Active sessions" })).toHaveFocus()
   })
 
   it("Sign out all other sessions asks for confirmation with the count; Cancel calls nothing", async () => {
@@ -340,7 +366,7 @@ describe("ActiveSessionsSettings", () => {
     )
     // jsdom never finishes antd's close animation, so afterClose is invoked by hand: this pins
     // that the heading takes focus only once the modal has closed (after its focus restore).
-    const heading = screen.getByRole("heading", { level: 1, name: "Active sessions" })
+    const heading = screen.getByRole("heading", { level: 2, name: "Active sessions" })
     expect(heading).not.toHaveFocus()
     confirm.mock.calls[0][0].afterClose?.()
     expect(heading).toHaveFocus()
