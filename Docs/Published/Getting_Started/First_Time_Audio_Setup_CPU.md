@@ -405,7 +405,7 @@ Place the reviewed v1 manifest in the active configuration directory’s `audio_
 
 The importer checks available regular files under the project’s `models` directory, the Hugging Face hub cache, and `audio_packs/assets`. For other model locations, set `TLDW_AUDIO_PACK_ASSET_ROOTS` to the approved directories, separated by the OS path separator. Import and export resolve symlinks before reading an asset. Malformed or mismatched digests and unreadable checksummed files stop registration and preserve the previous readiness record. New exports include the asset digest map in the manifest integrity check.
 
-Packs can move between hosts. A missing local asset produces a warning. A legacy pack that omits a file's digest also produces a warning and can still be registered. Check these warnings before using the selected audio profile.
+A missing local asset produces a warning so packs can move between hosts. A legacy pack can also register with a warning when it omits the digest for a file inside an approved directory. An existing file outside those directories blocks registration even when the pack omits its digest. To use that file, review its location and add its directory to `TLDW_AUDIO_PACK_ASSET_ROOTS`.
 
 ## Troubleshooting
 
