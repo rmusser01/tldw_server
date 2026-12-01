@@ -18,8 +18,8 @@ from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRe
 PASSWORD = "Kq7#vLm2$Zp9wRt"
 
 
-async def _mfa_user(tmp_path, monkeypatch):
-    """Return ``(pool, user_id, secret)`` for a fresh SQLite user with TOTP enabled."""
+async def _mfa_user(tmp_path, monkeypatch, *, enabled: bool = True):
+    """Return ``(pool, user_id, secret)`` for a fresh SQLite user, with TOTP enabled unless ``enabled`` is False."""
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users.db'}")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-jwt-key-please-change-1234567890")
@@ -63,7 +63,8 @@ async def _mfa_user(tmp_path, monkeypatch):
     secret = pyotp.random_base32()
     mfa = mfa_module.get_mfa_service()
     await mfa.initialize()
-    assert await mfa.enable_mfa(int(user["id"]), secret, ["backup-code-1"])
+    if enabled:
+        assert await mfa.enable_mfa(int(user["id"]), secret, ["backup-code-1"])
     return pool, int(user["id"]), secret
 
 
@@ -149,3 +150,85 @@ async def test_wrong_mfa_code_leaves_the_challenge_usable_and_completion_stores_
         assert [s["device_id"] for s in await AuthnzSessionsRepo(pool).get_active_sessions_for_user(uid)] == [
             "dev-mfa-00001"
         ]
+
+
+# Turning MFA on (TASK-15680): a session alone is not enough, the route asks for the password.
+
+
+def _start_enrolment(client) -> tuple[dict[str, str], str]:
+    """Sign in with the password and start MFA setup: (the bearer headers, the TOTP secret)."""
+    signed_in = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": PASSWORD})
+    assert signed_in.status_code == 200, signed_in.text
+    headers = {"Authorization": f"Bearer {signed_in.json()['access_token']}"}
+    setup = client.post("/api/v1/auth/mfa/setup", headers=headers)
+    assert setup.status_code == 200, setup.text
+    return headers, setup.json()["secret"]
+
+
+async def _mfa_is_on(pool, user_id: int) -> bool:
+    from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+
+    return bool((await AuthnzMfaRepo(pool).get_mfa_status_row(user_id))["two_factor_enabled"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("password_field", "code"),
+    [({}, "current_password_required"), ({"current_password": "not-the-password"}, "current_password_invalid")],
+    ids=["without-the-password", "with-a-wrong-password"],
+)
+async def test_turning_mfa_on_is_refused(tmp_path, monkeypatch, password_field, code):
+    pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers, secret = _start_enrolment(client)
+        refused = client.post(
+            "/api/v1/auth/mfa/verify", headers=headers, json={"token": pyotp.TOTP(secret).now(), **password_field}
+        )
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (403, code), refused.text
+        assert not await _mfa_is_on(pool, uid)
+
+
+@pytest.mark.asyncio
+async def test_turning_mfa_on_with_the_password_works(tmp_path, monkeypatch):
+    pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers, secret = _start_enrolment(client)
+        done = client.post(
+            "/api/v1/auth/mfa/verify",
+            headers=headers,
+            json={"token": pyotp.TOTP(secret).now(), "current_password": PASSWORD},
+        )
+        assert done.status_code == 200, done.text
+        assert await _mfa_is_on(pool, uid)
+
+
+@pytest.mark.asyncio
+async def test_turning_mfa_on_succeeds_when_the_mail_fails(tmp_path, monkeypatch):
+    pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+    from tldw_Server_API.app.core.AuthNZ import email_service as email_service_module
+
+    asked: list[str] = []
+
+    async def _smtp_down(self, *, to_email, **_kwargs):
+        asked.append(to_email)
+        raise RuntimeError("smtp down")
+
+    monkeypatch.setattr(email_service_module.EmailService, "send_mfa_enabled_email", _smtp_down)
+
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers, secret = _start_enrolment(client)
+        done = client.post(
+            "/api/v1/auth/mfa/verify",
+            headers=headers,
+            json={"token": pyotp.TOTP(secret).now(), "current_password": PASSWORD},
+        )
+        assert done.status_code == 200, done.text
+        assert asked == ["mfa-user@example.com"] and await _mfa_is_on(pool, uid)

@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Res
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, SecretStr
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
@@ -99,12 +99,13 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import (
     magic_link_email_current,
     redeem_unlock,
     resend_unlock_link,
+    take_back_address,
 )
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -197,6 +198,7 @@ import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
 import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
 import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
 import tldw_Server_API.app.core.AuthNZ.settings as __settings
 import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
 import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
@@ -376,6 +378,16 @@ async def _ensure_mfa_available():
 
 def _mfa_setup_cache_key(user_id: int) -> str:
     return f"mfa:setup:{user_id}"
+
+
+# Why turning MFA on was refused, by the code of ``password_service.current_password_refusal``.
+_MFA_PASSWORD_REFUSALS = {
+    "current_password_required": "Enter your current password to turn on two-factor authentication.",
+    "current_password_invalid": (
+        "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one "
+        "first."
+    ),
+}
 
 
 def _get_mfa_setup_ttl_seconds() -> int:
@@ -1291,6 +1303,9 @@ class MFASetupResponse(BaseModel):
 class MFAVerifyRequest(BaseModel):
     """Request to verify MFA setup."""
     token: str = Field(..., description="6-digit TOTP token")
+    current_password: SecretStr | None = Field(
+        default=None, description="The account's current password; required to turn MFA on"
+    )
 
 
 class MFALoginRequest(BaseModel):
@@ -3158,6 +3173,72 @@ async def request_admin_reauth(
     return MessageResponse(message="Admin reauthentication link sent", details=None)
 
 
+async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str) -> bool:
+    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends."""
+    secret = await mfa_service.get_user_totp_secret(user_id)
+    if secret and mfa_service.verify_totp(secret, code):
+        return True
+    return bool(await mfa_service.verify_backup_code(user_id, code))
+
+
+async def _magic_link_mfa_step(
+    request: Request,
+    db: Any,
+    *,
+    db_pool: DatabasePool,
+    user: dict[str, Any],
+    jti: str,
+    mfa_token: str | None,
+) -> None:
+    """The second factor of an emailed link, checked before the link is spent (TASK-15680).
+
+    Returns when the account has MFA off or the code is right. Every refusal leaves the link unspent. A link that
+    was already spent is answered as a used link before any code is looked at, so it cannot be used to test
+    codes. A status or a secret that cannot be read fails closed (503). A backup code accepted here is spent even
+    when the claim that follows loses to a concurrent redemption.
+    """
+    user_id = int(user["id"])
+    try:
+        # A service on the current pool, never the process singleton, which can hold an older pool.
+        mfa_service = import_module("tldw_Server_API.app.core.AuthNZ.mfa_service").MFAService(db_pool=db_pool)
+        if not (await mfa_service.get_user_mfa_status(user_id, strict=True)).get("enabled"):
+            return
+        if await _auth_service.magic_link_spent(db, jti=jti):
+            raise HTTPException(status_code=400, detail="Invalid magic link token")
+        code = (mfa_token or "").strip()
+        if not code:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "mfa_required",
+                    "message": "Enter the code from your authenticator app or a backup code.",
+                },
+            )
+        allowed, retry_after = await _reserve_auth_rg_requests(
+            request,
+            policy_id="authnz.mfa.login",
+            entity=f"user:{user_id}",
+            tags={"auth_endpoint": "magic_link_mfa"},
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many MFA attempts. Please try again later.",
+                headers={"Retry-After": str(int(retry_after or 1))},
+            )
+        if not await _mfa_code_valid(mfa_service, user_id, code):
+            log_counter("auth_mfa_login_invalid_token")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "mfa_invalid", "message": "Invalid MFA token"},
+            )
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - a failed MFA read must never grant credentials
+        logger.error("Magic link sign-in: the MFA step could not be checked for user {}", user_id)
+        raise HTTPException(status_code=503, detail="Magic link sign-in is temporarily unavailable") from None
+
+
 @router.post(
     "/magic-link/verify",
     response_model=TokenResponse,
@@ -3170,11 +3251,16 @@ async def verify_magic_link(
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     session_manager: SessionManager = Depends(get_session_manager_dep),
     registration_service: RegistrationService = Depends(get_registration_service_dep),
+    db_pool: DatabasePool = Depends(get_db_pool),
 ) -> TokenResponse:
     """Redeem a one-time sign-in link for access and refresh tokens.
 
     An already consumed link returns 400. If storage cannot confirm consumption,
     the server returns 503. Request a fresh link if sign-in fails after consumption.
+
+    For an account with MFA on, the link also needs ``mfa_token``: 401 with code ``mfa_required`` without it and
+    ``mfa_invalid`` with a wrong one, the link unspent both times. A take-back link asks for no code: it turns
+    MFA off.
     """
     settings = __settings.get_settings()
     if settings.AUTH_MODE != "multi_user":
@@ -3255,6 +3341,11 @@ async def verify_magic_link(
             raise ValueError("Expired redemption claim")
     except (ValueError, OverflowError, OSError):
         raise HTTPException(status_code=400, detail="Invalid magic link token") from None
+
+    # The second factor, before the link is spent. Not for a take-back: the authenticator may be the intruder's,
+    # and the take-back turns MFA off (owner decision, 2026-11-29).
+    if user and take_back_address(user, payload) is None:
+        await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
 
     try:
         claimed = await _auth_service.consume_magic_link(
@@ -3470,11 +3561,14 @@ async def verify_mfa_setup(
     request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    db_pool: DatabasePool = Depends(get_db_pool),
 ) -> dict[str, Any]:
     """
     Verify and enable MFA with TOTP token.
 
-    Completes MFA setup by verifying the user can generate valid tokens.
+    Completes MFA setup by verifying the user can generate valid tokens. Needs ``current_password``: a stolen
+    session must not be able to add an authenticator (403 ``current_password_required`` or
+    ``current_password_invalid``; 423 for a locked account).
     """
     try:
         await _ensure_mfa_available()
@@ -3519,29 +3613,43 @@ async def verify_mfa_setup(
                 detail="Too many attempts",
                 headers={"Retry-After": str(int(retry_after or 1))},
             )
-        # Verify TOTP token
-        if not mfa_service.verify_totp(secret, data.token):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid TOTP token",
+        is_pg = await is_postgres_backend()
+        password = data.current_password.get_secret_value() if data.current_password is not None else None
+        # One transaction for the row guard, the password check and the write (TASK-15680). A lock or a take-back
+        # that starts meanwhile waits for it and then clears what it wrote; one that committed first is seen here
+        # as the lock (423) or as the new password hash.
+        async with db_pool.transaction() as conn:
+            await assert_identity_write_allowed(conn, user_id, is_postgres=is_pg)
+            refusal = await _password_service.current_password_refusal(conn, user_id, password, is_postgres=is_pg)
+            if refusal is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
+                )
+            # Verify TOTP token
+            if not mfa_service.verify_totp(secret, data.token):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid TOTP token",
+                )
+
+            # Generate final backup codes if none were staged during setup
+            if not isinstance(backup_codes, list) or not backup_codes:
+                backup_codes = mfa_service.generate_backup_codes()
+
+            # Enable MFA
+            success = await mfa_service.enable_mfa(
+                user_id=user_id,
+                secret=secret,
+                backup_codes=backup_codes,
+                conn=conn,
             )
 
-        # Generate final backup codes if none were staged during setup
-        if not isinstance(backup_codes, list) or not backup_codes:
-            backup_codes = mfa_service.generate_backup_codes()
-
-        # Enable MFA
-        success = await mfa_service.enable_mfa(
-            user_id=user_id,
-            secret=secret,
-            backup_codes=backup_codes,
-        )
-
-        if not success:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to enable MFA",
-            )
+            if not success:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to enable MFA",
+                )
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
@@ -3727,14 +3835,7 @@ async def mfa_login(
                 detail="MFA is not enabled for this account",
             )
 
-        secret = await mfa_service.get_user_totp_secret(user_id)
-        token_ok = False
-        if secret and mfa_service.verify_totp(secret, data.mfa_token):
-            token_ok = True
-        else:
-            token_ok = await mfa_service.verify_backup_code(user_id, data.mfa_token)
-
-        if not token_ok:
+        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, ha
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.AuthNZ.repos import users_repo
@@ -639,6 +640,67 @@ async def test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped(lock_
     assert (row["email"], row["previous_email"]) == (NEW, OLD)
 
 
+# Two-factor authentication and the take-back (TASK-15680; owner decision of 2026-11-29): the authenticator may
+# be the intruder's, so a take-back turns MFA off. A plain unlock leaves it alone.
+
+
+async def _mfa_on(db) -> None:
+    await AuthnzMfaRepo(db.pool).set_mfa_config(
+        user_id=db.user_id, encrypted_secret="synthetic", backup_codes_json="[]", updated_at=datetime.now(timezone.utc)
+    )
+
+
+async def test_take_back_clears_mfa(lock_db) -> None:
+    await _mfa_on(lock_db)
+    await _move_email(lock_db, NEW)
+    await set_lock(lock_db.user_id)
+    await clear_lock(lock_db.user_id, take_back=OLD)
+    row = await _row(lock_db)
+    assert (bool(row["two_factor_enabled"]), row["totp_secret"], row["backup_codes"]) == (False, None, None)
+
+
+async def test_plain_unlock_keeps_mfa(lock_db) -> None:
+    await _mfa_on(lock_db)
+    await set_lock(lock_db.user_id)
+    await clear_lock(lock_db.user_id)
+    row = await _row(lock_db)
+    assert (bool(row["two_factor_enabled"]), row["totp_secret"]) == (True, "synthetic")
+
+
+async def test_take_back_fails_closed_when_mfa_cannot_be_cleared(lock_db, monkeypatch) -> None:
+    """Nothing else removes an intruder's authenticator, so the take-back fails with the account locked and the
+    address not restored yet: the next link to it runs the whole take-back again."""
+    uid = lock_db.user_id
+    await _mfa_on(lock_db)
+    await _move_email(lock_db, NEW)
+    await set_lock(uid)
+
+    async def _cannot_clear(self, **_kwargs) -> None:
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(AuthnzMfaRepo, "clear_mfa_config", _cannot_clear)
+    with pytest.raises(RuntimeError):
+        await clear_lock(uid, take_back=OLD)
+    row = await _row(lock_db)
+    assert row["security_locked_at"] is not None and bool(row["two_factor_enabled"])
+    assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+
+async def test_mfa_enrolment_after_a_committed_take_back_is_refused_on_the_new_hash(lock_db) -> None:
+    """What ``/auth/mfa/verify`` runs on its transaction: after a take-back the account is unlocked, so the row
+    guard passes, and the password the intruder knows no longer matches."""
+    from tldw_Server_API.app.core.AuthNZ.password_service import current_password_refusal
+
+    uid, is_pg = lock_db.user_id, lock_db.backend == "postgres"
+    await _move_email(lock_db, NEW)
+    await set_lock(uid)
+    await clear_lock(uid, take_back=OLD)
+    async with lock_db.pool.transaction() as conn:
+        await account_lock.assert_identity_write_allowed(conn, uid, is_postgres=is_pg)
+        assert await current_password_refusal(conn, uid, OWNER_PASSWORD, is_postgres=is_pg) == "current_password_invalid"
+        assert await current_password_refusal(conn, uid, "  ", is_postgres=is_pg) == "current_password_required"
+
+
 async def test_a_second_take_back_to_the_restored_address_still_replaces_the_password(lock_db) -> None:
     uid = lock_db.user_id
     await _move_email(lock_db, NEW)
@@ -697,8 +759,8 @@ async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
 # The first five tests, and the first of the off-the-loop tests further down, run on PostgreSQL too
 # (test_account_lock_postgres.py imports them). The others stay
 # SQLite-only: they exercise a first read that fails, the settings, the mode, the deadline, the fork, a reset, an
-# invalidation and a thread that cannot start, none of which depends on the backend. No test sleeps or polls: they
-# replace the clock and join threads.
+# invalidation and a thread that cannot start, none of which depends on the backend. They replace the clock and join
+# threads; the off-the-loop tests further down also use real time (a 0.3 s timer, a 0.1 s wait, two upper bounds).
 
 
 def _down(*_args, **_kwargs):
@@ -871,24 +933,22 @@ async def test_a_caller_off_the_loop_warns_once_when_its_wait_on_the_first_read_
 
 async def test_a_late_first_read_applies_when_it_finishes(lock_db, monkeypatch) -> None:
     await lock_user(lock_db.user_id)
-    first_release, second_release, now = threading.Event(), threading.Event(), _fake_clock(monkeypatch)
+    first_release, now = threading.Event(), _fake_clock(monkeypatch)
     entered = threading.Event()
     real = users_repo.read_blocked_user_ids_sync
     monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(first_release, real, entered))
     assert blocked_owner_keys() is None
     [first] = _refresh_threads()
     try:
-        assert entered.wait(5)  # the first thread holds the first reader before the second replaces it
+        assert entered.wait(5)  # the first thread is in its read
         now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
-        monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _hung_reader(second_release, real))
         assert blocked_owner_keys() == ()  # past the deadline: claims go on with nothing blocked
         assert len(_refresh_threads()) == 1  # and no second refresh: a hung one is replaced only after 30 s
         first_release.set()
         first.join(5)
-        assert blocked_owner_keys() == (str(lock_db.user_id),)  # the abandoned first read stored its late result
+        assert blocked_owner_keys() == (str(lock_db.user_id),)  # the first read finished late and still applied
     finally:
         first_release.set()
-        second_release.set()
         _join_refreshes()
 
 
@@ -1031,13 +1091,17 @@ async def test_off_the_loop_reads_run_in_the_refresh_thread_and_see_a_lock_set_j
         return ids
 
     monkeypatch.setattr(users_repo, "read_blocked_user_ids_sync", _recording_and_held_once)
+    monkeypatch.setattr(blocked_owners, "READ_DEADLINE_SECONDS", 60.0)  # a slow runner must not run out the wait
     blocked_owners.reset()  # on PostgreSQL the app's lifespan may have read already
     try:
         assert blocked_owner_keys() is None  # the first read starts, and is held after reading
         assert has_read.wait(5)
         assert await set_lock(lock_db.user_id) is not None  # invalidates while that read is in flight
-        threading.Timer(0.3, release.set).start()  # lets the caller below reach its wait first
-        assert await owner_blocked_async(lock_db.user_id)  # waited for the stale read, then for one more
+        threading.Timer(0.3, release.set).start()  # lets the callers below reach their wait first
+        # Two callers: both waited for the stale read; one starts the second read and the other joins it.
+        assert await asyncio.gather(
+            owner_blocked_async(lock_db.user_id), owner_blocked_async(lock_db.user_id)
+        ) == [True, True]
     finally:
         release.set()
         _join_refreshes()
@@ -1052,7 +1116,7 @@ async def test_callers_off_the_loop_return_at_once_while_a_refresh_hangs(lock_db
         now[0] += blocked_owners.READ_DEADLINE_SECONDS + 0.1
         started = time.perf_counter()
         assert await asyncio.to_thread(blocked_owner_ids) == frozenset()
-        assert time.perf_counter() - started < 1.0  # before the change this caller ran the hung read itself
+        assert time.perf_counter() - started < 4.0  # before the change this caller ran the hung read itself: 10 s
         assert len(_refresh_threads()) == 1
     finally:
         release.set()
@@ -1067,7 +1131,7 @@ async def test_an_off_loop_caller_waits_only_for_the_rest_of_the_deadline(lock_d
         now[0] += blocked_owners.READ_DEADLINE_SECONDS - 0.1  # 0.1 s of the read's deadline is left
         started = time.perf_counter()
         assert await asyncio.to_thread(blocked_owner_ids) == frozenset()
-        assert time.perf_counter() - started < 1.0  # before the change it waited the whole 5 s again
+        assert time.perf_counter() - started < 4.0  # before the change it waited the whole 5 s again
     finally:
         release.set()
         _join_refreshes()

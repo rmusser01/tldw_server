@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account, write_take_back_notice
@@ -230,12 +231,12 @@ async def _restore_address(users: AuthnzUsersRepo, user_id: int, address: str, p
 
 
 async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str, since: datetime) -> None:
-    """Step 5: drop the SSO links made since ``since``, restore ``address``, end password sign-in.
+    """Step 5: drop the SSO links made since ``since``, turn MFA off, restore ``address``, end password sign-in.
 
     Raises ``TakeBackUnavailableError``, with the account still locked, when the address cannot be restored.
-    Any error deleting the SSO links propagates, with the account still locked: nothing else removes an
-    intruder's link. The links go first, so such an error leaves ``previous_email`` set and the next link to
-    that address runs the whole take-back again (TASK-15679).
+    Any error deleting the SSO links or turning MFA off propagates, with the account still locked: nothing else
+    removes an intruder's link or authenticator. Both go first, so such an error leaves ``previous_email`` set
+    and the next link to that address runs the whole take-back again (TASK-15679, TASK-15680).
     """
     links = FederatedIdentityRepo(users.db_pool)
     await links.ensure_tables()
@@ -244,6 +245,10 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
     except asyncpg.UndefinedTableError:
         # PostgreSQL creates the SSO tables on first use; where the role could not, no link can exist.
         logger.info("Take-back of user {}: no SSO link table, so no SSO links to drop", user_id)
+    # Two-factor authentication is turned off (owner decision, 2026-11-29; TASK-15680): the authenticator may be
+    # the intruder's, and a take-back that asked for its code would keep the owner out for good. An error
+    # propagates with the account still locked and ``previous_email`` kept, as an SSO-link error does.
+    await AuthnzMfaRepo(users.db_pool).clear_mfa_config(user_id=user_id, updated_at=datetime.now(timezone.utc))
     passwords = PasswordService()
     # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
     password_hash = passwords.hash_password(passwords.generate_secure_password(64))

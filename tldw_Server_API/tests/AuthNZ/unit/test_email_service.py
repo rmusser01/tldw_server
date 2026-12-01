@@ -86,6 +86,37 @@ class TestEmailTemplates:
         assert 'into the "Magic link token" field in Settings (WebUI or extension):</p>' in html
         assert "where the page asks for it" not in text + html
 
+    @pytest.mark.parametrize(
+        ("restores_address", "expected", "absent"),
+        [
+            (
+                False,
+                "If the account uses two-factor authentication, open the link instead: the token field cannot ask "
+                "for the code.",
+                "turns off two-factor authentication",
+            ),
+            (
+                True,
+                "Using this link makes this address the account's email again, removes the current password and "
+                "turns off two-factor authentication.",
+                "open the link instead",
+            ),
+        ],
+        ids=["unlock-link", "take-back-link"],
+    )
+    def test_account_locked_template_says_what_the_link_does_with_two_factor(
+        self, restores_address, expected, absent
+    ):
+        """An unlock link needs the code, which only the link page asks for; a take-back link turns MFA off
+        (TASK-15680)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": restores_address}
+        for part in ("text", "html"):
+            rendered = Template(EMAIL_TEMPLATES["account_locked"][part]).render(**data)
+            assert expected in rendered and absent not in rendered, part
+
 
 class TestEmailServiceInitialization:
     """Tests for EmailService initialization."""

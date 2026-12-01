@@ -37,9 +37,11 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_email_change_to_an_address_released_eight_days_ago_is_allowed,
     test_email_in_use_check_ignores_letter_case,
     test_lookup_failure_keeps_the_last_set_and_logs,
+    test_mfa_enrolment_after_a_committed_take_back_is_refused_on_the_new_hash,
     test_off_the_loop_reads_run_in_the_refresh_thread_and_see_a_lock_set_just_before,
     test_on_the_event_loop_the_read_runs_in_a_background_thread,
     test_owner_blocked_reads_ids_given_as_int_or_digit_string,
+    test_plain_unlock_keeps_mfa,
     test_plain_unlock_racing_a_take_back_of_a_locked_account_does_not_win,
     test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing,
     test_plain_unlock_valid_after_is_after_the_unlocks_own_second,
@@ -48,6 +50,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
     test_sign_in_rehash_writes_while_the_hash_is_unchanged,
+    test_take_back_clears_mfa,
+    test_take_back_fails_closed_when_mfa_cannot_be_cleared,
     test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped,
     test_take_back_is_refused_and_the_lock_kept_when_another_user_holds_the_address,
     test_take_back_is_refused_and_the_lock_kept_when_the_address_is_taken_while_it_runs,
@@ -279,6 +283,49 @@ async def test_take_back_waits_for_an_in_flight_identity_write_and_then_override
     assert (row["email"], row["security_locked_at"]) == (OLD, None)
     assert intruder_password_works is False
     assert waited is True and valid_after is not None
+
+
+@pytest.mark.asyncio
+async def test_take_back_waits_for_an_in_flight_mfa_enrolment_and_then_clears_it_pg(
+    isolated_test_environment, lock_db
+) -> None:
+    """The intruder is turning MFA on (``/auth/mfa/verify`` holds the user's row and has passed its password
+    check) when the owner's take-back begins. A pool transaction plays that request (TASK-15680)."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.AuthNZ.account_lock import assert_identity_write_allowed, clear_lock
+    from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+    from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import NEW, _move_email, _row
+
+    client, _db_name = isolated_test_environment
+
+    async def _race() -> tuple:
+        db = await _apps_db(lock_db)
+        await _move_email(db, NEW)  # OLD is the previous address for 7 days
+        take_back = None
+        try:
+            async with db.pool.transaction() as request:
+                await assert_identity_write_allowed(request, db.user_id, is_postgres=True)
+                take_back = asyncio.create_task(clear_lock(db.user_id, take_back=OLD))
+                await asyncio.sleep(0.5)
+                waited = not take_back.done()
+                await AuthnzMfaRepo(db.pool).set_mfa_config(
+                    user_id=db.user_id,
+                    encrypted_secret="intruder",
+                    backup_codes_json="[]",
+                    updated_at=datetime.now(timezone.utc),
+                    conn=request,
+                )
+            valid_after = await take_back
+        finally:
+            if take_back is not None:
+                take_back.cancel()
+                await asyncio.gather(take_back, return_exceptions=True)
+        return await _row(db), waited, valid_after
+
+    row, waited, valid_after = client.portal.call(_race)
+    assert waited is True and valid_after is not None
+    assert (row["email"], bool(row["two_factor_enabled"]), row["totp_secret"]) == (OLD, False, None)
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pyotp
 import pytest
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
@@ -20,6 +21,8 @@ from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRe
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
     assert_locked,
+    disable_mfa_for,
+    enable_mfa_for,
     lock_user,
     lockable,
     unlock_token_from,
@@ -110,8 +113,49 @@ def _lock(ctx) -> dict:
     return tokens
 
 
-def _redeem(ctx, outbox, address: str, **kwargs):
-    return ctx.client.post(VERIFY, json={"token": unlock_token_from(outbox, address)}, **kwargs)
+def _redeem(ctx, outbox, address: str, *, mfa_token: str | None = None, **kwargs):
+    body = {"token": unlock_token_from(outbox, address)}
+    if mfa_token is not None:
+        body["mfa_token"] = mfa_token
+    return ctx.client.post(VERIFY, json=body, **kwargs)
+
+
+# Two-factor authentication (TASK-15680). MFA is turned on after _lock, which signs in with the password alone.
+
+
+async def test_plain_unlock_of_an_mfa_account_needs_the_code(two_user_client, lockable, monkeypatch):  # noqa: F811
+    ctx = two_user_client
+    _lock(ctx)
+    secret = await enable_mfa_for(ctx.alice_id, monkeypatch)
+    try:
+        refused = _redeem(ctx, lockable, OWNER)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (401, "mfa_required"), refused.text
+        assert (await _row(ctx.alice_id))["security_locked_at"] is not None
+        assert await _blacklisted(_claims(unlock_token_from(lockable, OWNER))["jti"]) is False  # the link is unspent
+        unlocked = _redeem(ctx, lockable, OWNER, mfa_token=pyotp.TOTP(secret).now())
+        assert unlocked.status_code == 200, unlocked.text
+        row = await _row(ctx.alice_id)
+        assert row["security_locked_at"] is None and bool(row["two_factor_enabled"])  # a plain unlock keeps MFA
+    finally:
+        await disable_mfa_for(ctx.alice_id)  # the database is the next test's too
+
+
+async def test_take_back_of_an_mfa_account_needs_no_code_and_turns_mfa_off(
+    two_user_client, lockable, monkeypatch  # noqa: F811 - lockable is a fixture
+):
+    ctx = two_user_client
+    await _set_email(ctx.alice_id, INTRUDER, previous=OWNER)
+    _lock(ctx)
+    await enable_mfa_for(ctx.alice_id, monkeypatch)  # stands for the intruder's authenticator
+    try:
+        taken_back = _redeem(ctx, lockable, OWNER)
+        assert taken_back.status_code == 200, taken_back.text
+        row = await _row(ctx.alice_id)
+        assert (row["email"], bool(row["two_factor_enabled"]), row["totp_secret"], row["backup_codes"]) == (
+            OWNER, False, None, None,
+        )
+    finally:
+        await disable_mfa_for(ctx.alice_id)
 
 
 async def test_unlock_link_signs_in_with_one_session_and_clears_the_lock(two_user_client, lockable):

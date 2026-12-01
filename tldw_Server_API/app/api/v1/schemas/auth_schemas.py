@@ -204,6 +204,11 @@ class MagicLinkRequest(BaseModel):
 class MagicLinkVerifyRequest(BaseModel):
     """Verify a magic link token."""
     token: str = Field(..., description="Magic link token")
+    mfa_token: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="An authenticator (TOTP) code or a backup code; required when the account has MFA on",
+    )
 
     model_config = {
         "json_schema_extra": {
