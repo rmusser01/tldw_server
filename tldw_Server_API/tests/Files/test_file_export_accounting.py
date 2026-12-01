@@ -284,10 +284,19 @@ async def exercise_committed_charge():
                     ):
                         await run_once()
                     assert manager.get_job(job_id)["status"] == "failed"  # nosec B101
+                    stale = manager.get_job(job_id)
                     assert manager.retry_now_jobs(job_id=job_id, domain="files") == 1  # nosec B101
                     assert db.get_file_artifact(artifact["file_id"]).export_status == "none"  # nosec B101
                     pending = "pending"
-                    await run_once()
+                    publish = FileArtifactsService.publish_export_job
+
+                    async def deliver_old_failure(self, intent, adapter, structured):
+                        await _record_terminal_failure(stale, RuntimeError("delayed failure callback"))
+                        assert db.get_file_artifact(intent.file_id).export_status == "pending"  # nosec B101
+                        return await publish(self, intent, adapter, structured)
+
+                    with patch.object(FileArtifactsService, "publish_export_job", deliver_old_failure):
+                        await run_once()
                 else:
                     with patch.object(FileArtifactsService, "_register_generated_file_export", lose_ack):
                         await run_once()

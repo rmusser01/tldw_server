@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
+from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import COLLECTIONS_LEDGER_OWNER
 from tldw_Server_API.app.core.exceptions import FileArtifactsError
 
 if TYPE_CHECKING:
@@ -30,6 +31,30 @@ CREATE TABLE IF NOT EXISTS file_export_handoffs (
 );
 CREATE INDEX IF NOT EXISTS idx_file_export_handoffs_unsettled
     ON file_export_handoffs(user_id, generation) WHERE published = FALSE AND retired = FALSE;
+"""
+
+
+# The migration role's additional policy is read-only. PostgreSQL restores this
+# routine-local application name before returning to the caller.
+FILE_EXPORT_DISCOVERY_PREDICATE = "current_setting('application_name'::text) = 'tldw_file_export_discovery'::text"
+FILE_EXPORT_OWNER_QUERY = """SELECT DISTINCT h.user_id FROM public.file_export_handoffs h
+    WHERE (NOT h.published AND NOT h.retired) OR (h.file_id IS NULL AND h.request_key = h.generation)"""
+FILE_EXPORT_HANDOFF_PG_ACCESS = f"""
+ALTER TABLE public.file_export_handoffs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.file_export_handoffs FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS file_export_owner ON public.file_export_handoffs;
+CREATE POLICY file_export_owner ON public.file_export_handoffs
+    USING ({COLLECTIONS_LEDGER_OWNER}) WITH CHECK ({COLLECTIONS_LEDGER_OWNER});
+
+CREATE OR REPLACE FUNCTION public.file_export_pending_owners()
+    RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp SET application_name = 'tldw_file_export_discovery'
+    AS $function${FILE_EXPORT_OWNER_QUERY}$function$;
+ALTER FUNCTION public.file_export_pending_owners() OWNER TO CURRENT_USER;
+REVOKE ALL ON FUNCTION public.file_export_pending_owners() FROM PUBLIC;
+DROP POLICY IF EXISTS file_export_discovery ON public.file_export_handoffs;
+CREATE POLICY file_export_discovery ON public.file_export_handoffs FOR SELECT TO CURRENT_USER
+    USING ({FILE_EXPORT_DISCOVERY_PREDICATE});
 """
 
 
@@ -133,11 +158,8 @@ class FileExportHandoffs:
 
     @staticmethod
     def pending_shared_owners(backend: Any) -> list[str]:
-        """Discover native PostgreSQL owners directly from their pending requests."""
-        rows = backend.execute(
-            "SELECT DISTINCT user_id FROM file_export_handoffs WHERE (published = FALSE AND retired = FALSE) "
-            "OR (file_id IS NULL AND request_key = generation)"
-        ).rows
+        """The worker grant exposes only pending owner IDs, including detached cleanup."""
+        rows = backend.execute("SELECT user_id FROM public.file_export_pending_owners() AS user_id").rows
         return [row["user_id"] for row in rows]
 
     @staticmethod
@@ -274,12 +296,14 @@ class FileExportHandoffs:
             )
             if not claimed.rowcount:
                 return False
-            install()
-            db.backend.execute(
-                "UPDATE file_export_handoffs SET published = TRUE WHERE generation = ?",
+            marked = db.backend.execute(
+                "UPDATE file_export_handoffs SET published = TRUE WHERE generation = ? AND published = FALSE",
                 (intent.generation,),
                 connection=conn,
             )
+            if not marked.rowcount:
+                raise FileArtifactsError("file_artifact_publication_pending")
+            install()
             return True
 
     def sync_job_state(
