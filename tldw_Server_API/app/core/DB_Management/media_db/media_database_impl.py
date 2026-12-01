@@ -558,6 +558,7 @@ class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
     client_id: str
+    db_path_str: str
     backend_type: BackendType
     backend: DatabaseBackend
     _persistent_conn: sqlite3.Connection | None
