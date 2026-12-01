@@ -14,9 +14,10 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable and take_back_stores_in_tmp are fixtures
     lock_user,
     lockable,
+    take_back_stores_in_tmp,
     unlock_token_from,
     unlock_user,
 )
@@ -52,6 +53,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_of_an_unlocked_account_leaves_nothing_made_while_it_ran,
     test_take_back_on_an_already_unlocked_account_still_suspends_keys_and_drops_new_sso_links,
     test_take_back_removes_sso_links_made_since_the_week_before_the_email_change_even_if_the_email_moved_again,
+    test_take_back_removes_telegram_links_bound_since_its_window,
     test_take_back_restores_the_address_and_kills_the_password,
     test_take_back_that_never_wins_its_compare_and_set_gives_up_with_the_account_locked,
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
@@ -59,6 +61,12 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_unlock_is_seen_after_the_next_read,
     test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite.test_take_back_sweep_sqlite import (  # noqa: F401 - collected here
+    test_a_workspace_attached_from_a_link_follows_its_link,
+    test_take_back_pauses_schedules_definitions_and_triggers,
+    test_take_back_revokes_share_links_made_in_its_window,
+    test_take_back_revokes_workspace_shares_made_in_its_window,
 )
 
 pytestmark = pytest.mark.integration
@@ -408,7 +416,10 @@ async def test_link_to_previous_address_takes_the_account_back_pg(lock_db, unloc
     assert await magic_link_email_allowed(row, intruder) is False  # the newer address's link is dead
     assert await magic_link_email_current(lock_db.user_id, owner) is True
     assert await magic_link_email_current(lock_db.user_id, intruder) is False
-    assert unlock_audit == [("auth.account.unlocked", {"via": "magic_link", "took_back_address": True})]
+    (event, metadata), = unlock_audit
+    assert event == "auth.account.unlocked" and metadata.pop("since")  # the window the sweep used
+    swept_nothing = {"paused": {}, "paused_counts": {}, "removed": {}, "not_checked": []}  # nothing to pause
+    assert metadata == {"via": "magic_link", "took_back_address": True, **swept_nothing}
 
 
 async def test_take_back_after_the_newer_address_unlocked_first_leaves_the_intruder_nothing_pg(

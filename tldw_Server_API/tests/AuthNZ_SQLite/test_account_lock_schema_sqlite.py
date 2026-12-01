@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRep
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
 from tldw_Server_API.app.core.AuthNZ.repos import users_repo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
@@ -1028,3 +1029,24 @@ async def test_audit_event_is_written_and_reads_back(owner_db, real_audit_servic
     service = await api_key_audit._get_or_create_audit_service(owner_db.user_id)
     events = await service.query_events(user_id=str(owner_db.user_id), event_types=[AuditEventType.AUTH_ACCOUNT_LOCKED])
     assert [(event["event_type"], event["context_session_id"]) for event in events] == [("auth.account.locked", "41")]
+
+
+async def test_take_back_removes_telegram_links_bound_since_its_window(lock_db) -> None:
+    repo = TelegramRuntimeRepo(db_pool=lock_db.pool)
+    await repo.ensure_tables()
+    await repo.upsert_actor_link(scope_type="org", scope_id=1, telegram_user_id=11, auth_user_id=lock_db.user_id)
+    await repo.upsert_actor_link(
+        scope_type="org", scope_id=1, telegram_user_id=12, auth_user_id=lock_db.user_id,
+        now=datetime.now(timezone.utc) - timedelta(days=30),
+    )
+    await repo.upsert_actor_link(scope_type="org", scope_id=1, telegram_user_id=13, auth_user_id=lock_db.user_id + 1000)
+    await repo.create_pairing_code(
+        pairing_code="ABCD1234", scope_type="org", scope_id=1, auth_user_id=lock_db.user_id,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    removed = await repo.delete_actor_links_for_user_since(
+        auth_user_id=lock_db.user_id, since=datetime.now(timezone.utc) - timedelta(days=8)
+    )
+    links = await repo.list_actor_links(scope_type="org", scope_id=1)
+    assert removed == 1 and sorted(link["telegram_user_id"] for link in links) == [12, 13]
+    assert await repo.consume_pairing_code("ABCD1234", scope_type="org", scope_id=1) is None
