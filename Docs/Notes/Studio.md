@@ -2,7 +2,7 @@
 
 `POST /api/v1/notes/{note_id}/studio/regenerate` accepts the note's current `expected_version` and an optional `current_markdown`. Omit `current_markdown` to rebuild from the saved note. An explicit empty string clears the sections and keeps the note title.
 
-Text before the first section becomes an Introduction when the note also has section headings. Headings inside fenced or indented code stay in their section. Regeneration keeps a saved diagram when its selected sections still have the same IDs, order, titles, kinds, and content. Editing or removing a selected source clears the diagram so you can generate it again.
+Text before the first section becomes an Introduction when the note also has section headings. If Introduction already exists, Studio uses the first available numbered heading, starting with Introduction 2, so the existing section keeps its identity and diagrams. Headings inside fenced or indented code stay in their section. Regeneration keeps a saved diagram when its selected sections still have the same IDs, order, titles, kinds, and content. Editing or removing a selected source clears the diagram so you can generate it again.
 
 `POST /api/v1/notes/{note_id}/studio/diagrams` generates from the selected section IDs. When the companion or sidecar changes during generation, the request returns HTTP 409. Fetch the current state at `GET /api/v1/notes/{note_id}/studio` before retrying. If the diagram adapter reports a generation error or yields an empty diagram, the request returns HTTP 400 and the last accepted diagram remains available. With no provider selected, the built-in generator supplies a deterministic diagram.
 

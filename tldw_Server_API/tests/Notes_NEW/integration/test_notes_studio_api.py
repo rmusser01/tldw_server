@@ -588,6 +588,37 @@ def test_regenerate_preserves_intro_and_literal_heading_lines(client_with_notes_
 
 
 @_NATIVE
+def test_inserted_preamble_keeps_an_existing_introduction_and_its_diagram(client_with_notes_studio_db):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    authored = "## Introduction\n\nOriginal source.\n\n## Introduction 2\n\nOther authored section."
+    original = client.post(
+        f"{url}/regenerate",
+        json={
+            "expected_version": note["version"],
+            "current_markdown": f"# Study\n\n{authored}",
+        },
+    )
+    assert original.status_code == 200, original.text  # nosec B101 - pytest assertion
+    before = original.json()
+    sections = before["studio_document"]["payload_json"]["sections"]
+    ready = client.post(f"{url}/diagrams", json={"source_section_ids": [sections[0]["id"]]})
+    assert ready.status_code == 200, ready.text  # nosec B101 - pytest assertion
+    manifest = ready.json()["studio_document"]["diagram_manifest_json"]
+    version = before["note"]["version"]
+    for editor in ({"current_markdown": f"# Study\n\nNew editor preamble.\n\n{authored}"}, {}):
+        response = client.post(f"{url}/regenerate", json={"expected_version": version, **editor})
+        assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+        saved = client.get(url).json()
+        version = saved["note"]["version"]
+        rebuilt = saved["studio_document"]["payload_json"]["sections"]
+        assert rebuilt[1:] == sections  # nosec B101 - pytest assertion
+        assert (rebuilt[0]["title"], rebuilt[0]["content"]) == ("Introduction 3", "New editor preamble.")  # nosec B101 - pytest assertion
+        assert saved["studio_document"]["diagram_manifest_json"] == manifest  # nosec B101 - pytest assertion
+
+
+@_NATIVE
 @pytest.mark.parametrize("changed_source", [False, True], ids=["unrelated-edit", "diagram-source-edited"])
 def test_regenerate_reconciles_diagram_committed_after_initial_read(
     client_with_notes_studio_db, monkeypatch, changed_source

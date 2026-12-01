@@ -266,7 +266,15 @@ def _parse_studio_markdown(markdown: str) -> tuple[str | None, list[tuple[str, l
 
     preamble = _trim_blank_lines(preamble_lines)
     if preamble:
-        section_blocks.insert(0, ("Introduction" if section_blocks else _DEFAULT_SECTION_TITLES["notes"], preamble))
+        preamble_title = _DEFAULT_SECTION_TITLES["notes"]
+        if section_blocks:
+            authored_titles = {heading.casefold() for heading, _ in section_blocks}
+            preamble_title = "Introduction"
+            suffix = 2
+            while preamble_title.casefold() in authored_titles:
+                preamble_title = f"Introduction {suffix}"
+                suffix += 1
+        section_blocks.insert(0, (preamble_title, preamble))
 
     return title, section_blocks
 
