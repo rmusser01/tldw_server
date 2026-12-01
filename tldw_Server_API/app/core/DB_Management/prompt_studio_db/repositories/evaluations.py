@@ -48,7 +48,7 @@ class EvaluationsRepository:
             status,
             json.dumps(list(test_case_ids) if test_case_ids is not None else []),
             json.dumps(aggregate_metrics) if aggregate_metrics is not None else None,
-            aggregate_metrics is not None and status == "completed",
+            status in ("completed", "failed", "cancelled"),
             client_id or db.client_id,
         )
         insert_sql = """

@@ -55,6 +55,22 @@ def reads(studio, eval_id):
     return detail.json(), next(item for item in listing.json()["evaluations"] if item["id"] == eval_id)
 
 
+@pytest.mark.parametrize(("status", "terminal"), [
+    ("completed", True), ("failed", True), ("cancelled", True), ("pending", False), ("running", False),
+])
+@pytest.mark.parametrize("metrics", [None, {"accuracy": 0}], ids=["without-metrics", "with-metrics"])
+def test_initial_status_determines_completion_time(studio, status, terminal, metrics):
+    created = studio.db.create_evaluation(**studio.identity, status=status, aggregate_metrics=metrics)
+    studio.db.close_connection()
+    stored = studio.db.get_evaluation(created["id"])
+    assert stored["status"] == status and stored["aggregate_metrics"] == metrics  # nosec B101
+    assert stored["started_at"] is not None  # nosec B101
+    expected = stored["started_at"] if terminal else None
+    assert stored["completed_at"] == created["completed_at"] == expected  # nosec B101
+    for view in reads(studio, created["id"]):
+        assert view["completed_at"] == (expected.isoformat() if terminal else None)  # nosec B101
+
+
 def test_submitted_metrics_receive_independent_durable_identities(studio, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Submitted metrics must not resolve credentials or execute a provider")
