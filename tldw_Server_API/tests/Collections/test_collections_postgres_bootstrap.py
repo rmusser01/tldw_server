@@ -411,6 +411,8 @@ def test_file_export_ledger_owner_scopes_and_discovery_grant(migrated_collection
     with migration.transaction() as conn:
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO {}").format(
             sql.Identifier(serving.config.pg_user)))
+    # Repeated deploys preserve the explicit worker grant.
+    CollectionsDatabase.from_backend(1, migration).ensure_schema()
     assert sorted(FileExportHandoffs.pending_shared_owners(serving)) == ["1", "2"]  # nosec B101
     with scoped_context(user_id=None), serving.transaction() as conn:
         assert conn.execute("SELECT settings_json FROM public.file_export_handoffs").fetchall() == []  # nosec B101
@@ -435,7 +437,12 @@ def test_file_export_table_owner_is_scoped_and_can_discover(pg_restricted_backen
 def test_existing_file_export_ledger_requires_policy_upgrade(migrated_collections_serving):
     owner, serving, _ = migrated_collections_serving
     intent = _reserve_file_export(serving, 1)
-    owner.execute("ALTER TABLE public.file_export_handoffs DISABLE ROW LEVEL SECURITY")
+    # Recreate the published pre-policy schema with live data and a replay identity.
+    with owner.transaction() as conn:
+        conn.execute("DROP POLICY file_export_owner ON public.file_export_handoffs")
+        conn.execute("DROP POLICY file_export_discovery ON public.file_export_handoffs")
+        conn.execute("ALTER TABLE public.file_export_handoffs DISABLE ROW LEVEL SECURITY")
+        conn.execute("DROP FUNCTION public.file_export_pending_owners()")
     with pytest.raises(DatabaseError, match="owner migration"):
         CollectionsDatabase.from_backend(1, serving)
     CollectionsDatabase.from_backend(1, owner).ensure_schema()
