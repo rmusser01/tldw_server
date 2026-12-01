@@ -271,23 +271,31 @@ async def test_mfa_sign_in_whose_second_step_straddles_a_take_back_gets_no_sessi
     assert await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id) == []
 
 
-async def test_mfa_challenge_from_a_password_step_that_straddled_a_take_back_is_refused(
-    tmp_path, monkeypatch, fresh_services
-) -> None:
-    """The take-back completes after the password step verified and before it minted the challenge."""
-    pool, user_id, secret = await _mfa_user_who_changed_address(tmp_path, monkeypatch)
+def _take_back_at_the_mfa_status_read(monkeypatch, user_id: int, *, after_the_read: bool) -> list:
+    """The password step's MFA status read runs a take-back once, right after or right before the real read."""
     real_status = mfa_module.MFAService.get_user_mfa_status
     took_back: list = []
 
-    async def _take_back_during_the_password_step(self, *args, **kwargs):
-        if not took_back:
-            took_back.append(await clear_lock(user_id, take_back=MFA_OWNER))
-        return await real_status(self, *args, **kwargs)
+    async def _status(self, *args, **kwargs):
+        before = await real_status(self, *args, **kwargs)
+        if took_back:
+            return before
+        took_back.append(await clear_lock(user_id, take_back=MFA_OWNER))
+        return before if after_the_read else await real_status(self, *args, **kwargs)
 
+    monkeypatch.setattr(mfa_module.MFAService, "get_user_mfa_status", _status)
+    return took_back
+
+
+async def test_mfa_challenge_from_a_password_step_that_straddled_a_take_back_is_refused(
+    tmp_path, monkeypatch, fresh_services
+) -> None:
+    """The take-back completes after the password step read MFA as on and before it minted the challenge."""
+    pool, user_id, secret = await _mfa_user_who_changed_address(tmp_path, monkeypatch)
     from tldw_Server_API.app.main import app
 
     with TestClient(app) as client:
-        monkeypatch.setattr(mfa_module.MFAService, "get_user_mfa_status", _take_back_during_the_password_step)
+        took_back = _take_back_at_the_mfa_status_read(monkeypatch, user_id, after_the_read=True)
         challenge = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": MFA_PASSWORD})
         assert challenge.status_code == 202, challenge.text  # the password step verified before the take-back
         response = client.post(
@@ -296,6 +304,22 @@ async def test_mfa_challenge_from_a_password_step_that_straddled_a_take_back_is_
         )
     assert took_back[0] is not None
     assert response.status_code == 400 and response.json() == {"detail": "MFA session expired or invalid"}
+    assert await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id) == []
+
+
+async def test_password_step_that_reads_mfa_as_off_after_a_take_back_gets_no_session(
+    tmp_path, monkeypatch, fresh_services
+) -> None:
+    """The take-back completes after the password verified and before MFA is read. It turned MFA off, so the step
+    asks for no code: the session insert must still refuse the password the take-back replaced."""
+    pool, user_id, _secret = await _mfa_user_who_changed_address(tmp_path, monkeypatch)
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        took_back = _take_back_at_the_mfa_status_read(monkeypatch, user_id, after_the_read=False)
+        response = client.post("/api/v1/auth/login", data={"username": "mfa-user", "password": MFA_PASSWORD})
+    assert took_back[0] is not None
+    assert response.status_code == 401 and response.json() == {"detail": "Incorrect username or password"}
     assert await AuthnzSessionsRepo(pool).get_active_sessions_for_user(user_id) == []
 
 

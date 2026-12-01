@@ -543,6 +543,8 @@ A pre-flight scan checked this plan against the code two days after it was writt
 - **Task 6.** A third test covers the message for MFA that could not be turned off.
 - **Task 7.** The page says "turns off two-factor authentication". The 429 line is shown only when a code was sent. One test more: the code field goes away when the link itself is refused.
 - **Task 8.** A third follow-up task (`TASK-NEW-4`) carries the minors the reviews left open, including those of TASK-15851 recorded on TASK-15852.
+- **The review before the push.** A take-back turns MFA off in the transaction that restores the address, not in a step of its own before it (Tasks 5 and 8 above say "before it restores the address"): a take-back refused at the restore would otherwise have left the account locked, with the newer address, without its second factor. The enrolment mail's backup codes are recorded as a known limit and put to the owner, not changed.
+- **The full run before the push.** One test of the take-back sweep pull request had its take-back run before the password step read MFA. The take-back now turns MFA off, so that step asks for no code and is refused when its session is written (401). The test is now two: a take-back after MFA was read (the challenge is refused), and one before (no session).
 
 ## What this pull request does not do
 

@@ -680,8 +680,9 @@ async def test_take_back_fails_closed_when_mfa_cannot_be_cleared(lock_db, monkey
         raise RuntimeError("database is down")
 
     monkeypatch.setattr(AuthnzMfaRepo, "clear_mfa_config", _cannot_clear)
-    # MFA is turned off inside the transaction that restores the address; SQLite's transaction wrapper reports an
-    # error raised in it as its own TransactionError, PostgreSQL lets it through.
+    # MFA is turned off inside the transaction that restores the address. On both backends the transaction wrapper
+    # reports this stub's RuntimeError as its own TransactionError; a real failure is a DatabaseError and passes
+    # through unwrapped.
     with pytest.raises((RuntimeError, TransactionError)):
         await clear_lock(uid, take_back=OLD)
     row = await _row(lock_db)
@@ -738,11 +739,13 @@ async def test_a_second_take_back_to_the_restored_address_still_replaces_the_pas
         await PasswordService().set_password(
             uid, hash_password(OWNER_PASSWORD), conn, is_postgres=lock_db.backend == "postgres"
         )
+    await _mfa_on(lock_db)  # and an authenticator enrolled with it
     assert await _password_verifies(lock_db) is True
     assert await clear_lock(uid, take_back=OLD) is not None  # the second link mailed to the same address
     row = await _row(lock_db)
     assert row["email"] == OLD and row["security_locked_at"] is None
     assert await _password_verifies(lock_db) is False
+    assert (bool(row["two_factor_enabled"]), row["totp_secret"]) == (False, None)
 
 
 async def _email_change_refusal(db, user_id: int, address: str) -> str | None:
