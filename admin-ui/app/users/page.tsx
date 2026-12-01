@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Search,
   Plus,
+  LockOpen,
   Trash2,
   UserCheck,
   UserX,
@@ -163,7 +164,7 @@ function UsersPageContent() {
   const router = useRouter();
   const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
-  const { success, error: showError } = useToast();
+  const { success, error: showError, info } = useToast();
   const { selectedOrg } = useOrgContext();
   const { user: currentUser } = usePermissions();
   const requirePasswordReauth = !isSingleUserMode();
@@ -959,6 +960,33 @@ function UsersPageContent() {
     }
   };
 
+  const handleSecurityUnlock = async (user: User) => {
+    const name = user.username || user.email;
+    const approval = await promptPrivilegedAction({
+      title: 'Unlock Account',
+      message: `Unlock ${name}? API keys created in the 7 days before the lock stay suspended until the user restores them. Reauthentication is required.`,
+      confirmText: 'Unlock',
+      requirePassword: requirePasswordReauth,
+    });
+    if (!approval) return;
+
+    try {
+      const result = await api.securityUnlockUser(String(user.id), {
+        reason: approval.reason,
+        admin_password: approval.adminPassword,
+      });
+      if (result.unlocked) {
+        success('Account unlocked', `${name} can sign in again.`);
+      } else {
+        info('Not locked', 'This account was not locked.');
+      }
+      void loadUsers();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to unlock the account';
+      showError('Unlock failed', message);
+    }
+  };
+
   const handleDeleteUser = async (user: User) => {
     if (currentUser && user.id === currentUser.id) {
       showError('Cannot delete yourself', 'You cannot delete your own account.');
@@ -1593,6 +1621,11 @@ function UsersPageContent() {
                                     Verified
                                   </Badge>
                                 )}
+                                {user.security_locked_at && (
+                                  <Badge variant="destructive" className="ml-1">
+                                    Locked
+                                  </Badge>
+                                )}
                               </TableCell>
                               <TableCell>
                                 {user.mfa_enabled ? (
@@ -1676,6 +1709,15 @@ function UsersPageContent() {
                                     size="sm"
                                     onClick={() => handleToggleActive(user)}
                                   />
+                                  {user.security_locked_at && (
+                                    <AccessibleIconButton
+                                      icon={LockOpen}
+                                      label="Unlock account"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => handleSecurityUnlock(user)}
+                                    />
+                                  )}
                                   <AccessibleIconButton
                                     icon={Trash2}
                                     label={isDeleting ? 'Deleting user' : isCurrentUser ? 'Cannot delete yourself' : 'Delete user'}
