@@ -1,6 +1,9 @@
 """Exercise managed audio pack import/export with real files and an ASGI event loop."""
 import asyncio
+import hashlib
 import json
+import os
+import stat
 import threading
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessS
 def pack_case(tmp_path, monkeypatch):
     store = AudioReadinessStore(tmp_path / "readiness.json")
     model = tmp_path / "sample.bin"
+    monkeypatch.setenv("TLDW_AUDIO_PACK_ASSET_ROOTS", str(tmp_path))
     model.write_bytes(b"model A")
     assets = [{"asset_path": str(model)}]
     store.update(installed_asset_manifests=assets)
@@ -44,6 +48,7 @@ def test_missing_asset_and_legacy_pack_are_portable(pack_case):
     manifest_path = packs.resolve_audio_pack_path("sample.json")
     manifest = json.loads(manifest_path.read_text())
     del manifest["checksums"]["assets"]
+    _use_legacy_checksum(manifest)
     manifest_path.write_text(json.dumps(manifest))
     legacy = packs.register_imported_audio_pack("sample.json", readiness_store=store)
     assert legacy["compatible"] and legacy["warnings"]
@@ -115,6 +120,7 @@ def test_checksum_map_does_not_add_asset_paths(pack_case, monkeypatch):
     extra.write_bytes(b"another model file")
     manifest = json.loads(path.read_text())
     manifest["checksums"]["assets"][str(extra)] = "0" * 64
+    _use_legacy_checksum(manifest)
     path.write_text(json.dumps(manifest))
     original = packs._sha256_file_hexdigest
     reads = []
@@ -164,3 +170,64 @@ def test_failed_export_keeps_previous_pack(pack_case, monkeypatch):
         packs.write_audio_pack_manifest(pack_name="sample.json", bundle_id="cpu_local")
     assert list(path.parent.iterdir()) == [path]
     assert path.read_bytes() == previous
+
+
+def _use_legacy_checksum(manifest):
+    manifest.pop("asset_checksums_sha256", None)
+    payload = json.dumps({**manifest, "checksums": {}}, sort_keys=True, separators=(",", ":")).encode()
+    manifest["checksums"]["manifest_sha256"] = hashlib.sha256(payload).hexdigest()
+
+
+def test_removing_one_exported_digest_blocks_registration(pack_case):
+    model, store = pack_case
+    path = packs.resolve_audio_pack_path("sample.json")
+    manifest = json.loads(path.read_text())
+    del manifest["checksums"]["assets"][str(model)]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="checksum"):
+        packs.register_imported_audio_pack("sample.json", readiness_store=store)
+    assert store.load()["imported_packs"] == []
+
+
+def test_local_asset_approval_applies_on_export_and_import(pack_case, monkeypatch, tmp_path):
+    model, store = pack_case
+    monkeypatch.setenv("TLDW_AUDIO_PACK_ASSET_ROOTS", str(tmp_path / "approved"))
+    def unexpected_read(path):
+        pytest.fail(f"Read outside the configured audio asset roots: {path}")
+    monkeypatch.setattr(packs, "_sha256_file_hexdigest", unexpected_read)
+    with pytest.raises(ValueError, match="approved"):
+        packs.register_imported_audio_pack("sample.json", readiness_store=store)
+    with pytest.raises(ValueError, match="approved"):
+        packs.build_audio_pack_manifest(bundle_id="cpu_local", installed_assets=[{"path": str(model)}])
+
+
+@pytest.mark.parametrize("layout", ["non_directory_parent", "symlink_loop"])
+def test_unresolvable_asset_on_another_host_is_portable(pack_case, tmp_path, layout):
+    model, store = pack_case
+    if layout == "non_directory_parent":
+        asset = model / "absent.bin"
+    else:
+        asset = tmp_path / "loop"
+        try:
+            asset.symlink_to(asset)
+        except OSError:
+            pytest.skip("symlink creation unavailable")
+    path = packs.resolve_audio_pack_path("sample.json")
+    manifest = json.loads(path.read_text())
+    manifest["assets"] = [{"path": str(asset)}]
+    manifest["checksums"]["assets"] = {}
+    _use_legacy_checksum(manifest)
+    path.write_text(json.dumps(manifest))
+    result = packs.register_imported_audio_pack("sample.json", readiness_store=store)
+    assert result["compatible"] and "not present" in result["warnings"][0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission modes")
+def test_pack_permissions_follow_creation_and_preserve_replacement_mode(pack_case):
+    path = packs.resolve_audio_pack_path("sample.json")
+    normal = path.with_name("ordinary.json")
+    normal.touch()
+    assert stat.S_IMODE(path.stat().st_mode) == stat.S_IMODE(normal.stat().st_mode)
+    path.chmod(0o640)
+    packs.write_audio_pack_manifest(pack_name="sample.json", bundle_id="cpu_local")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640

@@ -401,7 +401,9 @@ Treat it as a second-step upgrade, not the first-run baseline.
 
 ## Importing an offline audio pack
 
-Place the reviewed v1 manifest in the setup-managed `audio_packs` directory and pass its filename to `POST /api/v1/setup/audio/packs/import`. For each available regular file listed in the manifest, import compares its bytes with the exported SHA-256 digest. A mismatch or an unreadable checksummed file stops registration and preserves the previous readiness record.
+Place the reviewed v1 manifest in the active configuration directory’s `audio_packs` subdirectory (normally `tldw_Server_API/Config_Files/audio_packs/`). For Docker, place or mount it inside the container at that configuration path. Pass its filename to `POST /api/v1/setup/audio/packs/import`.
+
+The importer checks available regular files under the project’s `models` directory, the Hugging Face hub cache, and `audio_packs/assets`. For other model locations, set `TLDW_AUDIO_PACK_ASSET_ROOTS` to the approved directories, separated by the OS path separator. Import and export resolve symlinks before reading an asset. Malformed or mismatched digests and unreadable checksummed files stop registration and preserve the previous readiness record. New exports include the asset digest map in the manifest integrity check.
 
 Packs can move between hosts. A missing local asset produces a warning. A legacy pack that omits a file's digest also produces a warning and can still be registered. Check these warnings before using the selected audio profile.
 
