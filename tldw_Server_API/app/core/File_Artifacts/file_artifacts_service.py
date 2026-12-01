@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from http import HTTPStatus
 from typing import Any
+from uuid import UUID, uuid4
 
 import aiofiles
 from loguru import logger
@@ -17,12 +20,20 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, Stora
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs, FileExportIntent
 from tldw_Server_API.app.core.exceptions import FileArtifactsError, FileArtifactsValidationError
 from tldw_Server_API.app.core.File_Artifacts.adapter_registry import get_registry
 from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult, FileAdapter, ValidationIssue
 from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import (
     reset_image_adapter_request_context,
     set_image_adapter_request_context,
+)
+from tldw_Server_API.app.core.File_Artifacts.export_job_storage import (
+    abandon_job_export,
+    install_export_file,
+    job_filename,
+    registered_export,
+    save_job_export,
 )
 from tldw_Server_API.app.core.File_Artifacts.file_artifacts_schemas import (
     FileArtifact,
@@ -41,6 +52,8 @@ from tldw_Server_API.app.core.Storage.generated_file_helpers import (
     save_and_register_image,
     save_and_register_spreadsheet,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_MAX_ROWS = 5000
@@ -93,6 +106,7 @@ class FileArtifactsService:
         request: FileCreateRequest,
         *,
         request_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> tuple[FileArtifact, int]:
         """Create a file artifact and optionally enqueue an export."""
         adapter = self.get_adapter(request.file_type)
@@ -161,13 +175,37 @@ class FileArtifactsService:
         title = request.title or self._default_title(request.file_type)
         retention_until = self._normalize_retention_until(options.retention_until)
 
-        row = self._cdb.create_file_artifact(
-            file_type=request.file_type,
-            title=title,
-            structured_json=structured_json,
-            validation_json=validation_json,
-            retention_until=retention_until,
-        )
+        artifact_values = {
+            "file_type": request.file_type, "title": title, "structured_json": structured_json,
+            "validation_json": validation_json, "retention_until": retention_until,
+        }
+        export = request.export
+        if export is not None and (
+            export.async_mode == "async" or (
+                export.async_mode == "auto" and self._should_export_async(adapter.file_type, structured, options, export.format)
+            )
+        ):
+            if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 256):
+                raise FileArtifactsValidationError("invalid_idempotency_key")
+            key = None if idempotency_key is None else hashlib.sha256(idempotency_key.encode()).hexdigest()
+            requested = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+            intent = FileExportHandoffs(self._cdb).reserve(
+                artifact_values, request_key=key, request_digest=hashlib.sha256(requested.encode()).hexdigest(),
+                settings={
+                    "format": export.format, "file_type": adapter.file_type, "max_bytes": self._resolve_max_bytes(options),
+                    "ttl": self._resolve_export_ttl_seconds(options), "request_id": request_id,
+                    "queue": (os.getenv("FILES_JOBS_QUEUE") or "default").strip() or "default",
+                },
+            )
+            job_id = self.dispatch_export(intent)
+            row = self._cdb.get_file_artifact(intent.file_id)
+            artifact = self._build_artifact_from_row(row)
+            artifact.export.job_id = job_id
+            self._emit_metric("export", "enqueued", file_type=adapter.file_type, export_format=export.format)
+            self._emit_metric("create", "success", file_type=request.file_type)
+            return artifact, HTTPStatus.ACCEPTED
+
+        row = self._cdb.create_file_artifact(**artifact_values)
 
         export_info = FileExportInfo(status="none")
         status_code = HTTPStatus.OK
@@ -233,6 +271,135 @@ class FileArtifactsService:
             self._persist_structured_json(file_id, structured)
         return await self._finalize_export(file_id, export_req, export_result, options, file_type=adapter.file_type)
 
+    def dispatch_export(self, intent: FileExportIntent) -> str:
+        """Admit or find this immutable job, then attach its numeric receipt."""
+        if intent.job_id:
+            return intent.job_id
+        settings = intent.settings
+        try:
+            manager = self._get_jobs_manager()
+            job = self._export_job(intent)
+            if job is None:
+                try:
+                    job = manager.create_job(
+                        domain="files", queue=settings["queue"], job_type="file_artifact_export",
+                        payload={
+                            "file_id": intent.file_id, "file_type": settings["file_type"], "export_format": settings["format"],
+                            "user_id": self._user_id, "max_bytes": settings["max_bytes"],
+                            "export_ttl_seconds": settings["ttl"], "export_generation": intent.generation,
+                        },
+                        owner_user_id=self._user_id, priority=5, max_retries=3, request_id=settings["request_id"],
+                        idempotency_key=f"file-export:{intent.generation}", job_uuid=UUID(intent.generation),
+                    )
+                except Exception:
+                    job = self._export_job(intent)
+                    if job is None:
+                        raise
+            if str(job.get("uuid")) != intent.generation or not job.get("id"):
+                raise ValueError("file_export_receipt_mismatch")
+            job_id = str(job["id"])
+            FileExportHandoffs(self._cdb).attach_job(intent, job_id)
+            return job_id
+        except Exception as exc:
+            logger.error("file_artifacts: failed to enqueue export job error_type={}", type(exc).__name__)
+            raise FileArtifactsError("export_job_enqueue_failed") from exc
+
+    def _export_job(self, intent: FileExportIntent) -> dict[str, Any] | None:
+        return self._get_jobs_manager().get_job_or_archived_by_uuid(
+            intent.generation, domain="files", owner_user_id=self._user_id,
+        )
+
+    def apply_terminal_job(self, intent: FileExportIntent) -> None:
+        FileExportHandoffs(self._cdb).sync_job_state(intent, partial(self._export_job, intent))
+
+    async def reopen_admin_retry(self, intent: FileExportIntent, lease_id: str) -> bool:
+        """A newly acquired, operator-requeued Job can reopen its own unconsumed export."""
+        service = await get_storage_service()
+        async with service.file_export_transaction(self._user_id_int):
+            return await asyncio.to_thread(
+                FileExportHandoffs(self._cdb).sync_job_state, intent, partial(self._export_job, intent), lease_id=lease_id,
+            )
+
+    def recover_pending_exports(self) -> int:
+        """Resume every unpublished admission for this owner; an unavailable Job cannot starve later IDs."""
+        store = FileExportHandoffs(self._cdb)
+        after_id = recovered = 0
+        while file_ids := store.pending_dispatches(after_id):
+            for file_id in file_ids:
+                intent = store.get(file_id)
+                if intent is None:
+                    continue
+                try:
+                    if intent.job_id is None:
+                        self.dispatch_export(intent)
+                        recovered += 1
+                    else:
+                        job = self._export_job(intent)
+                        if job and job.get("status") in {"failed", "cancelled", "quarantined"}:
+                            self.apply_terminal_job(intent)
+                except Exception as exc:
+                    logger.warning("file_artifacts: dispatch reconciliation failed error_type={}", type(exc).__name__)
+            after_id = file_ids[-1]
+        return recovered
+
+    async def clean_abandoned_exports(self) -> None:
+        """Recover interrupted terminal cleanup independently of the submitting HTTP connection."""
+        store = FileExportHandoffs(self._cdb)
+        after = ""
+        while abandoned := await asyncio.to_thread(store.abandoned, after):
+            for generation, settings in abandoned:
+                try:
+                    await abandon_job_export(self._user_id_int, generation, settings, partial(store.needs_retirement, generation))
+                    await asyncio.to_thread(store.mark_retired, generation)
+                except Exception as exc:
+                    logger.warning("file_artifacts: terminal cleanup failed error_type={}", type(exc).__name__)
+            after = abandoned[-1][0]
+        await asyncio.to_thread(store.forget_detached)
+
+    async def publish_export_job(self, intent: FileExportIntent, adapter: FileAdapter, structured: dict[str, Any]) -> bool:
+        """Resume from the charged bytes before re-running an adapter or touching the download."""
+        settings = intent.settings
+        fmt = settings["format"]
+        if fmt not in adapter.export_formats:
+            raise FileArtifactsValidationError("unsupported_export_format")
+        record = await registered_export(self._user_id_int, intent.generation)
+        if record is None:
+            if not isinstance(structured, dict):
+                raise FileArtifactsValidationError("structured_json_invalid")
+            errors, _ = self._split_issues(adapter.validate(structured))
+            if errors:
+                raise FileArtifactsValidationError("validation_errors")
+            result = await self._export_sync(adapter, structured, fmt)
+            if result.status != "ready" or not result.content:
+                raise FileArtifactsError("export_failed")
+            if len(result.content) > settings["max_bytes"]:
+                raise FileArtifactsValidationError("export_size_exceeded")
+            expires = datetime.now(timezone.utc) + timedelta(seconds=settings["ttl"])
+            record = await self._register_generated_file_export(
+                file_id=intent.file_id, file_type=adapter.file_type, export_format=fmt, content=result.content,
+                content_type=result.content_type or EXPORT_MIME_TYPES.get(fmt), expires_at=expires, generation=intent.generation,
+                structured_json=json.dumps(structured) if adapter.file_type == "image" and structured.get("reference_file_id") is not None else None,
+            )
+        filename = self._cdb.resolve_temp_output_storage_path(job_filename(intent.generation, fmt))
+        destination = DatabasePaths.get_user_temp_outputs_dir(self._user_id_int) / filename
+        source = DatabasePaths.get_user_outputs_dir(self._user_id_int) / record["storage_path"]
+        expiry = parse_iso_utc(record["expires_at"])
+        if expiry is None:
+            raise FileArtifactsError("storage_persist_failed")
+        updated = datetime.now(timezone.utc).isoformat()
+        publication = asyncio.create_task(asyncio.to_thread(
+            FileExportHandoffs(self._cdb).publish, intent,
+            install=lambda: install_export_file(destination, source=source),
+            storage_path=filename, byte_count=record["file_size_bytes"], content_type=record["mime_type"],
+            expires_at=expiry.isoformat(), updated_at=updated,
+        ))
+        try:
+            return await asyncio.shield(publication)
+        except asyncio.CancelledError:
+            # The worker owns the Collections handle until its thread finishes publication.
+            await publication
+            raise
+
     async def _handle_export(
         self,
         *,
@@ -244,54 +411,6 @@ class FileArtifactsService:
         request_id: str | None = None,
     ) -> tuple[FileExportInfo, int]:
         self._validate_export_request(adapter=adapter, export_req=export_req)
-        async_mode = export_req.async_mode
-
-        if async_mode == "async" or (
-            async_mode == "auto"
-            and self._should_export_async(adapter.file_type, structured, options, export_req.format)
-        ):
-            export_ttl = self._resolve_export_ttl_seconds(options)
-            payload = {
-                "file_id": file_id,
-                "file_type": adapter.file_type,
-                "export_format": export_req.format,
-                "user_id": self._user_id,
-                "max_bytes": self._resolve_max_bytes(options),
-                "export_ttl_seconds": export_ttl,
-            }
-            queue = (os.getenv("FILES_JOBS_QUEUE") or "default").strip() or "default"
-            try:
-                job_row = self._get_jobs_manager().create_job(
-                    domain="files",
-                    queue=queue,
-                    job_type="file_artifact_export",
-                    payload=payload,
-                    owner_user_id=str(self._user_id),
-                    priority=5,
-                    max_retries=3,
-                    request_id=request_id,
-                )
-                job_id = str(job_row.get("id") or "")
-                if not job_id:
-                    raise ValueError("missing_job_id")
-                self._cdb.update_file_artifact_export(
-                    file_id,
-                    export_status="pending",
-                    export_format=export_req.format,
-                    export_job_id=job_id,
-                    export_expires_at=None,
-                    export_consumed_at=None,
-                )
-            except Exception as exc:
-                logger.error(
-                    "file_artifacts: failed to enqueue export job error_type={}",
-                    type(exc).__name__,
-                )
-                raise FileArtifactsError("export_job_enqueue_failed") from exc
-            export_info = FileExportInfo(status="pending", format=export_req.format, job_id=job_id or None)
-            self._emit_metric("export", "enqueued", file_type=adapter.file_type, export_format=export_req.format)
-            return export_info, HTTPStatus.ACCEPTED
-
         export_result = await self._export_sync(adapter, structured, export_req.format)
         if adapter.file_type == "image" and structured.get("reference_file_id") is not None:
             self._persist_structured_json(file_id, structured)
@@ -446,9 +565,17 @@ class FileArtifactsService:
         content: bytes,
         content_type: str | None = None,
         expires_at: datetime | None = None,
-    ) -> None:
+        generation: str | None = None,
+        structured_json: str | None = None,
+    ) -> dict[str, Any] | None:
         """Persist export outputs into generated files storage for quota tracking."""
         try:
+            if generation is not None:
+                return await save_job_export(
+                    user_id=self._user_id_int, generation=generation, file_id=file_id, file_type=file_type,
+                    export_format=export_format, content=content, content_type=content_type, expires_at=expires_at,
+                    authorize=partial(FileExportHandoffs(self._cdb).authorize_registration, generation, structured_json),
+                )
             if file_type == "image":
                 await save_and_register_image(
                     user_id=self._user_id_int,
@@ -489,7 +616,7 @@ class FileArtifactsService:
             raise FileArtifactsError("storage_persist_failed", detail=str(exc)) from exc
 
     async def _write_export_file(self, file_id: int, export_format: str, content: bytes) -> tuple[str, int]:
-        filename = f"file_{file_id}.{export_format}"
+        filename = f"file_{file_id}_{uuid4().hex}.{export_format}"
         storage_path = self._cdb.resolve_temp_output_storage_path(filename)
         outputs_dir = DatabasePaths.get_user_temp_outputs_dir(self._user_id_int).resolve(strict=False)
         await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
@@ -498,8 +625,15 @@ class FileArtifactsService:
             file_path.relative_to(outputs_dir)
         except ValueError as exc:
             raise FileArtifactsError("storage_persist_failed", detail="invalid_export_storage_path") from exc
-        async with aiofiles.open(file_path, "wb") as handle:
-            await handle.write(content)
+        created = False
+        try:
+            async with aiofiles.open(file_path, "xb") as handle:
+                created = True
+                await handle.write(content)
+        except BaseException:
+            if created:
+                self._delete_temp_export_file(storage_path)
+            raise
         return storage_path, len(content)
 
     def _delete_temp_export_file(self, storage_path: str) -> None:
