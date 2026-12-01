@@ -27,7 +27,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
@@ -1776,8 +1777,7 @@ _swagger_static_dir = BASE_DIR / "static" / "swagger"
 _swagger_bundle = _swagger_static_dir / "swagger-ui-bundle.js"
 _swagger_css = _swagger_static_dir / "swagger-ui.css"
 _swagger_use_local = _swagger_bundle.exists() and _swagger_css.exists()
-_swagger_ui_js_url = "/static/swagger/swagger-ui-bundle.js" if _swagger_use_local else None
-_swagger_ui_css_url = "/static/swagger/swagger-ui.css" if _swagger_use_local else None
+_swagger_oauth2_redirect_url = f"{_docs_url}/oauth2-redirect"
 
 # Merge Swagger UI parameters and include our overrides via customCssUrl
 _swagger_ui_params = {
@@ -1810,13 +1810,39 @@ app = FastAPI(
     },
     openapi_tags=OPENAPI_TAGS,
     swagger_ui_parameters=_swagger_ui_params,
-    swagger_ui_js_url=_swagger_ui_js_url,
-    swagger_ui_css_url=_swagger_ui_css_url,
-    docs_url=_docs_url,
+    swagger_ui_oauth2_redirect_url=_swagger_oauth2_redirect_url,
+    docs_url=None if _swagger_use_local else _docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
     lifespan=lifespan,
 )
+
+
+async def _local_swagger_ui(request: Request) -> HTMLResponse:
+    """Serve the bundled Swagger UI under the app's deployment prefix."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=f"{root_path}{_openapi_url}",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"{root_path}/static/swagger/{_swagger_bundle.name}",
+        swagger_css_url=f"{root_path}/static/swagger/{_swagger_css.name}",
+        oauth2_redirect_url=f"{root_path}{_swagger_oauth2_redirect_url}",
+        swagger_ui_parameters={
+            **_swagger_ui_params,
+            "customCssUrl": f"{root_path}{_swagger_ui_params['customCssUrl']}",
+        },
+    )
+
+
+async def _swagger_oauth2_redirect(_request: Request) -> HTMLResponse:
+    """Complete Swagger UI's OAuth2 redirect flow."""
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+if _swagger_use_local:
+    app.add_route(_docs_url, _local_swagger_ui, include_in_schema=False)
+    app.add_route(_swagger_oauth2_redirect_url, _swagger_oauth2_redirect, include_in_schema=False)
+
 _startup_trace("FastAPI app created")
 
 
