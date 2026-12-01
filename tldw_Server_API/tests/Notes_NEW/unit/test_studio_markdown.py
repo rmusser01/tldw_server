@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -165,17 +167,15 @@ def test_cues_keep_standalone_code_and_prose_after_a_fence():
     assert render_studio_markdown(payload) == edited  # nosec B101 - pytest assertion
 
 
-@given(
-    st.lists(
-        st.sampled_from(["Why?", "    ## indented", "```md\n## literal\n```", "~~~\n- literal\n~~~"]),
-        min_size=2,
-        max_size=6,
-    )
-)
-def test_rendered_cue_item_boundaries_can_be_read_without_an_existing_sidecar(items):
-    payload = {"meta": {"title": "T"}, "sections": [{"kind": "cue", "title": "Questions", "items": items}]}
-    parsed = studio_payload_from_markdown(render_studio_markdown(payload), template_type="lined", handwriting_mode="off")
-    assert parsed["sections"][0]["items"] == items  # nosec B101 - pytest assertion
+def test_rendered_cue_item_boundaries_can_be_read_without_an_existing_sidecar():
+    item_shapes = ("Why?", "    ## indented", "```md\n## literal\n```", "~~~\n- literal\n~~~")
+    for length in range(2, 7):
+        for items in product(item_shapes, repeat=length):
+            payload = {"meta": {"title": "T"}, "sections": [{"kind": "cue", "title": "Questions", "items": items}]}
+            parsed = studio_payload_from_markdown(
+                render_studio_markdown(payload), template_type="lined", handwriting_mode="off"
+            )
+            assert parsed["sections"][0]["items"] == list(items)  # nosec B101 - pytest assertion
 
 
 def test_preamble_keeps_custom_generated_cue_kind_and_identity():
