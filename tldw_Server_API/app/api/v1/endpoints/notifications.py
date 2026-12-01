@@ -152,6 +152,7 @@ def _notification_stream_payload(row: UserNotificationRow) -> dict:
         "severity": row.severity,
         "link_type": row.link_type,
         "link_id": row.link_id,
+        "link_url": row.link_url,
         "source_job_id": row.source_job_id,
         "source_domain": row.source_domain,
         "source_job_type": row.source_job_type,

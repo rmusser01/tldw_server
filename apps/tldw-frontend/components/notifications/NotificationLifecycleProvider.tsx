@@ -51,6 +51,7 @@ export type NotificationLifecycleContextValue = {
   events: SequencedNotificationEvent[]
   mutationError: unknown | null
   captureAuthority: () => () => boolean
+  refreshUnreadCount: (optimisticDecrement?: boolean) => Promise<void>
   tryAgain: () => Promise<void>
   refreshPermissions: () => Promise<void>
   reportRequestError: (error: unknown) => void
@@ -59,7 +60,7 @@ export type NotificationLifecycleContextValue = {
 
 type NotificationRuntimeSnapshot = Omit<
   NotificationLifecycleContextValue,
-  "connectionVerified" | "captureAuthority" | "tryAgain" | "refreshPermissions" | "reportRequestError" | "reportMutationError"
+  "connectionVerified" | "captureAuthority" | "refreshUnreadCount" | "tryAgain" | "refreshPermissions" | "reportRequestError" | "reportMutationError"
 >
 
 type NotificationLifecycleProviderProps = {
@@ -85,13 +86,11 @@ const initialSnapshot = (scopeKey: string, lifecycleEpoch: number): Notification
   mutationError: null
 })
 
-const unreadIncrementForEvent = (event: NotificationStreamEvent): number => {
-  if (event.event === "notification") return 1
-  if (event.event !== "notifications_coalesced" || !event.payload || typeof event.payload !== "object") {
-    return 0
-  }
-  const count = Number((event.payload as Record<string, unknown>).count ?? 0)
-  return Number.isFinite(count) && count > 0 ? count : 0
+const notificationCursor = (event: NotificationStreamEvent): number => {
+  const payload = event.payload as Record<string, unknown> | null
+  const id = Number(event.id ?? payload?.notification_id ?? payload?.to_event_id ??
+    payload?.latest_event_id ?? payload?.event_id ?? payload?.id)
+  return Number.isSafeInteger(id) && id > 0 ? id : 0
 }
 
 // The stream sends an `event: heartbeat` on open and a `{"heartbeat": true}`
@@ -184,6 +183,9 @@ export function NotificationLifecycleProvider({
   const unsubscribeRef = React.useRef<(() => void) | null>(null)
   const pollTimerRef = React.useRef<ReturnType<typeof setInterval> | null>(null)
   const requestAbortRef = React.useRef<AbortController | null>(null)
+  const refreshUnreadRef = React.useRef<NotificationLifecycleContextValue["refreshUnreadCount"] | null>(null)
+  const refreshUnreadCount = React.useCallback((optimisticDecrement = false) =>
+    refreshUnreadRef.current?.(optimisticDecrement) ?? Promise.resolve(), [])
   const effectSetupSeenRef = React.useRef(false)
   const documentRetiredRef = React.useRef(false)
   // WP-41: built once per mount (a plain useRef argument would re-evaluate
@@ -207,6 +209,7 @@ export function NotificationLifecycleProvider({
 
   const stopWork = React.useCallback(() => {
     streamOpenRef.current = false
+    refreshUnreadRef.current = null
     requestAbortRef.current?.abort()
     requestAbortRef.current = null
     if (pollTimerRef.current !== null) {
@@ -225,7 +228,7 @@ export function NotificationLifecycleProvider({
     ) => {
       if (generation !== generationRef.current) return
       setSnapshot((current) =>
-        current.scopeKey === scopeKey ? update(current) : current
+        generation === generationRef.current && current.scopeKey === scopeKey ? update(current) : current
       )
     },
     [scopeKey]
@@ -280,13 +283,12 @@ export function NotificationLifecycleProvider({
     const requestAbort = new AbortController()
     requestAbortRef.current = requestAbort
 
-    const isCurrent = () => generation === generationRef.current
+    const isCurrent = () => generation === generationRef.current && !requestAbort.signal.aborted
     const canBeActive = () =>
       streamOpenRef.current && unreadCurrentRef.current && cursorCurrentRef.current
 
-    // WP-41: the unread poll is a degraded fallback. While the stream is open
-    // and the bootstrap reads are in, the SSE events carry every change; the
-    // interval only runs while that is not true, and re-clears on reopen.
+    // The interval is a degraded fallback. A healthy stream only reads the
+    // unread total when notifications or the user's inbox actions change it.
     const startPolling = () => {
       if (pollTimerRef.current !== null) return
       if (terminalGenerationRef.current === generation) return
@@ -298,14 +300,64 @@ export function NotificationLifecycleProvider({
       pollTimerRef.current = null
     }
 
+    let unreadRevision = 0
+    let unreadRequest: Promise<void> | undefined
+    const readCurrentCount = async () => {
+      try {
+        while (isCurrent()) {
+          const revision = unreadRevision
+          try {
+            const result = await getUnreadCount({ signal: requestAbort.signal })
+            if (!isCurrent()) return
+            if (revision !== unreadRevision) continue
+            unreadCurrentRef.current = true
+            const unreadCount = Math.max(0, Number(result?.unread_count) || 0)
+            const active = canBeActive()
+            updateCurrent(generation, (current) => {
+              const state = active && current.state === "degraded"
+                ? reduceNotificationLifecycle(current.state, { type: "open" }) as ExposedNotificationState
+                : current.state
+              if (current.unreadCount === unreadCount && current.state === state) return current
+              return { ...current, state, unreadCount, updatedAt: Date.now() }
+            })
+            if (active) stopPolling()
+          } catch (error) {
+            if (!isCurrent()) return
+            if (revision !== unreadRevision && classifyNotificationError(error).kind === "retry") continue
+            unreadCurrentRef.current = false
+            if (applyFailure(error, generation) === "retry") startPolling()
+          }
+          return
+        }
+      } finally {
+        unreadRequest = undefined
+      }
+    }
+    const readUnread = () => unreadRequest ??= readCurrentCount()
+    const refreshUnread = (optimisticDecrement = false) => {
+      if (optimisticDecrement) {
+        updateCurrent(generation, (current) => ({
+          ...current, unreadCount: Math.max(0, current.unreadCount - 1), updatedAt: Date.now()
+        }))
+      }
+      unreadRevision += 1
+      // Deliveries in the same burst share a count request. If they arrive
+      // during a read, the revision forces a fresh snapshot before publishing.
+      return Promise.resolve().then(readUnread)
+    }
+    refreshUnreadRef.current = refreshUnread
+
     const openStream = (cursor: number) => {
       if (!isCurrent() || terminalGenerationRef.current === generation || unsubscribeRef.current) {
         return
       }
+      let lastNotificationId = cursor
+      let awaitingOpeningHeartbeat = true
       const unsubscribe = subscribeNotificationsStream({
         after: cursor,
         onOpen: () => {
           if (!isCurrent()) return
+          awaitingOpeningHeartbeat = true
           streamOpenRef.current = true
           updateCurrent(generation, (current) => ({
             ...current,
@@ -328,7 +380,22 @@ export function NotificationLifecycleProvider({
           if (outcome !== "terminal") startPolling()
         },
         onEvent: (event) => {
-          if (!isCurrent() || isHeartbeat(event)) return
+          if (!isCurrent()) return
+          if (isHeartbeat(event)) {
+            // Count and cursor are separate bootstrap reads. Confirm at the
+            // server's opening frame, and ignore its periodic data keepalives.
+            if (event.event === "heartbeat" && awaitingOpeningHeartbeat) {
+              awaitingOpeningHeartbeat = false
+              void refreshUnread()
+            }
+            return
+          }
+          const notification = event.event === "notification"
+          const changesUnread = notification || event.event === "notifications_coalesced" ||
+            event.event === "reset_required"
+          const id = changesUnread ? notificationCursor(event) : 0
+          if (id && id <= lastNotificationId && event.event !== "reset_required") return
+          lastNotificationId = Math.max(lastNotificationId, id)
           updateCurrent(generation, (current) => {
             const sequence = current.eventSequence + 1
             return {
@@ -336,10 +403,13 @@ export function NotificationLifecycleProvider({
               latestEvent: event,
               eventSequence: sequence,
               events: [...current.events, { sequence, event }].slice(-MAX_BUFFERED_EVENTS),
-              unreadCount: current.unreadCount + unreadIncrementForEvent(event),
+              unreadCount: current.unreadCount + (notification && id ? 1 : 0),
               updatedAt: Date.now()
             }
           })
+          // Individual and coalesced deliveries can include already-read rows.
+          // Only the unread endpoint supplies the account's exact total.
+          if (changesUnread) void refreshUnread()
         }
       })
       if (!isCurrent() || terminalGenerationRef.current === generation) {
@@ -349,72 +419,13 @@ export function NotificationLifecycleProvider({
       unsubscribeRef.current = unsubscribe
     }
 
-    try {
-      const result = await getUnreadCount({ signal: requestAbort.signal })
-      if (!isCurrent()) return
-      unreadCurrentRef.current = true
-      updateCurrent(generation, (current) => ({
-        ...current,
-        unreadCount: Math.max(0, Number(result?.unread_count) || 0),
-        updatedAt: Date.now()
-      }))
-    } catch (error) {
-      if (!isCurrent()) return
-      if (applyFailure(error, generation) === "terminal") return
-    }
-
-    let cursor = 0
-    try {
-      const latest = await listNotifications({
-        limit: 1,
-        offset: 0,
-        include_archived: false,
-        signal: requestAbort.signal
-      })
-      if (!isCurrent()) return
-      cursor = latest.items.reduce(
-        (maximum, item) => Math.max(maximum, Number(item.id) || 0),
-        0
-      )
-      cursorCurrentRef.current = true
-    } catch (error) {
-      if (!isCurrent()) return
-      if (applyFailure(error, generation) === "terminal") return
-    }
-
-    if (!isCurrent()) return
-    if (cursorCurrentRef.current) openStream(cursor)
-    if (terminalGenerationRef.current === generation) return
-
     let pollInFlight = false
     const pollNotificationState = async () => {
       if (pollInFlight) return
       pollInFlight = true
       try {
-        try {
-          const result = await getUnreadCount({ signal: requestAbort.signal })
-          if (!isCurrent()) return
-          unreadCurrentRef.current = true
-          updateCurrent(generation, (current) => ({
-            ...current,
-            state:
-              canBeActive() && current.state === "degraded"
-                ? (reduceNotificationLifecycle(current.state, {
-                    type: "open"
-                  }) as ExposedNotificationState)
-                : current.state,
-            unreadCount: Math.max(0, Number(result?.unread_count) || 0),
-            updatedAt: Date.now()
-          }))
-          // WP-41: bootstrap data plus an open stream ends the degraded poll.
-          if (canBeActive()) stopPolling()
-        } catch (error) {
-          if (!isCurrent()) return
-          unreadCurrentRef.current = false
-          if (applyFailure(error, generation) === "terminal") return
-        }
-
-        if (!cursorCurrentRef.current && terminalGenerationRef.current !== generation) {
+        await readUnread()
+        if (isCurrent() && !cursorCurrentRef.current) {
           try {
             const latest = await listNotifications({
               limit: 1,
@@ -439,7 +450,8 @@ export function NotificationLifecycleProvider({
       }
     }
 
-    if (terminalGenerationRef.current !== generation && !canBeActive()) {
+    await pollNotificationState()
+    if (isCurrent() && !canBeActive()) {
       // WP-41: the poll only starts when the stream is not yet (or no longer)
       // delivering; onOpen or the next successful read clears it.
       startPolling()
@@ -640,13 +652,14 @@ export function NotificationLifecycleProvider({
         events: projected.events,
         mutationError: projected.mutationError,
         captureAuthority,
+        refreshUnreadCount,
         tryAgain: startWork,
         refreshPermissions: startWork,
         reportRequestError,
         reportMutationError
       }
     },
-    [captureAuthority, connectionVerified, missingConfiguredAuth, scopeKey, snapshot, reportMutationError, reportRequestError, startWork, unverifiedState]
+    [captureAuthority, connectionVerified, missingConfiguredAuth, refreshUnreadCount, scopeKey, snapshot, reportMutationError, reportRequestError, startWork, unverifiedState]
   )
 
   return (

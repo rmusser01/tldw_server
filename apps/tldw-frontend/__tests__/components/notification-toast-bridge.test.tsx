@@ -108,6 +108,11 @@ describe("NotificationToastBridge", () => {
         variant: "info"
       })
     )
+    act(() => onEvent?.({
+      event: "notification", id: 51, payload: { notification_id: 51, title: "Deep research completed" }
+    }))
+    await act(async () => vi.advanceTimersByTimeAsync(800))
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
     expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
   })

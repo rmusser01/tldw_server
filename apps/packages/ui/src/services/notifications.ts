@@ -97,6 +97,27 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
 }
 
+export function notificationItemFromStream(payload: unknown): NotificationItem | null {
+  if (!isRecord(payload)) return null
+  const rawId = payload.notification_id ?? payload.event_id
+  if (typeof rawId !== "string" && typeof rawId !== "number") return null
+  const id = Number(rawId)
+  if (!Number.isSafeInteger(id) || id <= 0) return null
+  return {
+    id,
+    kind: String(payload.kind ?? "notification"),
+    title: String(payload.title ?? "Notification"),
+    message: String(payload.message ?? ""),
+    severity: String(payload.severity ?? "info"),
+    created_at: String(payload.created_at ?? new Date().toISOString()),
+    read_at: null,
+    dismissed_at: null,
+    link_type: typeof payload.link_type === "string" ? payload.link_type : null,
+    link_id: typeof payload.link_id === "string" ? payload.link_id : null,
+    link_url: typeof payload.link_url === "string" ? payload.link_url : null
+  }
+}
+
 const toNumber = (value: unknown): number | undefined => {
   const next = typeof value === "number" ? value : Number(value)
   return Number.isFinite(next) ? next : undefined
