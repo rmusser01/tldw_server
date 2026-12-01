@@ -176,11 +176,6 @@ def _start_refresh(token: _Token, invalidations: int, database_url: str, auth_mo
 
 def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     """The ids and keys, refreshed when due, and, on an event loop, how long the pending first read has run."""
-    current = _current_key()
-    if current is None or current[0] == "single_user":
-        return frozenset(), (), None
-    auth_mode, database_url, generation = current
-    cache_key = (auth_mode, database_url)
     on_loop = _on_event_loop()
     called_at = _monotonic()
     waited_on: _Token | None = None
@@ -188,6 +183,11 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     # Off the loop a second round follows a wait that left the snapshot due: the read it waited for was invalidated
     # while it ran (a lock set in this process), so one more read makes that lock visible to this caller.
     for _round in range(2):
+        current = _current_key()  # read again after a wait: the settings may have been reloaded meanwhile
+        if current is None or current[0] == "single_user":
+            return frozenset(), (), None
+        auth_mode, database_url, generation = current
+        cache_key = (auth_mode, database_url)
         now = _monotonic()
         token: _Token | None = None
         target: _Token | None = None
@@ -196,9 +196,12 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
             if _state.key != cache_key:
                 _state.clear(cache_key, generation)
                 _state.first_read_started_at = now  # the refresh started below is this key's first read
+                timed_out = False  # a wait of the first round was for another key's read
             elif _state.generation != generation:
                 _state.generation = generation
                 _state.invalidate()
+            # A read that finished between a timed-out wait and this round was not late after all.
+            timed_out = timed_out and _state.first_read_started_at is not None
             if _due(now):
                 running = _state.refreshing
                 if running is None or now - running[0] >= BLOCKED_OWNER_CACHE_SECONDS:  # none, or hung a whole period
