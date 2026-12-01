@@ -8799,36 +8799,34 @@ class CollectionsDatabase:
             for row in batch
         }
 
+    def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
+        """Delete each page only while the selected owner, status and original deadline still apply."""
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        column = "retention_until" if grace_days is None else "deleted_at"
+        removed = 0
+        with backend.transaction() as conn:
+            for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                pairs = ", ".join(["(?, ?)"] * len(batch))
+                params = [self.user_id]
+                for row in batch:
+                    params.extend((row["id"], row["deadline"]))
+                result = backend.execute(
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    params,
+                    connection=conn,
+                )
+                removed += int(result.rowcount or 0)
+        return removed
+
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""
         now = _utcnow_iso()
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            r1 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until::timestamptz <= ?",
-                (self.user_id, now),
-            )
-            try:
-                r2 = self.backend.execute(
-                    "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND (NOW() - deleted_at::timestamptz) >= INTERVAL '30 days'",
-                    (self.user_id,),
-                )
-                return int((r1.rowcount or 0) + (r2.rowcount or 0))
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                return int(r1.rowcount or 0)
-        # Hard delete those with retention_until past
-        r1 = self.backend.execute(
-            "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (self.user_id, now),
-        )
-        # Soft-deleted older than 30 days
+        backend = self.backend
+        removed = self._delete_due_outputs(backend, now, None)
         try:
-            r2 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= 30",
-                (self.user_id, now),
-            )
-            return int((r1.rowcount or 0) + (r2.rowcount or 0))
+            return removed + self._delete_due_outputs(backend, now, 30)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return int(r1.rowcount or 0)
+            return removed
 
     # ------------------------
     # File artifacts API
