@@ -262,7 +262,7 @@ def test_new_owner_process_repairs_lookup_index_and_warm_opens_skip_global_lock(
 
 
 @pytest.mark.integration
-def test_historical_schema_preserves_books_and_repairs_escaped_json_keys(shared_store, monkeypatch):
+def test_historical_schema_preserves_books_and_repairs_escaped_json_keys(shared_store):
 
     db = CollectionsDatabase.from_backend("101", shared_store)
     old = db.create_audiobook_project(
@@ -274,8 +274,6 @@ def test_historical_schema_preserves_books_and_repairs_escaped_json_keys(shared_
     )
     shared_store.execute("DROP INDEX idx_audiobook_projects_pending_id")
     shared_store.execute("ALTER TABLE audiobook_projects DROP COLUMN project_id_checked_at")
-    schema_once.reset("collections")
-    monkeypatch.setattr(CollectionsDatabase, "_bootstrapped_backend_targets", set())
     upgraded = CollectionsDatabase.from_backend("101", shared_store)
     assert upgraded.get_audiobook_project_by_project_id("escaped-legacy") == replace(old, project_id="escaped-legacy")  # nosec B101
 
@@ -302,5 +300,43 @@ def test_failed_schema_migration_can_be_retried_with_one_connection(pg_database_
         reopened = CollectionsDatabase.from_backend("202", backend)
         assert reopened.list_audiobook_projects() == []  # nosec B101
         assert attempts == ["101", "202"]  # nosec B101
+    finally:
+        backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_in_place_legacy_sqlite_restore_retains_public_audiobook_lookup(tmp_path):
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.DB_Backups import restore_sqlite_database_file
+
+    live = tmp_path / "live.sqlite"
+    archive = tmp_path / "archived.sqlite"
+    backend = DatabaseBackendFactory.create_backend(
+        DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(live))
+    )
+    try:
+        db = CollectionsDatabase.from_backend("101", backend)
+        book = db.create_audiobook_project(
+            project_id=None,
+            title="Restored",
+            source_ref=None,
+            status="draft",
+            settings_json='{"project_id":"recover-me"}',
+        )
+        restore_sqlite_database_file(source_db_path=str(live), target_db_path=str(archive))
+        with sqlite3.connect(archive) as archived:
+            archived.execute("DROP INDEX idx_audiobook_projects_pending_id")
+            archived.execute("ALTER TABLE audiobook_projects DROP COLUMN project_id_checked_at")
+        for _ in range(2):
+            db = CollectionsDatabase.from_backend("101", backend)
+        assert db.get_audiobook_project_by_project_id("recover-me").id == book.id  # nosec B101
+        inode = live.stat().st_ino
+        restore_sqlite_database_file(source_db_path=str(archive), target_db_path=str(live))
+        assert live.stat().st_ino == inode  # nosec B101
+        reopened = CollectionsDatabase.from_backend("101", backend)
+        assert reopened.get_audiobook_project_by_project_id("recover-me").id == book.id  # nosec B101
+        assert reopened.update_audiobook_project_status(book.id, status="ready", settings_json="{}").status == "ready"  # nosec B101
     finally:
         backend.get_pool().close_all()

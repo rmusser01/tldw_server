@@ -1381,17 +1381,20 @@ class CollectionsDatabase:
         return key
 
     @staticmethod
-    def _postgres_can_migrate(backend: DatabaseBackend) -> bool:
-        """Use effective table ownership, including inherited pg_database_owner authority."""
+    def _postgres_schema_state(backend: DatabaseBackend) -> tuple[bool, bool]:
+        """Read effective migration authority and the current audiobook upgrade marker together."""
         row = backend.execute(
             "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
             "THEN has_schema_privilege(current_user,'public','CREATE') "
             "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate"
+            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+            "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
         ).first
-        if not row or type(row.get("can_migrate")) is not bool:
+        if not row or type(row.get("can_migrate")) is not bool or type(row.get("audiobook_revision")) is not bool:
             raise DatabaseError("Collections PostgreSQL schema authority is unavailable")
-        return row["can_migrate"]
+        if not row["can_migrate"] and not row["audiobook_revision"]:
+            raise DatabaseError("Collections PostgreSQL audiobook identifiers require owner migration")
+        return row["can_migrate"], row["audiobook_revision"]
 
     @staticmethod
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
@@ -1479,18 +1482,24 @@ class CollectionsDatabase:
         table, so a database holding only part of the schema is rebuilt instead
         of being accepted. ``audio_studio_idempotency_keys`` is the last table
         the routine creates. Failures propagate to :func:`ensure_once`, which
-        logs them and rebuilds.
+        logs them and rebuilds. The pending-audiobook index also distinguishes a
+        restored pre-upgrade snapshot that already had every required table.
         """
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
-            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
+            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?)) "
+            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
             (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
+        return (
+            found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+            and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
+            and "idx_audiobook_projects_pending_id" in found
+        )
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self._create_schema_tables()
@@ -1561,9 +1570,10 @@ class CollectionsDatabase:
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            if self._postgres_can_migrate(backend):
+            can_migrate, audiobook_revision = self._postgres_schema_state(backend)
+            if can_migrate:
                 key = self._backend_target_key(backend)
-                if key is None or key not in type(self)._bootstrapped_backend_targets:
+                if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
                     self._migrate_postgres_schema(backend)
                     if key:
                         type(self)._bootstrapped_backend_targets.add(key)
@@ -1871,7 +1881,8 @@ class CollectionsDatabase:
         """Create tables if they do not already exist."""
         backend = self.backend
         if backend.backend_type == BackendType.POSTGRESQL:
-            if self._postgres_can_migrate(backend):
+            can_migrate, _ = self._postgres_schema_state(backend)
+            if can_migrate:
                 self._migrate_postgres_schema(backend)
             else:
                 self._validate_postgres_runtime_schema(backend)

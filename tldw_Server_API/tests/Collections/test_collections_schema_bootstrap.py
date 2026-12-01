@@ -109,7 +109,7 @@ def test_cached_postgres_adapter_does_not_write_sqlite_fts(
     )
     monkeypatch.setattr(CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     key = "cached-postgres-fts-probe"
-    monkeypatch.setattr(CollectionsDatabase, "_postgres_can_migrate", staticmethod(lambda _backend: True))
+    monkeypatch.setattr(CollectionsDatabase, "_postgres_schema_state", staticmethod(lambda _backend: (True, True)))
     monkeypatch.setattr(CollectionsDatabase, "_backend_target_key", lambda self, _backend: key)
     CollectionsDatabase._bootstrapped_backend_targets.add(key)
     try:

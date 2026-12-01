@@ -23,7 +23,8 @@ _COLLECTIONS_AUTHORITY_SQL = (
     "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
     "THEN has_schema_privilege(current_user,'public','CREATE') "
     "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate"
+    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
 )
 
 
@@ -99,7 +100,7 @@ class _FakeBackend:
             return QueryResult(rows=[{"ready": True}], rowcount=1)
         if query == _COLLECTIONS_AUTHORITY_SQL:
             self.authority_probes.append(query)
-            return QueryResult(rows=[{"can_migrate": True}], rowcount=1)
+            return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
         self.execute_calls.append((query, params, connection))
         if connection is not None:
             return QueryResult(rows=[{"backend": self.label}], rowcount=1)
@@ -444,7 +445,7 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
                 return QueryResult(rows=[{"ready": True}], rowcount=1)
             if query == _COLLECTIONS_AUTHORITY_SQL:
                 backend.authority_probes.append(query)
-                return QueryResult(rows=[{"can_migrate": True}], rowcount=1)
+                return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
             backend.execute_calls.append((query, params, connection))
             if "COUNT(*) AS cnt FROM output_templates" in query:
                 if backend is old_backend:
