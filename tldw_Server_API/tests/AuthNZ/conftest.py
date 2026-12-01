@@ -1402,6 +1402,15 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     except Exception as _diag_e:
         logger.warning(f"AuthNZ test fixture diagnostics failed: {_diag_e}")
     with TestClient(_app) as client:
+        # The app's provider-override refresh service asks for the AuthNZ pool on the app's loop every 5 seconds.
+        # get_db_pool() then closes the pool a fixture or test holds on the test loop and builds another, so a
+        # statement in flight dies 60 seconds later and later ones see a closed pool (TASK-15684). Stop it here,
+        # on its own loop; the app's shutdown calls the same function again and finds nothing to stop.
+        from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+            shutdown_llm_provider_override_recovery,
+        )
+
+        client.portal.call(shutdown_llm_provider_override_recovery)
         yield client, db_name
 
     # 8. Cleanup: reset singletons again
