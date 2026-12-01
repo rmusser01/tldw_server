@@ -431,20 +431,24 @@ def test_parent_selection_matches_position_priority_with_bounded_work(
     if shape == "overlap":
         paragraphs.extend([span(11, 13, ["Broad", "Repeated"]), span(9, 10, ["Another", "Repeated"])])
     reads = []
+    parent_updates = []
     execute = db._execute_with_connection
 
     def count_structure_reads(conn, sql, params=None):
         query = " ".join(sql.lower().split())
         if query.startswith("select") and "from documentstructureindex" in query:
             reads.append(query)
+        if query.startswith("update documentstructureindex set parent_id"):
+            parent_updates.append(query)
         return execute(conn, sql, params)
 
     with monkeypatch.context() as instrumentation:
         instrumentation.setattr(db, "_execute_with_connection", count_structure_reads)
         media_id = ingest(db, headers + paragraphs)
     record_property("structure_reads", len(reads))
+    record_property("section_parent_updates", len(parent_updates))
     record_property("offset_conversions", conversions)
-    assert len(reads) <= 1, reads[:3]  # nosec B101
+    assert not reads and not parent_updates  # nosec B101
     assert conversions < 12 * len(paragraphs), conversions  # nosec B101
     rows = indexed_rows(db, media_id)
     sections = {r["id"]: r for r in rows if r["kind"] == "section"}
@@ -517,27 +521,33 @@ def test_caller_can_catch_failed_structure_write_and_commit_other_work(structure
     assert db.lookup_section_for_offset(other, 0)["title"] == "Other"  # nosec B101
 
 
-def test_mounted_reprocess_replaces_full_structure_and_rolls_back_failed_index(structure_store, monkeypatch):
+def mounted_reprocess_client(db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
     from tldw_Server_API.app.api.v1.endpoints.media import reprocess
-    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
     from tldw_Server_API.tests.Media.test_media_reprocess_endpoint import _principal_override
 
-    db = structure_store
-    mid = ingest(db, [span(0, 21, ["Before"])])
     app = FastAPI()
     app.include_router(reprocess.router, prefix="/api/v1/media")
     app.dependency_overrides[reprocess.get_request_user] = lambda: reprocess.User(id=41, username="reader")
     app.dependency_overrides[reprocess.get_media_db_for_user] = lambda: db
     app.dependency_overrides[get_auth_principal] = _principal_override()
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_mounted_reprocess_replaces_full_structure_and_rolls_back_failed_index(structure_store, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints.media import reprocess
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    db = structure_store
+    mid = ingest(db, [span(0, 21, ["Before"])])
     result = [span(0, 18, ["First"], text="replacement body")]
     monkeypatch.setattr(reprocess._Chunking, "improved_chunking_process", lambda *_args, **_kwargs: result)
     request = {"perform_chunking": True, "chunk_method": "sentences", "chunk_size": 10, "generate_embeddings": False}
     url = f"/api/v1/media/{mid}/reprocess"
-    with TestClient(app) as http:
+    with mounted_reprocess_client(db) as http:
         reply = http.post(url, json=request)
         assert reply.status_code == 200, reply.text  # nosec B101
         assert db.lookup_section_for_offset(mid, 0)["title"] == "First"  # nosec B101
@@ -559,6 +569,93 @@ def test_mounted_reprocess_replaces_full_structure_and_rolls_back_failed_index(s
         result.clear()
         assert http.post(url, json=request).status_code == 200  # nosec B101
     assert indexed_rows(db, mid) == []  # nosec B101
+
+
+def test_mounted_plain_chunker_publishes_paragraph_offsets(structure_store):
+    db = structure_store
+    content = "Some words about apples. Next come pears. Plums and cherries follow."
+    mid = ingest(db, [span(0, 12, ["Obsolete"])], content=content)
+    with mounted_reprocess_client(db) as http:
+        result = http.post(
+            f"/api/v1/media/{mid}/reprocess",
+            json={"chunk_method": "words", "chunk_size": 4, "chunk_overlap": 1, "generate_embeddings": False},
+        )
+    assert result.status_code == 200, result.text  # nosec B101
+    chunks = db.execute_query(
+        "SELECT start_char, end_char FROM UnvectorizedMediaChunks WHERE media_id = ? ORDER BY chunk_index", (mid,)
+    ).fetchall()
+    assert len(chunks) > 1 and chunks[0]["start_char"] == 0  # nosec B101
+    assert [(r["kind"], r["parent_id"], r["start_char"], r["end_char"]) for r in indexed_rows(db, mid)] == [  # nosec B101
+        ("paragraph", None, ch["start_char"], ch["end_char"]) for ch in chunks
+    ]
+
+
+def test_quote_and_explicit_paragraph_kinds_keep_their_parent(structure_store):
+    db = structure_store
+    mid = ingest(db, [
+        span(0, 30, ["Heading"], "heading"),
+        span(2, 8, kind="quote"),
+        span(12, 19, kind="paragraph"),
+        span(21, 25, kind="table"),
+    ])
+    rows = indexed_rows(db, mid)
+    assert [(r["start_char"], r["end_char"], r["parent_id"]) for r in rows if r["kind"] == "paragraph"] == [  # nosec B101
+        (2, 8, rows[0]["id"]), (12, 19, rows[0]["id"])
+    ]
+
+
+def test_literal_slash_heading_is_distinct_from_a_nested_path(structure_store):
+    from tldw_Server_API.app.api.v1.endpoints.media import navigation
+
+    db = structure_store
+    content = "# Input / Output\n\nLiteral title.\n\n# Input\n\n## Output\n\nNested title.\n"
+    mid = ingest(db, [span(0, 12, ["Obsolete"])], content=content)
+    with mounted_reprocess_client(db) as http:
+        response = http.post(
+            f"/api/v1/media/{mid}/reprocess",
+            json={
+                "hierarchical_chunking": True, "chunk_method": "words", "chunk_size": 18,
+                "chunk_overlap": 1, "generate_embeddings": False,
+            },
+        )
+    assert response.status_code == 200, response.text  # nosec B101
+    for nodes in (
+        navigation._extract_document_structure_nodes(mid, db),
+        navigation._extract_chunk_metadata_nodes(mid, db),
+    ):
+        by_title = {node["title"]: node for node in nodes}
+        assert set(by_title) == {"Input / Output", "Input", "Output"}  # nosec B101
+        assert by_title["Input / Output"]["parent_id"] is None  # nosec B101
+        assert by_title["Output"]["parent_id"] == by_title["Input"]["id"]  # nosec B101
+    assert db.lookup_section_for_offset(mid, content.index("Literal"))["title"] == "Input / Output"  # nosec B101
+    assert db.lookup_section_for_offset(mid, content.index("Nested"))["title"] == "Output"  # nosec B101
+
+
+def test_legacy_slash_path_without_structured_ancestry_keeps_its_levels(structure_store):
+    db = structure_store
+    mid = ingest(db, [span(0, 10, "Legacy/Child")])
+    root, child, paragraph = indexed_rows(db, mid)
+    assert (root["path"], child["path"], paragraph["path"]) == ("Legacy", "Legacy / Child", "Legacy / Child")  # nosec B101
+    assert child["parent_id"] == root["id"] and paragraph["parent_id"] == child["id"]  # nosec B101
+
+
+def test_mounted_sqlite_structure_trigger_failure_returns_the_safe_storage_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAG_ENABLE_STRUCTURE_INDEX", "1")
+    db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="41")
+    try:
+        mid = ingest(db, [span(0, 12, ["Original"])])
+        before = indexed_rows(db, mid)
+        db.execute_query(
+            "CREATE TRIGGER reject_structure BEFORE DELETE ON DocumentStructureIndex "
+            "BEGIN SELECT RAISE(ABORT, 'private-marker'); END", commit=True
+        )
+        with mounted_reprocess_client(db) as http:
+            result = http.post(f"/api/v1/media/{mid}/reprocess", json={"generate_embeddings": False})
+        assert result.status_code == 500  # nosec B101
+        assert result.json() == {"detail": "Failed to update media chunks"}  # nosec B101
+        assert indexed_rows(db, mid) == before  # nosec B101
+    finally:
+        db.close_connection()
 
 
 def test_incremental_append_keeps_existing_navigation_and_invalid_replacement_rolls_back(structure_store):

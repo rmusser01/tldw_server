@@ -13,20 +13,24 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import chunk_section_path
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
-def _insert_record(db, conn, media_id: int, record: dict[str, Any], now: str) -> None:
+def _insert_record(db, conn, media_id: int, record: dict[str, Any], now: str, *, return_id: bool = False) -> int | None:
     """Write one section or paragraph on the caller's connection."""
-    db._execute_with_connection(
-        conn,
-        """
+    sql = """
         INSERT INTO DocumentStructureIndex (
             media_id, parent_id, kind, level, title, start_char, end_char,
             order_index, path, created_at, last_modified, version, client_id, deleted
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
+        """
+    if return_id and db.backend_type == BackendType.POSTGRESQL:
+        sql += " RETURNING id"
+    cursor = db._execute_with_connection(
+        conn,
+        sql,
         (
             media_id,
             record.get("parent_id"),
@@ -44,25 +48,16 @@ def _insert_record(db, conn, media_id: int, record: dict[str, Any], now: str) ->
             0 if db.backend_type == BackendType.SQLITE else False,
         ),
     )
-
-
-def _path_parts(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        parts = value.split(" > ") if " > " in value else value.split("/")
-    elif isinstance(value, (list, tuple)):
-        parts = [str(part) for part in value]
-    else:
-        parts = [str(value)]
-    return [part.strip() for part in parts if part.strip()]
+    if not return_id:
+        return None
+    return int(cursor.fetchone()["id"] if db.backend_type == BackendType.POSTGRESQL else cursor.lastrowid)
 
 
 def _structure_from_chunks(
     chunks: list[dict[str, Any]], text_field: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect each canonical heading prefix and preserve original paragraph order."""
-    sections: dict[str, dict[str, Any]] = {}
+    sections: dict[tuple[str, ...], dict[str, Any]] = {}
     paragraphs: list[dict[str, Any]] = []
     for chunk in chunks:
         if not isinstance(chunk, dict) or chunk.get(text_field) is None:
@@ -72,35 +67,32 @@ def _structure_from_chunks(
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
         metadata = chunk.get("metadata")
-        parts = (
-            _path_parts(metadata.get("section_path") or metadata.get("ancestry_titles"))
-            if isinstance(metadata, dict)
-            else []
-        )
-        path: str | None = None
+        parts = chunk_section_path(metadata)
+        key: tuple[str, ...] = ()
         for depth, title in enumerate(parts, 1):
-            parent = path
-            path = f"{parent} / {title}" if parent else title
-            if path in sections:
-                section = sections[path]
+            key += (title,)
+            if key in sections:
+                section = sections[key]
                 section["start_char"] = min(start, section["start_char"])
                 section["end_char"] = max(end, section["end_char"])
             else:
-                sections[path] = {
+                sections[key] = {
                     "level": depth,
                     "title": title,
-                    "path": path,
-                    "parent_path": parent,
+                    "path": " / ".join(key),
+                    "parts": key,
                     "start_char": start,
                     "end_char": end,
                     "order_index": len(sections),
                 }
-        kind = chunk.get("chunk_type")
-        if isinstance(kind, str) and kind.lower() in ("text", "list", "code"):
+        kind = chunk.get("chunk_type") or (metadata.get("chunk_type") if isinstance(metadata, dict) else None)
+        if kind is None or (
+            isinstance(kind, str) and kind.strip().lower() in ("", "text", "paragraph", "list", "code", "quote")
+        ):
             paragraphs.append(
                 {
                     "kind": "paragraph",
-                    "path": path,
+                    "path": sections[key]["path"] if key else None,
                     "order_index": len(paragraphs),
                     "start_char": start,
                     "end_char": end,
@@ -110,7 +102,7 @@ def _structure_from_chunks(
 
 
 def _parents_at_offsets(ranked_sections, offsets: Iterable[int]) -> dict[int, int]:
-    """Sweep half-open ranges once. The first covering row in database priority order wins."""
+    """Sweep half-open ranges once. The first covering row in RAG navigation priority order wins."""
     by_start = sorted(enumerate(ranked_sections), key=lambda item: item[1]["start_char"])
     active: list[tuple[int, int, int]] = []
     parents: dict[int, int] = {}
@@ -165,26 +157,14 @@ def replace_chunk_structure(db, conn, media_id: int, chunks: list[dict[str, Any]
     sections, paragraphs = _structure_from_chunks(chunks, text_field)
     db._execute_with_connection(conn, "DELETE FROM DocumentStructureIndex WHERE media_id = ?", (media_id,))
     now = db._get_current_utc_timestamp_str()
-    parents: dict[int, int] = {}
-    if sections:
-        for section in sections:
-            _insert_record(db, conn, media_id, section, now)
-        rows = db._execute_with_connection(
-            conn,
-            "SELECT id, path, start_char, end_char FROM DocumentStructureIndex "
-            "WHERE media_id = ? AND deleted = FALSE AND kind IN ('section','header') "
-            "ORDER BY COALESCE(level, 0) DESC, start_char DESC, id ASC",
-            (media_id,),
-        ).fetchall()
-        by_path = {row["path"]: row["id"] for row in rows}
-        for section in sections:
-            if section["parent_path"] is not None:
-                db._execute_with_connection(
-                    conn,
-                    "UPDATE DocumentStructureIndex SET parent_id = ? WHERE media_id = ? AND id = ?",
-                    (by_path[section["parent_path"]], media_id, by_path[section["path"]]),
-                )
-        parents = _parents_at_offsets(rows, (p["start_char"] for p in paragraphs))
+    section_ids: dict[tuple[str, ...], int] = {}
+    for section in sections:
+        parts = section["parts"]
+        section["parent_id"] = section_ids.get(parts[:-1])
+        section["id"] = _insert_record(db, conn, media_id, section, now, return_id=True)
+        section_ids[parts] = section["id"]
+    ranked = sorted(sections, key=lambda row: (-row["level"], -row["start_char"], row["id"]))
+    parents = _parents_at_offsets(ranked, (p["start_char"] for p in paragraphs)) if ranked else {}
     for paragraph in paragraphs:
         paragraph["parent_id"] = parents.get(paragraph["start_char"])
         _insert_record(db, conn, media_id, paragraph, now)
