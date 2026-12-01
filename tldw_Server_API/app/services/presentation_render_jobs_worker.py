@@ -187,15 +187,27 @@ def _resolve_render_output(
         with CollectionsDatabase.for_user(str(user_id)) as db, guard:
             artifact = _find_render(db, job_id, key, presentation_id, version, output_format, check_legacy=check_legacy)
             if artifact is None:
+                legacy_key = f"legacy-presentation-render:{job_id}:{presentation_id}:{version}:{output_format}"
+                removed_token = db.get_removed_presentation_render_token(key, legacy_key if check_legacy else None)
+                if removed_token is not None:
+                    finish_render_registration(
+                        output_dir, presentation_id, version, output_format, identity, None, removed_file_token=removed_token,
+                    )
+                    raise PresentationRenderJobError("presentation_render_output_removed")
                 if register is None:
                     return None
                 artifact = register(db)
             filename = db.resolve_output_storage_path(artifact.storage_path)
             finish_render_registration(output_dir, presentation_id, version, output_format, identity, filename)
             try:
-                db.get_output_artifact(artifact.id)
+                current = db.get_output_artifact(artifact.id)
             except KeyError as exc:
                 raise PresentationRenderJobError("presentation_render_output_removed") from exc
+            # SQLite can immediately reuse an ID after a physical DELETE.
+            if (current.job_id, current.idempotency_key) != (artifact.job_id, artifact.idempotency_key) or (
+                db.resolve_output_storage_path(current.storage_path) != filename
+            ):
+                raise PresentationRenderJobError("presentation_render_output_removed")
             if not (output_dir / filename).is_file():
                 raise PresentationRenderJobError("presentation_render_output_missing")
             return artifact.id

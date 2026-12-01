@@ -186,7 +186,8 @@ def _render_reservation(
 
 
 def finish_render_registration(
-    output_root: Path, presentation_id: str, version: int, fmt: str, job_id: int | str, registered_filename: str,
+    output_root: Path, presentation_id: str, version: int, fmt: str, job_id: int | str,
+    registered_filename: str | None, *, removed_file_token: str | None = None,
 ) -> None:
     """Release unregistered bytes and the reservation once Collections confirms the winning output."""
     prefix, pending = _render_reservation(output_root, presentation_id, version, fmt, job_id)
@@ -196,7 +197,7 @@ def finish_render_registration(
         token = _pending_render_token(pending)
         if token is not None:
             candidate = output_root / f"{prefix}-{token}.{fmt}"
-            if candidate.name != registered_filename:
+            if candidate.name != registered_filename and token != removed_file_token:
                 candidate.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
 
@@ -1120,7 +1121,11 @@ def render_presentation_video(
         try:
             with FileLock(output_root / ".presentation-render" / "publication.lock"):
                 token = _pending_render_token(pending_path) if pending_path is not None else None
-                if token is None:
+                # A missing reserved file may have been removed after the database
+                # committed but before the worker observed its acknowledgement.
+                # Give newly encoded bytes a new identity so cleanup can distinguish
+                # them from an original file the owner deliberately retained.
+                if token is None or not (output_root / f"{prefix}-{token}.{normalized_format}").exists():
                     token = uuid.uuid4().hex
                     while (output_root / f"{prefix}-{token}.{normalized_format}").exists():
                         token = uuid.uuid4().hex

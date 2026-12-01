@@ -271,7 +271,7 @@ async def test_registration_retry_reuses_completed_bytes_and_distinct_downloads(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("removed", [False, True])
+@pytest.mark.parametrize("removed", [None, "soft", "hard"])
 async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store, removed):
     case = render_jobs_store
     job = case.enqueue(legacy=True)
@@ -291,7 +291,7 @@ async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store
             ),
         )
         if removed:
-            db.delete_output_artifact(row.id)
+            db.delete_output_artifact(row.id, hard=removed == "hard")
     if removed:
         with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError, match="presentation_render_output_removed"):
             await case.process(job)
@@ -300,6 +300,31 @@ async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store
         assert receipt["output_id"] == row.id
         assert case.client.get(receipt["download_url"]).content == b"older completed output"
     assert not case.encodes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version, removed", [(1.0, True), (1.5, False), ("1", False), (True, True)])
+async def test_legacy_hard_delete_matches_the_same_typed_version_as_a_live_row(render_jobs_store, version, removed):
+    case = render_jobs_store
+    job = case.enqueue(legacy=True)
+    with case.db() as db:
+        for name, metadata in [
+            ("malformed", "{"),
+            ("wrong-deck", json.dumps({"presentation_id": "another-presentation", "presentation_version": 1})),
+            ("typed", json.dumps({"presentation_id": case.presentation_id, "presentation_version": version})),
+        ]:
+            row = db.create_output_artifact(
+                type_="presentation_render", title=name, format_="mp4", storage_path=name + ".mp4",
+                job_id=job["id"], metadata_json=metadata,
+            )
+            assert db.delete_output_artifact(row.id, hard=True)
+    if removed:
+        with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError, match="presentation_render_output_removed"):
+            await case.process(job)
+        assert not case.encodes
+    else:
+        receipt = await case.process(job)
+        assert case.client.get(receipt["download_url"]).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -362,7 +387,10 @@ def test_concurrent_render_workers_publish_independent_or_idempotent_receipts(
 
 @pytest.mark.parametrize("already_encoding", [False, True])
 @pytest.mark.parametrize("lost_acknowledgement", [False, True])
-def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, already_encoding, lost_acknowledgement):
+@pytest.mark.parametrize("deletion", ["soft", "hard_keep_file", "hard_remove_file"])
+def test_redelivery_respects_a_deleted_render(
+    render_jobs_store, monkeypatch, already_encoding, lost_acknowledgement, deletion,
+):
     """Acknowledgement loss or an overlapping worker must not revive a deleted output."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -412,7 +440,10 @@ def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, al
                 with case.db() as db:
                     row = db.get_output_artifact(receipt["output_id"])
             url = f"/api/v1/outputs/{row.id}"
-            assert case.client.delete(url).status_code == 200
+            params = {"hard": deletion != "soft", "delete_file": deletion == "hard_remove_file"}
+            response = case.client.delete(url, params=params)
+            assert response.status_code == 200
+            assert response.json()["file_deleted"] is params["delete_file"]
             assert case.client.get(url + "/download").status_code == 404
         finally:
             release.set()
@@ -426,10 +457,76 @@ def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, al
     assert len(case.encodes) == (2 if already_encoding else 1)
     with case.db() as db:
         rows, total = db.list_output_artifacts(job_id=job["id"], include_deleted=True)
-        assert total == 1
-        assert [r.id for r in rows] == [row.id]
-    assert {p.name for p in case.out.glob("*.mp4")} == {row.storage_path}
+        expected = [row.id] if deletion == "soft" else []
+        assert total == len(expected)
+        assert [r.id for r in rows] == expected
+    assert {p.name for p in case.out.glob("*.mp4")} == (
+        set() if deletion == "hard_remove_file" else {row.storage_path}
+    )
     assert not list(case.out.glob(".presentation-render/*.pending"))
+
+
+@pytest.mark.asyncio
+async def test_owner_upgrade_preserves_legacy_deletion_and_rollback(render_jobs_store):
+    """A real pre-upgrade row acquires deletion protection without changing its contents."""
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    case = render_jobs_store
+    job = case.enqueue(legacy=True)
+    with case.db() as db:
+        postgres = db.backend_type == BackendType.POSTGRESQL
+        with db.transaction() as conn:
+            db.backend.execute(
+                "DROP TRIGGER IF EXISTS record_removed_presentation_render ON outputs" if postgres
+                else "DROP TRIGGER IF EXISTS record_removed_presentation_render", connection=conn,
+            )
+            db.backend.execute("DROP TABLE IF EXISTS removed_presentation_renders", connection=conn)
+            if postgres:
+                db.backend.execute("DROP FUNCTION IF EXISTS public.record_removed_presentation_render()", connection=conn)
+        (case.out / "old.mp4").write_bytes(b"old render")
+        artifact = db.create_output_artifact(
+            type_="presentation_render", title="Draft", format_="mp4", storage_path="old.mp4", job_id=job["id"],
+            metadata_json=json.dumps({"presentation_id": case.presentation_id, "presentation_version": 1,
+                                      "private_caption": "owner-authored caption"}),
+        )
+    with case.db() as reopened:
+        with pytest.raises(RuntimeError, match="rollback deletion"):
+            with reopened.transaction() as conn:
+                reopened.backend.execute("DELETE FROM outputs WHERE id=? AND user_id=?", (artifact.id, "1"), connection=conn)
+                raise RuntimeError("rollback deletion")
+        assert (await case.process(job))["output_id"] == artifact.id
+        assert reopened.delete_output_artifact(artifact.id, hard=True)
+    with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError, match="presentation_render_output_removed"):
+        await case.process(job)
+    assert not case.encodes
+    assert (case.out / "old.mp4").read_bytes() == b"old render"
+
+
+@pytest.mark.asyncio
+async def test_reused_numeric_output_id_cannot_return_another_jobs_download(render_jobs_store, monkeypatch):
+    """Hard deletion can occur between looking up the immutable publication and rechecking its numeric ID."""
+    case = render_jobs_store
+    job = case.enqueue()
+    receipt = await case.process(job)
+    (case.out / "independent.mp4").write_bytes(b"independent")
+    get_output = CollectionsDatabase.get_output_artifact
+    other = []
+
+    def replace_at_readback(db, output_id, *args, **kwargs):
+        if not other and output_id == receipt["output_id"]:
+            assert db.delete_output_artifact(output_id, hard=True)
+            other.append(db.create_output_artifact(
+                type_="presentation_render", title="Independent", format_="mp4", storage_path="independent.mp4",
+                job_id=job["id"] + 1,
+            ))
+        return get_output(db, output_id, *args, **kwargs)
+
+    with monkeypatch.context() as switch:
+        switch.setattr(CollectionsDatabase, "get_output_artifact", replace_at_readback)
+        with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError, match="presentation_render_output_removed"):
+            await case.process(job)
+    assert case.client.get(f"/api/v1/outputs/{other[0].id}/download").content == b"independent"
+    assert len(case.encodes) == 1
 
 
 def test_submit_render_job_snapshots_current_presentation_version(render_jobs_client):
@@ -707,7 +804,13 @@ async def test_render_worker_persists_output_artifact(monkeypatch, tmp_path):
             raise KeyError(key)
 
         def get_output_artifact(self, output_id):
-            return SimpleNamespace(id=output_id)
+            return SimpleNamespace(
+                id=output_id, job_id=job["id"],
+                idempotency_key=recorded["idempotency_key"], storage_path=recorded["storage_path"],
+            )
+
+        def get_removed_presentation_render_token(self, key, legacy_key=None):
+            return None
 
         def resolve_output_storage_path(self, path):
             return path
@@ -717,7 +820,7 @@ async def test_render_worker_persists_output_artifact(monkeypatch, tmp_path):
 
         def create_output_artifact(self, **kwargs):
             recorded.update(kwargs)
-            return SimpleNamespace(id=99, storage_path=kwargs["storage_path"])
+            return self.get_output_artifact(99)
 
     monkeypatch.setattr(
         presentation_render_jobs_worker.CollectionsDatabase,
