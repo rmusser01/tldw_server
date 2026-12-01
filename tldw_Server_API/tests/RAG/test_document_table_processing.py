@@ -34,6 +34,72 @@ def test_eof_and_terminated_tables_enrich_every_row(method, newline, rows):
     assert searches[0] == searches[1]
 
 
+@pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("terminated", [False, True])
+def test_preserves_padded_and_empty_markdown_rows(method, newline, terminated):
+    raw = newline.join(["  | City |  ", " | :---: |\t", "| Tokyo |  ", "||"])
+    if terminated:
+        raw += newline
+    result, (info,) = TableProcessor(method).process_document_tables(raw)
+    assert info["table_info"]["num_rows"] == 2
+    assert info["original_length"] == len(raw)
+    assert result[:info["original_length"]] == raw
+    assert info["end_pos"] == info["serialized_length"] == len(result)
+    assert "Tokyo" in result[len(raw):]
+
+
+@pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("terminated", [False, True])
+def test_requires_a_markdown_delimiter_and_preserves_neighboring_malformed_spans(method, newline, terminated):
+    before = newline.join(["| Price was quoted |", "| Delivery may change |", "| : |", ""])
+    table = newline.join(["| 文 |", "| :-- |", "| 茶 |", ""])
+    after = newline.join(["| Malformed |", "| -- : -- |"]) + (newline if terminated else "")
+    prefix = before + newline
+    suffix = newline + after
+    enriched, (info,) = TableProcessor(method).process_document_tables(prefix + table + suffix)
+    start, end = info["start_pos"], info["end_pos"]
+    assert enriched[:start] == prefix
+    assert enriched[start:start + info["original_length"]] == table
+    assert enriched[end:] == suffix
+    assert info["table_info"]["num_rows"] == 1
+    assert "茶" in enriched[start + len(table):end]
+
+
+@pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("indent", ["", "  ", "\t"], ids=["plain", "spaces", "tab"])
+def test_adjacent_prose_keeps_the_source_line_ending_and_offsets(method, newline, indent):
+    table = newline.join(["| City |", "| --- |", "| Tokyo |", ""])
+    prose = indent + "Next paragraph." + newline
+    last = "| Dessert |\n|---|\n| 京菓子 |"
+    processor = TableProcessor(method)
+    expanded, _ = processor.process_document_tables(table)
+    final, _ = processor.process_document_tables(last)
+    enriched, (first, second) = processor.process_document_tables(table + prose + last)
+    assert enriched == expanded + newline + prose + final
+    assert enriched[:first["original_length"]] == table
+    assert enriched[first["end_pos"]:second["start_pos"]] == prose
+    assert enriched[second["start_pos"]:second["start_pos"] + second["original_length"]] == last
+    assert enriched[second["start_pos"]:second["end_pos"]] == final
+
+
+def test_mismatched_delimiter_does_not_hide_the_next_header_or_split_escaped_pipes():
+    malformed = "| Not | a table |\n|---|\n"
+    table = "| Item \\| Name |\n| :--- |\n| Mint |"
+    enriched, (info,) = TableProcessor().process_document_tables(malformed + table)
+    assert info["start_pos"] == len(malformed)
+    assert info["original_length"] == len(table)
+    assert enriched[:info["start_pos"] + info["original_length"]] == malformed + table
+    assert "Mint" in enriched[len(malformed + table):]
+
+
+def test_indented_code_stays_verbatim():
+    code = "    | City |\n    | --- |\n    | Tokyo |"
+    assert TableProcessor().process_document_tables(code) == (code, [])
+
+
 @given(st.lists(
     st.tuples(st.sampled_from(["\n", "\r\n"]), st.sampled_from(["茶", "🍵", "Zürich"])),
     min_size=1,
@@ -66,21 +132,43 @@ def test_multiple_tables_preserve_unmatched_and_failed_spans(method):
     enriched, metadata = processor.process_document_tables(prefix + first + between + second + tail)
     start = len(prefix)
     blocks = []
-    for raw, gap, info in zip((first, second), (between, tail), metadata, strict=True):
+    for raw, gap, separator, info in zip((first, second), (between, tail), ("", "\n"), metadata, strict=True):
         single, (reference,) = processor.process_document_tables(raw)
-        assert info == dict(reference, start_pos=start, end_pos=start + len(single))
+        single += separator
+        assert info == dict(reference, start_pos=start, end_pos=start + len(single), serialized_length=len(single))
         assert enriched[start:info["end_pos"]] == single
         blocks.append(single + gap)
         start = info["end_pos"] + len(gap)
     assert enriched == prefix + "".join(blocks)
 
 
+@pytest.mark.parametrize("method", ["entities", "sentences", "hybrid"])
+def test_a_serializer_failure_leaves_the_raw_table_between_two_successes(method, monkeypatch):
+    processor = TableProcessor(method)
+    serialize = processor.serializer.serialize_for_rag
+
+    def fail_on_middle(table, **kwargs):
+        if table.rows == [["Middle"]]:
+            raise ValueError("controlled failure")
+        return serialize(table, **kwargs)
+
+    monkeypatch.setattr(processor.serializer, "serialize_for_rag", fail_on_middle)
+    first, middle, last = (f"| Name |\r\n|---|\r\n| {name} |\r\n" for name in ("First", "Middle", "Last"))
+    enriched, (a, b) = processor.process_document_tables(first + "\r\n" + middle + "\r\n" + last)
+    assert enriched[a["end_pos"]:b["start_pos"]] == "\r\n" + middle + "\r\n"
+    assert enriched[a["start_pos"]:a["start_pos"] + a["original_length"]] == first
+    assert enriched[b["start_pos"]:b["start_pos"] + b["original_length"]] == last
+
+
 @pytest.mark.asyncio
-async def test_unified_search_returns_the_final_row_in_derived_content(monkeypatch):
+@pytest.mark.parametrize(("original", "rows"), [
+    ("| City |\n|---|\n| Tokyo |", 1),
+    ("| City |\r\n|---|\r\n| Tokyo | \t\r\n||", 2),
+])
+async def test_unified_search_returns_the_final_row_in_derived_content(monkeypatch, original, rows):
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
-    original = "| City |\n|---|\n| Tokyo |"
     article = Document(id="cities", content=original, metadata={}, source=DataSource.MEDIA_DB, score=0.9)
     retriever = SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
     monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", lambda *args, **kwargs: retriever)
@@ -90,7 +178,7 @@ async def test_unified_search_returns_the_final_row_in_derived_content(monkeypat
     )
     (document,) = result.documents
     (table,) = document["metadata"]["table_metadata"]
-    assert table["table_info"]["num_rows"] == 1
+    assert table["table_info"]["num_rows"] == rows
     assert "City: Tokyo" in document["content"][len(original):table["end_pos"]]
 
 

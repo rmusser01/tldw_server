@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal, Optional
@@ -491,6 +492,27 @@ class TableSerializer:
         return "\n".join(lines)
 
 
+_PIPE_ROW = r" {0,3}\|[^\r\n]*\|[ \t]*"
+_DELIMITER_ROW = r" {0,3}\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*"
+_TABLE_START = re.compile(rf"^(?P<header>{_PIPE_ROW})\r?\n(?P<delimiter>{_DELIMITER_ROW})(?:\r?\n|\Z)", re.MULTILINE)
+_TABLE_BODY = re.compile(rf"(?:^{_PIPE_ROW}(?:\r?\n|\Z))+", re.MULTILINE)
+
+
+def _markdown_table_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Yield complete pipe tables, leaving prose and malformed header/delimiter pairs untouched."""
+    pos = 0
+    while match := _TABLE_START.search(text, pos):
+        # An escaped pipe inside a header is cell content. A malformed pair
+        # must not consume the body of a valid table that follows it.
+        header = re.sub(r"\\.", "", match["header"])
+        if header.count("|") != match["delimiter"].count("|"):
+            pos = match.start("delimiter")
+            continue
+        body = _TABLE_BODY.match(text, match.end())
+        pos = body.end() if body else match.end()
+        yield match.start(), pos
+
+
 class TableProcessor:
     """High-level table processing for documents."""
 
@@ -561,17 +583,14 @@ class TableProcessor:
         """
         method = serialize_method or self.serialize_method
 
-        # Find markdown tables (most common in our use case)
-        table_pattern = re.compile(r"(?:^\|[^\n]+\|(?:\r?\n|\Z))+", re.MULTILINE)
-
         parts: list[str] = []
         table_metadata = []
         previous_end = 0
         offset = 0
 
-        for match in table_pattern.finditer(text):
+        for source_start, source_end in _markdown_table_spans(text):
             try:
-                table_text = match.group(0)
+                table_text = text[source_start:source_end]
                 table = self.parser.parse(table_text, TableFormat.MARKDOWN)
 
                 # Serialize table
@@ -594,15 +613,19 @@ class TableProcessor:
                     replacement_parts.append("Table description:")
                     replacement_parts.extend(serialized.get("sentences", []))
 
+                # The source terminator stays inside the original Markdown.
+                # Keep following prose or indentation on its own line after the expansion.
+                if source_end < len(text) and text[source_end] not in "\r\n":
+                    replacement_parts[-1] += "\r\n" if table_text.endswith("\r\n") else "\n"
                 replacement_text = "\n".join(replacement_parts)
 
                 # Calculate positions
-                start = match.start() + offset
+                start = source_start + offset
                 new_end = start + len(replacement_text)
 
                 # Failed tables stay in the untouched span up to the next successful table.
-                parts.extend((text[previous_end:match.start()], replacement_text))
-                previous_end = match.end()
+                parts.extend((text[previous_end:source_start], replacement_text))
+                previous_end = source_end
                 offset += len(replacement_text) - len(table_text)
 
                 # Store metadata
