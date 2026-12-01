@@ -565,10 +565,12 @@ class ManuscriptDBHelper:
         entity_id: str,
         expected_project_id: str,
         label: str = "entity",
+        *,
+        missing_error: type[Exception] = InputError,
     ) -> None:
         """Verify an entity belongs to the expected project.
 
-        Raises :class:`InputError` on missing row, :class:`ConflictError` on mismatch.
+        Raises the caller's missing-target error on an absent row and ConflictError on mismatch.
         """
         if table not in self._PROJECT_CHECK_TABLES:
             raise InputError(f"Internal error: unknown table '{table}'")
@@ -578,7 +580,7 @@ class ManuscriptDBHelper:
             (entity_id,),
         ).fetchone()
         if row is None:
-            raise InputError(f"{label} '{entity_id}' not found or deleted")
+            raise missing_error(f"{label} '{entity_id}' not found or deleted")
         if row["project_id"] != expected_project_id:
             raise ConflictError(f"{label} '{entity_id}' belongs to a different project")
 
@@ -2273,6 +2275,7 @@ class ManuscriptDBHelper:
                         item["part_id"],
                         effective_project_id,
                         "part",
+                        missing_error=NotFoundError,
                     )
                 current_rows.append(dict(row))
 
@@ -3615,10 +3618,10 @@ class ManuscriptDBHelper:
                   FROM manuscript_ai_analyses
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? = 1 OR stale = 0)
-                   AND (? IS NULL OR scope_type = ?)
-                   AND (? IS NULL OR scope_id = ?)
-                   AND (? IS NULL OR analysis_type = ?)
+                   AND (? OR stale = FALSE)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_type = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_id = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR analysis_type = ?)
                    AND (
                         scope_type = 'project'
                         OR (
@@ -3660,7 +3663,7 @@ class ManuscriptDBHelper:
                 """,
                 (
                     project_id,
-                    1 if include_stale else 0,
+                    include_stale,
                     scope_type,
                     scope_type,
                     scope_id,
@@ -3681,15 +3684,8 @@ class ManuscriptDBHelper:
 
         Returns the count of rows updated.
         """
-        now = self._now()
         with self.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE manuscript_ai_analyses "
-                "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
-                (now, self._client_id, scope_type, scope_id),
-            )
-            return cur.rowcount
+            return self._mark_analyses_stale_in_txn(conn, scope_type, scope_id)
 
     def _mark_analyses_stale_in_txn(self, conn: Any, scope_type: str, scope_id: str) -> int:
         """Mark analyses stale within an existing transaction (no new txn opened)."""

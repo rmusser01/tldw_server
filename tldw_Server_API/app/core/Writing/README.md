@@ -13,8 +13,9 @@ items as one batch. For a chapter, omit `new_parent_id` to keep its current
 part, send `null` to move it to Unassigned, or send an active part ID in the
 same project. Each successful item increments the entity version.
 
-A missing reorder target returns 404. A target in another project or a stale
-item version returns 409. A rejected batch preserves the previous structure.
+A missing item or an absent destination part (including a deleted part) returns
+404. A target in another project or a stale item version returns 409.
+A rejected batch preserves the previous structure.
 Reading or restoring a missing manual snapshot also returns 404.
 
 ## Start Here

@@ -192,3 +192,50 @@ def test_target_disappearing_during_a_legacy_reorder_rolls_back_the_batch(editor
     )
     assert response.status_code == 404, response.text
     assert store.get_project_structure(project) == before
+
+
+@pytest.mark.parametrize("destination", ["missing", "deleted", "other_project"])
+def test_rejected_chapter_destination_preserves_the_batch(editor, destination):
+    client, store = editor
+    project = store.create_project("Book")
+    original = store.create_part(project, "Part")
+    first = store.create_chapter(project, "First", part_id=original)
+    second = store.create_chapter(project, "Second", part_id=original)
+    target = "absent"
+    if destination == "deleted":
+        target = store.create_part(project, "Deleted")
+        store.soft_delete_part(target, expected_version=1)
+    elif destination == "other_project":
+        target = store.create_part(store.create_project("Second book"), "Foreign")
+    before = store.get_project_structure(project)
+    response = _reorder(
+        client,
+        project,
+        "chapters",
+        [
+            {"id": first, "sort_order": 5, "new_parent_id": None, "version": 1},
+            {"id": second, "sort_order": 6, "new_parent_id": target, "version": 1},
+        ],
+    )
+    assert response.status_code == (409 if destination == "other_project" else 404), response.text
+    assert store.get_project_structure(project) == before
+
+
+def test_reorder_and_explicit_analysis_invalidation_agree(editor):
+    client, store = editor
+    project = store.create_project("Book")
+    part = store.create_part(project, "First part")
+    overview = store.create_analysis(project, "project", project, "consistency", {})
+    outline = store.create_analysis(project, "part", part, "structure", {})
+    result = _reorder(client, project, "parts", [{"id": part, "sort_order": 3, "version": 1}])
+    assert result.status_code == 204, result.text
+    path = f"{PREFIX}/projects/{project}/analyses"
+    available = client.get(path)
+    assert available.status_code == 200, available.text
+    assert [entry["id"] for entry in available.json()["analyses"]] == [outline]
+    assert store.mark_analyses_stale("part", part) == 1
+    assert store.mark_analyses_stale("part", part) == 0
+    assert client.get(path).json()["analyses"] == []
+    filtered = client.get(path, params={"include_stale": True, "scope_type": "project"})
+    assert filtered.status_code == 200, filtered.text
+    assert [(entry["id"], entry["stale"]) for entry in filtered.json()["analyses"]] == [(overview, True)]
