@@ -11,7 +11,18 @@ from tldw_Server_API.tests.AuthNZ.integration.test_database_runtime_selection im
 
 @pytest.mark.parametrize("engine", ["sqlite", "postgres"])
 @pytest.mark.parametrize(
-    "outcome", ["recover", "exhaust", "soft_delete", "hard_delete", "concurrent", "admin_retry", "quota"]
+    "outcome",
+    [
+        "recover",
+        "exhaust",
+        "soft_delete",
+        "hard_delete",
+        "concurrent",
+        "admin_retry",
+        "quota",
+        "superseded",
+        "partial_write",
+    ],
 )
 def test_worker_settles_committed_charge(engine, outcome, request, tmp_path):
     url = request.getfixturevalue("pg_temp_db")["dsn"] if engine == "postgres" else f"sqlite:///{tmp_path / 'auth.db'}"
@@ -35,6 +46,9 @@ print("RUNTIME_RESULT="+json.dumps(result))
 """
     data = _run_runtime(tmp_path, env, script)
     assert "error" not in data, json.dumps(data)  # nosec B101
+    if outcome == "superseded":
+        assert data == {"registrations": 0, "charged_bytes": 0, "replacement": "updated export"}, data  # nosec B101
+        return
     if outcome == "quota":
         assert data == {  # nosec B101
             "attempts": 1,
@@ -50,12 +64,13 @@ print("RUNTIME_RESULT="+json.dumps(result))
         if outcome == "exhaust":
             assert data["job_status"] == "failed" and data["attempts"] == 4, data  # nosec B101
         return
-    if outcome == "recover":
+    if outcome in {"recover", "partial_write"}:
         assert data["retryable"] is True  # nosec B101
     if outcome == "concurrent":
         assert data["renders"] == 2 and data["same_bytes"]  # nosec B101
     assert data["pending_after_uncertain_charge"] == "pending"  # nosec B101
     assert data["job_status"] == "completed"  # nosec B101
+    assert data["expiry_matches"]  # nosec B101
     assert data["registrations"] == 1  # nosec B101
     assert data["charged_bytes"] == data["served_bytes"]  # nosec B101
     assert data["stored_file_count"] == 1  # nosec B101
@@ -146,6 +161,29 @@ async def exercise_committed_charge():
                 assert res.status_code == 202, res.text  # nosec B101
                 artifact = res.json()["artifact"]
                 job_id = int(artifact["export"]["job_id"])
+                if mode == "superseded":
+                    with patch.object(FileArtifactsService, "_register_generated_file_export", lose_ack):
+                        await run_once()
+                    directory = DatabasePaths.get_user_temp_outputs_dir(user)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    # A replacement can reuse the old reserved path before it was made downloadable.
+                    replaced = "file_" + manager.get_job(job_id)["uuid"] + ".md"
+                    (directory / replaced).write_text("updated export")
+                    db.update_file_artifact_export(
+                        artifact["file_id"], export_status="ready", export_format="md", export_storage_path=replaced
+                    )
+                    await run_once()
+                    await FileArtifactsService(db, user_id=user, job_manager=manager).clean_abandoned_exports()
+                    return {
+                        "registrations": (await pool.fetchone("SELECT COUNT(*) AS n FROM generated_files"))["n"],
+                        "charged_bytes": round(
+                            (await pool.fetchone("SELECT storage_used_mb FROM users WHERE id = ?", user))[
+                                "storage_used_mb"
+                            ]
+                            * 1048576
+                        ),
+                        "replacement": (directory / replaced).read_text(),
+                    }
                 if mode == "quota":
                     from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
@@ -219,6 +257,21 @@ async def exercise_committed_charge():
                     with patch.object(FileArtifactsService, "_export_sync", render):
                         await asyncio.gather(run_once(), _handle_export_job(manager.get_job(job_id)))
                     pending = "pending"
+                elif mode == "partial_write":
+                    from tldw_Server_API.app.core.File_Artifacts import export_job_storage
+
+                    def break_copy(source, target):
+                        target.write(source.read(2))
+                        raise OSError("disk full after a partial write")
+
+                    with patch.object(export_job_storage.shutil, "copyfileobj", side_effect=break_copy):
+                        await run_once()
+                    pending = db.get_file_artifact(artifact["file_id"]).export_status
+                    assert not list(DatabasePaths.get_user_temp_outputs_dir(user).glob("*.part"))  # nosec B101
+                    with patch.object(
+                        FileArtifactsService, "_export_sync", side_effect=AssertionError("retried renderer")
+                    ):
+                        await run_once()
                 elif mode == "admin_retry":
                     from unittest.mock import AsyncMock
 
@@ -266,7 +319,12 @@ async def exercise_committed_charge():
                 await _handle_export_job(manager.get_job(job_id))
                 ledger = await pool.fetchone("SELECT count(*) AS n FROM generated_files WHERE user_id = ?", user)
                 usage = await pool.fetchone("SELECT storage_used_mb FROM users WHERE id = ?", user)
+                from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+
+                registration = await pool.fetchone("SELECT expires_at FROM generated_files WHERE user_id = ?", user)
                 return {
+                    "expiry_matches": parse_iso_utc(registration["expires_at"]).replace(microsecond=0)
+                    == parse_iso_utc(row.export_expires_at),
                     "retryable": errors[0].retryable if errors else None,
                     "renders": len(renders),
                     "same_bytes": result.content in renders

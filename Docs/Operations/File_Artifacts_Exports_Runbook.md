@@ -34,6 +34,8 @@ when `export.async_mode` is `async` or `auto`.
 
 For a retried asynchronous `POST /api/v1/files/create`, send the same `Idempotency-Key` header and body. Keys are scoped to the authenticated owner and may contain up to 256 characters. A conflicting body or a key for a removed artifact returns HTTP 409. An independent call without the header creates a new artifact. `X-Request-ID` remains a trace identifier.
 
+On PostgreSQL deployments with a separate schema owner, run the ordinary Collections bootstrap with that owner and grant serving roles their usual table DML rights on `file_export_handoffs`.
+
 The Files worker completes outstanding submissions on startup and checks again every 30 seconds. A temporary write or accounting error leaves the export pending while Jobs schedules retries, up to three after the first attempt. The worker reuses already registered bytes and their charge. An exhausted or invalid job clears the pending export. An eligible admin retry can resume the same artifact when the underlying issue is resolved.
 
 The one-time download and the generated file in managed storage retain separate lifetimes. Consuming the download leaves the registered file and its quota charge until normal storage removal. After an unpublished artifact is deleted or its Job terminates, worker reconciliation removes its partial or complete unpublished files and any matching charge.
