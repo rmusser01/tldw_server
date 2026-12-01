@@ -49,7 +49,7 @@ def _artifact(db, title, *, retention=None, deleted_at=None):
     row = db.create_output_artifact(
         type_="summary",
         title=title,
-        format_="markdown",
+        format_="md",
         storage_path=f"{title}.md",
         retention_until=retention,
     )
@@ -105,6 +105,79 @@ def test_selector_compares_instants_at_inclusive_boundaries_for_one_owner(owner_
         assert zones == {"America/Los_Angeles"}  # nosec B101
 
 
+def _outputs_client(db):
+    app = FastAPI()
+    app.include_router(outputs.router, prefix="/api/v1")
+    app.dependency_overrides[outputs.get_request_user] = lambda: User(id=41, username="reader", is_active=True)
+    app.dependency_overrides[outputs.get_collections_db_for_user] = lambda: db
+    return TestClient(app)
+
+
+def test_public_iso_spellings_share_one_retention_and_grace_policy(owner_db, monkeypatch):
+    now = "2026-05-01T17:00:00Z"
+    monkeypatch.setattr(collections, "_utcnow_iso", lambda: now)
+    due = {}
+    with _outputs_client(owner_db) as client:
+        for name, iso in {
+            "minute-offset": "2026-05-01T11:30-05:30",
+            "minute-space": "2026-05-01 17:00",
+            "hour": "2026-05-01T17Z",
+            "comma": "2026-05-01T17:00:00,000000Z",
+            "lower-t": "2026-05-01t17:00:00+00:00",
+            "lower-z": "2026-05-01T17:00:00z",
+            "basic": "20260501T170000Z",
+            "week-date": "2026-W18-5T17:00:00Z",
+            "historical-offset": "2026-05-01T17:00:40+00:00:40",
+            "end-of-day": "2026-04-30T24:00:00Z",
+        }.items():
+            output_id = _artifact(owner_db, name)
+            response = client.patch(f"/api/v1/outputs/{output_id}", json={"retention_until": iso})
+            assert response.status_code == 200, response.text  # nosec B101
+            due[output_id] = f"{name}.md"
+    grace = _artifact(owner_db, "reduced-grace", deleted_at="2026-04-01T11:30-05:30")
+    future = _artifact(owner_db, "future-minute", retention="2026-05-01T11:31-05:30")
+    malformed = _artifact(owner_db, "malformed", retention="2026-04-31T17:00Z")
+    assert find_outputs_to_purge(owner_db, now, 30, True) == due | {grace: "reduced-grace.md"}  # nosec B101
+    assert find_outputs_to_purge(owner_db, now, 30, False) == {grace: "reduced-grace.md"}  # nosec B101
+    assert purge_expired_outputs(owner_db) == len(due) + 1  # nosec B101
+    assert owner_db.get_output_artifact(future).title == "future-minute"  # nosec B101
+    assert owner_db.get_output_artifact(malformed).title == "malformed"  # nosec B101
+
+
+def test_watchlists_scans_bounded_pages_and_preserves_an_updated_deadline(owner_db, monkeypatch):
+    db = owner_db
+    now = "2026-05-01T17:00:00Z"
+    monkeypatch.setattr(collections, "_utcnow_iso", lambda: now)
+    # The first 250 plausible rows are still in grace. Due records span two later
+    # pages, and distant, unambiguously future local dates need no application read.
+    deadlines = ["2026-05-01T17:00:01Z"] * 260 + [now] * 260 + ["2035-01-01T00:00:00Z"] * 260
+    db.backend.execute_many(
+        "INSERT INTO outputs (user_id, type, title, format, storage_path, created_at, retention_until) "
+        "VALUES (?, 'summary', ?, 'md', ?, ?, ?)",
+        [(db.user_id, f"page-{i}", f"page-{i}.md", now, deadline) for i, deadline in enumerate(deadlines)],
+    )
+    execute = db.backend.execute
+    reads = []
+    extended = None
+
+    def observe(query, params=(), **kwargs):
+        nonlocal extended
+        if query.startswith("DELETE FROM outputs") and extended is None:
+            row = execute("SELECT id FROM outputs WHERE storage_path = ?", ("page-260.md",), **kwargs).first
+            extended = row["id"]
+            execute("UPDATE outputs SET retention_until = ? WHERE id = ?", ("2031-03-01", extended), **kwargs)
+        result = execute(query, params, **kwargs)
+        if query.startswith("SELECT id, storage_path") and "retention_until AS deadline" in query:
+            reads.append([row["deadline"] for row in result.rows])
+        return result
+
+    monkeypatch.setattr(db.backend, "execute", observe)
+    assert purge_expired_outputs(db) == 259  # nosec B101
+    assert [len(page) for page in reads] == [250, 250, 20]  # nosec B101
+    assert all(not value.startswith("2035") for page in reads for value in page)  # nosec B101
+    assert db.get_output_artifact(extended).storage_path == "page-260.md"  # nosec B101
+
+
 @pytest.mark.parametrize("delete_files", [False, True])
 def test_mounted_purge_preserves_other_owners_and_honours_inclusion_and_files(owner_db, delete_files):
     db = owner_db
@@ -115,11 +188,7 @@ def test_mounted_purge_preserves_other_owners_and_honours_inclusion_and_files(ow
     foreign = _artifact(other, "aged", deleted_at=past)
     for owner in (db, other):
         (DatabasePaths.get_user_outputs_dir(owner.user_id) / "aged.md").write_bytes(b"document")
-    app = FastAPI()
-    app.include_router(outputs.router, prefix="/api/v1")
-    app.dependency_overrides[outputs.get_request_user] = lambda: User(id=41, username="reader", is_active=True)
-    app.dependency_overrides[outputs.get_collections_db_for_user] = lambda: db
-    with TestClient(app) as client:
+    with _outputs_client(db) as client:
         reply = client.post("/api/v1/outputs/purge", json={"include_retention": False, "delete_files": delete_files})
         assert reply.status_code == 200  # nosec B101
         assert reply.json() == {"removed": 1, "files_deleted": int(delete_files)}  # nosec B101
@@ -256,7 +325,7 @@ async def test_real_shared_postgres_pool_survives_scheduled_failure_and_cancella
             failure = RuntimeError("read unavailable")
 
             def fail_candidate_query(query, *args, **kwargs):
-                if query.startswith("SELECT id, storage_path FROM outputs"):
+                if query.startswith("SELECT id, storage_path") and "FROM outputs WHERE" in query:
                     raise failure
                 return execute(query, *args, **kwargs)
 
