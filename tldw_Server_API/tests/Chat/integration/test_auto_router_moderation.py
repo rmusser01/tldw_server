@@ -20,7 +20,8 @@ from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversatio
     persona_chat_db as persona_chat_db,
 )
 from tldw_Server_API.tests.Moderation.conftest import make_service as make_service  # noqa: F401
-from tldw_Server_API.tests.Moderation.conftest import reply, stub_llm_registry as stub_llm_registry  # noqa: F401
+from tldw_Server_API.tests.Moderation.conftest import reply  # noqa: F401
+from tldw_Server_API.tests.Moderation.conftest import stub_llm_registry as stub_llm_registry
 
 pytest_plugins = ("tldw_Server_API.tests.Chat.credential_runtime_fixtures",)
 pytestmark = pytest.mark.integration
@@ -42,6 +43,9 @@ _LISTING = {
 _CONFIG = configparser.ConfigParser()
 _CONFIG.read_string("[API]\nopenrouter_api_key = sk-test\nopenrouter_model = anthropic/claude-4.5-sonnet, openai/gpt-4.1-mini\n")
 _DISCOVERED = ModelDiscoveryResult("ready", ("anthropic/claude-4.5-sonnet", "openai/gpt-4.1-mini"))
+# The real listing probes each model's tokenizer; tiktoken would download openai/gpt-4.1-mini's encoding.
+_NO_TOKENIZER = {"available": False, "tokenizer": None, "kind": None, "source": None, "detokenize": False,
+                 "count_accuracy": "unavailable", "strict_mode_effective": False}
 _CHOICE = '{"provider":"openrouter","model":"anthropic/claude-4.5-sonnet"}'
 
 
@@ -71,6 +75,7 @@ def _post(client, headers, content: str, manager: _Manager | None = None):
     with (
         patch("tldw_Server_API.app.core.config.load_comprehensive_config", return_value=_CONFIG),
         patch("tldw_Server_API.app.core.LLM_Calls.provider_model_inventory.discover_provider_models", return_value=_DISCOVERED),
+        patch("tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver.resolve_tokenizer_metadata", return_value=_NO_TOKENIZER),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=manager or _Manager()),
         patch("tldw_Server_API.app.core.Chat.chat_service.execute_non_stream_call", side_effect=fake_execute),
     ):

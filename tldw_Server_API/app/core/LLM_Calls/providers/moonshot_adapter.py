@@ -78,8 +78,8 @@ def _moonshot_request(
     extra_body: dict[str, Any] | None = None,
     base_url: str | None = None,
     timeout: float | None = None,
-    credentials_resolved: bool = False,
     max_completion_tokens: int | None = None,
+    credentials_resolved: bool = False,
 ):
     moonshot_config = _moonshot_api_config(app_config, credentials_resolved)
 
