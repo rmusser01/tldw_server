@@ -377,3 +377,135 @@ def test_owner_migration_refuses_an_unexpected_permissive_plan_policy(pg_restric
     pg_restricted_backend.execute("CREATE POLICY custom_read ON quick_ingest_plans FOR SELECT USING (true)")
     with pytest.raises(DatabaseError, match="owner migration"):
         owner.ensure_schema()
+
+
+def _reserve_file_export(backend, user_id):
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    with scoped_context(user_id=user_id):
+        db = CollectionsDatabase.from_backend(user_id, backend)
+        return FileExportHandoffs(db).reserve(
+            {"file_type": "markdown_table", "title": "Owner export", "structured_json": "{}", "validation_json": "{}"},
+            request_key="same-request", request_digest="digest", settings={"format": "md"},
+        )
+
+
+def test_file_export_ledger_owner_scopes_and_discovery_grant(migrated_collections_serving):
+    """Only the explicitly granted service gets the pending-owner projection; DML stays tenant scoped."""
+    from psycopg import errors, sql
+
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    migration, serving, _ = migrated_collections_serving
+    intents = [_reserve_file_export(serving, user) for user in (1, 2)]
+    owners = "SELECT user_id FROM public.file_export_handoffs ORDER BY user_id"
+    for user in (1, 2):
+        with scoped_context(user_id=user), serving.transaction() as conn:
+            assert [r["user_id"] for r in conn.execute(owners)] == [str(user)]  # nosec B101
+        with scoped_context(user_id=user), pytest.raises(errors.InsufficientPrivilege), serving.transaction() as conn:
+            conn.execute("UPDATE public.file_export_handoffs SET user_id='3' WHERE user_id=%s", (str(user),))
+    with scoped_context(user_id=None), serving.transaction() as conn:
+        assert conn.execute(owners).fetchall() == []  # nosec B101
+    with pytest.raises(DatabaseError):
+        FileExportHandoffs.pending_shared_owners(serving)
+    with migration.transaction() as conn:
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO {}").format(
+            sql.Identifier(serving.config.pg_user)))
+    assert sorted(FileExportHandoffs.pending_shared_owners(serving)) == ["1", "2"]  # nosec B101
+    with scoped_context(user_id=None), serving.transaction() as conn:
+        assert conn.execute("SELECT settings_json FROM public.file_export_handoffs").fetchall() == []  # nosec B101
+    with scoped_context(user_id=1):
+        db = CollectionsDatabase.from_backend(1, serving)
+        assert db.delete_file_artifact(intents[0].file_id, hard=True)  # nosec B101
+    assert sorted(FileExportHandoffs.pending_shared_owners(serving)) == ["1", "2"]  # nosec B101
+
+
+def test_file_export_table_owner_is_scoped_and_can_discover(pg_restricted_backend):
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    ids = [_reserve_file_export(pg_restricted_backend, user).generation for user in (1, 2)]
+    with scoped_context(user_id=1):
+        assert [row["generation"] for row in pg_restricted_backend.execute(
+            "SELECT generation FROM public.file_export_handoffs").rows] == ids[:1]  # nosec B101
+    with scoped_context(user_id=None):
+        assert sorted(FileExportHandoffs.pending_shared_owners(pg_restricted_backend)) == ["1", "2"]  # nosec B101
+        assert pg_restricted_backend.execute("SELECT settings_json FROM public.file_export_handoffs").rows == []  # nosec B101
+
+
+def test_existing_file_export_ledger_requires_policy_upgrade(migrated_collections_serving):
+    owner, serving, _ = migrated_collections_serving
+    intent = _reserve_file_export(serving, 1)
+    owner.execute("ALTER TABLE public.file_export_handoffs DISABLE ROW LEVEL SECURITY")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+    CollectionsDatabase.from_backend(1, owner).ensure_schema()
+    with scoped_context(user_id=1):
+        assert _reserve_file_export(serving, 1).generation == intent.generation  # nosec B101
+
+
+def test_file_export_runtime_requires_full_dml_grants(migrated_collections_serving):
+    from psycopg import sql
+
+    owner, serving, _ = migrated_collections_serving
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE DELETE ON public.file_export_handoffs FROM {}").format(sql.Identifier(serving.config.pg_user)))
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+
+
+def test_nonbypass_owner_projects_only_pending_ids_to_separate_worker(
+    pg_restricted_backend, pg_database_config, collections_backend,
+):
+    """A separately granted service can discover work even when the function owner is subject to FORCE RLS."""
+    from contextlib import contextmanager
+
+    from psycopg import sql
+
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+    from tldw_Server_API.tests._plugins.postgres import pg_restricted_backend as provision_role
+
+    owner = pg_restricted_backend
+    with contextmanager(provision_role.__wrapped__)(pg_database_config) as worker:
+        worker_role = sql.Identifier(worker.config.pg_user)
+        with collections_backend.transaction() as conn:
+            conn.execute(sql.SQL("ALTER SCHEMA public OWNER TO {}").format(sql.Identifier(owner.config.pg_user)))
+            conn.execute(sql.SQL("REVOKE CREATE ON SCHEMA public FROM {}").format(worker_role))
+            conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
+                sql.Identifier(pg_database_config.pg_database), worker_role))
+        db = CollectionsDatabase.from_backend(1, owner)
+        with owner.transaction() as conn:
+            conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {}").format(worker_role))
+            conn.execute(sql.SQL("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO {}").format(worker_role))
+            conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO {}").format(worker_role))
+        first = _reserve_file_export(worker, 1)
+        _reserve_file_export(worker, 2)
+        with scoped_context(user_id=1):
+            assert FileExportHandoffs(db).publish(  # nosec B101
+                first, install=lambda: None, storage_path="1.md", byte_count=5, content_type="text/markdown",
+                expires_at="2030-12-01T00:00:00+00:00", updated_at="2026-12-01T00:00:00+00:00",
+            )
+        with scoped_context(user_id=1), worker.transaction() as conn:
+            conn.execute("CREATE TEMP TABLE file_export_handoffs(user_id text, settings_json text)")
+            conn.execute("SET LOCAL search_path = pg_temp, public, pg_catalog")
+            conn.execute("SET LOCAL application_name = 'ordinary_files_worker'")
+            assert list(conn.execute("SELECT * FROM public.file_export_pending_owners()")) == [  # nosec B101
+                {"file_export_pending_owners": "2"}
+            ]
+            assert conn.execute("SHOW application_name").fetchone()["application_name"] == "ordinary_files_worker"  # nosec B101
+            # Ordinary DML rights cannot opt into the definer's additional read policy.
+            conn.execute("SET LOCAL application_name = 'tldw_file_export_discovery'")
+            assert [r["user_id"] for r in conn.execute("SELECT user_id FROM public.file_export_handoffs")] == ["1"]  # nosec B101
+
+
+@pytest.mark.parametrize("drift", [
+    "ALTER TABLE public.file_export_handoffs NO FORCE ROW LEVEL SECURITY",
+    "ALTER POLICY file_export_owner ON public.file_export_handoffs WITH CHECK (true)",
+    "CREATE POLICY unexpected_policy ON public.file_export_handoffs FOR SELECT USING (true)",
+    "GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO PUBLIC",
+    "ALTER FUNCTION public.file_export_pending_owners() SET search_path = public",
+])
+def test_file_export_readiness_refuses_drift(migrated_collections_serving, drift):
+    owner, serving, _ = migrated_collections_serving
+    owner.execute(drift)
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)

@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import (
     FileArtifactsError,
     FileArtifactsJobError,
@@ -100,7 +101,7 @@ async def _handle_export_job(job: dict[str, Any]) -> dict[str, Any]:
     if not export_format:
         raise FileArtifactsJobError("missing export_format", retryable=False)
 
-    with CollectionsDatabase.for_user(user_id=user_id) as cdb:
+    with scoped_context(user_id=int(user_id)), CollectionsDatabase.for_user(user_id=user_id) as cdb:
         service = FileArtifactsService(cdb, user_id=user_id)
         try:
             row = cdb.get_file_artifact(file_id)
@@ -132,8 +133,10 @@ async def _handle_export_job(job: dict[str, Any]) -> dict[str, Any]:
             if not intent.published and row.export_status == "none" and job.get("lease_id"):
                 if await service.reopen_admin_retry(intent, str(job["lease_id"])):
                     row = cdb.get_file_artifact(file_id)
-            if intent.published or row.export_status != "pending":
+            if intent.published or row.export_status == "ready":
                 return {"skipped": True, "status": row.export_status}
+            if row.export_status != "pending":
+                raise FileArtifactsJobError("file_artifact_publication_pending", retryable=True)
 
         if row.export_status == "ready" and row.export_storage_path:
             return {"skipped": True, "status": "ready"}
@@ -157,7 +160,10 @@ async def _handle_export_job(job: dict[str, Any]) -> dict[str, Any]:
         )
         if intent is not None:
             try:
-                await service.publish_export_job(intent, adapter, structured)
+                if not await service.publish_export_job(intent, adapter, structured):
+                    latest = store.get(file_id)
+                    if latest is None or latest.generation != intent.generation or not latest.published:
+                        raise FileArtifactsError("file_artifact_publication_pending")
                 saved = cdb.get_file_artifact(file_id)
                 return {"status": saved.export_status, "bytes": saved.export_bytes, "expires_at": saved.export_expires_at}
             except Exception as exc:
@@ -205,7 +211,7 @@ async def _record_terminal_failure(job: dict[str, Any], _error: Exception) -> No
     user = _resolve_user_id(job, payload)
     if str(job.get("owner_user_id")) != user:
         return
-    with CollectionsDatabase.for_user(user_id=user) as cdb:
+    with scoped_context(user_id=int(user)), CollectionsDatabase.for_user(user_id=user) as cdb:
         store = FileExportHandoffs(cdb)
         intent = store.get(int(payload["file_id"]))
         if intent and intent.generation == str(job["uuid"]):
@@ -234,7 +240,7 @@ def _owners_with_handoffs() -> list[str]:
 
 
 async def _reconcile_owner(owner: str) -> None:
-    with CollectionsDatabase.for_user(user_id=owner) as cdb:
+    with scoped_context(user_id=int(owner)), CollectionsDatabase.for_user(user_id=owner) as cdb:
         service = FileArtifactsService(cdb, user_id=owner)
         await asyncio.to_thread(service.recover_pending_exports)
         await service.clean_abandoned_exports()

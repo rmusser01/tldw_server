@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -19,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import (
 )
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.File_Artifacts import jobs_worker
 from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -44,12 +46,14 @@ class FileHandoffRuntime:
 def file_handoff_runtime(request, tmp_path, monkeypatch):
     """Use real native stores and owner-scoped Files routes without an external renderer."""
     if request.param == "postgres":
-        config = request.getfixturevalue("pg_database_config")
-        jobs = JobManager(backend="postgres", db_url=request.getfixturevalue("pg_temp_db")["dsn"])
+        backend = request.getfixturevalue("pg_restricted_backend")
+        jobs_config = request.getfixturevalue("pg_secondary_database_config")
+        cluster = urlsplit(request.getfixturevalue("pg_temp_db")["dsn"])
+        jobs = JobManager(backend="postgres", db_url=cluster._replace(path=f"/{jobs_config.pg_database}").geturl())
     else:
         config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "collections.db"))
         jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
-    backend = DatabaseBackendFactory.create_backend(config)
+        backend = DatabaseBackendFactory.create_backend(config)
     db = CollectionsDatabase.from_backend(41, backend)
     temp = tmp_path / "temp-exports"
     temp.mkdir()
@@ -88,12 +92,10 @@ def file_handoff_runtime(request, tmp_path, monkeypatch):
     app.dependency_overrides[get_request_user] = lambda: User(id=41, username="file-owner", is_active=True)
     app.dependency_overrides[get_collections_db_for_user] = lambda: db
     try:
-        with TestClient(app) as client:
+        with scoped_context(user_id=41), TestClient(app) as client:
             yield FileHandoffRuntime(client, jobs, db, temp)
     finally:
-        if request.param == "postgres":
-            backend.get_pool().close_all()
-        else:
+        if request.param == "sqlite":
             reset_managed_sqlite_backends(backends=[backend])
 
 
@@ -364,3 +366,69 @@ def test_archived_job_supplies_lost_numeric_receipt(file_handoff_runtime, monkey
     replay = case.client.post("/api/v1/files/create", headers=headers, json=PAYLOAD).json()["artifact"]
     assert replay["export"]["job_id"] == orig["export"]["job_id"]  # nosec B101
     assert b"Ada" in case.client.get(replay["export"]["url"]).content  # nosec B101
+
+
+@pytest.mark.parametrize("outcome", ["pending", "ledger_pending", "none", "published_and_consumed"])
+def test_sdk_completes_only_a_published_generation(file_handoff_runtime, monkeypatch, outcome):
+    """A competing publication may have been downloaded between the fence and acknowledgement."""
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+    from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+
+    case = file_handoff_runtime
+    response = case.client.post("/api/v1/files/create", json=PAYLOAD)
+    assert response.status_code == 202, response.text  # nosec B101
+    artifact = response.json()["artifact"]
+    file_id, job_id = artifact["file_id"], int(artifact["export"]["job_id"])
+    if outcome in {"pending", "ledger_pending"}:
+        if outcome == "pending":
+            table, condition = "file_artifacts", "OLD.export_status='pending' AND NEW.export_status='ready'"
+        else:
+            table, condition = "file_export_handoffs", "OLD.published=FALSE AND NEW.published=TRUE"
+        # Native suppression reports zero affected rows instead of raising an exception.
+        if case.jobs.backend == "postgres":
+            ddl = f"""
+                CREATE FUNCTION suppress_test_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RETURN NULL; END $$;
+                CREATE TRIGGER suppress_publication BEFORE UPDATE ON {table}
+                FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION suppress_test_publication();
+            """
+        else:
+            ddl = f"""
+                CREATE TRIGGER suppress_publication BEFORE UPDATE ON {table}
+                WHEN {condition} BEGIN SELECT RAISE(IGNORE); END;
+            """
+        case.db.backend.create_tables(ddl)
+    else:
+        publish = FileExportHandoffs.publish
+
+        def race(store, intent, **kwargs):
+            if outcome == "none":
+                case.db.update_file_artifact_export(file_id, export_status="none", export_job_id=str(job_id))
+            else:
+                assert publish(store, intent, **kwargs)  # nosec B101
+                download = case.client.get(f"/api/v1/files/{file_id}/export", params={"format": "md"})
+                assert download.status_code == 200 and b"Ada" in download.content  # nosec B101
+            return publish(store, intent, **kwargs)
+
+        monkeypatch.setattr(FileExportHandoffs, "publish", race)
+
+    sdk = WorkerSDK(case.jobs, WorkerConfig(domain="files", queue="default", worker_id="fence-check", retry_backoff_seconds=0))
+    failures = []
+
+    async def consume(job):
+        try:
+            return await jobs_worker._handle_export_job(job)
+        except jobs_worker.FileArtifactsJobError as exc:
+            failures.append(exc.retryable)
+            raise
+        finally:
+            sdk.stop()
+
+    asyncio.run(sdk.run(handler=consume))
+    receipt = FileExportHandoffs(case.db).get(file_id)
+    if outcome == "published_and_consumed":
+        assert receipt.published and case.jobs.get_job(job_id)["status"] == "completed"  # nosec B101
+        assert case.client.get(f"/api/v1/files/{file_id}/export", params={"format": "md"}).status_code == 409  # nosec B101
+    else:
+        assert not receipt.published and case.db.get_file_artifact(file_id).export_status == ("none" if outcome == "none" else "pending")  # nosec B101
+        assert case.jobs.get_job(job_id)["status"] == "queued" and failures == [True]  # nosec B101
