@@ -17,7 +17,11 @@ New v1 exports store `asset_checksums_sha256`, a SHA-256 digest of the canonical
 
 ## Alternatives considered
 
-Requiring a new format version would force existing readers to reject otherwise compatible manifests. Computing hashes for every path in the file would give the manifest control over the host's read scope. Using prior imported readiness entries as approvals would let one import grant permission to the next.
+| Option | Why rejected |
+| --- | --- |
+| Require a new format version | Existing v1 readers would reject otherwise compatible manifests. |
+| Hash every path named in the manifest | The manifest could select which local files the importer reads. |
+| Trust paths in prior imported readiness entries | One import could authorize additional reads for the next. |
 
 ## Consequences
 
