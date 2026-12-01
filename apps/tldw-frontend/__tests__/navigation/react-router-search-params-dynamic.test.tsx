@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { act, render, renderHook, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -39,6 +39,36 @@ describe("useSearchParams on dynamic routes", () => {
     mockReplace.mockClear()
     mockRouter.asPath = "/sources/source-123?tab=notes"
     mockRouter.pathname = "/sources/[id]"
+  })
+
+  it.each([
+    ["/prompts?tab=studio#help", [["tab", "studio"]]],
+    ["/prompts#help?tab=studio", []],
+    ["/prompts?q=why?now&tag=a&tag=b%3Fc#reference", [["q", "why?now"], ["tag", "a"], ["tag", "b?c"]]]
+  ] as const)("reads the query from the resolved URL %s", (path, expected) => {
+    mockRouter.asPath = path
+    const { result } = renderHook(() => useSearchParams())
+    expect([...result.current[0]]).toEqual(expected)
+  })
+
+  it("updates a mounted reader when encoded delimiters and fragments change", () => {
+    const { result, rerender } = renderHook(() => useSearchParams())
+    mockRouter.asPath = "/sources/source-123?q=before%23after%3F#section"
+    rerender()
+    expect(result.current[0].get("q")).toBe("before#after?")
+
+    mockRouter.asPath = "/sources/source-123#section?q=hidden"
+    rerender()
+    expect([...result.current[0]]).toEqual([])
+  })
+
+  it("replaces a query on the concrete path and clears the previous fragment", () => {
+    mockRouter.asPath = "/sources/source-123?tab=notes#comment?keep"
+    const { result } = renderHook(() => useSearchParams())
+    act(() => result.current[1]({ q: "which?#" }, { replace: true }))
+    expect(mockReplace).toHaveBeenCalledWith("/sources/source-123?q=which%3F%23")
+    act(() => result.current[1](new URLSearchParams()))
+    expect(mockPush).toHaveBeenCalledWith("/sources/source-123")
   })
 
   it("builds the URL from the resolved path, not the [bracket] pattern", async () => {
