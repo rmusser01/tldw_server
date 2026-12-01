@@ -580,4 +580,3 @@ def test_huggingface_sync_embed_posts_through_fetch(monkeypatch, case):
         assert set(call) == {"method", "url", "headers", "json", "timeout", "allow_redirects"}
     if url is not None:
         assert [call["url"] for call in calls] == [url]
-

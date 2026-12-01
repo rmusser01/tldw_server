@@ -483,4 +483,3 @@ def test_the_raw_client_scan_sees_each_form(tmp_path: Path, source: str) -> None
     path.write_text(source)
     (tmp_path / ADAPTER_DIR / "chat_adapter.py").write_text("from x import create_client\n")
     assert [hit.rsplit(":", 2)[0] for hit in raw_http_client_uses(tmp_path)] == [f"{ADAPTER_DIR}/google_embeddings_adapter.py"]
-

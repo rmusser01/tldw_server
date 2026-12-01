@@ -1014,4 +1014,3 @@ def test_notes_sync_embed_refuses_a_denied_host(monkeypatch, provider) -> None:
 
     assert caught.value.code == "provider_execution_failed"
     assert checked == [expected_url]
-
