@@ -1564,6 +1564,7 @@
       "title": "Monitor Preview",
       "summary": "{{total}} sample items: {{ingestable}} to collect, {{filtered}} left out by filters",
       "empty": "No preview data available",
+      "loadError": "Could not load the monitor preview.",
       "columns": {
         "title": "Title",
         "decision": "Decision",

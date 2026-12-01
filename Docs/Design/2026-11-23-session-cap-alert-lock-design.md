@@ -274,6 +274,20 @@ The background pause is built as `Docs/superpowers/plans/2026-11-28-account-lock
 - **Exempt administrator job domains (owner decision, 2026-11-28).** Jobs of `admin_backups`, `maintenance`, `byok` and `privilege_maps` are not paused: their recorded owner is the administrator who asked for the work or, for a backup, the user being backed up. The owner accepted that such work an intruder asked for through a locked administrator account still runs.
 - **Known limits.** "The background pause takes up to the cache interval (about 30 seconds) to apply" stands, plus the time of one read, and so does lifting it after an unlock or reactivation; a queued job then starts at its worker's next poll and a webhook retry at its dead-letter loop's next pass. ADR 104 lists the limits the build added.
 
+## Changes from the PR 4b plan (2026-11-28)
+
+The take-back sweep is built as `Docs/superpowers/plans/2026-11-28-account-lock-take-back-sweep.md` (TASK-15683); the record is `Docs/ADR/104-account-security-lock.md`, section "The take-back sweep (TASK-15683)". Where this section and the sections above disagree, this section wins.
+
+- **The sweep runs inside the take-back.** It runs under the take-back's fresh lock, before the address is restored, so a request that is cancelled or fails there leaves the account locked and the next take-back sweeps again. A sweep after the unlock would have left a moment in which the account is open and the intruder's automations still armed.
+- **Every automation is paused, whatever its age (owner decision).** Workflow schedules, scheduled-task definitions and agent triggers carry no reliable time of their last change, and an intruder can re-arm an old one; pausing all of them once and naming them in the notice costs the owner a review, and misses none.
+- **Active workflow runs are cancelled.** PR 4a cancels a blocked owner's run only at its next start, resume or step attempt, so a run that was mid-step or waiting would have gone on after the unlock.
+- **Webhook retries are dropped and queued jobs are left (owner decision).** A retry posts to a URL that may be the intruder's. A queued job works inside the account; cancelling queued jobs would wedge reminders and probably digests, leave Chatbooks and VN export records showing queued, and delete staged uploads.
+- **Links, workspace shares and collaborators made in the window are revoked (owner decision).** A workspace share changed in the window is revoked too. Older ones are kept. Workspace shares to a team or an organisation were added to the owner's list as the same class. Share links to single chat conversations are not revoked; the notice tells the owner to check them.
+- **A plain unlock sweeps nothing (owner decision).** Only the link to the previous address proves that the account was taken.
+- **Links of a locked or deactivated owner are refused (owner decision)**, with one check shared with the background pause.
+- **The owner is told in the inbox, not in the mail.** The unlock mail is sent before the link is redeemed and cannot list what the take-back did. The Active sessions page points to the notifications.
+- **Not swept:** share links to single chat conversations, per-user evaluation webhooks and claims-monitoring delivery settings (follow-up TASK-15893), and the outbound settings ADR 104 lists under Known limits.
+
 ## Left to the builder
 
 - Exact SQL, index choice for the live-session predicate, and migration numbering.

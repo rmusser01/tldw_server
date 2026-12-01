@@ -9,6 +9,7 @@ from typing import Any
 
 import bcrypt
 
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo, share_token_expiry
 
 
@@ -133,6 +134,9 @@ class ShareTokenService:
                 candidate_with_state["is_use_exhausted"] = True
             else:
                 candidate_with_state["is_use_exhausted"] = False
+
+            if await owner_blocked_async(candidate.get("owner_user_id")):
+                return None
 
             return self._hydrate_legacy_resource_identity(candidate_with_state)
 

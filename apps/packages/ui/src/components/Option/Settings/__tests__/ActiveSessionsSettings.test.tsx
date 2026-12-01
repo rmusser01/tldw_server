@@ -123,6 +123,9 @@ describe("ActiveSessionsSettings", () => {
     await renderPage()
     expect(await screen.findByText(/the password set before the take-back no longer works/)).toBeInTheDocument()
     expect(screen.getByText(/an authenticator code you never set up/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/What the take-back paused or removed is listed in your notifications\./)
+    ).toBeInTheDocument()
   })
 
   it("reads a server time without a zone as UTC", async () => {

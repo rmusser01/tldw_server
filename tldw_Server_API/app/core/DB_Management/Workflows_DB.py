@@ -3705,7 +3705,7 @@ class WorkflowsDatabase:
                 "FROM workflow_webhook_dlq ORDER BY created_at ASC, id ASC LIMIT %s OFFSET %s"
             )
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                rows = self._fetchall_backend(query, (int(limit), int(offset)), connection=conn)
+                rows = self._execute_backend(query, (int(limit), int(offset)), connection=conn).rows
             return [dict(r) if isinstance(r, dict) else {
                 "id": r[0], "tenant_id": r[1], "run_id": r[2], "url": r[3], "body_json": r[4],
                 "attempts": r[5], "next_attempt_at": r[6], "last_error": r[7], "created_at": r[8]

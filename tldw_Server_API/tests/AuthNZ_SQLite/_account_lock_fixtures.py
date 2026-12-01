@@ -9,6 +9,8 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ import email_service
 from tldw_Server_API.app.core.AuthNZ.account_lock import ACCOUNT_LOCK_REVOKE_REASON, clear_lock, set_lock
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager, get_session_manager
+from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management import DB_Manager
 
 
 async def lock_user(user_id: int) -> None:
@@ -66,3 +68,25 @@ def unlock_token_from(outbox: list[tuple[str, str]], address: str) -> str:
     """The ``token=`` value of the unlock link mailed to ``address``."""
     body = next(text for to, text in outbox if to == address)
     return re.search(r"token=([\w.\-]+)", body).group(1)
+
+
+@pytest.fixture(autouse=True)
+def take_back_stores_in_tmp(tmp_path, monkeypatch):
+    """Point every store a take-back sweep can open at ``tmp_path`` (TASK-15683).
+
+    Without it a take-back in a test would open the developer's own ACP, Jobs and workflows databases. The content
+    backend resolves to none, so the workflows store is a SQLite file here also on a machine whose environment
+    names a PostgreSQL content database (the sweep cancels runs and deletes retry rows by user id).
+    """
+    monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)  # the notification store reads it itself
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: None)
+    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: None)
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
+    monkeypatch.setenv("ACP_SESSIONS_DB_PATH", str(tmp_path / "acp_sessions.db"))
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setattr(DB_Manager, "single_user_workflows_path", str(tmp_path / "workflows.db"))

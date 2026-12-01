@@ -283,7 +283,7 @@ export const ActiveSessionsSettings = () => {
           {landing === "taken_back"
             ? t(
                 "settings:activeSessions.takenBackBody",
-                "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it."
+                "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it. What the take-back paused or removed is listed in your notifications."
               )
             : t(
                 "settings:activeSessions.unlockedBody",

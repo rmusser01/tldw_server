@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import (
     PrototypeWorkspacesRepo,
 )
@@ -272,6 +273,16 @@ class PrototypeAccessService:
             "iat": iat,
             "exp": exp,
         }
+
+    async def decode_active_session_token(self, value: str | None) -> dict[str, Any] | None:
+        """``decode_session_token``, but None while the workspace's owner is locked or deactivated."""
+        payload = self.decode_session_token(value)
+        if payload is None:
+            return None
+        workspace = await self._repo.get_workspace(payload["prototype_workspace_id"])
+        if workspace is not None and await owner_blocked_async(workspace.get("owner_user_id")):
+            return None
+        return payload
 
     async def _resolve_resume_candidate(
         self,
