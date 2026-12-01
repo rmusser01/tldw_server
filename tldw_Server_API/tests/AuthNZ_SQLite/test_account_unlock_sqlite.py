@@ -137,7 +137,7 @@ async def test_plain_unlock_of_an_mfa_account_needs_the_code(two_user_client, lo
         row = await _row(ctx.alice_id)
         assert row["security_locked_at"] is None and bool(row["two_factor_enabled"])  # a plain unlock keeps MFA
     finally:
-        await disable_mfa_for(ctx.alice_id)  # the database is the next test's too
+        await disable_mfa_for(ctx.alice_id)  # the MFA service keeps reading this database in later tests
 
 
 async def test_take_back_of_an_mfa_account_needs_no_code_and_turns_mfa_off(

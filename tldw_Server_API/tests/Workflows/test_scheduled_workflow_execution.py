@@ -12,6 +12,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows as routes
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -338,6 +339,20 @@ async def test_a_skip_never_overwrites_a_finished_audio_projection(owned_db, mon
 
 async def test_a_skip_whose_projection_cannot_be_written_still_skips(owned_db, monkeypatch, tmp_path) -> None:
     # A guard: the Scheduler task must still complete as skipped, or the dependent delivery task never runs.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+
+    def _busy(self, *_args, **_kwargs):  # what the content stores raise for a locked SQLite file
+        raise TransientContentionError("database is locked")
+
+    monkeypatch.setattr(WatchlistsDatabase, "update_run", _busy)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "failed"
+
+
+async def test_a_skip_still_skips_when_the_collections_store_cannot_be_opened(owned_db, monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     db = WatchlistsDatabase.for_user(7)
     _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)

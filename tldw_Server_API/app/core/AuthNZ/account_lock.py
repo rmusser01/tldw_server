@@ -245,13 +245,15 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
     except asyncpg.UndefinedTableError:
         # PostgreSQL creates the SSO tables on first use; where the role could not, no link can exist.
         logger.info("Take-back of user {}: no SSO link table, so no SSO links to drop", user_id)
+    passwords = PasswordService()
+    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared. Hashed
+    # before MFA is turned off: the hash takes 100 to 300 ms, and until the address is restored a link to the
+    # newer address needs no code.
+    password_hash = passwords.hash_password(passwords.generate_secure_password(64))
     # Two-factor authentication is turned off (owner decision, 2026-11-29; TASK-15680): the authenticator may be
     # the intruder's, and a take-back that asked for its code would keep the owner out for good. An error
     # propagates with the account still locked and ``previous_email`` kept, as an SSO-link error does.
     await AuthnzMfaRepo(users.db_pool).clear_mfa_config(user_id=user_id, updated_at=datetime.now(timezone.utc))
-    passwords = PasswordService()
-    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
-    password_hash = passwords.hash_password(passwords.generate_secure_password(64))
     if not await _restore_address(users, user_id, address, password_hash):
         current = str(((await users.get_user_by_id(user_id)) or {}).get("email") or "")
         if current.strip().lower() != address.strip().lower():

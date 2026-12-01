@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.Notifications import NotificationsService
 from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
     _PROJECTION_NONCRITICAL_EXCEPTIONS,
@@ -614,7 +615,7 @@ def _mirror_audio_skip(watchlists_db: Any, *, user_id: int, run_id: int, reason:
             "audio_request_id": stats.get("audio_request_id") or audio.get("audio_request_id"),
         }
         mirror_audio_projection(watchlists_db, CollectionsDatabase.for_user(user_id), run, projection, user_id=user_id)
-    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, DatabaseError, sqlite3.Error) as exc:
         # The Scheduler task must still complete as skipped, or the dependent delivery task never runs.
         logger.warning("Watchlists audio: could not show the skip of run {} ({})", run_id, type(exc).__name__)
 

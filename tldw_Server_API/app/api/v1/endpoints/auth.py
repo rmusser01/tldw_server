@@ -382,7 +382,10 @@ def _mfa_setup_cache_key(user_id: int) -> str:
 
 # Why turning MFA on was refused, by the code of ``password_service.current_password_refusal``.
 _MFA_PASSWORD_REFUSALS = {
-    "current_password_required": "Enter your current password to turn on two-factor authentication.",
+    "current_password_required": (
+        "Enter your current password to turn on two-factor authentication. If you sign in with SSO or an email "
+        "link, use Forgot password to set one first."
+    ),
     "current_password_invalid": (
         "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one "
         "first."
@@ -3234,8 +3237,10 @@ async def _magic_link_mfa_step(
             )
     except HTTPException:
         raise
-    except Exception:  # noqa: BLE001 - a failed MFA read must never grant credentials
-        logger.error("Magic link sign-in: the MFA step could not be checked for user {}", user_id)
+    except Exception as exc:  # noqa: BLE001 - a failed MFA read must never grant credentials
+        logger.error(
+            "Magic link sign-in: the MFA step could not be checked for user {} ({})", user_id, type(exc).__name__
+        )
         raise HTTPException(status_code=503, detail="Magic link sign-in is temporarily unavailable") from None
 
 

@@ -192,6 +192,30 @@ async def test_turning_mfa_on_is_refused(tmp_path, monkeypatch, password_field, 
 
 
 @pytest.mark.asyncio
+async def test_turning_mfa_on_is_refused_for_a_locked_account_before_the_password_is_looked_at(tmp_path, monkeypatch):
+    # The route itself takes the identity-write guard, first: a wrong password on a locked account answers 423,
+    # not 403. (A lock set after the sign-in, as a take-back's is; the session is not what stops this request.)
+    pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
+    from tldw_Server_API.app.core.AuthNZ import account_lock
+    from tldw_Server_API.app.main import app
+
+    with TestClient(app) as client:
+        headers, secret = _start_enrolment(client)
+
+        async def _locked(_connection, *, backend, user_id):
+            return {"security_locked_at": "2026-11-30T00:00:00+00:00", "credentials_valid_after": None}
+
+        monkeypatch.setattr(account_lock, "read_lock_state_for_identity_write", _locked)
+        refused = client.post(
+            "/api/v1/auth/mfa/verify",
+            headers=headers,
+            json={"token": pyotp.TOTP(secret).now(), "current_password": "not-the-password"},
+        )
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (423, "account_locked"), refused.text
+        assert not await _mfa_is_on(pool, uid)
+
+
+@pytest.mark.asyncio
 async def test_turning_mfa_on_with_the_password_works(tmp_path, monkeypatch):
     pool, uid, _unused = await _mfa_user(tmp_path, monkeypatch, enabled=False)
 

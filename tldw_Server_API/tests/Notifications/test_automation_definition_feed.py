@@ -12,6 +12,7 @@ still enqueues the occurrence it was armed for (review finding #7).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -626,6 +627,22 @@ async def test_a_skip_after_a_real_run_records_a_new_skipped_run(automation_sche
     assert [(run.status, run.run_summary.get("scheduled_for")) for run in runs] == [  # newest first
         ("skipped", second), ("completed", None), ("skipped", first),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_skip_that_cannot_be_recorded_is_still_a_skip(automation_scheduler_env, monkeypatch) -> None:
+    definition = _create_definition(998, schedule={"kind": "cron", "cron": "* * * * *"})
+    scheduler = _bare_scheduler(998)
+    _block(monkeypatch, 998)
+
+    def _locked(self, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ScheduledTasksDatabase, "create_run", _locked)
+    await scheduler._run_definition_schedule(definition.id, 998, _past_slots(1)[0])  # raises nothing
+
+    assert scheduler._jobs.list_jobs(domain=AUTOMATION_DOMAIN) == []
+    assert ScheduledTasksDatabase.for_user(user_id=998).list_runs(998, definition_id=definition.id)[1] == 0
 
 
 @pytest.mark.asyncio

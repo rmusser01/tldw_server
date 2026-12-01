@@ -195,7 +195,7 @@ async def test_reset_admin_password_cli_reports_a_lock_it_could_not_clear(admin_
 
 
 # A lost authenticator (TASK-15680): the operator at the console can turn two-factor authentication off.
-# Each test turns it off again: the database is the next test's too.
+# Each test turns it off again: a process MFA service left bound to this database would read it in a later test.
 
 
 async def _give_bob_mfa(ctx) -> None:

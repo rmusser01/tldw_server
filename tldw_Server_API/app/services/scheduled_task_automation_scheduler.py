@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -644,7 +645,7 @@ class _AutomationScheduler:
                 failure_reason={"message": blocked_owners.OWNER_BLOCKED_REASON},
                 ended_at=datetime.now(timezone.utc).isoformat(),
             )
-        except _NONCRITICAL_EXCEPTIONS as exc:
+        except (*_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
             logger.warning(
                 "Automation scheduler: the skipped fire of {} was not recorded ({})",
                 definition.id,

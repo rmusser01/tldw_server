@@ -13,10 +13,9 @@ from fastapi import FastAPI
 from jose import jwt as jose_jwt
 
 from tldw_Server_API.app.api.v1.endpoints import auth
-from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import enable_mfa_for
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
@@ -50,7 +49,7 @@ async def sign_in(tmp_path, monkeypatch, fresh_services):
                 return await client.post("/api/v1/auth/magic-link/verify", json=body, headers=headers)
 
             yield SimpleNamespace(
-                submit=submit, pool=pool, jwt=jwt, user_id=user_id, token=token, new_link=new_link
+                submit=submit, pool=pool, jwt=jwt, user_id=user_id, token=token, new_link=new_link, app=app
             )
     finally:
         reset_settings()
@@ -224,11 +223,45 @@ async def test_spent_link_of_an_mfa_account_is_refused_before_the_code_step(sign
 
 @pytest.mark.asyncio
 async def test_a_failed_mfa_lookup_on_a_link_fails_closed(sign_in, monkeypatch):
-    async def _down(self, user_id, *, strict=False):
-        raise DatabaseError("Failed to get MFA status")
+    # Injected below the service: its status read answers "MFA off" on an error unless it is asked strictly.
+    async def _down(self, user_id):
+        raise OSError("database is down")
 
-    monkeypatch.setattr(mfa_module.MFAService, "get_user_mfa_status", _down)
+    monkeypatch.setattr(AuthnzMfaRepo, "get_mfa_status_row", _down)
     refused = await sign_in.submit()
     assert refused.status_code == 503 and "access_token" not in refused.json()
     assert not await _spent(sign_in, sign_in.token)
     assert await sign_in.pool.fetchval("SELECT count(*) FROM sessions WHERE user_id = ?", sign_in.user_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_secret_that_cannot_be_read_fails_closed(sign_in, monkeypatch):
+    secret = await enable_mfa_for(sign_in.user_id, monkeypatch)
+
+    async def _down(self, user_id):
+        raise OSError("database is down")
+
+    monkeypatch.setattr(AuthnzMfaRepo, "get_encrypted_totp_secret", _down)
+    refused = await sign_in.submit(mfa_token=pyotp.TOTP(secret).now())
+    assert refused.status_code == 503 and "access_token" not in refused.json()
+    assert not await _spent(sign_in, sign_in.token)
+    assert await sign_in.pool.fetchval("SELECT count(*) FROM sessions WHERE user_id = ?", sign_in.user_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_code_step_is_limited_per_account_before_the_code_is_checked(sign_in, monkeypatch):
+    secret = await enable_mfa_for(sign_in.user_id, monkeypatch)
+    monkeypatch.setenv("RG_ENABLED", "1")
+    asked: list[tuple[str, str]] = []
+
+    async def _refuse(request, *, op_id):
+        asked.append((request.entity, request.tags["policy_id"]))
+        return SimpleNamespace(allowed=False, retry_after=42), None
+
+    sign_in.app.state.rg_governor = SimpleNamespace(reserve=_refuse)
+    refused = await sign_in.submit(mfa_token=pyotp.TOTP(secret).now())  # the right code, and still refused
+    assert (refused.status_code, refused.headers.get("Retry-After")) == (429, "42"), refused.text
+    assert asked == [(f"user:{sign_in.user_id}", "authnz.mfa.login")]
+    assert not await _spent(sign_in, sign_in.token)
+    no_code = await sign_in.submit()  # asking which accounts need a code spends nothing of that limit
+    assert no_code.json()["detail"]["code"] == "mfa_required" and len(asked) == 1

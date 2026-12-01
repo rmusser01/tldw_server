@@ -434,7 +434,7 @@ def take_back_notice_message(report: SweepReport) -> str:
     parts = [
         "Your sessions were ended, your password was replaced (set a new one with Forgot password), and API keys "
         f"created {when} were suspended. SSO links added since then were removed. If two-factor authentication "
-        "was on, it was turned off, because the authenticator may not have been yours; set it up again."
+        "was on, it was turned off, because the authenticator may not have been yours."
     ]
     removed = [
         f"{report.removed[kind]} {words}"
