@@ -562,13 +562,11 @@ class TableProcessor:
         method = serialize_method or self.serialize_method
 
         # Find markdown tables (most common in our use case)
-        table_pattern = re.compile(
-            r'((?:^\|[^\n]+\|$\n)+)',
-            re.MULTILINE
-        )
+        table_pattern = re.compile(r"(?:^\|[^\n]+\|(?:\r?\n|\Z))+", re.MULTILINE)
 
-        processed_text = text
+        parts: list[str] = []
         table_metadata = []
+        previous_end = 0
         offset = 0
 
         for match in table_pattern.finditer(text):
@@ -600,13 +598,11 @@ class TableProcessor:
 
                 # Calculate positions
                 start = match.start() + offset
-                end = match.end() + offset
                 new_end = start + len(replacement_text)
 
-                # Replace in text
-                processed_text = processed_text[:start] + replacement_text + processed_text[end:]
-
-                # Update offset
+                # Failed tables stay in the untouched span up to the next successful table.
+                parts.extend((text[previous_end:match.start()], replacement_text))
+                previous_end = match.end()
                 offset += len(replacement_text) - len(table_text)
 
                 # Store metadata
@@ -642,10 +638,11 @@ class TableProcessor:
                     logger.debug("metrics increment failed for rag table_process_failed")
                 continue
 
-        if table_metadata:
-            logger.info(f"Processed {len(table_metadata)} tables in document")
-
-        return processed_text, table_metadata
+        if not table_metadata:
+            return text, table_metadata
+        parts.append(text[previous_end:])
+        logger.info(f"Processed {len(table_metadata)} tables in document")
+        return "".join(parts), table_metadata
 
 
 # Convenience functions
