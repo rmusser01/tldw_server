@@ -1,16 +1,16 @@
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => 'verified-fixture', quickIngestAuthority: { capture: () => ({ authorityKey: 'verified-fixture', requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: 'fixture' }, isCurrent: () => true }) } }))
 import React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import axe from 'axe-core'
+import type { MediaResultItem } from '@/components/Media/types'
 import ViewMediaPage from '../ViewMediaPage'
+import { mediaDetailFixture, mediaListingPage, renderWithMediaQuery } from './mediaListingFixture'
 
 const mocks = vi.hoisted(() => ({
-  queryClient: { removeQueries: vi.fn() },
-  queryData: [] as Array<any>,
+  libraryRows: [] as MediaResultItem[],
   detailSequencesById: {} as Record<string, Array<{ ok: boolean; value: any }>>,
-  refetch: vi.fn(),
   bgRequest: vi.fn(),
   getSetting: vi.fn(),
   setSetting: vi.fn(),
@@ -34,17 +34,6 @@ vi.mock('react-i18next', () => ({
       return fallbackOrOptions?.defaultValue || key
     }
   })
-}))
-
-vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
-    data: mocks.queryData,
-    refetch: mocks.refetch,
-    isLoading: false,
-    isFetching: false
-  }),
-  // useMediaSearch drops its cached results through the client on account changes.
-  useQueryClient: () => ({ removeQueries: vi.fn() })
 }))
 
 vi.mock('@plasmohq/storage', () => ({
@@ -226,7 +215,7 @@ vi.mock('@/components/Media/ContentViewer', () => ({
 }))
 
 const renderMediaPage = () => {
-  return render(
+  return renderWithMediaQuery(
     <MemoryRouter initialEntries={['/media']}>
       <Routes>
         <Route path="/media" element={<ViewMediaPage />} />
@@ -242,10 +231,8 @@ describe('ViewMediaPage stage 13 error handling', () => {
   })
 
   beforeEach(() => {
-    mocks.queryData = []
+    mocks.libraryRows = []
     mocks.detailSequencesById = {}
-    mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -262,7 +249,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
     mocks.bgRequest.mockImplementation(async (request: { path?: string }) => {
       const path = String(request?.path || '')
       if (path.startsWith('/api/v1/media/?page=')) {
-        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+        return mediaListingPage(path, mocks.libraryRows)
       }
       if (path.startsWith('/api/v1/media/keywords')) {
         return { keywords: [] }
@@ -275,12 +262,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
           if (next.ok) return next.value
           throw next.value
         }
-        return {
-          id,
-          title: `Media ${id}`,
-          type: 'document',
-          content: { text: `Content for ${id}` }
-        }
+        return mediaDetailFixture(id)
       }
       if (path.startsWith('/api/v1/notes')) {
         return { items: [], pagination: { total_items: 0 } }
@@ -290,7 +272,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
   })
 
   it('shows inline fetch failure with retry and recovers on successful retry', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 11,
@@ -347,7 +329,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
   })
 
   it('has no axe violations for core aria naming and region rules', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 77,
@@ -379,7 +361,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
   })
 
   it('clears previous content when newly selected item detail fetch fails', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 1,
@@ -439,7 +421,6 @@ describe('ViewMediaPage stage 13 error handling', () => {
 
   it('detects stale selected media and auto-switches to the next available item', async () => {
     let stalePollCallback: (() => void) | null = null
-    let applyStaleRefetch = false
     vi.spyOn(window, 'setInterval').mockImplementation((handler: TimerHandler) => {
       stalePollCallback =
         typeof handler === 'function'
@@ -450,7 +431,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
       return 1 as unknown as ReturnType<typeof window.setInterval>
     })
 
-    const secondItem = {
+    const secondItem: MediaResultItem = {
       kind: 'media',
       id: 2,
       title: 'Second item',
@@ -460,7 +441,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
       raw: {}
     } as const
 
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 1,
@@ -498,12 +479,6 @@ describe('ViewMediaPage stage 13 error handling', () => {
         }
       }
     ]
-    mocks.refetch.mockImplementation(async () => {
-      if (applyStaleRefetch) {
-        mocks.queryData = [secondItem]
-      }
-      return { data: mocks.queryData }
-    })
 
     renderMediaPage()
     fireEvent.click(await screen.findByTestId('result-1'))
@@ -511,7 +486,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
     await waitFor(() => {
       expect(screen.getByTestId('selected-content')).toHaveTextContent('First detail content')
     })
-    applyStaleRefetch = true
+    mocks.libraryRows = [secondItem]
     stalePollCallback?.()
 
     await waitFor(() => {
@@ -526,7 +501,6 @@ describe('ViewMediaPage stage 13 error handling', () => {
 
   it('clears selection when stale detection finds no replacement items', async () => {
     let stalePollCallback: (() => void) | null = null
-    let applyStaleRefetch = false
     vi.spyOn(window, 'setInterval').mockImplementation((handler: TimerHandler) => {
       stalePollCallback =
         typeof handler === 'function'
@@ -537,7 +511,7 @@ describe('ViewMediaPage stage 13 error handling', () => {
       return 1 as unknown as ReturnType<typeof window.setInterval>
     })
 
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 5,
@@ -563,12 +537,6 @@ describe('ViewMediaPage stage 13 error handling', () => {
         value: Object.assign(new Error('gone'), { status: 404 })
       }
     ]
-    mocks.refetch.mockImplementation(async () => {
-      if (applyStaleRefetch) {
-        mocks.queryData = []
-      }
-      return { data: mocks.queryData }
-    })
 
     renderMediaPage()
     fireEvent.click(await screen.findByTestId('result-5'))
@@ -576,13 +544,19 @@ describe('ViewMediaPage stage 13 error handling', () => {
     await waitFor(() => {
       expect(screen.getByTestId('selected-content')).toHaveTextContent('Only detail content')
     })
-    applyStaleRefetch = true
+    mocks.libraryRows = []
     stalePollCallback?.()
 
     await waitFor(() => {
-      expect(screen.getByTestId('selected-media-id')).toHaveTextContent('none')
-      expect(screen.getByTestId('selected-content')).toHaveTextContent('')
+      expect(screen.getByTestId('results-list')).toBeEmptyDOMElement()
+      expect(screen.queryByTestId('selected-media-id')).not.toBeInTheDocument()
+      expect(screen.queryByText('Only detail content')).not.toBeInTheDocument()
     })
-    expect(screen.getByTestId('media-stale-selection-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('media-stale-selection-notice')).toHaveTextContent(
+      'The selected item is no longer available. Your selection was updated.'
+    )
+    expect(mocks.messageWarning).toHaveBeenCalledWith(
+      'The selected item is no longer available. Your selection was updated.'
+    )
   })
 })
