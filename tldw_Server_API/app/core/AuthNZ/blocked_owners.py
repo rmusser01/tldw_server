@@ -1,15 +1,18 @@
 """Which accounts' background work is paused (TASK-15851): the security-locked and the deactivated.
 
 One per-process snapshot of the blocked user ids, read synchronously from the AuthNZ database at most every
-``BLOCKED_OWNER_CACHE_SECONDS``. The read never runs on an event-loop thread: there the current snapshot is
-returned at once and one daemon thread refreshes it. Off the loop a due read runs inline, or waits up to
-``READ_DEADLINE_SECONDS`` for the one already running. Everything fails open, with a warning: while the settings do
-not load the answer is empty, a read that fails pauses nothing new and keeps the last snapshot, and a first read that
-has not finished by the deadline lets callers go on with nothing blocked; nothing here raises into a caller.
+``BLOCKED_OWNER_CACHE_SECONDS``. The read never runs on the caller's thread: one daemon thread does every read
+(TASK-15852). On an event-loop thread the current snapshot is returned at once. Off the loop a caller waits for a due
+read, for what is left of ``READ_DEADLINE_SECONDS`` at most, and once more for a second read when the first left the
+snapshot stale (a lock set in this process while it ran). A read that has run for the whole deadline is hung: nobody
+waits for it, and it is replaced once per ``BLOCKED_OWNER_CACHE_SECONDS``. Everything fails open, with a warning:
+while the settings do not load the answer is empty, a read that fails pauses nothing new and keeps the last snapshot,
+and a first read that has not finished by the deadline lets callers go on with nothing blocked; nothing here raises
+into a caller.
 
 Each refresh carries a token ``(started_at, key, reset_count)``. Its result is stored only while its key and reset
-count still match and no refresh that started later has stored one, so a refresh abandoned past
-``READ_DEADLINE_SECONDS`` may still apply late, and one started before ``reset()`` or a fork never does.
+count still match and no refresh that started later has stored one, so a refresh that finishes after its deadline
+still applies, and one started before ``reset()`` or a fork never does.
 """
 
 from __future__ import annotations
@@ -150,6 +153,27 @@ def _refresh(token: _Token, invalidations: int, database_url: str, auth_mode: st
         logger.warning("Blocked owners not refreshed ({}); keeping {} known id(s)", type(error).__name__, known)
 
 
+def _start_refresh(token: _Token, invalidations: int, database_url: str, auth_mode: str) -> bool:
+    """Start the refresh thread for ``token``; False, with a warning, when it cannot start. Call without the lock."""
+    try:
+        threading.Thread(
+            target=_refresh,
+            args=(token, invalidations, database_url, auth_mode),
+            name=REFRESH_THREAD_NAME,
+            daemon=True,
+        ).start()
+    except RuntimeError as exc:  # interpreter shutdown, or no thread to spare: this refresh never runs
+        cond = _state.cond
+        with cond:
+            if _state.refreshing is token:
+                _state.refreshing = None
+                _state.last_attempt_at = token[0]  # the retry, and this warning, at most every 30 s
+            cond.notify_all()
+        logger.warning("Blocked owners not refreshed ({}); the refresh thread did not start", type(exc).__name__)
+        return False
+    return True
+
+
 def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     """The ids and keys, refreshed when due, and, on an event loop, how long the pending first read has run."""
     current = _current_key()
@@ -158,51 +182,47 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
     auth_mode, database_url, generation = current
     cache_key = (auth_mode, database_url)
     on_loop = _on_event_loop()
-    now = _monotonic()
-    token: _Token | None = None
+    called_at = _monotonic()
+    waited_on: _Token | None = None
     timed_out = False
-    cond = _state.cond
-    with cond:
-        if _state.key != cache_key:
-            _state.clear(cache_key, generation)
-            _state.first_read_started_at = now  # the refresh started below is this key's first read
-        elif _state.generation != generation:
-            _state.generation = generation
-            _state.invalidate()
-        running, due = _state.refreshing, _due(now)
-        if due and (running is None or now - running[0] >= READ_DEADLINE_SECONDS):  # none running, or abandoned
-            token = _state.refreshing = (now, cache_key, _state.reset_count)
-            invalidations = _state.invalidations
-        elif due and not on_loop:  # single flight: wait for the running refresh, then use what it left
-            finished = cond.wait_for(lambda: _state.refreshing is not running, READ_DEADLINE_SECONDS)
+    # Off the loop a second round follows a wait that left the snapshot due: the read it waited for was invalidated
+    # while it ran (a lock set in this process), so one more read makes that lock visible to this caller.
+    for _round in range(2):
+        now = _monotonic()
+        token: _Token | None = None
+        target: _Token | None = None
+        cond = _state.cond
+        with cond:
+            if _state.key != cache_key:
+                _state.clear(cache_key, generation)
+                _state.first_read_started_at = now  # the refresh started below is this key's first read
+            elif _state.generation != generation:
+                _state.generation = generation
+                _state.invalidate()
+            if _due(now):
+                running = _state.refreshing
+                if running is None or now - running[0] >= BLOCKED_OWNER_CACHE_SECONDS:  # none, or hung a whole period
+                    token = target = _state.refreshing = (now, cache_key, _state.reset_count)
+                    invalidations = _state.invalidations
+                else:
+                    target = running
+            first = _state.first_read_started_at
+            pending_for = now - first if on_loop and first is not None else None
+            ids, keys = _state.ids, _state.keys
+        if token is not None and not _start_refresh(token, invalidations, database_url, auth_mode):
+            break
+        if on_loop or target is None or target is waited_on:
+            break
+        # What is left of the read's deadline and of this caller's own; none for a read that is already hung.
+        wait = READ_DEADLINE_SECONDS - max(now - target[0], now - called_at)
+        with cond:
+            finished = cond.wait_for(lambda t=target: _state.refreshing is not t, max(wait, 0.0))
             timed_out = not finished and _state.first_read_started_at is not None  # and still no read finished
-        first = _state.first_read_started_at
-        pending_for = now - first if on_loop and first is not None else None
-        ids, keys = _state.ids, _state.keys
+            ids, keys = _state.ids, _state.keys
+        waited_on = target
     if timed_out:
         _warn_pause_not_applied_once()
-    if token is None:
-        return ids, keys, pending_for
-    if on_loop:
-        try:
-            threading.Thread(
-                target=_refresh,
-                args=(token, invalidations, database_url, auth_mode),
-                name=REFRESH_THREAD_NAME,
-                daemon=True,
-            ).start()
-        except RuntimeError as exc:  # interpreter shutdown, or no thread to spare: this refresh never runs
-            cond = _state.cond
-            with cond:
-                if _state.refreshing is token:
-                    _state.refreshing = None
-                    _state.last_attempt_at = token[0]  # the retry, and this warning, at most every 30 s
-                cond.notify_all()
-            logger.warning("Blocked owners not refreshed ({}); the refresh thread did not start", type(exc).__name__)
-        return ids, keys, pending_for
-    _refresh(token, invalidations, database_url, auth_mode)
-    with _state.cond:
-        return _state.ids, _state.keys, None
+    return ids, keys, pending_for
 
 
 def _warn_pause_not_applied_once() -> None:
@@ -248,7 +268,7 @@ def is_blocked(ids: frozenset[int], user_id: object) -> bool:
 
 
 def owner_blocked(user_id: object) -> bool:
-    """Whether the owner's background work is paused. May read the database: off the event loop only."""
+    """Whether the owner's background work is paused. May wait for a read: off the event loop only."""
     return is_blocked(blocked_owner_ids(), user_id)
 
 

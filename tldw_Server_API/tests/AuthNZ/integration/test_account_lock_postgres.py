@@ -37,6 +37,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_email_change_to_an_address_released_eight_days_ago_is_allowed,
     test_email_in_use_check_ignores_letter_case,
     test_lookup_failure_keeps_the_last_set_and_logs,
+    test_off_the_loop_reads_run_in_the_refresh_thread_and_see_a_lock_set_just_before,
     test_on_the_event_loop_the_read_runs_in_a_background_thread,
     test_owner_blocked_reads_ids_given_as_int_or_digit_string,
     test_plain_unlock_racing_a_take_back_of_a_locked_account_does_not_win,
