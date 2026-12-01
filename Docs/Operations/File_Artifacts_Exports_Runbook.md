@@ -21,7 +21,7 @@ when `export.async_mode` is `async` or `auto`.
 2. Poll status:
    - `GET /api/v1/files/{file_id}` returns `export.status=pending` then `ready`.
 3. Download:
-   - `GET /api/v1/files/{file_id}/export?format=...` returns file once; subsequent download returns 404.
+   - `GET /api/v1/files/{file_id}/export?format=...` serves the file once. A repeat returns HTTP 409 with `export_consumed`.
 4. Inspect Jobs (admin):
    - `GET /api/v1/jobs/list?domain=files&status=queued`.
 
