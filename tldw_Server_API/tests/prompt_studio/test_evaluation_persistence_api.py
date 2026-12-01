@@ -1,6 +1,7 @@
 """Round-trip submitted and computed evaluations through the mounted Prompt Studio API."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -214,6 +215,26 @@ def test_computed_evaluations_keep_recorded_settings_and_runs(studio, monkeypatc
             assert created == detail  # nosec B101
     assert len(provider) == 4  # nosec B101
     assert all(call["timeout"] == 11 and call["provider"] == "ollama" for call in provider)  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_worker_records_completion_time_when_credential_resolution_fails(studio):
+    row = studio.db.create_evaluation(**studio.identity, model_configs=[{"model": "offline-model"}])
+    assert row["status"] == "running" and row["completed_at"] is None  # nosec B101
+    runtime = AsyncMock()
+    runtime.resolve.side_effect = RuntimeError("private-resolution-detail")
+
+    await endpoint.run_evaluation_async(row["id"], studio.db, credential_runtime=runtime)
+
+    runtime.resolve.assert_awaited_once_with("openai", model="offline-model")
+    runtime.close.assert_awaited_once_with()
+    studio.db.close_connection()
+    failed = studio.db.get_evaluation(row["id"])
+    assert failed["status"] == "failed" and failed["completed_at"] is not None  # nosec B101
+    assert failed["error_message"] and "private-resolution-detail" not in failed["error_message"]  # nosec B101
+    for view in reads(studio, row["id"]):
+        assert view["completed_at"] == failed["completed_at"].isoformat()  # nosec B101
+        assert view["status"] == "failed" and view["error_message"] == failed["error_message"]  # nosec B101
 
 
 @pytest.mark.asyncio

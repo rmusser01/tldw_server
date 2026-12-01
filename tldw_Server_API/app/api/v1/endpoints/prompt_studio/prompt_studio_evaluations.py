@@ -18,7 +18,7 @@ Security
 import asyncio
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
@@ -983,7 +983,11 @@ async def run_evaluation_async(
         ).error("Failed to run async evaluation error_code={}", safe_error.code)
         if record_loaded:
             try:
-                db.update_evaluation(evaluation_id, {"status": "failed", "error_message": str(safe_error)})
+                db.update_evaluation(evaluation_id, {
+                    "status": "failed",
+                    "completed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "error_message": str(safe_error),
+                })
             except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
                 pass
     finally:
