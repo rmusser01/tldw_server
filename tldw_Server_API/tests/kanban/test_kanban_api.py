@@ -4028,3 +4028,47 @@ def test_contending_mounted_writes_use_one_version_and_receipt(client_with_kanba
         assert (ordinary.status_code, ordinary.json()["version"]) == (200, expected_version + 2)
         getattr(first, f"delete_{kind}")(original["id"])
         assert client.patch(url, json={field: "Retired"}).status_code == 404
+
+
+def test_mounted_approval_rejects_a_historical_state_without_a_pending_record(client_with_kanban_db):
+    from contextlib import closing
+
+    client, db = client_with_kanban_db
+    board = db.create_board("History", client_id="board")
+    queue = db.create_list(board["id"], "Queue", client_id="queue")
+    card = db.create_card(queue["id"], "Draft", client_id="card")
+    db.upsert_workflow_policy(
+        board_id=board["id"],
+        transitions=[
+            {"from_status_key": "todo", "to_status_key": "impl", "requires_claim": False, "requires_approval": True}
+        ],
+    )
+    base = f"/api/v1/kanban/workflow/cards/{card['id']}"
+    initial = client.get(f"{base}/state").json()
+    requested = client.post(
+        f"{base}/transition",
+        json={
+            "to_status_key": "impl",
+            "actor": "editor",
+            "expected_version": initial["version"],
+            "idempotency_key": "first-request",
+            "correlation_id": "review",
+        },
+    )
+    assert requested.status_code == 200
+    with closing(db._connect()) as conn:
+        conn.execute("DELETE FROM kanban_card_workflow_approvals WHERE card_id = ?", (card["id"],))
+        conn.execute("DELETE FROM kanban_card_workflow_events WHERE card_id = ?", (card["id"],))
+    decision = client.post(
+        f"{base}/approval",
+        json={
+            "reviewer": "reviewer",
+            "decision": "approved",
+            "expected_version": requested.json()["version"],
+            "idempotency_key": "decision",
+            "correlation_id": "review",
+        },
+    )
+    assert decision.status_code == 409 and decision.json()["detail"]["code"] == "approval_required"
+    assert client.get(f"{base}/state").json() == requested.json()
+    assert client.get(f"{base}/events").json()["events"] == []

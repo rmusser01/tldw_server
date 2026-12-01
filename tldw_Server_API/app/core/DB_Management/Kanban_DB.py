@@ -2000,7 +2000,7 @@ END;
                     if projected_row:
                         projected_list_id = int(projected_row["id"])
 
-                conn.execute(
+                approval_update = conn.execute(
                     """
                     UPDATE kanban_card_workflow_approvals
                     SET state = ?, reviewer = ?, decision_reason = ?, updated_at = ?
@@ -2008,6 +2008,8 @@ END;
                     """,
                     (decision, reviewer_name, reason, now, card_id, transition_row["id"]),
                 )
+                if approval_update.rowcount != 1:
+                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 update_cur = conn.execute(
                     """

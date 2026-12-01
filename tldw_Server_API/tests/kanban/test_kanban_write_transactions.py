@@ -319,3 +319,38 @@ def test_policy_row_and_children_come_from_one_read_snapshot(kanban_db, monkeypa
                 finish.set()
             assert reading.result(timeout=10) == original
         assert kanban_db.get_workflow_policy(board_id) == updated
+
+
+@pytest.mark.parametrize("historical_row", ["missing", "already_decided"])
+@pytest.mark.parametrize("decision", ["approved", "rejected"])
+def test_decision_requires_the_pending_approval_row(store, historical_row, decision):
+    board_id, source, target, card_id = _cards(store)
+    _policy(store, board_id, target, approval=True)
+    request = partial(store.transition_card_workflow, card_id=card_id, actor="editor", to_status_key="done")
+    original = store.get_card_workflow_state(card_id)
+    waiting = request(expected_version=original["version"], idempotency_key="old-request")
+
+    # Before transactional publication, a failure could persist the pending state on its own.
+    # A failed decision could likewise persist only its approval-row update.
+    with closing(store._connect()) as conn:
+        if historical_row == "missing":
+            conn.execute("DELETE FROM kanban_card_workflow_approvals WHERE card_id = ?", (card_id,))
+            conn.execute("DELETE FROM kanban_card_workflow_events WHERE card_id = ?", (card_id,))
+        else:
+            conn.execute(
+                "UPDATE kanban_card_workflow_approvals SET state = 'rejected', reviewer = 'previous' WHERE card_id = ?",
+                (card_id,),
+            )
+
+    before = _snapshot(store)
+    decide = partial(store.decide_card_workflow_approval, card_id=card_id, reviewer="reviewer", decision=decision)
+    with pytest.raises(ConflictError, match="approval_required"):
+        decide(expected_version=waiting["version"], idempotency_key="new-decision")
+    assert _snapshot(store) == before
+    assert store.get_card(card_id)["list_id"] == source
+
+    # A new request establishes a real pending approval and can be decided normally.
+    renewed = request(expected_version=waiting["version"], idempotency_key="renewed-request")
+    result = decide(expected_version=renewed["version"], idempotency_key="new-decision")
+    assert result["approval_state"] == decision
+    assert store.get_card(card_id)["list_id"] == (target if decision == "approved" else source)
