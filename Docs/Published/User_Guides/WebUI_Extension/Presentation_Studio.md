@@ -9,7 +9,7 @@ These project kinds cannot be converted in place. Their editing and export contr
 
 ## Rendering structured slides
 
-A render job produces an MP4 with H.264 and AAC or a WebM with VP9 and Opus. Use the returned output ID to download that render. Submitting the same presentation version twice creates two independent downloads. A worker retry returns the existing output for its job.
+A render job produces an MP4 with H.264 and AAC or a WebM with VP9 and Opus. Use the returned output ID to download that render. Submitting the same presentation version twice creates two independent downloads. A worker retry returns the existing output for its job. If you delete an output, a retried job respects that deletion. Submit a new render job to create another download.
 
 Manual and audio durations use milliseconds. Supply a finite value from 1 through 300,000, or leave the duration empty to use automatic timing. The renderer can probe a narration asset or estimate the time from speaker notes. A presentation can contain up to 200 slides and one hour of rendered content. An over-budget presentation fails before video encoding starts.
 

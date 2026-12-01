@@ -245,7 +245,8 @@ async def test_registration_retry_reuses_completed_bytes_and_distinct_downloads(
 
 
 @pytest.mark.asyncio
-async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store):
+@pytest.mark.parametrize("removed", [False, True])
+async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store, removed):
     case = render_jobs_store
     job = case.enqueue(legacy=True)
     (case.out / "legacy.mp4").write_bytes(b"older completed output")
@@ -263,9 +264,15 @@ async def test_completed_legacy_job_reuses_its_original_output(render_jobs_store
                 }
             ),
         )
-    receipt = await case.process(job)
-    assert receipt["output_id"] == row.id
-    assert case.client.get(receipt["download_url"]).content == b"older completed output"
+        if removed:
+            db.delete_output_artifact(row.id)
+    if removed:
+        with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError, match="presentation_render_output_removed"):
+            await case.process(job)
+    else:
+        receipt = await case.process(job)
+        assert receipt["output_id"] == row.id
+        assert case.client.get(receipt["download_url"]).content == b"older completed output"
     assert not case.encodes
 
 
@@ -325,6 +332,71 @@ def test_concurrent_render_workers_publish_independent_or_idempotent_receipts(
         response = case.client.get(receipt["download_url"])
         assert response.status_code == 200
         assert response.content == b"complete concurrent video"
+
+
+@pytest.mark.parametrize("already_encoding", [False, True])
+def test_redelivery_respects_a_deleted_render(render_jobs_store, monkeypatch, already_encoding):
+    """Acknowledgement loss or an overlapping worker must not revive a deleted output."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.api.v1.endpoints import outputs
+
+    case = render_jobs_store
+    job = case.enqueue()
+    case.client.app.dependency_overrides[outputs.get_media_db_for_user] = lambda: SimpleNamespace(
+        mark_tts_history_artifacts_deleted_for_output=lambda **kwargs: None
+    )
+    first_registered = []
+    create = CollectionsDatabase.create_output_artifact
+
+    def lost_ack(db, **kwargs):
+        first_registered.append(create(db, **kwargs))
+        raise RuntimeError("acknowledgement lost")
+
+    def run():
+        return asyncio.run(case.process(job))
+
+    encoded, release = threading.Event(), threading.Event()
+    encode = case.renderer._run_ffmpeg_command
+
+    def wait_for_delete(command, *, output_path, timeout_seconds):
+        if "concat" in command:
+            encoded.set()
+            assert release.wait(15)
+        return encode(command, output_path=output_path, timeout_seconds=timeout_seconds)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = None
+        if already_encoding:
+            monkeypatch.setattr(case.renderer, "_run_ffmpeg_command", wait_for_delete)
+            pending = pool.submit(run)
+            assert encoded.wait(15)
+            # The paused encoder keeps its callback. Let the first delivery finish.
+            monkeypatch.setattr(case.renderer, "_run_ffmpeg_command", encode)
+        try:
+            with monkeypatch.context() as failure:
+                failure.setattr(CollectionsDatabase, "create_output_artifact", lost_ack)
+                with pytest.raises(RuntimeError, match="acknowledgement lost"):
+                    run()
+            (row,) = first_registered
+            url = f"/api/v1/outputs/{row.id}"
+            assert case.client.delete(url).status_code == 200
+            assert case.client.get(url + "/download").status_code == 404
+        finally:
+            release.set()
+        with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError) as removed:
+            if pending is None:
+                run()
+            else:
+                pending.result(20)
+    assert str(removed.value) == "presentation_render_output_removed"
+    assert not removed.value.retryable
+    assert len(case.encodes) == (2 if already_encoding else 1)
+    with case.db() as db:
+        rows, total = db.list_output_artifacts(job_id=job["id"], include_deleted=True)
+        assert total == 1
+        assert [r.id for r in rows] == [row.id]
+    assert not list(case.out.glob(".presentation-render/*.pending"))
 
 
 def test_submit_render_job_snapshots_current_presentation_version(render_jobs_client):
@@ -571,6 +643,7 @@ async def test_render_worker_persists_output_artifact(monkeypatch, tmp_path):
 
     output_file = tmp_path / "rendered.mp4"
     output_file.write_bytes(b"video-bytes")
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", lambda user_id: tmp_path)
     render_kwargs: dict[str, object] = {}
 
     def _fake_render_presentation_video(**kwargs):
@@ -597,8 +670,14 @@ async def test_render_worker_persists_output_artifact(monkeypatch, tmp_path):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def get_output_artifact_by_idempotency_key(self, key):
+        def get_output_artifact_by_idempotency_key(self, key, *, include_deleted=False):
             raise KeyError(key)
+
+        def get_output_artifact(self, output_id):
+            return SimpleNamespace(id=output_id)
+
+        def resolve_output_storage_path(self, path):
+            return path
 
         def list_output_artifacts(self, **filters):
             return [], 0
