@@ -21,7 +21,11 @@ from tldw_Server_API.app.api.v1.schemas.collections_websub_schemas import (
     WebSubUnsubscribeResponse,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+# How long a hub is asked to wait before it sends a locked or deactivated owner's push again (TASK-15852).
+_BLOCKED_OWNER_RETRY_AFTER_SECONDS = 3600
 
 _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -312,6 +316,17 @@ async def websub_push_callback(
     if not verify_hub_signature(body, signature_header, sub.secret):
         logger.warning("WebSub: invalid signature")
         raise HTTPException(status_code=403, detail="invalid_signature")
+
+    # A locked or deactivated owner: the hub is asked to send the push again later and nothing is stored. Checked
+    # only after the token and the signature, so the answer tells an anonymous caller nothing about the account.
+    # The owner is the subscription's, the account the push would be written to, not the id in the path.
+    if await blocked_owners.owner_blocked_async(sub.user_id):
+        logger.debug("WebSub: push for source {} not processed: {}", sub.source_id, blocked_owners.OWNER_BLOCKED_REASON)
+        raise HTTPException(
+            status_code=503,
+            detail="temporarily_unavailable",
+            headers={"Retry-After": str(_BLOCKED_OWNER_RETRY_AFTER_SECONDS)},
+        )
 
     # Parse items from push XML
     from tldw_Server_API.app.core.Watchlists.websub import parse_push_items
