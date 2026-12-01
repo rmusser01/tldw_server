@@ -209,11 +209,6 @@
     "params": 0,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.utils.embeddings_requests:_create_embedding_legacy": {
-    "lines": 674,
-    "params": 6,
-    "reason": "moved from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced:_create_embedding_legacy (TASK-13950.28 PR E)"
-  },
   "tldw_Server_API.app.core.Admin_Webhooks.delivery:AdminWebhookDeliveryService.redeliver_webhook": {
     "lines": 329,
     "params": 3,

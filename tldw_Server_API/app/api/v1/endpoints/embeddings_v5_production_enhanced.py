@@ -58,7 +58,6 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
 )
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as circuit_breaker_registry
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 # DLQ/admin metrics
 dlq_requeued_total = get_or_create_counter(
@@ -351,16 +350,7 @@ async def create_embedding_endpoint(
     x_provider: str | None = Header(None, alias="x-provider"),
     response: Response = None
 ):
-    if env_flag_enabled("EMBEDDINGS_ORCHESTRATOR_ENABLED"):
-        return await _requests._create_embedding_with_orchestrator(
-            request=request,
-            embedding_request=embedding_request,
-            current_user=current_user,
-            background_tasks=background_tasks,
-            x_provider=x_provider,
-            response=response,
-        )
-    return await _requests._create_embedding_legacy(
+    return await _requests._create_embedding_with_orchestrator(
         request=request,
         embedding_request=embedding_request,
         current_user=current_user,

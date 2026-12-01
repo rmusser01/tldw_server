@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from tldw_Server_API.app.core.Embeddings.embedding_policy import (
@@ -29,6 +29,10 @@ from tldw_Server_API.app.core.Embeddings.result_mapping import (
 from tldw_Server_API.app.core.Embeddings.vector_processing import (
     EmbeddingVectorProcessor,
 )
+
+# Observability hooks the api layer supplies; core keeps no counter and no HTTP mapping (TASK-13950.223).
+RecordFallback = Callable[[str, str], None]
+RecordProviderFailure = Callable[[str, str, EmbeddingDomainError], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,10 +121,14 @@ class EmbeddingFallbackCoordinator:
         readiness: EmbeddingProviderReadinessCheck,
         provider_attempt: EmbeddingProviderAttempt,
         settings_fallback_model_map: Mapping[str, object] | None,
+        record_fallback: RecordFallback | None = None,
+        record_provider_failure: RecordProviderFailure | None = None,
     ) -> None:
         self._readiness = readiness
         self._provider_attempt = provider_attempt
         self._settings_fallback_model_map = settings_fallback_model_map
+        self._record_fallback = record_fallback
+        self._record_provider_failure = record_provider_failure
 
     async def execute(
         self,
@@ -143,6 +151,8 @@ class EmbeddingFallbackCoordinator:
                 settings_fallback_model_map=self._settings_fallback_model_map,
             )
             attempt_count += 1
+            if self._record_fallback is not None:
+                self._record_fallback(plan.provider, provider)
             try:
                 await self._readiness.check(provider, model)
             except EmbeddingDomainError as error:
@@ -164,6 +174,8 @@ class EmbeddingFallbackCoordinator:
             error = attempt_result.error
             if error.code == "missing_provider_credentials":
                 continue
+            if self._record_provider_failure is not None:
+                self._record_provider_failure(provider, model, error)
             errors.append(error)
             if not _is_fallback_eligible(error):
                 raise error
@@ -190,11 +202,13 @@ class EmbeddingExecutionCoordinator:
         readiness: EmbeddingProviderReadinessCheck,
         provider_attempt: EmbeddingProviderAttempt,
         fallback_coordinator: EmbeddingFallbackCoordinator,
+        record_provider_failure: RecordProviderFailure | None = None,
     ) -> None:
         self._adapter_attempt = adapter_attempt
         self._readiness = readiness
         self._provider_attempt = provider_attempt
         self._fallback = fallback_coordinator
+        self._record_provider_failure = record_provider_failure
 
     async def execute(
         self,
@@ -230,6 +244,8 @@ class EmbeddingExecutionCoordinator:
             )
 
         error = primary.error
+        if self._record_provider_failure is not None:
+            self._record_provider_failure(plan.provider, plan.model, error)
         if not prepared.policy_decision.fallback_allowed or not _is_fallback_eligible(error):
             raise error
 
