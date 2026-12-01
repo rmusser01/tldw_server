@@ -184,7 +184,7 @@ def test_removing_one_exported_digest_blocks_registration(pack_case):
     manifest = json.loads(path.read_text())
     del manifest["checksums"]["assets"][str(model)]
     path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="checksum"):
+    with pytest.raises(ValueError, match="Audio asset checksum map mismatch"):
         packs.register_imported_audio_pack("sample.json", readiness_store=store)
     assert store.load()["imported_packs"] == []
 
