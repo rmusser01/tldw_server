@@ -6,6 +6,17 @@ title generation. Most HTTP behavior lives in the writing endpoints, while this
 core package keeps reusable analysis and title-generation logic close to the
 ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 
+## Editing manuscript structure
+
+`POST /api/v1/writing/manuscripts/projects/{project_id}/reorder` applies the
+items as one batch. For a chapter, omit `new_parent_id` to keep its current
+part, send `null` to move it to Unassigned, or send an active part ID in the
+same project. Each successful item increments the entity version.
+
+A missing reorder target returns 404. A target in another project or a stale
+item version returns 409. A rejected batch preserves the previous structure.
+Reading or restoring a missing manual snapshot also returns 404.
+
 ## Start Here
 
 - Core helpers: `manuscript_analysis.py` and `note_title.py`.
