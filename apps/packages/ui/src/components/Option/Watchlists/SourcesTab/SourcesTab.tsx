@@ -393,10 +393,9 @@ export const SourcesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:sources.deleteConfirmInUseDescription",
-              "This feed is referenced by {{count}} active monitor{{plural}}. Deleting it may break scheduled runs.",
+              "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -416,10 +415,9 @@ export const SourcesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:sources.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -704,12 +702,12 @@ export const SourcesTab: React.FC = () => {
               <p>
                 {t(
                   "watchlists:sources.bulkDeleteConfirmInUseSummary",
-                  "{{sources}} selected feed{{sourcesPlural}} are referenced by {{jobs}} active monitor{{jobsPlural}}.",
+                  "{{count}} selected feeds are referenced by {{monitors}}.",
                   {
-                    sources: impactedSourcesCount,
-                    sourcesPlural: impactedSourcesCount === 1 ? "" : "s",
-                    jobs: impactedJobs.length,
-                    jobsPlural: impactedJobs.length === 1 ? "" : "s"
+                    count: impactedSourcesCount,
+                    monitors: t("watchlists:sources.activeMonitorCount", "{{count}} active monitors", {
+                      count: impactedJobs.length
+                    })
                   }
                 )}
               </p>
@@ -722,10 +720,9 @@ export const SourcesTab: React.FC = () => {
                 <p className="text-xs text-text-muted">
                   {t(
                     "watchlists:sources.bulkDeleteConfirmInUseMore",
-                    "+{{count}} more active monitor{{plural}}",
+                    "+{{count}} more active monitors",
                     {
-                      count: impactedJobs.length - 5,
-                      plural: impactedJobs.length - 5 === 1 ? "" : "s"
+                      count: impactedJobs.length - 5
                     }
                   )}
                 </p>
@@ -909,10 +906,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowSuccess",
-                "Checked {{count}} source{{plural}}",
+                "Checked {{count}} sources",
                 {
-                  count: successCount,
-                  plural: successCount === 1 ? "" : "s"
+                  count: successCount
                 }
               )}{" "}
               {viewRunsAction}
@@ -925,10 +921,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowPartial",
-                "Checked {{success}} source{{successPlural}}, {{failed}} failed",
+                "Checked {{count}} sources, {{failed}} failed",
                 {
-                  success: successCount,
-                  successPlural: successCount === 1 ? "" : "s",
+                  count: successCount,
                   failed: failedCount
                 }
               )}{" "}
@@ -1134,18 +1129,12 @@ export const SourcesTab: React.FC = () => {
             <div className="text-xs text-text-muted" data-testid={`source-compact-summary-${record.id}`}>
               {t(
                 "watchlists:sources.compactSummary",
-                "{{groups}} {{groupLabel}} • {{tags}} {{tagLabel}}",
+                "{{groups}} • {{tags}}",
                 {
-                  groups: toNormalizedGroupIds(record).length,
-                  groupLabel:
-                    toNormalizedGroupIds(record).length === 1
-                      ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-                      : t("watchlists:sources.compactSummaryGroupPlural", "groups"),
-                  tags: (record.tags || []).length,
-                  tagLabel:
-                    (record.tags || []).length === 1
-                      ? t("watchlists:sources.compactSummaryTagSingular", "tag")
-                      : t("watchlists:sources.compactSummaryTagPlural", "tags")
+                  groups: t("watchlists:sources.groupCount", "{{count}} groups", {
+                    count: toNormalizedGroupIds(record).length
+                  }),
+                  tags: t("watchlists:sources.tagCount", "{{count}} tags", { count: (record.tags || []).length })
                 }
               )}
             </div>
@@ -1335,9 +1324,6 @@ export const SourcesTab: React.FC = () => {
     <div className="space-y-3" data-testid="watchlists-sources-constrained-list">
       {(Array.isArray(sources) ? sources : []).map((source) => {
         const groupCount = toNormalizedGroupIds(source).length
-        const groupLabel = groupCount === 1
-          ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-          : t("watchlists:sources.compactSummaryGroupPlural", "groups")
         const sourceTags = Array.isArray(source.tags) ? source.tags : []
         const checkNowLoading = checkingSourceIds.includes(source.id)
         const isSelected = selectedRowKeys.some((key) => String(key) === String(source.id))
@@ -1395,10 +1381,7 @@ export const SourcesTab: React.FC = () => {
               ))}
               {sourceTags.length > 4 ? <Tag>+{sourceTags.length - 4}</Tag> : null}
               <Tag>
-                {t("watchlists:sources.groupCount", "{{count}} {{label}}", {
-                  count: groupCount,
-                  label: groupLabel
-                })}
+                {t("watchlists:sources.groupCount", "{{count}} groups", { count: groupCount })}
               </Tag>
             </div>
 
@@ -1726,7 +1709,9 @@ export const SourcesTab: React.FC = () => {
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                       description={t(
-                        "watchlists:sources.emptyTableDescription",
+                        hasActiveFilters
+                          ? "watchlists:sources.emptyTableFiltered"
+                          : "watchlists:sources.emptyTableDescription",
                         tableEmptyDescription
                       )}
                     />

@@ -69,11 +69,17 @@ vi.mock("../../shared/AudioProviderNotice", () => ({
   AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: translationMock.t
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return {
+    useTranslation: () => ({
+      t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }, maybeOptions?: Record<string, unknown>) =>
+        translationMock.catalog[key]
+          ? translationMock.t(key, fallbackOrOptions, maybeOptions)
+          : watchlistsT(key, fallbackOrOptions, maybeOptions)
+    })
+  }
+})
 
 vi.mock("@/services/watchlists", () => ({
   applyWatchlistOutputPreset: (...args: unknown[]) => servicesMock.applyWatchlistOutputPreset(...args),

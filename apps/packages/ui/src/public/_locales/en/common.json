@@ -2314,5 +2314,71 @@
   },
   "openNote": {
     "message": "Open note"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "clear": {
+    "message": "Clear"
+  },
+  "disabled": {
+    "message": "Disabled"
+  },
+  "enabled": {
+    "message": "Enabled"
+  },
+  "no": {
+    "message": "No"
+  },
+  "yes": {
+    "message": "Yes"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / page"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "in {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "in {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "in {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} minute ago"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} minutes ago"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} hour ago"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} hours ago"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} day ago"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} days ago"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "in {{count}} minute"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "in {{count}} minutes"
+  },
+  "relativeTime_inHours_one": {
+    "message": "in {{count}} hour"
+  },
+  "relativeTime_inHours_other": {
+    "message": "in {{count}} hours"
+  },
+  "relativeTime_inDays_one": {
+    "message": "in {{count}} day"
+  },
+  "relativeTime_inDays_other": {
+    "message": "in {{count}} days"
   }
 }

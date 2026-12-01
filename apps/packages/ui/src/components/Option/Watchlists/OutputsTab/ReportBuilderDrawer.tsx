@@ -41,9 +41,6 @@ interface PreflightWarning {
 const DEFAULT_PAGE_SIZE = 200
 const EMPTY_ITEMS: ScrapedItem[] = []
 
-const formatCountLabel = (count: number, singular: string, plural = `${singular}s`) =>
-  `${count} ${count === 1 ? singular : plural}`
-
 const presetForWatchlist = (
   watchlist: WatchlistContainer | null | undefined
 ): WatchlistReportPreset => {
@@ -423,10 +420,10 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             <div className="text-sm text-text-muted">
               {loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded)
                 ? t("watchlists:reports.builder.loadingQueue", "Loading queued updates")
-                : formatCountLabel(queuedItems.length, "queued update")}
+                : t("watchlists:reports.builder.queuedCount", "{{count}} queued updates", { count: queuedItems.length })}
             </div>
             <div className="text-sm text-text-muted">
-              {formatCountLabel(sourceCount, "source")}
+              {t("watchlists:reports.builder.sourceCount", "{{count}} sources", { count: sourceCount })}
             </div>
             {preflightWarnings.length > 0 ? (
               <div className="space-y-2">
@@ -449,7 +446,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             </div>
             {excludedItems.length > 0 ? (
               <div className="text-sm text-text-muted">
-                {formatCountLabel(excludedItems.length, "update")} not queued
+                {t("watchlists:reports.builder.excludedCount", "{{count}} updates not queued", { count: excludedItems.length })}
               </div>
             ) : (
               <div className="text-sm text-text-muted">

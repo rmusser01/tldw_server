@@ -1273,5 +1273,71 @@
   },
   "help_reload": {
     "message": "Recargar página"
+  },
+  "back": {
+    "message": "Atrás"
+  },
+  "clear": {
+    "message": "Borrar"
+  },
+  "disabled": {
+    "message": "Desactivado"
+  },
+  "enabled": {
+    "message": "Activado"
+  },
+  "no": {
+    "message": "No"
+  },
+  "yes": {
+    "message": "Sí"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / página"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "en {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "en {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "en {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "hace {{count}} minuto"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "hace {{count}} minutos"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "en {{count}} minuto"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "en {{count}} minutos"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "hace {{count}} hora"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "hace {{count}} horas"
+  },
+  "relativeTime_inHours_one": {
+    "message": "en {{count}} hora"
+  },
+  "relativeTime_inHours_other": {
+    "message": "en {{count}} horas"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "hace {{count}} día"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "hace {{count}} días"
+  },
+  "relativeTime_inDays_one": {
+    "message": "en {{count}} día"
+  },
+  "relativeTime_inDays_other": {
+    "message": "en {{count}} días"
   }
 }

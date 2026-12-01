@@ -72,7 +72,7 @@
     "message": "관심 목록을 만들 수 없습니다."
   },
   "setupWizard_presets_cti_osint_label": {
-    "message": "CTI / OSINT"
+    "message": "CTI / OSINT(위협 정보)"
   },
   "setupWizard_presets_cti_osint_description": {
     "message": "취약점, 악성 코드, 위협 행위자, 권고 및 소스 변경을 추적합니다."
@@ -2164,5 +2164,4871 @@
   },
   "items_queue_generated_one": {
     "message": "대기열 항목 {{count}}개로 보고서를 생성했습니다."
+  },
+  "title": {
+    "message": "관심 목록"
+  },
+  "description": {
+    "message": "RSS 피드, 웹사이트, 포럼을 모니터링합니다. 예약된 모니터를 만들어 콘텐츠를 자동으로 수집하고 처리합니다."
+  },
+  "offline": {
+    "message": "서버가 오프라인입니다. 관심 목록을 사용하려면 연결하세요."
+  },
+  "betaNotice": {
+    "message": "베타 기능"
+  },
+  "betaDescription": {
+    "message": "관심 목록은 현재 베타 버전입니다. 일부 기능이 불완전하거나 변경될 수 있습니다."
+  },
+  "comingSoon": {
+    "message": "곧 제공 예정..."
+  },
+  "terminology_canonical_feed": {
+    "message": "피드"
+  },
+  "terminology_canonical_feeds": {
+    "message": "피드"
+  },
+  "terminology_canonical_monitor": {
+    "message": "모니터"
+  },
+  "terminology_canonical_monitors": {
+    "message": "모니터"
+  },
+  "terminology_canonical_activity": {
+    "message": "활동"
+  },
+  "terminology_canonical_article": {
+    "message": "업데이트"
+  },
+  "terminology_canonical_articles": {
+    "message": "업데이트"
+  },
+  "terminology_canonical_report": {
+    "message": "보고서"
+  },
+  "terminology_canonical_reports": {
+    "message": "보고서"
+  },
+  "terminology_aliases_sources": {
+    "message": "피드"
+  },
+  "terminology_aliases_jobs": {
+    "message": "모니터"
+  },
+  "terminology_aliases_runs": {
+    "message": "활동"
+  },
+  "terminology_aliases_items": {
+    "message": "업데이트"
+  },
+  "terminology_aliases_alerts": {
+    "message": "알림"
+  },
+  "terminology_aliases_outputs": {
+    "message": "보고서"
+  },
+  "tabs_overview": {
+    "message": "개요"
+  },
+  "tabs_sources": {
+    "message": "피드"
+  },
+  "tabs_jobs": {
+    "message": "모니터"
+  },
+  "tabs_runs": {
+    "message": "활동"
+  },
+  "tabs_items": {
+    "message": "업데이트"
+  },
+  "tabs_alerts": {
+    "message": "알림"
+  },
+  "tabs_alertsTooltip": {
+    "message": "관심 목록 알림 규칙과 일치하는 콘텐츠"
+  },
+  "tabs_outputs": {
+    "message": "보고서"
+  },
+  "tabs_templates": {
+    "message": "템플릿"
+  },
+  "tabs_settings": {
+    "message": "설정"
+  },
+  "tabs_moreViews": {
+    "message": "더 많은 보기"
+  },
+  "tabs_attentionBadgeAria": {
+    "message": "확인이 필요한 항목 {{count}}개"
+  },
+  "quickActions_label": {
+    "message": "바로 가기"
+  },
+  "quickActions_repeatLabel": {
+    "message": "바로 가기"
+  },
+  "quickActions_sources": {
+    "message": "피드 설정"
+  },
+  "quickActions_jobs": {
+    "message": "모니터 구성"
+  },
+  "quickActions_runs": {
+    "message": "활동 확인"
+  },
+  "quickActions_items": {
+    "message": "업데이트 검토"
+  },
+  "quickActions_alerts": {
+    "message": "알림 검토"
+  },
+  "quickActions_outputs": {
+    "message": "보고서 보기"
+  },
+  "taskViews_label": {
+    "message": "작업별 보기"
+  },
+  "taskViews_collect": {
+    "message": "수집"
+  },
+  "taskViews_collectHint": {
+    "message": "피드 및 모니터"
+  },
+  "taskViews_review": {
+    "message": "검토"
+  },
+  "taskViews_reviewHint": {
+    "message": "알림, 활동 및 업데이트"
+  },
+  "taskViews_briefings": {
+    "message": "브리핑"
+  },
+  "taskViews_briefingsHint": {
+    "message": "보고서 및 템플릿"
+  },
+  "mobileNav_title": {
+    "message": "관심 목록 관리"
+  },
+  "mobileNav_fallbackLabel": {
+    "message": "관심 목록 관리"
+  },
+  "mobileNav_navigationLabel": {
+    "message": "관심 목록 관리 메뉴"
+  },
+  "mobileNav_overviewGroup": {
+    "message": "개요"
+  },
+  "mobileNav_collectGroup": {
+    "message": "수집"
+  },
+  "mobileNav_reviewGroup": {
+    "message": "검토"
+  },
+  "mobileNav_reportsGroup": {
+    "message": "보고서"
+  },
+  "mobileNav_settingsGroup": {
+    "message": "설정"
+  },
+  "mobileNav_overviewDescription": {
+    "message": "목적, 상태 및 다음 작업"
+  },
+  "mobileNav_jobsDescription": {
+    "message": "일정, 범위, 필터 및 지금 실행"
+  },
+  "mobileNav_alertsDescription": {
+    "message": "콘텐츠 일치 항목 및 알림 규칙"
+  },
+  "mobileNav_itemsDescription": {
+    "message": "분류, 저장된 보기 및 보고서 대기열"
+  },
+  "mobileNav_runsDescription": {
+    "message": "실행 기록, 상태 및 세부정보"
+  },
+  "mobileNav_outputsDescription": {
+    "message": "생성된 보고서, 근거 및 다운로드"
+  },
+  "mobileNav_templatesDescription": {
+    "message": "보고서 템플릿 작성 및 미리 보기"
+  },
+  "mobileNav_settingsDescription": {
+    "message": "수명 주기, 기본값 및 구독"
+  },
+  "orientation_showTabGuidance": {
+    "message": "탭 안내 표시"
+  },
+  "orientation_actions_openOverview": {
+    "message": "개요 열기"
+  },
+  "orientation_actions_openFeeds": {
+    "message": "피드 열기"
+  },
+  "orientation_actions_openMonitors": {
+    "message": "모니터 열기"
+  },
+  "orientation_actions_openActivity": {
+    "message": "활동 열기"
+  },
+  "orientation_actions_openArticles": {
+    "message": "업데이트 열기"
+  },
+  "orientation_actions_openReports": {
+    "message": "보고서 열기"
+  },
+  "orientation_actions_openTemplates": {
+    "message": "템플릿 열기"
+  },
+  "orientation_overview_title": {
+    "message": "개요: 관심 목록 상태를 한눈에 확인"
+  },
+  "orientation_overview_description": {
+    "message": "현재 상태와 확인 필요 신호를 검토한 다음 피드를 추가하거나 다듬는 것부터 시작하세요."
+  },
+  "orientation_sources_title": {
+    "message": "피드: 수집할 대상 정의"
+  },
+  "orientation_sources_description": {
+    "message": "여기에서 피드를 추가하거나 정리합니다. 다음으로 모니터를 구성해 수집 일정을 정합니다."
+  },
+  "orientation_jobs_title": {
+    "message": "모니터: 일정 및 처리 관리"
+  },
+  "orientation_jobs_description": {
+    "message": "모니터는 피드 파이프라인을 실행합니다. 다음으로 활동에서 실행이 정상인지 확인합니다."
+  },
+  "orientation_runs_title": {
+    "message": "활동: 실행 상태 및 기록"
+  },
+  "orientation_runs_description": {
+    "message": "여기에서 실패와 로그를 살펴봅니다. 다음으로 보고서를 열어 생성된 브리핑을 확인합니다."
+  },
+  "orientation_items_title": {
+    "message": "업데이트: 수집한 콘텐츠 분류"
+  },
+  "orientation_items_description": {
+    "message": "수집한 업데이트를 검토하고 우선순위를 정합니다. 다음으로 모니터 범위를 조정하거나 보고서를 엽니다."
+  },
+  "orientation_alerts_title": {
+    "message": "알림: 일치한 콘텐츠 검토"
+  },
+  "orientation_alerts_description": {
+    "message": "여기에서 콘텐츠 알림 규칙을 만들고 일치한 항목을 분류합니다. 실행 실패는 상태 문제로 활동에 표시됩니다."
+  },
+  "orientation_outputs_title": {
+    "message": "보고서: 생성된 브리핑 결과물"
+  },
+  "orientation_outputs_description": {
+    "message": "브리핑을 다운로드, 검토 또는 다시 생성합니다. 형식을 바꿔야 하면 다음으로 템플릿을 편집합니다."
+  },
+  "orientation_templates_title": {
+    "message": "템플릿: 브리핑 형식 정의"
+  },
+  "orientation_templates_description": {
+    "message": "템플릿 변경 사항은 이후 생성되는 결과물에 적용됩니다. 다음으로 모니터를 실행하거나 보고서를 엽니다."
+  },
+  "orientation_settings_title": {
+    "message": "설정: 작업 공간 수준의 관심 목록 기본값"
+  },
+  "orientation_settings_description": {
+    "message": "관심 목록 기본값과 통합 설정을 조정합니다. 개요로 돌아가 상태를 확인합니다."
+  },
+  "overview_description": {
+    "message": "관심 목록 상태, 활동 및 실패 신호를 한눈에 확인합니다."
+  },
+  "overview_lastUpdated": {
+    "message": "{{time}}에 업데이트됨"
+  },
+  "overview_fetchError": {
+    "message": "개요를 불러오지 못했습니다"
+  },
+  "overview_openSources": {
+    "message": "열기"
+  },
+  "overview_openJobs": {
+    "message": "열기"
+  },
+  "overview_openItems": {
+    "message": "열기"
+  },
+  "overview_openRuns": {
+    "message": "열기"
+  },
+  "overview_noWatchlist_title": {
+    "message": "먼저 관심 목록을 만드세요"
+  },
+  "overview_health_healthyTitle": {
+    "message": "시스템 정상"
+  },
+  "overview_health_healthyDescription": {
+    "message": "최근 실패한 실행이 없으며 소스 상태가 안정적입니다."
+  },
+  "overview_health_degradedTitle": {
+    "message": "시스템 확인 필요"
+  },
+  "overview_health_degradedDescription": {
+    "message": "일부 소스 또는 최근 실행에서 실패가 발생했습니다. 실패한 실행을 열어 조사하세요."
+  },
+  "overview_alertHealth_title": {
+    "message": "알림 및 상태"
+  },
+  "overview_alertHealth_contentTitle": {
+    "message": "콘텐츠 알림"
+  },
+  "overview_alertHealth_unreadAlerts": {
+    "message": "읽지 않은 콘텐츠 알림"
+  },
+  "overview_alertHealth_noUnreadAlerts": {
+    "message": "읽지 않은 콘텐츠 알림 없음"
+  },
+  "overview_alertHealth_contentDescription": {
+    "message": "관심 목록 알림 규칙과 일치하는 새 업데이트입니다."
+  },
+  "overview_alertHealth_reviewAlerts": {
+    "message": "알림 검토"
+  },
+  "overview_alertHealth_createRule": {
+    "message": "콘텐츠 알림 규칙 만들기"
+  },
+  "overview_alertHealth_healthTitle": {
+    "message": "상태 문제"
+  },
+  "overview_alertHealth_healthIssues": {
+    "message": "상태 문제"
+  },
+  "overview_alertHealth_noHealthIssues": {
+    "message": "상태 문제 없음"
+  },
+  "overview_alertHealth_healthDescription": {
+    "message": "실행 실패와 소스 문제는 콘텐츠 알림이 아니라 상태 문제입니다."
+  },
+  "overview_alertHealth_openActivity": {
+    "message": "활동 열기"
+  },
+  "overview_attention_title": {
+    "message": "확인 필요"
+  },
+  "overview_attention_description": {
+    "message": "위험도가 가장 높은 화면을 여기에서 바로 엽니다."
+  },
+  "overview_attention_sources": {
+    "message": "검토가 필요한 피드 ({{count}})"
+  },
+  "overview_attention_jobs": {
+    "message": "일정 수정이 필요한 모니터 ({{count}})"
+  },
+  "overview_onboarding_title": {
+    "message": "초기 수집 추가"
+  },
+  "overview_onboarding_pipeline": {
+    "message": "피드 추가 -> 모니터 구성 -> 활동 확인 -> 업데이트 검토 -> 보고서 생성"
+  },
+  "overview_onboarding_path_label": {
+    "message": "온보딩 모드"
+  },
+  "overview_onboarding_path_beginner": {
+    "message": "초보자(안내)"
+  },
+  "overview_onboarding_path_advanced": {
+    "message": "고급(직접 양식)"
+  },
+  "overview_onboarding_path_beginnerHint": {
+    "message": "안내형 수집 설정은 고급 일정과 템플릿을 사용하기 전에 이 관심 목록의 범위를 정해 둡니다."
+  },
+  "overview_onboarding_path_advancedHint": {
+    "message": "고급 모드는 이 관심 목록의 피드 및 모니터 양식을 바로 엽니다."
+  },
+  "overview_onboarding_steps_addFeed_title": {
+    "message": "이 관심 목록에 피드 추가"
+  },
+  "overview_onboarding_steps_addFeed_description": {
+    "message": "선택한 관심 목록에 RSS/사이트 피드를 추가합니다."
+  },
+  "overview_onboarding_steps_createMonitor_title": {
+    "message": "모니터 만들기"
+  },
+  "overview_onboarding_steps_createMonitor_description": {
+    "message": "관심 목록 피드를 선택한 다음 사전 설정으로 일정을 정합니다."
+  },
+  "overview_onboarding_steps_reviewResults_title": {
+    "message": "결과 검토"
+  },
+  "overview_onboarding_steps_reviewResults_description": {
+    "message": "모니터 상태는 활동에서, 수집된 콘텐츠는 업데이트에서, 생성된 브리핑은 보고서에서 확인하세요."
+  },
+  "overview_onboarding_cta_addFeed": {
+    "message": "첫 피드 추가"
+  },
+  "overview_onboarding_cta_createMonitor": {
+    "message": "첫 모니터 만들기"
+  },
+  "overview_onboarding_cta_reviewArticles": {
+    "message": "업데이트 열기"
+  },
+  "overview_onboarding_cta_guidedSetup": {
+    "message": "초기 수집 추가"
+  },
+  "overview_onboarding_quickSetup_title": {
+    "message": "초기 수집 추가"
+  },
+  "overview_onboarding_quickSetup_steps_feed": {
+    "message": "피드"
+  },
+  "overview_onboarding_quickSetup_steps_monitor": {
+    "message": "모니터"
+  },
+  "overview_onboarding_quickSetup_steps_review": {
+    "message": "검토"
+  },
+  "overview_onboarding_quickSetup_help_feed": {
+    "message": "이 관심 목록에 피드 URL을 하나 이상 추가합니다. 피드 설정은 나중에 조정할 수 있습니다."
+  },
+  "overview_onboarding_quickSetup_help_monitor": {
+    "message": "이 관심 목록 모니터의 실행 방식을 선택합니다. 사전 설정을 사용하면 cron을 먼저 설정할 필요가 없습니다."
+  },
+  "overview_onboarding_quickSetup_help_review": {
+    "message": "이 관심 목록에 추가하기 전에 대상 피드와 모니터를 검토합니다."
+  },
+  "overview_onboarding_quickSetup_fields_sourceName": {
+    "message": "피드 이름"
+  },
+  "overview_onboarding_quickSetup_fields_sourceUrl": {
+    "message": "피드 URL"
+  },
+  "overview_onboarding_quickSetup_fields_sourceType": {
+    "message": "피드 유형"
+  },
+  "overview_onboarding_quickSetup_fields_monitorName": {
+    "message": "모니터 이름"
+  },
+  "overview_onboarding_quickSetup_fields_schedule": {
+    "message": "일정"
+  },
+  "overview_onboarding_quickSetup_fields_intervalEvery": {
+    "message": "매"
+  },
+  "overview_onboarding_quickSetup_fields_intervalUnit": {
+    "message": "간격 단위"
+  },
+  "overview_onboarding_quickSetup_fields_weekday": {
+    "message": "요일"
+  },
+  "overview_onboarding_quickSetup_fields_time": {
+    "message": "시간"
+  },
+  "overview_onboarding_quickSetup_fields_cronExpression": {
+    "message": "Cron 식"
+  },
+  "overview_onboarding_quickSetup_fields_setupGoal": {
+    "message": "설정 목표"
+  },
+  "overview_onboarding_quickSetup_fields_audioBriefing": {
+    "message": "오디오 브리핑"
+  },
+  "overview_onboarding_quickSetup_fields_runNow": {
+    "message": "지금 테스트 생성 실행"
+  },
+  "overview_onboarding_quickSetup_hints_audioBriefing": {
+    "message": "텍스트 보고서와 함께 음성 브리핑을 사용합니다."
+  },
+  "overview_onboarding_quickSetup_hints_runNow": {
+    "message": "설정 후 테스트 생성을 한 번 실행해 다음 일정까지 기다리지 않고 결과를 확인할 수 있습니다."
+  },
+  "overview_onboarding_quickSetup_goal_briefing": {
+    "message": "브리핑 보고서 생성"
+  },
+  "overview_onboarding_quickSetup_goal_triage": {
+    "message": "피드 검토만"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceName": {
+    "message": "예: 일일 기술 피드"
+  },
+  "overview_onboarding_quickSetup_placeholders_monitorName": {
+    "message": "예: 아침 브리핑"
+  },
+  "overview_onboarding_quickSetup_placeholders_cronExpression": {
+    "message": "예: 0 8 * * MON-FRI"
+  },
+  "overview_onboarding_quickSetup_validation_sourceNameRequired": {
+    "message": "피드 이름을 입력하세요"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlRequired": {
+    "message": "피드 URL을 입력하세요"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlInvalid": {
+    "message": "유효한 http(s) URL을 입력하세요"
+  },
+  "overview_onboarding_quickSetup_validation_sourceTypeRequired": {
+    "message": "피드 유형을 선택하세요"
+  },
+  "overview_onboarding_quickSetup_validation_monitorNameRequired": {
+    "message": "모니터 이름을 입력하세요"
+  },
+  "overview_onboarding_quickSetup_schedule_none": {
+    "message": "수동 전용"
+  },
+  "overview_onboarding_quickSetup_schedule_hourly": {
+    "message": "매시간"
+  },
+  "overview_onboarding_quickSetup_schedule_daily": {
+    "message": "매일 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdays": {
+    "message": "평일 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_interval": {
+    "message": "N시간 또는 N분마다"
+  },
+  "overview_onboarding_quickSetup_schedule_dailySimple": {
+    "message": "매일"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysSimple": {
+    "message": "평일"
+  },
+  "overview_onboarding_quickSetup_schedule_weekly": {
+    "message": "매주"
+  },
+  "overview_onboarding_quickSetup_schedule_advanced": {
+    "message": "고급 Cron"
+  },
+  "overview_onboarding_quickSetup_schedule_dailyAt": {
+    "message": "매일 {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysAt": {
+    "message": "평일 {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weeklyAt": {
+    "message": "매주 {{weekday}} {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_customCron": {
+    "message": "사용자 지정 cron: {{cron}}"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_hours": {
+    "message": "시간"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_minutes": {
+    "message": "분"
+  },
+  "overview_onboarding_quickSetup_weekdays_sun": {
+    "message": "일요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_mon": {
+    "message": "월요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_tue": {
+    "message": "화요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_wed": {
+    "message": "수요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_thu": {
+    "message": "목요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_fri": {
+    "message": "금요일"
+  },
+  "overview_onboarding_quickSetup_weekdays_sat": {
+    "message": "토요일"
+  },
+  "overview_onboarding_quickSetup_review_feed": {
+    "message": "피드"
+  },
+  "overview_onboarding_quickSetup_review_monitor": {
+    "message": "모니터"
+  },
+  "overview_onboarding_quickSetup_review_schedule": {
+    "message": "일정"
+  },
+  "overview_onboarding_quickSetup_review_goal": {
+    "message": "목표"
+  },
+  "overview_onboarding_quickSetup_review_audio": {
+    "message": "오디오"
+  },
+  "overview_onboarding_quickSetup_review_runNow": {
+    "message": "지금 테스트 실행"
+  },
+  "overview_onboarding_quickSetup_review_destination": {
+    "message": "만든 후"
+  },
+  "overview_onboarding_quickSetup_reviewDescription": {
+    "message": "샘플 후보와 예상 브리핑을 미리 본 다음 이 관심 목록에 피드와 모니터를 추가합니다."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_title": {
+    "message": "피드 샘플 미리 보기"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_loading": {
+    "message": "샘플 후보 불러오는 중..."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_empty": {
+    "message": "아직 반환된 샘플 후보가 없습니다. 그래도 수집을 추가하고 테스트 실행으로 확인할 수 있습니다."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_error": {
+    "message": "지금은 피드 샘플 미리 보기를 불러올 수 없습니다. 그래도 수집을 추가하고 테스트 실행으로 결과를 확인할 수 있습니다."
+  },
+  "overview_onboarding_quickSetup_templatePreview_title": {
+    "message": "브리핑 미리 보기(템플릿: {{template}})"
+  },
+  "overview_onboarding_quickSetup_templatePreview_none": {
+    "message": "피드 검토 전용 설정에서는 브리핑이 생성되지 않습니다."
+  },
+  "overview_onboarding_quickSetup_outcome_textOnly": {
+    "message": "텍스트 브리핑"
+  },
+  "overview_onboarding_quickSetup_outcome_textAndAudio": {
+    "message": "텍스트 + 오디오 브리핑"
+  },
+  "overview_onboarding_quickSetup_outcome_triage": {
+    "message": "업데이트 분류만"
+  },
+  "overview_onboarding_quickSetup_destinationHint_runNow": {
+    "message": "테스트 실행을 즉시 한 번 시작하고 활동 세부정보를 엽니다."
+  },
+  "overview_onboarding_quickSetup_destinationHint_briefing": {
+    "message": "설정 후 보고서를 엽니다. 바로 브리핑을 받으려면 모니터에서 지금 실행을 사용하세요."
+  },
+  "overview_onboarding_quickSetup_destinationHint_triage": {
+    "message": "설정 후 모니터를 열어 준비되면 확인을 실행할 수 있습니다."
+  },
+  "overview_onboarding_quickSetup_actions_finish": {
+    "message": "수집 만들기"
+  },
+  "overview_onboarding_quickSetup_actions_finishWithTest": {
+    "message": "수집 만들기 + 테스트 실행"
+  },
+  "overview_onboarding_quickSetup_actions_retryPreview": {
+    "message": "미리 보기 다시 시도"
+  },
+  "overview_onboarding_quickSetup_created": {
+    "message": "초기 수집을 추가했습니다. 피드와 모니터가 준비되었습니다."
+  },
+  "overview_onboarding_quickSetup_createdBriefing": {
+    "message": "초기 수집을 추가했습니다. 피드와 모니터에서 브리핑 보고서를 만들 준비가 되었습니다."
+  },
+  "overview_onboarding_quickSetup_createdAndRunning": {
+    "message": "초기 수집을 추가했습니다. 첫 실행이 시작되었습니다."
+  },
+  "overview_onboarding_quickSetup_testRunPending": {
+    "message": "초기 수집을 추가했습니다. 테스트 실행이 시작되었습니다. 진행 상황은 활동에서, 생성된 브리핑은 보고서에서 확인하세요."
+  },
+  "overview_onboarding_quickSetup_error": {
+    "message": "초기 수집을 추가하지 못했습니다."
+  },
+  "overview_setupComplete_title": {
+    "message": "설정 완료"
+  },
+  "overview_setupComplete_nextRunDescription": {
+    "message": "다음 모니터 실행은 {{time}}입니다. 새 콘텐츠는 업데이트와 활동에 표시됩니다."
+  },
+  "overview_setupComplete_runNowDescription": {
+    "message": "모니터에서 모니터를 실행해 첫 업데이트와 활동 항목을 만드세요."
+  },
+  "overview_setupComplete_openActivity": {
+    "message": "활동 열기"
+  },
+  "overview_cards_sources_title": {
+    "message": "피드"
+  },
+  "overview_cards_sources_total": {
+    "message": "전체"
+  },
+  "overview_cards_sources_healthy": {
+    "message": "정상 {{count}}"
+  },
+  "overview_cards_sources_degraded": {
+    "message": "저하됨 {{count}}"
+  },
+  "overview_cards_sources_inactive": {
+    "message": "비활성 {{count}}"
+  },
+  "overview_cards_jobs_title": {
+    "message": "모니터"
+  },
+  "overview_cards_jobs_active": {
+    "message": "활성"
+  },
+  "overview_cards_jobs_nextRun": {
+    "message": "다음 실행 {{time}}"
+  },
+  "overview_cards_jobs_noNextRun": {
+    "message": "예정된 일정 없음"
+  },
+  "overview_cards_items_title": {
+    "message": "업데이트"
+  },
+  "overview_cards_items_unread": {
+    "message": "읽지 않음"
+  },
+  "overview_cards_runs_title": {
+    "message": "활동"
+  },
+  "overview_cards_runs_running": {
+    "message": "실행 중"
+  },
+  "overview_cards_runs_pending": {
+    "message": "대기 중 {{count}}"
+  },
+  "overview_failedRuns_empty": {
+    "message": "최근 실패 없음"
+  },
+  "overview_failedRuns_viewRun": {
+    "message": "실행 보기"
+  },
+  "overview_failedRuns_jobFallback": {
+    "message": "모니터 #{{id}}"
+  },
+  "overview_failedRuns_failed": {
+    "message": "실패"
+  },
+  "overview_failedRuns_noError": {
+    "message": "오류 세부정보 없음"
+  },
+  "guide_title": {
+    "message": "관심 목록 둘러보기"
+  },
+  "guide_start": {
+    "message": "둘러보기 시작"
+  },
+  "guide_resume": {
+    "message": "둘러보기 계속"
+  },
+  "guide_restart": {
+    "message": "둘러보기 다시 시작"
+  },
+  "guide_skip": {
+    "message": "건너뛰기"
+  },
+  "guide_finish": {
+    "message": "완료"
+  },
+  "guide_progress": {
+    "message": "{{total}}단계 중 {{current}}단계"
+  },
+  "guide_completedTitle": {
+    "message": "둘러보기 완료"
+  },
+  "guide_completedDescription": {
+    "message": "다음: 활동에서 모니터 상태를 확인하고, 업데이트에서 수집한 콘텐츠를 검토하고, 보고서에서 생성된 브리핑을 여세요."
+  },
+  "guide_openActivity": {
+    "message": "활동 열기"
+  },
+  "guide_openArticles": {
+    "message": "업데이트 열기"
+  },
+  "guide_steps_sources_title": {
+    "message": "1. 피드 추가"
+  },
+  "guide_steps_sources_description": {
+    "message": "피드는 모니터의 입력입니다. 확인 일정을 정하기 전에 RSS/사이트 피드를 추가하세요."
+  },
+  "guide_steps_jobs_title": {
+    "message": "2. 모니터 만들기"
+  },
+  "guide_steps_jobs_description": {
+    "message": "모니터는 일정, 필터, 템플릿 기반 보고서(선택적 오디오 포함)를 정의합니다."
+  },
+  "guide_steps_runs_title": {
+    "message": "3. 활동 확인"
+  },
+  "guide_steps_runs_description": {
+    "message": "활동에는 모니터 상태, 로그 및 실패가 표시됩니다."
+  },
+  "guide_steps_items_title": {
+    "message": "4. 업데이트 검토"
+  },
+  "guide_steps_items_description": {
+    "message": "업데이트는 모니터 확인이 성공했을 때 수집된 콘텐츠로, 바로 분류할 수 있습니다."
+  },
+  "guide_steps_outputs_title": {
+    "message": "5. 보고서 전달"
+  },
+  "guide_steps_outputs_description": {
+    "message": "보고서에는 모니터 템플릿으로 생성된 브리핑이 들어 있습니다. 다른 템플릿이나 오디오 설정으로 다시 생성할 수 있습니다."
+  },
+  "teachPoints_jobs_title": {
+    "message": "모니터 설정 팁"
+  },
+  "teachPoints_jobs_description": {
+    "message": "먼저 일정 사전 설정으로 시작하세요. cron과 고급 필터는 첫 확인이 성공한 후에 사용하세요."
+  },
+  "teachPoints_jobs_action": {
+    "message": "템플릿 열기"
+  },
+  "teachPoints_templates_title": {
+    "message": "템플릿 설정 팁"
+  },
+  "teachPoints_templates_description": {
+    "message": "사전 설정 템플릿으로 시작해 변경 사항을 미리 본 다음 보고서를 다시 생성해 텍스트와 오디오 결과를 비교하세요."
+  },
+  "teachPoints_templates_action": {
+    "message": "보고서 열기"
+  },
+  "notifications_viewRun": {
+    "message": "실행 보기"
+  },
+  "notifications_openActivity": {
+    "message": "활동 열기"
+  },
+  "notifications_runCompletedTitle": {
+    "message": "실행 완료"
+  },
+  "notifications_runCompletedDescription": {
+    "message": "실행 #{{id}}이(가) 정상적으로 완료되었습니다."
+  },
+  "notifications_runCompletedGroupedTitle": {
+    "message": "여러 실행 완료"
+  },
+  "notifications_runCompletedGroupedDescription": {
+    "message": "실행 {{count}}개가 정상적으로 완료되었습니다."
+  },
+  "notifications_runFailedTitle": {
+    "message": "실행 실패"
+  },
+  "notifications_runFailedDescription": {
+    "message": "실행 #{{id}}이(가) 실패했습니다. {{hint}}"
+  },
+  "notifications_runFailedGroupedTitle": {
+    "message": "여러 실행이 실패했습니다"
+  },
+  "notifications_runFailedGroupedDescription": {
+    "message": "실행 {{count}}개가 실패했습니다. {{hint}}"
+  },
+  "notifications_retryTriggered": {
+    "message": "다시 시도를 시작했습니다"
+  },
+  "notifications_retryFailed": {
+    "message": "실행을 다시 시도하지 못했습니다"
+  },
+  "notifications_runStalledTitle": {
+    "message": "실행이 멈춘 것 같습니다"
+  },
+  "notifications_runStalledDescription": {
+    "message": "실행 {{count}}개가 멈춘 것 같습니다. {{hint}}"
+  },
+  "notifications_failureHints_tls": {
+    "message": "TLS/SSL 검증에 실패했습니다. 인증서 체인 또는 엔드포인트 URL을 확인하세요."
+  },
+  "notifications_failureHints_stalled": {
+    "message": "실행이 {{minutes}}분 동안 멈춘 것 같습니다. 활동에서 로그를 확인한 다음 취소하거나 다시 시도하세요."
+  },
+  "notifications_failureHints_unknownEmpty": {
+    "message": "실행 세부정보를 열어 로그를 확인하고 다시 시도하세요."
+  },
+  "errors_retry": {
+    "message": "다시 시도"
+  },
+  "errors_operation_load": {
+    "message": "로드"
+  },
+  "errors_operation_save": {
+    "message": "저장"
+  },
+  "errors_operation_test": {
+    "message": "테스트"
+  },
+  "errors_operation_retry": {
+    "message": "재시도"
+  },
+  "errors_operation_delete": {
+    "message": "삭제"
+  },
+  "errors_operation_cancel": {
+    "message": "취소"
+  },
+  "errors_operation_update": {
+    "message": "업데이트"
+  },
+  "errors_title": {
+    "message": "{{context}}을(를) {{operation}}할 수 없습니다."
+  },
+  "errors_details": {
+    "message": "세부정보: {{message}}"
+  },
+  "errors_next_auth": {
+    "message": "{{context}}에 대한 로그인/API 키 권한을 확인한 다음 다시 시도하세요."
+  },
+  "errors_next_rateLimit": {
+    "message": "모니터 실행 빈도를 줄이거나 잠시 기다린 후 다시 시도하세요."
+  },
+  "errors_next_timeout": {
+    "message": "지금 다시 시도하세요. 계속되면 범위나 일정 빈도를 줄이세요."
+  },
+  "errors_next_validation": {
+    "message": "{{context}}의 강조 표시된 값을 확인한 다음 다시 시도하세요."
+  },
+  "errors_next_tls": {
+    "message": "엔드포인트의 TLS 인증서 설정을 확인하고 다시 시도하세요."
+  },
+  "errors_next_network": {
+    "message": "서버 연결을 확인하고 다시 시도하세요."
+  },
+  "errors_next_server": {
+    "message": "잠시 후 다시 시도하세요. 계속 실패하면 서버 로그를 확인하세요."
+  },
+  "errors_next_notFound": {
+    "message": "목록을 새로 고치고 요청한 레코드가 아직 있는지 확인하세요."
+  },
+  "errors_next_generic": {
+    "message": "요청을 다시 시도하세요. 문제가 계속되면 서버 진단 정보를 확인하세요."
+  },
+  "commandPalette_open": {
+    "message": "명령 팔레트"
+  },
+  "commandPalette_placeholder": {
+    "message": "명령을 입력하거나 검색..."
+  },
+  "commandPalette_noResults": {
+    "message": "일치하는 명령 없음"
+  },
+  "commandPalette_commands_openFeeds": {
+    "message": "피드 열기"
+  },
+  "commandPalette_commands_openArticles": {
+    "message": "업데이트 열기"
+  },
+  "commandPalette_commands_openReports": {
+    "message": "보고서 열기"
+  },
+  "commandPalette_commands_openMonitors": {
+    "message": "모니터 열기"
+  },
+  "commandPalette_commands_openActivity": {
+    "message": "활동 열기"
+  },
+  "commandPalette_commands_openTemplates": {
+    "message": "템플릿 열기"
+  },
+  "commandPalette_commands_refresh": {
+    "message": "현재 보기 새로 고침"
+  },
+  "commandPalette_commands_openSettings": {
+    "message": "설정 열기"
+  },
+  "commandPalette_commands_startTour": {
+    "message": "둘러보기 시작"
+  },
+  "keyboardShortcuts_title": {
+    "message": "키보드 단축키"
+  },
+  "keyboardShortcuts_commandPalette": {
+    "message": "명령 팔레트"
+  },
+  "keyboardShortcuts_refresh": {
+    "message": "새로 고침"
+  },
+  "keyboardShortcuts_focusSearch": {
+    "message": "검색에 포커스"
+  },
+  "keyboardShortcuts_showHelp": {
+    "message": "단축키 표시"
+  },
+  "emptyState_feeds_description": {
+    "message": "피드는 모니터가 새 콘텐츠를 확인하는 소스입니다."
+  },
+  "emptyState_feeds_primaryCta": {
+    "message": "첫 피드 추가"
+  },
+  "emptyState_feeds_secondaryCta": {
+    "message": "OPML에서 가져오기"
+  },
+  "emptyState_monitors_description": {
+    "message": "모니터는 일정에 따라 실행되어 피드의 콘텐츠를 가져오고 처리합니다."
+  },
+  "emptyState_monitors_primaryCta": {
+    "message": "첫 모니터 만들기"
+  },
+  "emptyState_activity_description": {
+    "message": "활동에는 모니터 실행 기록이 표시됩니다. 모니터를 설정하면 여기에 활동이 표시되기 시작합니다."
+  },
+  "emptyState_activity_primaryCta": {
+    "message": "모니터 설정"
+  },
+  "emptyState_articles_title": {
+    "message": "아직 업데이트가 없습니다"
+  },
+  "emptyState_articles_description": {
+    "message": "업데이트는 성공한 모니터 실행에서 수집된 콘텐츠로, 바로 검토할 수 있습니다."
+  },
+  "emptyState_articles_primaryCta": {
+    "message": "모니터를 설정해 업데이트 수집 시작"
+  },
+  "emptyState_reports_description": {
+    "message": "보고서는 템플릿을 사용해 모니터 실행에서 생성된 브리핑입니다."
+  },
+  "emptyState_reports_primaryCta": {
+    "message": "모니터를 실행해 첫 보고서 생성"
+  },
+  "emptyState_templates_description": {
+    "message": "템플릿은 생성되는 보고서의 형식과 구조를 정의합니다."
+  },
+  "emptyState_templates_primaryCta": {
+    "message": "템플릿 만들기"
+  },
+  "alerts_rulesTitle": {
+    "message": "콘텐츠 알림 규칙"
+  },
+  "alerts_inboxTitle": {
+    "message": "알림함"
+  },
+  "alerts_inboxDescription": {
+    "message": "새 항목이 일치한 이유를 검토한 다음 읽음으로 표시하거나 활성 대기열에서 해제하세요."
+  },
+  "alerts_createRule": {
+    "message": "규칙 만들기"
+  },
+  "alerts_saveRule": {
+    "message": "규칙 저장"
+  },
+  "alerts_emptyRules": {
+    "message": "아직 콘텐츠 알림 규칙이 없습니다."
+  },
+  "alerts_emptyInbox": {
+    "message": "이 필터와 일치하는 콘텐츠 알림이 없습니다."
+  },
+  "alerts_disabled": {
+    "message": "사용 안 함"
+  },
+  "alerts_enabledTooltip": {
+    "message": "이 콘텐츠 알림 규칙 사용 또는 일시 중지"
+  },
+  "alerts_sourceLink": {
+    "message": "소스"
+  },
+  "alerts_itemLink": {
+    "message": "항목"
+  },
+  "alerts_untitled": {
+    "message": "제목 없는 알림"
+  },
+  "alerts_noWatchlist": {
+    "message": "관심 목록을 선택해 콘텐츠 알림 규칙을 관리하고 일치하는 항목을 검토하세요."
+  },
+  "alerts_loadRulesError": {
+    "message": "콘텐츠 알림 규칙을 불러오지 못했습니다"
+  },
+  "alerts_loadAlertsError": {
+    "message": "콘텐츠 알림을 불러오지 못했습니다"
+  },
+  "alerts_updateRuleSuccess": {
+    "message": "콘텐츠 알림 규칙을 업데이트했습니다."
+  },
+  "alerts_updateRuleError": {
+    "message": "콘텐츠 알림 규칙을 업데이트하지 못했습니다."
+  },
+  "alerts_deleteConfirmTitle": {
+    "message": "콘텐츠 알림 규칙을 삭제하시겠습니까?"
+  },
+  "alerts_deleteConfirmContent": {
+    "message": "규칙은 삭제되지만 기존 알림 기록은 유지됩니다."
+  },
+  "alerts_deleteSuccess": {
+    "message": "콘텐츠 알림 규칙을 삭제했습니다."
+  },
+  "alerts_deleteError": {
+    "message": "콘텐츠 알림 규칙을 삭제하지 못했습니다."
+  },
+  "alerts_updateAlertSuccess": {
+    "message": "알림을 업데이트했습니다."
+  },
+  "alerts_updateAlertError": {
+    "message": "알림을 업데이트하지 못했습니다."
+  },
+  "alerts_totalItems": {
+    "message": "알림 {{total}}개"
+  },
+  "alerts_validation_required": {
+    "message": "이름과 패턴은 필수입니다"
+  },
+  "alerts_validation_saveFailed": {
+    "message": "콘텐츠 알림 규칙을 저장하지 못했습니다"
+  },
+  "alerts_form_name": {
+    "message": "규칙 이름"
+  },
+  "alerts_form_kind": {
+    "message": "규칙 종류"
+  },
+  "alerts_form_matchMode": {
+    "message": "일치 방식"
+  },
+  "alerts_form_severity": {
+    "message": "심각도"
+  },
+  "alerts_form_pattern": {
+    "message": "패턴"
+  },
+  "alerts_form_sourceTagsPlaceholder": {
+    "message": "예: advisory, cti"
+  },
+  "alerts_filters_status": {
+    "message": "알림 상태"
+  },
+  "alerts_filters_severity": {
+    "message": "심각도"
+  },
+  "alerts_filters_rule": {
+    "message": "규칙"
+  },
+  "alerts_filters_search": {
+    "message": "알림 검색"
+  },
+  "alerts_filters_allRules": {
+    "message": "모든 규칙"
+  },
+  "alerts_filters_allSeverity": {
+    "message": "모든 심각도"
+  },
+  "alerts_actions_markRead": {
+    "message": "읽음으로 표시"
+  },
+  "alerts_actions_markUnread": {
+    "message": "읽지 않음으로 표시"
+  },
+  "alerts_actions_dismiss": {
+    "message": "해제"
+  },
+  "alerts_ids_item": {
+    "message": "항목 #{{id}}"
+  },
+  "alerts_ids_run": {
+    "message": "실행 #{{id}}"
+  },
+  "alerts_ids_job": {
+    "message": "모니터 #{{id}}"
+  },
+  "healthBar_toggleLabel": {
+    "message": "상태 표시줄 전환"
+  },
+  "healthBar_refresh": {
+    "message": "새로 고침"
+  },
+  "healthBar_noData": {
+    "message": "아직 관심 목록 데이터가 없습니다"
+  },
+  "healthBar_feedsSummary": {
+    "message": "피드 {{count}}개"
+  },
+  "healthBar_monitorsActive": {
+    "message": "활성 모니터 {{count}}개"
+  },
+  "healthBar_lastRun": {
+    "message": "마지막 실행 {{time}}"
+  },
+  "healthBar_nextRun": {
+    "message": "다음 실행 {{time}}"
+  },
+  "healthBar_lastChecked": {
+    "message": "{{time}}에 확인함"
+  },
+  "healthBar_runningNow": {
+    "message": "지금 실행 중"
+  },
+  "healthBar_articlesPending": {
+    "message": "대기 중인 업데이트 {{count}}개"
+  },
+  "healthBar_attentionTooltip": {
+    "message": "확인이 필요한 항목 {{count}}개"
+  },
+  "healthBar_feedsDegraded": {
+    "message": "검토 필요 {{count}}개"
+  },
+  "healthBar_monitorsAttention": {
+    "message": "수정 필요 {{count}}개"
+  },
+  "healthBar_runsRunning": {
+    "message": "실행 중 {{count}}개"
+  },
+  "healthBar_runsFailed": {
+    "message": "실패 {{count}}개"
+  },
+  "healthBar_runsOk": {
+    "message": "정상"
+  },
+  "healthBar_runsFailedDetail": {
+    "message": "최근 실패 {{count}}개"
+  },
+  "healthBar_openActivityFailures": {
+    "message": "활동 열기(실패 {{count}}개)"
+  },
+  "healthBar_articlesUnread": {
+    "message": "읽지 않음"
+  },
+  "healthBar_showAllViews": {
+    "message": "모든 보기 표시"
+  },
+  "help_docs": {
+    "message": "관심 목록 문서"
+  },
+  "help_learnMore": {
+    "message": "자세히 알아보기"
+  },
+  "help_learnMoreTab": {
+    "message": "자세히 알아보기: {{tab}}"
+  },
+  "help_reportIssue": {
+    "message": "문제 신고"
+  },
+  "help_openTopic": {
+    "message": "{{topic}} 도움말 열기"
+  },
+  "help_tabs_overview": {
+    "message": "개요 안내"
+  },
+  "help_tabs_sources": {
+    "message": "피드 설정"
+  },
+  "help_tabs_jobs": {
+    "message": "모니터 일정 설정"
+  },
+  "help_tabs_runs": {
+    "message": "활동 안내"
+  },
+  "help_tabs_items": {
+    "message": "업데이트 검토"
+  },
+  "help_tabs_alerts": {
+    "message": "알림 안내"
+  },
+  "help_tabs_outputs": {
+    "message": "보고서 안내"
+  },
+  "help_tabs_templates": {
+    "message": "템플릿 작성"
+  },
+  "help_tabs_settings": {
+    "message": "작업 공간 설정"
+  },
+  "help_topics_opml_label": {
+    "message": "OPML 피드 가져오기"
+  },
+  "help_topics_opml_title": {
+    "message": "여러 피드를 빠르게 가져오기"
+  },
+  "help_topics_opml_description": {
+    "message": "다른 리더에서 피드 목록을 옮길 때 OPML을 사용하면 직접 입력하지 않고 몇 분 만에 설정할 수 있습니다."
+  },
+  "help_topics_cron_label": {
+    "message": "cron 일정 설정"
+  },
+  "help_topics_cron_title": {
+    "message": "안정적인 모니터 일정 설정"
+  },
+  "help_topics_cron_description": {
+    "message": "매일 또는 평일 실행은 사전 설정으로 시작하세요. cron은 정확한 사용자 지정 시간이 필요할 때만 사용하세요."
+  },
+  "help_topics_ttl_label": {
+    "message": "보관 기간"
+  },
+  "help_topics_ttl_title": {
+    "message": "결과물을 사용할 수 있는 기간 관리"
+  },
+  "help_topics_ttl_description": {
+    "message": "보관 기간을 설정해 자동 정리 전까지 검토 작업에 필요한 기간 동안만 브리핑을 보관합니다."
+  },
+  "help_topics_jinja2_label": {
+    "message": "Jinja2 템플릿"
+  },
+  "help_topics_jinja2_title": {
+    "message": "브리핑 형식 사용자 지정"
+  },
+  "help_topics_jinja2_description": {
+    "message": "사전 설정 보고서 템플릿으로 시작한 다음 섹션을 편집해 브리핑의 어조, 구조, 오디오 대본 텍스트를 다듬습니다."
+  },
+  "help_topics_claimClusters_label": {
+    "message": "주장 추적"
+  },
+  "help_topics_claimClusters_title": {
+    "message": "여러 소스에서 반복되는 주장 추적"
+  },
+  "help_topics_claimClusters_description": {
+    "message": "주장 클러스터를 구독하면 직접 태그를 달지 않아도 같은 주장이 여러 피드에서 어떻게 바뀌는지 추적할 수 있습니다."
+  },
+  "sources_title": {
+    "message": "피드"
+  },
+  "sources_addSource": {
+    "message": "피드 추가"
+  },
+  "sources_editSource": {
+    "message": "피드 편집"
+  },
+  "sources_searchPlaceholder": {
+    "message": "피드 검색..."
+  },
+  "sources_filterByTag": {
+    "message": "태그로 필터링"
+  },
+  "sources_filterByType": {
+    "message": "유형으로 필터링"
+  },
+  "sources_totalItems": {
+    "message": "피드 {{total}}개"
+  },
+  "sources_fetchError": {
+    "message": "피드를 불러오지 못했습니다"
+  },
+  "sources_saveError": {
+    "message": "피드를 저장하지 못했습니다"
+  },
+  "sources_deleteError": {
+    "message": "피드를 삭제하지 못했습니다"
+  },
+  "sources_toggleError": {
+    "message": "피드를 업데이트하지 못했습니다"
+  },
+  "sources_created": {
+    "message": "피드를 만들었습니다"
+  },
+  "sources_updated": {
+    "message": "피드를 업데이트했습니다"
+  },
+  "sources_deleted": {
+    "message": "피드를 삭제했습니다"
+  },
+  "sources_undoDeleteTitle": {
+    "message": "피드를 삭제했습니다"
+  },
+  "sources_undoDeleteDescription": {
+    "message": "실행 취소하면 이 피드의 태그, 그룹, 활성 상태가 복원됩니다({{seconds}}초 동안 가능)."
+  },
+  "sources_undoBulkDeleteTitle": {
+    "message": "피드 {{count}}개를 삭제했습니다"
+  },
+  "sources_undoBulkDeleteDescription": {
+    "message": "실행 취소하면 삭제된 피드, 태그, 그룹, 활성 상태가 복원됩니다({{seconds}}초 동안 가능)."
+  },
+  "sources_undoBulkDeleteVariableWindowHint": {
+    "message": "일부 피드는 더 빨리 만료됩니다. 이 타이머가 끝나기 전에 실행 취소하세요."
+  },
+  "sources_undoBulkRestorePartialError": {
+    "message": "{{restored}}개 복원, {{failed}}개 복원 실패. 실행 취소 타이머가 끝나기 전에 피드를 새로 고치고 다시 시도하세요."
+  },
+  "sources_undoRestoreError": {
+    "message": "이 피드를 복원할 수 없습니다. 실행 취소 타이머가 끝나기 전에 피드를 새로 고치고 다시 시도하세요."
+  },
+  "sources_enabled": {
+    "message": "피드를 활성화했습니다"
+  },
+  "sources_disabled": {
+    "message": "피드를 비활성화했습니다"
+  },
+  "sources_toggleActiveAria": {
+    "message": "{{name}} 활성 상태 전환"
+  },
+  "sources_selectSourceAria": {
+    "message": "{{name}} 선택"
+  },
+  "sources_deleteConfirm": {
+    "message": "이 피드를 삭제하시겠습니까?"
+  },
+  "sources_deleteConfirmDescription": {
+    "message": "{{seconds}}초 동안 이 삭제를 실행 취소할 수 있습니다."
+  },
+  "sources_deleteConfirmForce": {
+    "message": "그래도 삭제"
+  },
+  "sources_deleteConfirmInUseTitle": {
+    "message": "활성 모니터에서 사용 중인 피드입니다"
+  },
+  "sources_deleteUsageLookupError": {
+    "message": "삭제하기 전에 활성 모니터 사용 여부를 확인할 수 없습니다."
+  },
+  "sources_never": {
+    "message": "없음"
+  },
+  "sources_groupFilterError": {
+    "message": "그룹 필터를 불러오지 못했습니다"
+  },
+  "sources_export": {
+    "message": "OPML 내보내기"
+  },
+  "sources_exported": {
+    "message": "OPML을 내보냈습니다"
+  },
+  "sources_exportError": {
+    "message": "OPML을 내보내지 못했습니다"
+  },
+  "sources_import": {
+    "message": "OPML 가져오기"
+  },
+  "sources_importTitle": {
+    "message": "OPML 가져오기"
+  },
+  "sources_importDrop": {
+    "message": "OPML 파일을 여기에 놓거나 클릭해 업로드"
+  },
+  "sources_importHint": {
+    "message": "표준 OPML 내보내기 파일 지원"
+  },
+  "sources_imported": {
+    "message": "OPML을 가져왔습니다"
+  },
+  "sources_importError": {
+    "message": "OPML을 가져오지 못했습니다"
+  },
+  "sources_importGroup": {
+    "message": "그룹 지정"
+  },
+  "sources_importGroupPlaceholder": {
+    "message": "없음"
+  },
+  "sources_importTags": {
+    "message": "태그 적용"
+  },
+  "sources_importTagsPlaceholder": {
+    "message": "태그 선택"
+  },
+  "sources_importActive": {
+    "message": "활성으로 설정"
+  },
+  "sources_importSelectedFile": {
+    "message": "선택됨: {{file}}"
+  },
+  "sources_importPreviewError": {
+    "message": "OPML 파일을 미리 보지 못했습니다"
+  },
+  "sources_importPreviewLookupError": {
+    "message": "중복 확인을 위한 기존 피드를 불러올 수 없습니다."
+  },
+  "sources_importPreviewLoadingExisting": {
+    "message": "중복 확인을 위해 기존 피드를 불러오는 중..."
+  },
+  "sources_importPreviewSummaryTitle": {
+    "message": "사전 점검 요약"
+  },
+  "sources_importPreviewSummary": {
+    "message": "준비 {{ready}}개, 기존 항목과 중복 {{duplicateExisting}}개, 파일 내 중복 {{duplicateFile}}개, 잘못된 URL {{invalidUrl}}개, URL 누락 {{missingUrl}}개."
+  },
+  "sources_importPreviewParseError": {
+    "message": "이 OPML 파일을 구문 분석할 수 없습니다. xmlUrl 속성이 있는 outline 노드가 포함되어 있는지 확인하세요."
+  },
+  "sources_importPreviewNothingToImport": {
+    "message": "가져올 유효한 피드 항목이 없습니다."
+  },
+  "sources_importPreviewStatusTitle": {
+    "message": "사전 점검 상태"
+  },
+  "sources_importPreviewStatus_ready": {
+    "message": "준비됨"
+  },
+  "sources_importPreviewStatus_duplicate_existing": {
+    "message": "중복(기존)"
+  },
+  "sources_importPreviewStatus_duplicate_file": {
+    "message": "중복(파일 내)"
+  },
+  "sources_importPreviewStatus_missing_url": {
+    "message": "URL 누락"
+  },
+  "sources_importPreviewStatus_invalid_url": {
+    "message": "잘못된 URL"
+  },
+  "sources_importSummary": {
+    "message": "가져오기 요약"
+  },
+  "sources_importSummaryDesc": {
+    "message": "생성 {{created}}개, 건너뜀 {{skipped}}개, 오류 {{errors}}개"
+  },
+  "sources_importRetryFailed": {
+    "message": "실패한 항목만 다시 시도"
+  },
+  "sources_importRetryFailedNone": {
+    "message": "다시 시도할 수 있는 실패한 피드가 없습니다."
+  },
+  "sources_importRetryFailedError": {
+    "message": "실패한 피드를 다시 시도하지 못했습니다."
+  },
+  "sources_importExportFailedCsv": {
+    "message": "실패 항목 CSV 내보내기"
+  },
+  "sources_importExportFailedJson": {
+    "message": "실패 항목 JSON 내보내기"
+  },
+  "sources_importReasonCode": {
+    "message": "사유 코드"
+  },
+  "sources_selectedCount": {
+    "message": "{{count}}개 선택됨"
+  },
+  "sources_bulkEnable": {
+    "message": "활성화"
+  },
+  "sources_bulkEnableConfirmTitle": {
+    "message": "선택한 피드를 활성화하시겠습니까?"
+  },
+  "sources_bulkDisable": {
+    "message": "비활성화"
+  },
+  "sources_bulkDisableConfirmTitle": {
+    "message": "선택한 피드를 비활성화하시겠습니까?"
+  },
+  "sources_bulkToggleConfirmDescription": {
+    "message": "{{total}}개 선택됨(활성 {{active}}개, 비활성 {{inactive}}개). {{impacted}}개의 상태가 바뀝니다."
+  },
+  "sources_moveSelectGroup": {
+    "message": "그룹으로 이동"
+  },
+  "sources_moveTargetNone": {
+    "message": "그룹 없음"
+  },
+  "sources_moveUnknownGroup": {
+    "message": "선택한 그룹"
+  },
+  "sources_bulkMove": {
+    "message": "이동"
+  },
+  "sources_bulkMoveConfirmTitle": {
+    "message": "선택한 피드 {{count}}개를 이동하시겠습니까?"
+  },
+  "sources_bulkMoveConfirmDescription": {
+    "message": "피드가 {{group}}에 지정됩니다."
+  },
+  "sources_bulkMoveError": {
+    "message": "일괄 이동에 실패했습니다"
+  },
+  "sources_bulkMovePartial": {
+    "message": "피드 {{success}}개 이동, {{failed}}개 실패"
+  },
+  "sources_undoBulkMoveTitle": {
+    "message": "피드 {{count}}개를 이동했습니다"
+  },
+  "sources_undoBulkMoveDescription": {
+    "message": "실행 취소하면 이전 그룹 지정이 복원됩니다({{seconds}}초 동안 가능)."
+  },
+  "sources_undoBulkMovePartialError": {
+    "message": "{{restored}}개 복원, {{failed}}개 복원 실패"
+  },
+  "sources_bulkDelete": {
+    "message": "삭제"
+  },
+  "sources_bulkDeleteConfirmTitle": {
+    "message": "선택한 피드 {{count}}개를 삭제하시겠습니까?"
+  },
+  "sources_bulkDeleteConfirmDescription": {
+    "message": "피드 {{count}}개(활성 {{active}}개, 비활성 {{inactive}}개)를 삭제합니다. {{seconds}}초 동안 실행 취소할 수 있습니다."
+  },
+  "sources_bulkUpdatePartial": {
+    "message": "피드 {{success}}개 업데이트, {{failed}}개 실패"
+  },
+  "sources_bulkDeletePartial": {
+    "message": "피드 {{success}}개 삭제, {{failed}}개 실패"
+  },
+  "sources_bulkDeleteError": {
+    "message": "일괄 삭제에 실패했습니다"
+  },
+  "sources_bulkError": {
+    "message": "일괄 업데이트에 실패했습니다"
+  },
+  "sources_undoBulkToggleTitle": {
+    "message": "피드 {{count}}개를 업데이트했습니다"
+  },
+  "sources_undoBulkToggleDescription": {
+    "message": "실행 취소하면 이전 피드 상태가 복원됩니다({{seconds}}초 동안 가능)."
+  },
+  "sources_undoBulkTogglePartialError": {
+    "message": "{{restored}}개 복원, {{failed}}개 복원 실패"
+  },
+  "sources_checkNowForSourceAria": {
+    "message": "{{name}} 지금 확인"
+  },
+  "sources_editSourceAria": {
+    "message": "{{name}} 편집"
+  },
+  "sources_deleteSourceAria": {
+    "message": "{{name}} 삭제"
+  },
+  "sources_columns_name": {
+    "message": "이름"
+  },
+  "sources_columns_type": {
+    "message": "유형"
+  },
+  "sources_columns_tags": {
+    "message": "태그"
+  },
+  "sources_columns_active": {
+    "message": "활성"
+  },
+  "sources_columns_status": {
+    "message": "상태"
+  },
+  "sources_columns_error": {
+    "message": "오류"
+  },
+  "sources_columns_actions": {
+    "message": "작업"
+  },
+  "sources_types_rss": {
+    "message": "RSS 피드"
+  },
+  "sources_types_site": {
+    "message": "웹사이트"
+  },
+  "sources_types_forum": {
+    "message": "포럼"
+  },
+  "sources_types_forumComingSoon": {
+    "message": "포럼(출시 예정)"
+  },
+  "sources_form_name": {
+    "message": "이름"
+  },
+  "sources_form_nameRequired": {
+    "message": "이름을 입력하세요"
+  },
+  "sources_form_nameTooLong": {
+    "message": "이름은 200자 미만이어야 합니다"
+  },
+  "sources_form_namePlaceholder": {
+    "message": "예: 일일 기술 뉴스"
+  },
+  "sources_form_urlRequired": {
+    "message": "URL을 입력하세요"
+  },
+  "sources_form_urlInvalid": {
+    "message": "유효한 URL을 입력하세요"
+  },
+  "sources_form_urlPlaceholder": {
+    "message": "예: https://example.com/feed.xml"
+  },
+  "sources_form_testSource": {
+    "message": "피드 테스트"
+  },
+  "sources_form_testSourceHint": {
+    "message": "이 피드를 빠르게 가져와 미리 봅니다. 저장하지 않은 URL/유형 변경 사항도 테스트됩니다."
+  },
+  "sources_form_testSourceDraftHint": {
+    "message": "저장하기 전에 피드 테스트를 실행해 URL/유형 연결을 확인하세요."
+  },
+  "sources_form_testSourceRequiresSave": {
+    "message": "먼저 이 피드를 만든 다음 피드 테스트를 실행해 연결 가능 여부를 확인하세요."
+  },
+  "sources_form_testSourceNoItems": {
+    "message": "테스트가 완료되었지만 반환된 미리 보기 항목이 없습니다."
+  },
+  "sources_form_testSourceErrorHintForumDisabled": {
+    "message": "포럼 피드는 아직 사용할 수 없습니다. 유형을 RSS 피드 또는 웹사이트로 바꾸세요."
+  },
+  "sources_form_testSourceErrorHintYoutube": {
+    "message": "정식 YouTube 피드 URL(channel_id 또는 playlist_id)을 사용해 다시 시도하세요."
+  },
+  "sources_form_testSourceErrorHintNotFound": {
+    "message": "저장된 이 피드는 더 이상 존재하지 않습니다. 피드를 새로 고친 다음 다시 여세요."
+  },
+  "sources_form_testSourceErrorHintNetwork": {
+    "message": "서버 연결을 확인한 다음 피드 테스트를 다시 실행하세요."
+  },
+  "sources_form_testSourceErrorHintGeneric": {
+    "message": "URL과 피드 유형을 확인한 다음 다시 시도하세요. 계속되면 서버 로그를 확인하세요."
+  },
+  "sources_form_testSourceSummary": {
+    "message": "테스트 요약"
+  },
+  "sources_form_type": {
+    "message": "유형"
+  },
+  "sources_form_typeRequired": {
+    "message": "유형을 선택하세요"
+  },
+  "sources_form_forumDisabledHelp": {
+    "message": "포럼 모니터링은 곧 제공될 예정입니다. 지금은 RSS 피드 또는 웹사이트를 사용하세요."
+  },
+  "sources_form_tags": {
+    "message": "태그"
+  },
+  "sources_form_tagsPlaceholder": {
+    "message": "태그 추가 또는 선택"
+  },
+  "groups_title": {
+    "message": "그룹"
+  },
+  "groups_create": {
+    "message": "그룹 만들기"
+  },
+  "groups_edit": {
+    "message": "그룹 편집"
+  },
+  "groups_created": {
+    "message": "그룹을 만들었습니다"
+  },
+  "groups_updated": {
+    "message": "그룹을 업데이트했습니다"
+  },
+  "groups_createError": {
+    "message": "그룹을 만들지 못했습니다"
+  },
+  "groups_updateError": {
+    "message": "그룹을 업데이트하지 못했습니다"
+  },
+  "groups_deleteConfirm": {
+    "message": "이 그룹을 삭제하시겠습니까?"
+  },
+  "groups_deleted": {
+    "message": "그룹을 삭제했습니다"
+  },
+  "groups_deleteError": {
+    "message": "그룹을 삭제하지 못했습니다"
+  },
+  "groups_parentCycleError": {
+    "message": "그룹을 자기 자신이나 하위 그룹 안으로 이동할 수 없습니다."
+  },
+  "groups_nameRequired": {
+    "message": "이름을 입력하세요"
+  },
+  "groups_descriptionPlaceholder": {
+    "message": "설명(선택 사항)"
+  },
+  "groups_none": {
+    "message": "없음"
+  },
+  "groups_fields_name": {
+    "message": "이름"
+  },
+  "groups_fields_description": {
+    "message": "설명"
+  },
+  "groups_fields_parent": {
+    "message": "상위 그룹"
+  },
+  "jobs_title": {
+    "message": "모니터"
+  },
+  "jobs_description": {
+    "message": "피드에서 업데이트를 자동으로 가져와 처리하는 모니터를 만듭니다."
+  },
+  "jobs_addJob": {
+    "message": "모니터 추가"
+  },
+  "jobs_editJob": {
+    "message": "모니터 편집"
+  },
+  "jobs_totalItems": {
+    "message": "모니터 {{total}}개"
+  },
+  "jobs_fetchError": {
+    "message": "모니터를 불러오지 못했습니다"
+  },
+  "jobs_saveError": {
+    "message": "모니터를 저장하지 못했습니다"
+  },
+  "jobs_deleteError": {
+    "message": "모니터를 삭제하지 못했습니다"
+  },
+  "jobs_toggleError": {
+    "message": "모니터를 업데이트하지 못했습니다"
+  },
+  "jobs_runError": {
+    "message": "실행을 시작하지 못했습니다"
+  },
+  "jobs_created": {
+    "message": "모니터를 만들었습니다"
+  },
+  "jobs_updated": {
+    "message": "모니터를 업데이트했습니다"
+  },
+  "jobs_deleted": {
+    "message": "모니터를 삭제했습니다"
+  },
+  "jobs_undoDeleteTitle": {
+    "message": "모니터를 삭제했습니다"
+  },
+  "jobs_undoDeleteDescription": {
+    "message": "실행 취소하면 이 모니터의 일정, 피드 범위, 전송 설정이 복원됩니다({{seconds}}초 동안 가능)."
+  },
+  "jobs_undoRestoreError": {
+    "message": "이 모니터를 복원할 수 없습니다. 실행 취소 타이머가 끝나기 전에 모니터를 새로 고치고 다시 시도하세요."
+  },
+  "jobs_enabled": {
+    "message": "모니터를 활성화했습니다"
+  },
+  "jobs_disabled": {
+    "message": "모니터를 비활성화했습니다"
+  },
+  "jobs_toggleActiveAria": {
+    "message": "{{name}} 활성 상태 전환"
+  },
+  "jobs_runTriggered": {
+    "message": "실행을 시작했습니다"
+  },
+  "jobs_deleteConfirm": {
+    "message": "이 모니터를 삭제하시겠습니까?"
+  },
+  "jobs_deleteConfirmDescription": {
+    "message": "{{seconds}}초 동안 이 삭제를 실행 취소할 수 있습니다."
+  },
+  "jobs_deleteConfirmDeliveryWarning": {
+    "message": "이 모니터에는 전송 설정(이메일, Chatbook)이 구성되어 있습니다. 삭제하면 예약된 전송도 제거됩니다."
+  },
+  "jobs_runNow": {
+    "message": "지금 실행"
+  },
+  "jobs_runNowDisabledHint": {
+    "message": "수동으로 실행하려면 이 모니터를 활성화하세요"
+  },
+  "jobs_compactSummary": {
+    "message": "{{scope}} • 필터 {{filters}}개"
+  },
+  "jobs_audioEnabledChip": {
+    "message": "오디오 켜짐"
+  },
+  "jobs_previewForMonitorAria": {
+    "message": "{{name}} 미리 보기"
+  },
+  "jobs_editMonitorAria": {
+    "message": "{{name}} 편집"
+  },
+  "jobs_deleteMonitorAria": {
+    "message": "{{name}} 삭제"
+  },
+  "jobs_noFilters": {
+    "message": "필터 없음"
+  },
+  "jobs_never": {
+    "message": "없음"
+  },
+  "jobs_pending": {
+    "message": "대기 중"
+  },
+  "jobs_notScheduled": {
+    "message": "예약 안 됨"
+  },
+  "jobs_columns_name": {
+    "message": "이름"
+  },
+  "jobs_columns_schedule": {
+    "message": "일정"
+  },
+  "jobs_columns_scope": {
+    "message": "피드"
+  },
+  "jobs_columns_filters": {
+    "message": "필터"
+  },
+  "jobs_columns_lastRun": {
+    "message": "마지막 실행"
+  },
+  "jobs_columns_nextRun": {
+    "message": "다음 실행"
+  },
+  "jobs_columns_active": {
+    "message": "활성"
+  },
+  "jobs_columns_actions": {
+    "message": "작업"
+  },
+  "jobs_form_name": {
+    "message": "이름"
+  },
+  "jobs_form_nameRequired": {
+    "message": "이름을 입력하세요"
+  },
+  "jobs_form_nameTooLong": {
+    "message": "이름은 200자 미만이어야 합니다"
+  },
+  "jobs_form_namePlaceholder": {
+    "message": "예: 일일 기술 뉴스"
+  },
+  "jobs_form_description": {
+    "message": "설명"
+  },
+  "jobs_form_descriptionPlaceholder": {
+    "message": "이 모니터가 하는 일에 대한 설명(선택 사항)"
+  },
+  "jobs_form_active": {
+    "message": "활성"
+  },
+  "jobs_form_scope": {
+    "message": "포함할 피드"
+  },
+  "jobs_form_scopeRequired": {
+    "message": "피드, 그룹 또는 태그를 하나 이상 선택하세요"
+  },
+  "jobs_form_scopeRemediation": {
+    "message": "저장하기 전에 피드, 그룹 또는 태그를 하나 이상 선택하세요."
+  },
+  "jobs_form_modeLabel": {
+    "message": "설정 모드"
+  },
+  "jobs_form_modeBasic": {
+    "message": "기본"
+  },
+  "jobs_form_modeAdvanced": {
+    "message": "고급"
+  },
+  "jobs_form_modeHelpBasic": {
+    "message": "기본 모드는 선택 필터와 전송 세부 조정을 숨겨 모니터를 더 빠르게 설정할 수 있습니다."
+  },
+  "jobs_form_modeHelpAdvanced": {
+    "message": "고급 모드는 모든 일정, 필터링, 보관 및 전송 설정을 표시합니다."
+  },
+  "jobs_form_modeHiddenSettingsNotice": {
+    "message": "고급 설정은 유지되며 계속 적용되지만 기본 모드에서는 숨겨집니다."
+  },
+  "jobs_form_scheduleTooFrequent": {
+    "message": "일정이 너무 잦습니다. 최소 간격은 {{minutes}}분입니다."
+  },
+  "jobs_form_scheduleRequiredForBasic": {
+    "message": "검토로 넘어가기 전에 일정을 설정하세요."
+  },
+  "jobs_form_schedule": {
+    "message": "일정"
+  },
+  "jobs_form_emailRecipientsInvalidInline": {
+    "message": "잘못된 주소: {{emails}}"
+  },
+  "jobs_form_emailRecipientsInvalidSubmit": {
+    "message": "저장하기 전에 잘못된 이메일 수신자를 수정하세요."
+  },
+  "jobs_form_emailRecipientsRemediation": {
+    "message": "잘못된 수신자 주소를 제거하거나 수정하세요."
+  },
+  "jobs_form_audioBriefing": {
+    "message": "오디오 브리핑"
+  },
+  "jobs_form_audioVoice": {
+    "message": "음성"
+  },
+  "jobs_form_audioSpeed": {
+    "message": "속도"
+  },
+  "jobs_form_audioTargetMinutes": {
+    "message": "목표 길이(분)"
+  },
+  "jobs_form_audioHint": {
+    "message": "텍스트 결과물과 함께 음성 브리핑을 사용합니다. 가장 빠르게 설정하려면 기본값을 유지하세요."
+  },
+  "jobs_form_audioPracticalHint": {
+    "message": "실용적인 기본값: Alloy 음성, 속도 1.0, 목표 8분으로 시작하고 첫 실행 후 조정하세요."
+  },
+  "jobs_form_audioItemCapHint": {
+    "message": "현재 오디오 브리핑에는 실행당 최대 100개 항목이 포함됩니다. 더 집중된 내레이션을 원하면 필터를 좁히세요."
+  },
+  "jobs_form_showAudioAdvanced": {
+    "message": "고급 오디오 옵션 표시"
+  },
+  "jobs_form_hideAudioAdvanced": {
+    "message": "고급 오디오 옵션 숨기기"
+  },
+  "jobs_form_audioBackgroundTrack": {
+    "message": "배경 트랙 URI"
+  },
+  "jobs_form_audioBackgroundTrackInvalid": {
+    "message": "배경 트랙은 https://, http:// 또는 file://로 시작해야 합니다."
+  },
+  "jobs_form_audioVoiceMap": {
+    "message": "음성 매핑(JSON)"
+  },
+  "jobs_form_audioVoiceMapPlaceholder": {
+    "message": "예: { \"HOST\": \"af_heart\", \"REPORTER\": \"am_adam\" }"
+  },
+  "jobs_form_audioVoiceMapInvalid": {
+    "message": "음성 매핑은 마커-음성 문자열 쌍으로 이루어진 유효한 JSON이어야 합니다."
+  },
+  "jobs_form_audioAdvancedHint": {
+    "message": "고급 옵션은 배경 음악 믹싱이나 화자별 음성 지정이 필요할 때만 사용하세요."
+  },
+  "jobs_form_audioTestButton": {
+    "message": "오디오 설정 테스트"
+  },
+  "jobs_form_audioTestHint": {
+    "message": "짧은 샘플을 생성해 저장하기 전에 음성과 속도를 확인할 수 있습니다."
+  },
+  "jobs_form_audioTestLoading": {
+    "message": "샘플 오디오 생성 중..."
+  },
+  "jobs_form_audioTestReady": {
+    "message": "샘플이 준비되었습니다. 저장하기 전에 들어 보세요."
+  },
+  "jobs_form_audioTestError": {
+    "message": "오디오 샘플을 생성할 수 없습니다. 음성/속도 설정을 확인하고 다시 시도하세요."
+  },
+  "jobs_form_audioTestSampleText": {
+    "message": "주요 뉴스 브리핑 샘플입니다. 모니터를 저장하기 전에 오디오를 빠르게 확인하고 있습니다."
+  },
+  "jobs_form_audioTestContext": {
+    "message": "오디오 샘플"
+  },
+  "jobs_form_filters": {
+    "message": "필터"
+  },
+  "jobs_form_presetMeceMd": {
+    "message": "구조화된 검토(Markdown)"
+  },
+  "jobs_form_retentionDefault": {
+    "message": "기본 보관 기간"
+  },
+  "jobs_form_retentionTemporary": {
+    "message": "임시 보관 기간"
+  },
+  "jobs_form_retentionDefaultPlaceholder": {
+    "message": "서버 기본값"
+  },
+  "jobs_form_retentionTemporaryPlaceholder": {
+    "message": "서버 임시 기본값"
+  },
+  "jobs_form_retentionDefaultPreview": {
+    "message": "내부적으로 {{seconds}}초로 저장됩니다"
+  },
+  "jobs_form_retentionTemporaryPreview": {
+    "message": "내부적으로 {{seconds}}초로 저장됩니다"
+  },
+  "jobs_form_retentionUnit_seconds": {
+    "message": "초"
+  },
+  "jobs_form_retentionUnit_minutes": {
+    "message": "분"
+  },
+  "jobs_form_retentionUnit_hours": {
+    "message": "시간"
+  },
+  "jobs_form_retentionUnit_days": {
+    "message": "일"
+  },
+  "jobs_form_retentionUnit_weeks": {
+    "message": "주"
+  },
+  "jobs_form_presetHint": {
+    "message": "사전 설정은 템플릿과 전송 기본값을 미리 채웁니다. 구조화된 검토는 콘텐츠를 겹치지 않는 섹션으로 묶어 훑어보기 쉽게 합니다."
+  },
+  "jobs_form_previewLoadError": {
+    "message": "이 모니터의 샘플 후보를 불러올 수 없습니다."
+  },
+  "jobs_form_previewCreateHint": {
+    "message": "실시간 필터 미리 보기용 샘플 후보를 불러오려면 이 모니터를 한 번 저장하세요."
+  },
+  "jobs_form_liveSummaryTitle": {
+    "message": "실시간 설정 요약"
+  },
+  "jobs_form_liveSummary_name": {
+    "message": "모니터"
+  },
+  "jobs_form_liveSummary_unnamed": {
+    "message": "제목 없는 모니터"
+  },
+  "jobs_form_liveSummary_scope": {
+    "message": "범위"
+  },
+  "jobs_form_liveSummary_schedule": {
+    "message": "일정"
+  },
+  "jobs_form_liveSummary_filters": {
+    "message": "필터"
+  },
+  "jobs_form_liveSummary_notScheduled": {
+    "message": "예약 안 됨"
+  },
+  "jobs_form_liveSummary_filtersConfigured": {
+    "message": "필터 {{count}}개 구성됨"
+  },
+  "jobs_form_liveSummary_noFilters": {
+    "message": "구성된 필터 없음"
+  },
+  "jobs_form_steps_scope": {
+    "message": "범위"
+  },
+  "jobs_form_steps_schedule": {
+    "message": "일정"
+  },
+  "jobs_form_steps_output": {
+    "message": "출력"
+  },
+  "jobs_form_steps_review": {
+    "message": "검토"
+  },
+  "jobs_form_steps_back": {
+    "message": "뒤로"
+  },
+  "jobs_form_steps_next": {
+    "message": "다음"
+  },
+  "jobs_form_steps_reviewTitle": {
+    "message": "모니터 설정 검토"
+  },
+  "jobs_form_steps_reviewScope": {
+    "message": "범위"
+  },
+  "jobs_form_steps_reviewSchedule": {
+    "message": "일정"
+  },
+  "jobs_form_steps_reviewOutput": {
+    "message": "출력 템플릿"
+  },
+  "jobs_form_steps_reviewAudio": {
+    "message": "오디오 브리핑"
+  },
+  "jobs_form_steps_reviewHint": {
+    "message": "만들기/저장을 눌러 이 모니터를 완료하세요."
+  },
+  "jobs_noFeeds": {
+    "message": "선택한 피드 없음"
+  },
+  "jobs_scope_sources": {
+    "message": "피드"
+  },
+  "jobs_scope_groups": {
+    "message": "그룹"
+  },
+  "jobs_scope_tags": {
+    "message": "태그"
+  },
+  "jobs_scope_selectSources": {
+    "message": "포함할 피드 선택"
+  },
+  "jobs_scope_selectGroups": {
+    "message": "포함할 그룹 선택"
+  },
+  "jobs_scope_selectTags": {
+    "message": "포함할 태그 선택"
+  },
+  "jobs_scope_sourcesHelp": {
+    "message": "모니터가 선택한 피드에서 직접 가져옵니다"
+  },
+  "jobs_scope_groupsHelp": {
+    "message": "모니터가 선택한 그룹의 모든 피드에서 가져옵니다"
+  },
+  "jobs_scope_tagsHelp": {
+    "message": "모니터가 선택한 태그가 있는 모든 피드에서 가져옵니다"
+  },
+  "jobs_preview_button": {
+    "message": "미리 보기"
+  },
+  "jobs_preview_title": {
+    "message": "모니터 미리 보기"
+  },
+  "jobs_preview_empty": {
+    "message": "미리 보기 데이터 없음"
+  },
+  "jobs_preview_columns_title": {
+    "message": "제목"
+  },
+  "jobs_preview_columns_decision": {
+    "message": "판정"
+  },
+  "jobs_preview_columns_action": {
+    "message": "동작"
+  },
+  "jobs_preview_columns_source": {
+    "message": "소스"
+  },
+  "filters_noFilters": {
+    "message": "구성된 필터가 없습니다. 모든 항목이 포함됩니다."
+  },
+  "filters_addFilter": {
+    "message": "필터 추가"
+  },
+  "filters_previewImpact": {
+    "message": "영향 미리 보기"
+  },
+  "filters_keywordsPlaceholder": {
+    "message": "키워드 입력"
+  },
+  "filters_authorsPlaceholder": {
+    "message": "작성자 이름 입력"
+  },
+  "filters_regexPlaceholder": {
+    "message": "정규식 패턴"
+  },
+  "filters_regexFlags": {
+    "message": "플래그"
+  },
+  "filters_regexExamples": {
+    "message": "예: sponsored|promo, (?i)breaking, \\bAI\\b"
+  },
+  "filters_regexInvalid": {
+    "message": "정규식 패턴이 잘못되었습니다: {{error}}"
+  },
+  "filters_matchAny": {
+    "message": "하나라도 일치"
+  },
+  "filters_matchAll": {
+    "message": "모두 일치"
+  },
+  "filters_fieldTitle": {
+    "message": "제목"
+  },
+  "filters_fieldSummary": {
+    "message": "요약"
+  },
+  "filters_fieldContent": {
+    "message": "콘텐츠"
+  },
+  "filters_fieldAuthor": {
+    "message": "작성자"
+  },
+  "filters_startDate": {
+    "message": "시작 날짜"
+  },
+  "filters_endDate": {
+    "message": "종료 날짜"
+  },
+  "filters_preview_title": {
+    "message": "필터 샘플 미리 보기"
+  },
+  "filters_preview_loading": {
+    "message": "샘플 후보 불러오는 중..."
+  },
+  "filters_preview_empty": {
+    "message": "사용할 수 있는 샘플 후보가 없습니다."
+  },
+  "filters_preview_unavailable": {
+    "message": "샘플 미리 보기를 사용할 수 없습니다."
+  },
+  "filters_summary_matchAny": {
+    "message": "아무 용어나"
+  },
+  "filters_summary_matchAll": {
+    "message": "모든 용어"
+  },
+  "filters_summary_keyword": {
+    "message": "{{action}}: {{keywords}}을(를) 포함하는 항목({{matchLabel}})."
+  },
+  "filters_summary_keywordEmpty": {
+    "message": "{{action}}: 아직 키워드가 없는 항목."
+  },
+  "filters_summary_author": {
+    "message": "{{action}}: {{authors}}이(가) 작성한 항목."
+  },
+  "filters_summary_authorEmpty": {
+    "message": "{{action}}: 아직 작성자 목록이 없는 항목."
+  },
+  "filters_summary_regex": {
+    "message": "{{action}}: {{field}}이(가) {{pattern}}과(와) 일치하는 경우."
+  },
+  "filters_summary_regexMissingPattern": {
+    "message": "(패턴 없음)"
+  },
+  "filters_summary_dateRange": {
+    "message": "{{action}}: {{since}}부터 {{until}}까지 게시된 항목."
+  },
+  "filters_summary_anyDate": {
+    "message": "모든 날짜"
+  },
+  "filters_summary_fallback": {
+    "message": "{{action}}: {{type}} 필터 사용."
+  },
+  "filters_help": {
+    "message": "필터는 모니터 실행 중 어떤 항목을 포함, 제외 또는 표시할지 결정합니다. 포함 필터는 하나 이상 일치해야 합니다."
+  },
+  "schedule_presets": {
+    "message": "일정 사전 설정"
+  },
+  "schedule_custom": {
+    "message": "사용자 지정 일정"
+  },
+  "schedule_cronPlaceholder": {
+    "message": "Cron 식(고급), 예: 0 9 * * MON"
+  },
+  "schedule_apply": {
+    "message": "적용"
+  },
+  "schedule_clear": {
+    "message": "지우기"
+  },
+  "schedule_preview": {
+    "message": "미리 보기"
+  },
+  "schedule_timezone": {
+    "message": "시간대"
+  },
+  "schedule_hour": {
+    "message": "시"
+  },
+  "schedule_minute": {
+    "message": "분"
+  },
+  "schedule_weekday": {
+    "message": "요일"
+  },
+  "schedule_weekdayOption_MON": {
+    "message": "월요일"
+  },
+  "schedule_weekdayOption_TUE": {
+    "message": "화요일"
+  },
+  "schedule_weekdayOption_WED": {
+    "message": "수요일"
+  },
+  "schedule_weekdayOption_THU": {
+    "message": "목요일"
+  },
+  "schedule_weekdayOption_FRI": {
+    "message": "금요일"
+  },
+  "schedule_weekdayOption_SAT": {
+    "message": "토요일"
+  },
+  "schedule_weekdayOption_SUN": {
+    "message": "일요일"
+  },
+  "schedule_preset_hourly_label": {
+    "message": "매시간"
+  },
+  "schedule_preset_hourly_description": {
+    "message": "매시간 선택한 분에 한 번 실행합니다."
+  },
+  "schedule_preset_every6hours_label": {
+    "message": "6시간마다"
+  },
+  "schedule_preset_every6hours_description": {
+    "message": "하루 네 번 선택한 분에 실행합니다."
+  },
+  "schedule_preset_daily_label": {
+    "message": "매일"
+  },
+  "schedule_preset_daily_description": {
+    "message": "매일 선택한 시간에 실행합니다."
+  },
+  "schedule_preset_weekly_label": {
+    "message": "매주"
+  },
+  "schedule_preset_weekly_description": {
+    "message": "매주 한 번 선택한 요일과 시간에 실행합니다."
+  },
+  "schedule_beginnerHint": {
+    "message": "대부분은 사전 설정을 사용하면 됩니다. 특수한 시간이 필요할 때만 cron을 켜세요."
+  },
+  "schedule_advancedLabel": {
+    "message": "사용자 지정 cron 사용(고급)"
+  },
+  "schedule_advancedOptionalHint": {
+    "message": "대부분은 사전 설정을 사용하면 됩니다. 특수한 시간이 필요할 때만 cron을 켜세요."
+  },
+  "schedule_cronFieldOrderHint": {
+    "message": "필드 순서: 분 시 일 월 요일."
+  },
+  "schedule_cronBeginnerHint": {
+    "message": "cron이 처음이라면 아래 예시로 시작해 한 번에 한 필드씩 편집하세요."
+  },
+  "schedule_cronFieldCountError": {
+    "message": "cron 필드는 정확히 5개여야 합니다: 분 시 일 월 요일."
+  },
+  "schedule_cronInvalidTokenError": {
+    "message": "cron 토큰에는 문자, 숫자, *, /, -, ? 및 쉼표만 사용할 수 있습니다."
+  },
+  "schedule_examplesTitle": {
+    "message": "빠른 예시"
+  },
+  "schedule_examplesHint": {
+    "message": "하나를 선택한 다음 다른 주기가 필요하면 값을 조정하세요."
+  },
+  "schedule_examples_daily0900": {
+    "message": "매일 09:00"
+  },
+  "schedule_examples_weekdays0800": {
+    "message": "평일 08:00"
+  },
+  "schedule_examples_every6hours": {
+    "message": "6시간마다"
+  },
+  "schedule_tooFrequent": {
+    "message": "일정이 너무 잦습니다. 최소 간격은 {{minutes}}분입니다."
+  },
+  "schedule_tooFrequentRemediation": {
+    "message": "최소 간격을 충족하도록 일정 간격을 늘리세요."
+  },
+  "schedule_helpSimple": {
+    "message": "대부분의 일정은 위의 사전 설정을 사용하세요. 특수한 시간 패턴이 필요할 때만 고급 Cron을 켜세요."
+  },
+  "schedule_helpAdvanced": {
+    "message": "Cron 형식: 분 시 일 월 요일. 예: 0 9 * * MON은 매주 월요일 09:00에 실행됩니다."
+  },
+  "runs_title": {
+    "message": "활동"
+  },
+  "runs_description": {
+    "message": "관심 목록 모니터의 실행 기록과 로그를 확인합니다."
+  },
+  "runs_totalItems": {
+    "message": "실행 {{total}}개"
+  },
+  "runs_fetchError": {
+    "message": "실행을 불러오지 못했습니다"
+  },
+  "runs_triggerError": {
+    "message": "실행을 시작하지 못했습니다"
+  },
+  "runs_runTriggered": {
+    "message": "실행을 시작했습니다"
+  },
+  "runs_viewDetails": {
+    "message": "세부정보 보기"
+  },
+  "runs_openReports": {
+    "message": "보고서 열기"
+  },
+  "runs_includedInBriefing": {
+    "message": "브리핑에 포함됨"
+  },
+  "runs_cancelRun": {
+    "message": "실행 중지"
+  },
+  "runs_cancelling": {
+    "message": "취소하는 중..."
+  },
+  "runs_cancelFailedRetry": {
+    "message": "취소에 실패했습니다. 다시 시도하세요."
+  },
+  "runs_cancelRunSuccess": {
+    "message": "실행이 취소되었습니다"
+  },
+  "runs_cancelRunError": {
+    "message": "실행을 취소하지 못했습니다"
+  },
+  "runs_openRunOutputs": {
+    "message": "이 실행의 보고서 보기"
+  },
+  "runs_openOutputsShort": {
+    "message": "보고서"
+  },
+  "runs_filterByJob": {
+    "message": "모니터로 필터링"
+  },
+  "runs_filterByStatus": {
+    "message": "상태로 필터링"
+  },
+  "runs_activeFilters": {
+    "message": "적용된 필터"
+  },
+  "runs_activeFiltersJob": {
+    "message": "모니터: {{name}}"
+  },
+  "runs_activeFiltersStatus": {
+    "message": "상태: {{status}}"
+  },
+  "runs_attention_viewFailedRun": {
+    "message": "최근 실패한 실행 보기"
+  },
+  "runs_attention_filterFailed": {
+    "message": "실패한 실행 표시"
+  },
+  "runs_autoRefreshing": {
+    "message": "자동 새로 고침 중"
+  },
+  "runs_lastRefreshed": {
+    "message": "마지막 새로 고침 {{time}}"
+  },
+  "runs_tableAria": {
+    "message": "활동 실행 표"
+  },
+  "runs_statusLabels_pending": {
+    "message": "대기 중"
+  },
+  "runs_statusLabels_running": {
+    "message": "실행 중"
+  },
+  "runs_statusLabels_completed": {
+    "message": "완료됨"
+  },
+  "runs_statusLabels_succeeded": {
+    "message": "완료됨"
+  },
+  "runs_statusLabels_failed": {
+    "message": "실패"
+  },
+  "runs_statusLabels_cancelled": {
+    "message": "취소됨"
+  },
+  "runs_statusLabels_unknown": {
+    "message": "알 수 없음"
+  },
+  "runs_statusAria": {
+    "message": "실행 상태: {{status}}"
+  },
+  "runs_live_loadError": {
+    "message": "활동을 새로 고치지 못했습니다."
+  },
+  "runs_live_statusChangedSingle": {
+    "message": "실행 #{{id}}의 상태가 {{status}}(으)로 바뀌었습니다."
+  },
+  "runs_live_statusChangedMultiple": {
+    "message": "실행 {{count}}개의 상태가 변경되었습니다."
+  },
+  "runs_live_cancelRunSuccess": {
+    "message": "실행 #{{id}}이(가) 취소되었습니다."
+  },
+  "runs_live_cancelRunError": {
+    "message": "실행 #{{id}}을(를) 취소하지 못했습니다."
+  },
+  "runs_exportOptions": {
+    "message": "내보내기 옵션"
+  },
+  "runs_columns_job": {
+    "message": "모니터"
+  },
+  "runs_columns_status": {
+    "message": "상태"
+  },
+  "runs_columns_started": {
+    "message": "시작"
+  },
+  "runs_columns_duration": {
+    "message": "소요 시간"
+  },
+  "runs_columns_itemsFound": {
+    "message": "발견"
+  },
+  "runs_columns_itemsProcessed": {
+    "message": "처리됨"
+  },
+  "runs_columns_itemsFiltered": {
+    "message": "필터링됨"
+  },
+  "runs_columns_itemsErrored": {
+    "message": "오류"
+  },
+  "runs_columns_actions": {
+    "message": "작업"
+  },
+  "runs_detail_title": {
+    "message": "실행 세부정보"
+  },
+  "runs_detail_loadError": {
+    "message": "세부정보를 불러오지 못했습니다"
+  },
+  "runs_detail_openMonitor": {
+    "message": "모니터 설정 열기"
+  },
+  "runs_detail_openRunOutputs": {
+    "message": "이 실행의 보고서 열기"
+  },
+  "runs_detail_stats": {
+    "message": "통계"
+  },
+  "runs_detail_statsLabels_status": {
+    "message": "상태"
+  },
+  "runs_detail_statsLabels_duration": {
+    "message": "소요 시간"
+  },
+  "runs_detail_statsLabels_started": {
+    "message": "시작"
+  },
+  "runs_detail_statsLabels_finished": {
+    "message": "종료"
+  },
+  "runs_detail_statsLabels_itemsFound": {
+    "message": "발견된 항목"
+  },
+  "runs_detail_statsLabels_itemsFiltered": {
+    "message": "필터링된 항목"
+  },
+  "runs_detail_statsLabels_monitor": {
+    "message": "모니터"
+  },
+  "runs_detail_statsLabels_outputs": {
+    "message": "보고서"
+  },
+  "runs_detail_logs": {
+    "message": "로그"
+  },
+  "runs_detail_items": {
+    "message": "수집된 항목"
+  },
+  "runs_detail_itemsTableAria": {
+    "message": "실행 항목 표"
+  },
+  "runs_detail_itemsTotal": {
+    "message": "항목 {{total}}개"
+  },
+  "runs_detail_noLogs": {
+    "message": "로그 없음"
+  },
+  "runs_detail_noItems": {
+    "message": "항목을 찾을 수 없음"
+  },
+  "runs_detail_itemsError": {
+    "message": "항목을 불러오지 못했습니다"
+  },
+  "runs_detail_itemsUpdateError": {
+    "message": "항목을 업데이트하지 못했습니다"
+  },
+  "runs_detail_openSource": {
+    "message": "소스 열기"
+  },
+  "runs_detail_retryTriggered": {
+    "message": "실행 #{{id}}(으)로 다시 시도를 시작했습니다."
+  },
+  "runs_detail_retryError": {
+    "message": "실행을 다시 시도하지 못했습니다"
+  },
+  "runs_detail_remediationTitle": {
+    "message": "권장 복구 단계"
+  },
+  "runs_detail_retryRun": {
+    "message": "실행 다시 시도"
+  },
+  "runs_detail_editMonitor": {
+    "message": "모니터 일정 편집"
+  },
+  "runs_detail_openOutputs": {
+    "message": "이 실행의 보고서 열기"
+  },
+  "runs_detail_commonCausesTitle": {
+    "message": "일반적인 원인"
+  },
+  "runs_detail_commonCauses_auth2": {
+    "message": "자격 증명이 만료되었거나 권한이 변경됨"
+  },
+  "runs_detail_commonCauses_timeout2": {
+    "message": "동시 요청이 너무 많음 — 동시 실행 수를 줄이세요"
+  },
+  "runs_detail_commonCauses_network2": {
+    "message": "로컬 네트워크 또는 DNS 구성 문제"
+  },
+  "runs_detail_commonCauses_tls1": {
+    "message": "SSL 인증서가 만료되었거나 자체 서명됨"
+  },
+  "runs_detail_commonCauses_tls2": {
+    "message": "인증서 체인이 불완전함"
+  },
+  "runs_detail_itemsUntitled": {
+    "message": "제목 없음"
+  },
+  "runs_detail_errorMessage": {
+    "message": "오류 메시지"
+  },
+  "runs_detail_filteredSampleTitle": {
+    "message": "필터링된 항목 샘플"
+  },
+  "runs_detail_filteredSampleHelp": {
+    "message": "이 샘플과 아래 필터 집계를 참고해 포함/제외 규칙을 조정하세요."
+  },
+  "runs_detail_filteredSampleStatus": {
+    "message": "상태: {{status}}"
+  },
+  "runs_detail_filterMatches": {
+    "message": "필터 일치"
+  },
+  "runs_detail_logsTruncated": {
+    "message": "로그가 잘림"
+  },
+  "runs_detail_logsTruncatedDesc": {
+    "message": "최근 로그 출력을 표시합니다."
+  },
+  "runs_detail_logsPath": {
+    "message": "로그 저장 위치: {{path}}"
+  },
+  "runs_detail_audioStatusTitle": {
+    "message": "오디오 브리핑"
+  },
+  "runs_detail_audioStatusLoading": {
+    "message": "불러오는 중..."
+  },
+  "runs_detail_audioStatusUnavailable": {
+    "message": "알 수 없음"
+  },
+  "runs_detail_audioTask": {
+    "message": "작업 {{taskId}}"
+  },
+  "runs_detail_audioNoTask": {
+    "message": "오디오 작업이 생성되지 않음"
+  },
+  "runs_detail_audioArtifactsLabel": {
+    "message": "오디오 결과물"
+  },
+  "runs_detail_audioStale": {
+    "message": "오래됨"
+  },
+  "runs_detail_audioSupersededBy": {
+    "message": "{{requestId}}(으)로 대체됨"
+  },
+  "runs_detail_audioFallback": {
+    "message": "대체: {{reason}}"
+  },
+  "runs_detail_audioReason": {
+    "message": "사유: {{reason}}"
+  },
+  "runs_detail_audioFinalAvailable": {
+    "message": "최종 오디오 사용 가능"
+  },
+  "runs_detail_audioDownloadFinal": {
+    "message": "최종 오디오 다운로드"
+  },
+  "runs_detail_openAudioArtifact": {
+    "message": "열기"
+  },
+  "runs_detail_openAudioArtifactAria": {
+    "message": "{{label}} 열기"
+  },
+  "runs_detail_retryAudio": {
+    "message": "오디오 다시 시도"
+  },
+  "runs_detail_duration_lessThanSecond": {
+    "message": "1초 미만"
+  },
+  "runs_detail_duration_seconds": {
+    "message": "{{count}}초"
+  },
+  "runs_detail_duration_minutes": {
+    "message": "{{count}}분"
+  },
+  "runs_detail_duration_hours": {
+    "message": "{{count}}시간"
+  },
+  "runs_detail_stream": {
+    "message": "실시간 스트림"
+  },
+  "runs_detail_lastStreamEvent": {
+    "message": "마지막 이벤트 {{time}}"
+  },
+  "runs_detail_liveOn": {
+    "message": "실시간"
+  },
+  "runs_detail_liveOff": {
+    "message": "꺼짐"
+  },
+  "runs_detail_streamError": {
+    "message": "실시간 스트림 오류"
+  },
+  "runs_detail_streamErrorTitle": {
+    "message": "스트림 오류"
+  },
+  "runs_detail_streamSetupError": {
+    "message": "실시간 스트림에 연결하지 못했습니다"
+  },
+  "runs_detail_streamState_connecting": {
+    "message": "연결 중"
+  },
+  "runs_detail_streamState_connected": {
+    "message": "연결됨"
+  },
+  "runs_detail_streamState_reconnecting": {
+    "message": "다시 연결 중"
+  },
+  "runs_detail_streamState_disconnected": {
+    "message": "연결 끊김"
+  },
+  "runs_detail_streamState_error": {
+    "message": "오류"
+  },
+  "runs_detail_itemsColumns_title": {
+    "message": "제목"
+  },
+  "runs_detail_itemsColumns_status": {
+    "message": "상태"
+  },
+  "runs_detail_itemsColumns_source": {
+    "message": "소스"
+  },
+  "runs_detail_itemsColumns_published": {
+    "message": "게시일"
+  },
+  "items_description": {
+    "message": "관심 목록 전체에서 수집된 업데이트, 알림 일치 항목, 브리핑 후보를 검토합니다."
+  },
+  "items_fetchError": {
+    "message": "업데이트를 불러오지 못했습니다"
+  },
+  "items_smartFeeds": {
+    "message": "스마트 피드"
+  },
+  "items_feeds": {
+    "message": "피드"
+  },
+  "items_unread": {
+    "message": "읽지 않은 항목 모두"
+  },
+  "items_alertMatches": {
+    "message": "알림 일치 항목"
+  },
+  "items_unreadCount": {
+    "message": "읽지 않음 {{count}}개"
+  },
+  "items_sourceSearchPlaceholder": {
+    "message": "피드 검색..."
+  },
+  "items_sourceWindowHint": {
+    "message": "피드 {{total}}개 중 {{visible}}개를 표시합니다. 스크롤하면 더 불러옵니다."
+  },
+  "items_allFeeds": {
+    "message": "모든 피드"
+  },
+  "items_noFeeds": {
+    "message": "피드를 찾을 수 없음"
+  },
+  "items_searchPlaceholder": {
+    "message": "업데이트 검색..."
+  },
+  "items_filters_all": {
+    "message": "전체"
+  },
+  "items_sort_label": {
+    "message": "정렬"
+  },
+  "items_sort_newest": {
+    "message": "최신순"
+  },
+  "items_sort_oldest": {
+    "message": "오래된순"
+  },
+  "items_sort_unreadFirst": {
+    "message": "읽지 않은 항목 먼저"
+  },
+  "items_empty": {
+    "message": "업데이트를 찾을 수 없음"
+  },
+  "items_untitled": {
+    "message": "제목 없는 항목"
+  },
+  "items_noSummary": {
+    "message": "요약 없음"
+  },
+  "items_totalItems": {
+    "message": "항목 {{total}}개"
+  },
+  "items_selectPrompt": {
+    "message": "내용을 보려면 항목을 선택하세요"
+  },
+  "items_rowStatusUnread": {
+    "message": "읽지 않음"
+  },
+  "items_rowAriaLabel": {
+    "message": "{{title}}. {{state}}. 소스: {{source}}."
+  },
+  "items_published": {
+    "message": "게시일: {{date}}"
+  },
+  "items_unknownDate": {
+    "message": "알 수 없음"
+  },
+  "items_openOriginal": {
+    "message": "원문 열기"
+  },
+  "items_openMonitor": {
+    "message": "모니터 열기"
+  },
+  "items_openRunActivity": {
+    "message": "실행 열기"
+  },
+  "items_openRunOutputs": {
+    "message": "보고서 보기"
+  },
+  "items_updateError": {
+    "message": "항목을 업데이트하지 못했습니다"
+  },
+  "items_noUrlHint": {
+    "message": "이 항목에는 원본 URL이 없습니다."
+  },
+  "items_pageSizeLabel": {
+    "message": "페이지당 항목 수"
+  },
+  "items_batch_selectPage": {
+    "message": "페이지 선택"
+  },
+  "items_batch_selectedCount": {
+    "message": "{{count}}개 선택됨"
+  },
+  "items_batch_scopeSummary": {
+    "message": "선택됨: 읽지 않음 {{selected}}개 • 이 페이지: 읽지 않음 {{page}}개 • 필터링된 전체: 읽지 않음 {{allFiltered}}개."
+  },
+  "items_batch_collectingAllFiltered": {
+    "message": "현재 필터와 일치하는 읽지 않은 업데이트를 준비하는 중..."
+  },
+  "items_batch_progressRunning": {
+    "message": "항목 {{total}}개 중 {{processed}}개 처리 중(성공 {{succeeded}}개, 실패 {{failed}}개)."
+  },
+  "items_batch_retryFailed": {
+    "message": "실패한 {{count}}개 다시 시도"
+  },
+  "items_batch_dismissProgress": {
+    "message": "닫기"
+  },
+  "items_batch_progress_label": {
+    "message": "일괄 처리 진행률"
+  },
+  "items_batch_progress_count": {
+    "message": "{{processed}} / {{total}}개"
+  },
+  "items_batch_progress_running": {
+    "message": "{{scope}} 처리 중..."
+  },
+  "items_batch_progress_completed": {
+    "message": "{{total}}개 중 {{success}}개 완료. {{failed}}개 실패."
+  },
+  "items_batch_progress_retryFailed": {
+    "message": "실패한 항목 다시 시도"
+  },
+  "items_savedViews_label": {
+    "message": "저장된 보기"
+  },
+  "items_savedViews_placeholder": {
+    "message": "저장된 보기 선택"
+  },
+  "items_savedViews_defaultsHint": {
+    "message": "기본 분류 보기는 고정되어 있습니다. 변경 사항은 사용자 지정 보기로 저장하세요."
+  },
+  "items_savedViews_save": {
+    "message": "보기 저장"
+  },
+  "items_savedViews_update": {
+    "message": "보기 업데이트"
+  },
+  "items_savedViews_delete": {
+    "message": "보기 삭제"
+  },
+  "items_savedViews_saveTitle": {
+    "message": "현재 보기 저장"
+  },
+  "items_savedViews_namePlaceholder": {
+    "message": "일일 분류"
+  },
+  "items_savedViews_defaultName": {
+    "message": "내 보기"
+  },
+  "items_savedViews_nameRequired": {
+    "message": "저장된 보기 이름은 필수입니다."
+  },
+  "items_savedViews_created": {
+    "message": "저장된 보기를 만들었습니다."
+  },
+  "items_savedViews_updated": {
+    "message": "저장된 보기를 업데이트했습니다."
+  },
+  "items_savedViews_deleted": {
+    "message": "저장된 보기를 삭제했습니다."
+  },
+  "items_savedViews_loadError": {
+    "message": "저장된 보기를 불러오지 못했습니다."
+  },
+  "items_savedViews_createError": {
+    "message": "저장된 보기를 만들지 못했습니다."
+  },
+  "items_savedViews_updateError": {
+    "message": "저장된 보기를 업데이트하지 못했습니다."
+  },
+  "items_savedViews_importLocal": {
+    "message": "로컬 보기 가져오기"
+  },
+  "items_savedViews_importError": {
+    "message": "저장된 보기를 가져오지 못했습니다."
+  },
+  "items_savedViews_deleteTitle": {
+    "message": "저장된 보기를 삭제하시겠습니까?"
+  },
+  "items_savedViews_deleteDescription": {
+    "message": "저장된 보기 \"{{name}}\"을(를) 삭제하시겠습니까?"
+  },
+  "items_savedViews_defaults_unreadToday": {
+    "message": "오늘 읽지 않음"
+  },
+  "items_savedViews_defaults_highPriority": {
+    "message": "높은 우선순위"
+  },
+  "items_shortcuts_button": {
+    "message": "단축키"
+  },
+  "items_shortcuts_title": {
+    "message": "키보드 단축키"
+  },
+  "items_shortcuts_helpHint": {
+    "message": "키보드 단축키 (?)"
+  },
+  "items_shortcuts_openPanel": {
+    "message": "모두 보기"
+  },
+  "items_shortcuts_dismissHint": {
+    "message": "닫기"
+  },
+  "items_shortcuts_restoreHint": {
+    "message": "단축키 힌트 표시"
+  },
+  "items_shortcuts_nextPrevious": {
+    "message": "목록에서 다음 또는 이전 업데이트로 이동합니다."
+  },
+  "items_shortcuts_openOriginal": {
+    "message": "선택한 업데이트를 새 탭에서 엽니다."
+  },
+  "items_shortcuts_refresh": {
+    "message": "피드, 업데이트 및 스마트 개수를 새로 고칩니다."
+  },
+  "items_shortcuts_help": {
+    "message": "이 단축키 도움말 패널을 엽니다."
+  },
+  "items_live_selectionChanged": {
+    "message": "{{source}}의 {{title}}을(를) 선택했습니다({{state}})."
+  },
+  "items_live_selectionCleared": {
+    "message": "선택한 업데이트가 없습니다."
+  },
+  "items_alertSummary_openAlerts": {
+    "message": "알림 열기"
+  },
+  "reports_builder_title": {
+    "message": "보고서 만들기"
+  },
+  "reports_builder_createReport": {
+    "message": "보고서 만들기"
+  },
+  "reports_builder_preset": {
+    "message": "보고서 사전 설정"
+  },
+  "reports_builder_run": {
+    "message": "실행"
+  },
+  "reports_builder_runRequired": {
+    "message": "보고서를 생성하려면 실행을 선택하세요."
+  },
+  "reports_builder_reportTitle": {
+    "message": "보고서 제목"
+  },
+  "reports_builder_titlePlaceholder": {
+    "message": "제목(선택 사항)"
+  },
+  "reports_builder_format": {
+    "message": "형식"
+  },
+  "reports_builder_template": {
+    "message": "템플릿"
+  },
+  "reports_builder_includeEvidence": {
+    "message": "근거 표 포함"
+  },
+  "reports_builder_includedUpdates": {
+    "message": "포함된 업데이트"
+  },
+  "reports_builder_readiness": {
+    "message": "보고서 준비 상태"
+  },
+  "reports_builder_proceedWithWarnings": {
+    "message": "경고를 무시하고 계속"
+  },
+  "reports_builder_createError": {
+    "message": "보고서를 생성하지 못했습니다."
+  },
+  "reports_builder_loadingQueue": {
+    "message": "대기열 업데이트 불러오는 중"
+  },
+  "reports_builder_emptyQueue": {
+    "message": "이 실행에 대기열 업데이트가 없습니다."
+  },
+  "reports_builder_ready": {
+    "message": "준비됨"
+  },
+  "reports_presets_cti": {
+    "message": "CTI / OSINT(위협 정보)"
+  },
+  "reports_presets_news": {
+    "message": "뉴스 브리핑"
+  },
+  "reports_presets_general": {
+    "message": "일반 조사"
+  },
+  "reports_readiness_ready": {
+    "message": "준비됨"
+  },
+  "reports_readiness_needsReview": {
+    "message": "검토 필요"
+  },
+  "reports_readiness_blocked": {
+    "message": "차단됨"
+  },
+  "reports_table_sourceCount": {
+    "message": "소스 {{count}}개"
+  },
+  "reports_table_alertCount": {
+    "message": "알림 {{count}}개"
+  },
+  "reports_table_weakWarningCount": {
+    "message": "약한 근거 경고 {{count}}개"
+  },
+  "reports_evidence_title": {
+    "message": "근거 스냅샷"
+  },
+  "reports_evidence_tableAria": {
+    "message": "근거 표"
+  },
+  "reports_evidence_snapshotAvailable": {
+    "message": "변경할 수 없는 근거 스냅샷을 사용할 수 있습니다"
+  },
+  "reports_evidence_snapshotShort": {
+    "message": "근거"
+  },
+  "reports_evidence_capturedAt": {
+    "message": "변경할 수 없는 스냅샷({{time}}에 캡처됨)"
+  },
+  "reports_evidence_uniqueSources": {
+    "message": "고유 소스: {{count}}"
+  },
+  "reports_evidence_alertCount": {
+    "message": "알림: {{count}}"
+  },
+  "reports_evidence_missingSources": {
+    "message": "출처 누락: {{count}}"
+  },
+  "reports_evidence_legacyDescription": {
+    "message": "이 이전 보고서는 근거 스냅샷 기능이 제공되기 전에 만들어졌습니다."
+  },
+  "reports_evidence_errorTitle": {
+    "message": "근거 스냅샷을 사용할 수 없음"
+  },
+  "reports_evidence_empty": {
+    "message": "보고서 근거 없음"
+  },
+  "reports_evidence_queued": {
+    "message": "대기열"
+  },
+  "reports_evidence_excludedTrail": {
+    "message": "제외 기록"
+  },
+  "reports_evidence_noExcluded": {
+    "message": "기록된 제외 업데이트가 없습니다."
+  },
+  "reports_evidence_openSource": {
+    "message": "소스 열기"
+  },
+  "reports_evidence_columns_update": {
+    "message": "업데이트"
+  },
+  "reports_evidence_columns_source": {
+    "message": "소스"
+  },
+  "reports_evidence_columns_published": {
+    "message": "게시일"
+  },
+  "reports_evidence_columns_alerts": {
+    "message": "알림 근거"
+  },
+  "reports_evidence_columns_link": {
+    "message": "링크"
+  },
+  "outputs_title": {
+    "message": "보고서"
+  },
+  "outputs_description": {
+    "message": "관심 목록 모니터에서 생성된 브리핑과 보고서입니다."
+  },
+  "outputs_fetchError": {
+    "message": "보고서를 불러오지 못했습니다"
+  },
+  "outputs_downloadError": {
+    "message": "보고서를 다운로드하지 못했습니다"
+  },
+  "outputs_downloaded": {
+    "message": "보고서를 다운로드했습니다"
+  },
+  "outputs_preview": {
+    "message": "미리 보기"
+  },
+  "outputs_download": {
+    "message": "다운로드"
+  },
+  "outputs_filterByJob": {
+    "message": "모니터로 필터링"
+  },
+  "outputs_filterByRun": {
+    "message": "실행 ID로 필터링"
+  },
+  "outputs_filterByDelivery": {
+    "message": "전송 상태로 필터링"
+  },
+  "outputs_activeFilters": {
+    "message": "적용된 필터"
+  },
+  "outputs_activeFiltersJob": {
+    "message": "모니터: {{name}}"
+  },
+  "outputs_activeFiltersRun": {
+    "message": "실행: #{{id}}"
+  },
+  "outputs_activeFiltersDelivery": {
+    "message": "전송: {{status}}"
+  },
+  "outputs_deliveryIssuesBannerDescription": {
+    "message": "실패했거나 일부만 완료된 전송을 검토하고 활동을 열어 모니터/실행 실패를 조사하세요."
+  },
+  "outputs_deliveryIssuesShowFailed": {
+    "message": "실패만 표시"
+  },
+  "outputs_deliveryIssuesOpenRuns": {
+    "message": "실패한 실행 열기"
+  },
+  "outputs_tableAria": {
+    "message": "보고서 표"
+  },
+  "outputs_expired": {
+    "message": "만료됨"
+  },
+  "outputs_never": {
+    "message": "만료 없음"
+  },
+  "outputs_live_loadError": {
+    "message": "보고서를 새로 고치지 못했습니다."
+  },
+  "outputs_live_downloaded": {
+    "message": "{{title}}을(를) 다운로드했습니다."
+  },
+  "outputs_live_downloadError": {
+    "message": "{{title}}을(를) 다운로드하지 못했습니다."
+  },
+  "outputs_live_regenerated": {
+    "message": "{{title}}을(를) 다시 생성했습니다."
+  },
+  "outputs_live_regenerateError": {
+    "message": "{{title}}을(를) 다시 생성하지 못했습니다."
+  },
+  "outputs_live_deliveryChangedSingle": {
+    "message": "{{title}}의 전송 상태가 업데이트되었습니다."
+  },
+  "outputs_live_deliveryChangedMultiple": {
+    "message": "보고서 {{count}}개의 전송 상태가 업데이트되었습니다."
+  },
+  "outputs_deliveryOverflowTitle": {
+    "message": "추가 전송 상태"
+  },
+  "outputs_deliveryOverflowAria": {
+    "message": "추가 전송 상태 표시"
+  },
+  "outputs_deliveryOverflowCount": {
+    "message": "+{{count}}개"
+  },
+  "outputs_deliveryStatus_failed": {
+    "message": "실패"
+  },
+  "outputs_deliveryStatus_partial": {
+    "message": "부분 완료"
+  },
+  "outputs_deliveryStatus_pending": {
+    "message": "대기 중"
+  },
+  "outputs_deliveryStatus_sent": {
+    "message": "전송됨"
+  },
+  "outputs_deliveryStatus_stored": {
+    "message": "저장됨"
+  },
+  "outputs_audioStatus_completed": {
+    "message": "완료됨"
+  },
+  "outputs_audioStatus_ready": {
+    "message": "준비됨"
+  },
+  "outputs_audioStatus_fallback": {
+    "message": "대체됨"
+  },
+  "outputs_audioStatus_partial": {
+    "message": "부분 완료"
+  },
+  "outputs_audioStatus_queued": {
+    "message": "대기열"
+  },
+  "outputs_audioStatus_pending": {
+    "message": "대기 중"
+  },
+  "outputs_audioStatus_running": {
+    "message": "실행 중"
+  },
+  "outputs_audioStatus_inProgress": {
+    "message": "진행 중"
+  },
+  "outputs_audioStatus_failed": {
+    "message": "실패"
+  },
+  "outputs_audioStatus_skipped": {
+    "message": "건너뜀"
+  },
+  "outputs_audioStatus_disabled": {
+    "message": "사용 안 함"
+  },
+  "outputs_audioStatus_skippedNoItems": {
+    "message": "건너뜀: 항목 없음"
+  },
+  "outputs_audioStatus_configurationRequired": {
+    "message": "구성 필요"
+  },
+  "outputs_audioStatus_queueUnavailable": {
+    "message": "대기열 사용 불가"
+  },
+  "outputs_audioStatus_dead": {
+    "message": "중단됨"
+  },
+  "outputs_audioStatus_cancelled": {
+    "message": "취소됨"
+  },
+  "outputs_audioStatus_enqueueFailed": {
+    "message": "대기열 추가 실패"
+  },
+  "outputs_audioStatus_error": {
+    "message": "오류"
+  },
+  "outputs_audioStatus_unknown": {
+    "message": "알 수 없음"
+  },
+  "outputs_audioArtifactsLabel": {
+    "message": "오디오 결과물"
+  },
+  "outputs_audioStale": {
+    "message": "오래됨"
+  },
+  "outputs_audioSupersededBy": {
+    "message": "{{requestId}}(으)로 대체됨"
+  },
+  "outputs_audioFallback": {
+    "message": "대체: {{reason}}"
+  },
+  "outputs_audioError": {
+    "message": "오류: {{error}}"
+  },
+  "outputs_audioTaskId": {
+    "message": "작업: {{taskId}}"
+  },
+  "outputs_audioQueueName": {
+    "message": "대기열: {{queue}}"
+  },
+  "outputs_openAudioArtifact": {
+    "message": "열기"
+  },
+  "outputs_openAudioArtifactAria": {
+    "message": "{{label}} 열기"
+  },
+  "outputs_noContent": {
+    "message": "콘텐츠 없음"
+  },
+  "outputs_openInNewTab": {
+    "message": "새 탭에서 열기"
+  },
+  "outputs_storagePath": {
+    "message": "저장된 파일"
+  },
+  "outputs_audioPlayerLabel": {
+    "message": "오디오 재생"
+  },
+  "outputs_audioPlayerUnsupported": {
+    "message": "브라우저가 오디오 재생을 지원하지 않습니다."
+  },
+  "outputs_rendered": {
+    "message": "렌더링"
+  },
+  "outputs_source": {
+    "message": "소스"
+  },
+  "outputs_regenerate": {
+    "message": "다시 생성"
+  },
+  "outputs_regenerated": {
+    "message": "보고서를 다시 생성했습니다"
+  },
+  "outputs_regenerateError": {
+    "message": "보고서를 다시 생성하지 못했습니다"
+  },
+  "outputs_regenerateTitle": {
+    "message": "보고서 다시 생성"
+  },
+  "outputs_templateLabel": {
+    "message": "템플릿"
+  },
+  "outputs_templateVersionLabel": {
+    "message": "템플릿 버전"
+  },
+  "outputs_templateVersionPlaceholder": {
+    "message": "최신/기본값"
+  },
+  "outputs_templateUnknown": {
+    "message": "알 수 없음"
+  },
+  "outputs_deliveryStatusLabel": {
+    "message": "전송 상태"
+  },
+  "outputs_provenanceLabel": {
+    "message": "출처"
+  },
+  "outputs_provenanceDescription": {
+    "message": "모니터 #{{job}} • 실행 #{{run}} • 결과물: {{artifact}}"
+  },
+  "outputs_regenerateAudioTemplateHint": {
+    "message": "오디오 결과물은 실행의 오디오 설정으로 다시 생성됩니다. 템플릿 재정의는 사용할 수 없습니다."
+  },
+  "outputs_templatePlaceholder": {
+    "message": "템플릿 선택"
+  },
+  "outputs_titleLabel": {
+    "message": "제목"
+  },
+  "outputs_titlePlaceholder": {
+    "message": "제목 재정의(선택 사항)"
+  },
+  "outputs_columns_title": {
+    "message": "제목"
+  },
+  "outputs_columns_job": {
+    "message": "모니터"
+  },
+  "outputs_columns_run": {
+    "message": "실행"
+  },
+  "outputs_columns_format": {
+    "message": "형식"
+  },
+  "outputs_columns_created": {
+    "message": "생성일"
+  },
+  "outputs_columns_delivery": {
+    "message": "전송"
+  },
+  "outputs_columns_readiness": {
+    "message": "준비 상태"
+  },
+  "outputs_columns_expires": {
+    "message": "만료"
+  },
+  "outputs_columns_actions": {
+    "message": "작업"
+  },
+  "templates_title": {
+    "message": "템플릿"
+  },
+  "templates_fetchError": {
+    "message": "템플릿을 불러오지 못했습니다"
+  },
+  "templates_loadError": {
+    "message": "템플릿을 불러오지 못했습니다"
+  },
+  "templates_saveError": {
+    "message": "템플릿을 저장하지 못했습니다"
+  },
+  "templates_deleteError": {
+    "message": "템플릿을 삭제하지 못했습니다"
+  },
+  "templates_deleteUsageLookupError": {
+    "message": "삭제하기 전에 활성 모니터 사용 여부를 확인할 수 없습니다."
+  },
+  "templates_created": {
+    "message": "템플릿을 만들었습니다"
+  },
+  "templates_updated": {
+    "message": "템플릿을 업데이트했습니다"
+  },
+  "templates_deleted": {
+    "message": "템플릿을 삭제했습니다"
+  },
+  "templates_create": {
+    "message": "템플릿 만들기"
+  },
+  "templates_createFirst": {
+    "message": "첫 템플릿 만들기"
+  },
+  "templates_edit": {
+    "message": "편집"
+  },
+  "templates_delete": {
+    "message": "삭제"
+  },
+  "templates_deleteConfirm": {
+    "message": "이 템플릿을 삭제하시겠습니까?"
+  },
+  "templates_deleteConfirmDescription": {
+    "message": "이 작업은 실행 취소할 수 없습니다."
+  },
+  "templates_deleteConfirmForce": {
+    "message": "그래도 삭제"
+  },
+  "templates_deleteConfirmInUseTitle": {
+    "message": "활성 모니터에서 사용 중인 템플릿입니다"
+  },
+  "templates_empty": {
+    "message": "아직 템플릿이 없습니다"
+  },
+  "templates_tableAria": {
+    "message": "템플릿 표"
+  },
+  "templates_noDescription": {
+    "message": "설명 없음"
+  },
+  "templates_versionLabel": {
+    "message": "버전"
+  },
+  "templates_latestVersion": {
+    "message": "최신"
+  },
+  "templates_historyLabel": {
+    "message": "기록"
+  },
+  "templates_createTitle": {
+    "message": "템플릿 만들기"
+  },
+  "templates_editTitle": {
+    "message": "템플릿 편집"
+  },
+  "templates_nameRequired": {
+    "message": "이름은 필수입니다"
+  },
+  "templates_contentRequired": {
+    "message": "템플릿 내용은 필수입니다"
+  },
+  "templates_contentPlaceholder": {
+    "message": "일반 텍스트나 Markdown으로 시작하세요. 고급 사용자는 나중에 Jinja2 태그를 추가할 수 있습니다."
+  },
+  "templates_descriptionPlaceholder": {
+    "message": "설명(선택 사항)..."
+  },
+  "templates_modeLabel": {
+    "message": "편집 모드"
+  },
+  "templates_modeBasic": {
+    "message": "기본"
+  },
+  "templates_modeAdvanced": {
+    "message": "고급"
+  },
+  "templates_modeHelpBasic": {
+    "message": "기본 모드는 코드가 필요 없습니다. 레시피를 고르고 텍스트를 편집한 다음 결과를 미리 봅니다."
+  },
+  "templates_modeHelpAdvanced": {
+    "message": "고급 모드에는 Jinja2 스니펫, 변수 문서, 버전 도구가 추가됩니다."
+  },
+  "templates_modeHiddenToolsNotice": {
+    "message": "기본 모드에서는 고급 템플릿 도구가 숨겨집니다. 내용과 버전 정보는 유지됩니다."
+  },
+  "templates_modeVersionToolsHidden": {
+    "message": "버전 도구는 고급 모드에서 사용할 수 있습니다."
+  },
+  "templates_visualOutOfSyncTitle": {
+    "message": "시각적 레이아웃이 동기화되지 않았을 수 있습니다"
+  },
+  "templates_visualOutOfSyncDescription": {
+    "message": "템플릿이 코드 모드에서 편집되어 시각적 블록 레이아웃을 복구해야 할 수 있습니다."
+  },
+  "templates_repairVisualLayout": {
+    "message": "레이아웃 복구"
+  },
+  "templates_repairVisualLayoutSuccess": {
+    "message": "현재 템플릿 코드에서 시각적 레이아웃을 다시 동기화했습니다."
+  },
+  "templates_modeBasicEditorHint": {
+    "message": "기본 모드에서 일반 텍스트나 Markdown으로 시작하세요. 변수, 반복문, 버전 도구가 필요할 때만 고급 모드로 전환하세요."
+  },
+  "templates_syntaxErrorBeforeSave": {
+    "message": "템플릿을 저장할 수 없습니다. 구문 오류를 수정한 다음 다시 시도하세요."
+  },
+  "templates_recipe_title": {
+    "message": "레시피 빌더"
+  },
+  "templates_recipe_recipeType": {
+    "message": "템플릿 레시피"
+  },
+  "templates_recipe_apply": {
+    "message": "레시피 적용"
+  },
+  "templates_recipe_applied": {
+    "message": "템플릿 레시피를 적용했습니다."
+  },
+  "templates_recipe_briefingMd": {
+    "message": "브리핑(Markdown)"
+  },
+  "templates_recipe_briefingMdDescription": {
+    "message": "요약과 항목별 내용이 포함된 일일 다이제스트 레이아웃."
+  },
+  "templates_recipe_newsletterHtml": {
+    "message": "뉴스레터(HTML)"
+  },
+  "templates_recipe_newsletterHtmlDescription": {
+    "message": "기사 링크가 있는 섹션으로 구성된 이메일용 HTML 브리핑."
+  },
+  "templates_recipe_meceMd": {
+    "message": "MECE 분석(Markdown)"
+  },
+  "templates_recipe_meceMdDescription": {
+    "message": "분석을 위해 동향을 서로 겹치지 않는 범주로 묶습니다."
+  },
+  "templates_recipe_options_includeExecutiveSummary": {
+    "message": "핵심 요약 섹션 포함"
+  },
+  "templates_recipe_options_includeLinks": {
+    "message": "소스 링크 포함"
+  },
+  "templates_recipe_options_includePublishedAt": {
+    "message": "게시 시각 포함"
+  },
+  "templates_recipe_options_includeTags": {
+    "message": "항목 태그 포함"
+  },
+  "templates_columns_name": {
+    "message": "이름"
+  },
+  "templates_columns_description": {
+    "message": "설명"
+  },
+  "templates_columns_format": {
+    "message": "형식"
+  },
+  "templates_columns_updated": {
+    "message": "업데이트 날짜"
+  },
+  "templates_columns_actions": {
+    "message": "작업"
+  },
+  "templates_fields_name": {
+    "message": "템플릿 이름"
+  },
+  "templates_fields_description": {
+    "message": "설명"
+  },
+  "templates_fields_format": {
+    "message": "출력 형식"
+  },
+  "templates_quickInsert": {
+    "message": "빠른 삽입 스니펫"
+  },
+  "templates_openDocs": {
+    "message": "변수 및 샘플 컨텍스트 열기"
+  },
+  "templates_snippetLoop": {
+    "message": "항목 반복"
+  },
+  "templates_snippetTallies": {
+    "message": "필터 집계"
+  },
+  "templates_snippetSummary": {
+    "message": "요약 블록"
+  },
+  "templates_snippetGeneratedAt": {
+    "message": "생성 시각"
+  },
+  "templates_editor_tab": {
+    "message": "편집기"
+  },
+  "templates_preview_tab": {
+    "message": "미리 보기"
+  },
+  "templates_preview_note": {
+    "message": "미리 보기에는 렌더링된 마크업만 표시되며 Jinja2 로직은 평가되지 않습니다."
+  },
+  "templates_preview_empty": {
+    "message": "아직 미리 볼 내용이 없습니다."
+  },
+  "templates_preview_mode_static": {
+    "message": "정적 마크업"
+  },
+  "templates_preview_mode_live": {
+    "message": "실시간(실행 데이터로 렌더링)"
+  },
+  "templates_preview_runPlaceholder": {
+    "message": "실행 선택…"
+  },
+  "templates_preview_staticNote": {
+    "message": "정적 미리 보기는 Markdown/HTML을 로컬에서 렌더링하며 Jinja2 제어 흐름은 평가하지 않습니다."
+  },
+  "templates_preview_liveNote": {
+    "message": "실시간 미리 보기는 완료된 실행의 데이터로 렌더링해 반복문, 변수, 조건문을 검증합니다."
+  },
+  "templates_preview_noRunsTitle": {
+    "message": "실시간 미리 보기에 사용할 완료된 실행이 없습니다."
+  },
+  "templates_preview_noRunsDescription": {
+    "message": "활동에서 모니터를 한 번 실행한 다음 여기로 돌아와 실제 데이터로 템플릿을 미리 보세요."
+  },
+  "templates_preview_selectRunTitle": {
+    "message": "실행을 선택해 실제 데이터로 템플릿을 미리 보세요."
+  },
+  "templates_preview_renderWarningsTitle": {
+    "message": "렌더링 경고"
+  },
+  "templates_preview_renderErrorTitle": {
+    "message": "실시간 미리 보기에 실패했습니다"
+  },
+  "templates_preview_renderErrorHint": {
+    "message": "템플릿 구문을 확인하거나 다른 실행을 선택한 다음 실시간 미리 보기를 다시 시도하세요."
+  },
+  "templates_preview_liveEmpty": {
+    "message": "아직 미리 보기 내용이 없습니다. 잠시 후 템플릿이 렌더링됩니다."
+  },
+  "templates_docs_tab": {
+    "message": "변수"
+  },
+  "templates_docs_title": {
+    "message": "사용 가능한 변수"
+  },
+  "templates_docs_description": {
+    "message": "Jinja2 템플릿에서 다음 변수를 사용할 수 있습니다."
+  },
+  "templates_docs_sampleContextTitle": {
+    "message": "샘플 컨텍스트 페이로드"
+  },
+  "templates_docs_hint": {
+    "message": "Jinja2 구문을 사용하세요: {% for item in items %}, {{ item.title }}, {% if condition %} 등."
+  },
+  "settings_title": {
+    "message": "설정"
+  },
+  "settings_fetchError": {
+    "message": "설정을 불러오지 못했습니다"
+  },
+  "settings_unavailable": {
+    "message": "설정을 사용할 수 없음"
+  },
+  "settings_unavailableDesc": {
+    "message": "서버 설정을 불러올 수 없습니다. 서버가 실행 중인지 확인하세요."
+  },
+  "settings_diagnostics_title": {
+    "message": "내부 진단"
+  },
+  "settings_diagnostics_forumsEnabled": {
+    "message": "포럼 사용 설정"
+  },
+  "settings_diagnostics_forumsDefaultTopN": {
+    "message": "포럼 기본 상위 N개"
+  },
+  "settings_diagnostics_sharingMode": {
+    "message": "공유 모드"
+  },
+  "settings_diagnostics_backend": {
+    "message": "관심 목록 백엔드"
+  },
+  "settings_diagnostics_note": {
+    "message": "이 환경에서는 내부 진단이 사용 설정되어 있습니다."
+  },
+  "settings_clusters_jobPlaceholder": {
+    "message": "모니터 선택"
+  },
+  "settings_clusters_toggleAria": {
+    "message": "{{cluster}} 구독 전환"
+  },
+  "settings_clusters_idLabel": {
+    "message": "주제 ID {{id}}"
+  },
+  "settings_clusters_columns_updated": {
+    "message": "업데이트 날짜"
+  },
+  "items_savedViews_imported_one": {
+    "message": "저장된 보기 {{count}}개를 가져왔습니다."
+  },
+  "items_savedViews_imported_other": {
+    "message": "저장된 보기 {{count}}개를 가져왔습니다."
+  },
+  "items_savedViews_importPartialError_one": {
+    "message": "저장된 보기 {{count}}개를 가져오지 못했습니다. 다시 시도할 수 있습니다."
+  },
+  "items_savedViews_importPartialError_other": {
+    "message": "저장된 보기 {{count}}개를 가져오지 못했습니다. 다시 시도할 수 있습니다."
+  },
+  "items_alertSummary_total_one": {
+    "message": "일치 항목 {{count}}개"
+  },
+  "items_alertSummary_total_other": {
+    "message": "일치 항목 {{count}}개"
+  },
+  "jobs_form_confirmationEmail_one": {
+    "message": "이메일 전송 시 각 실행 결과를 수신자 {{count}}명에게 보냅니다."
+  },
+  "jobs_form_confirmationEmail_other": {
+    "message": "이메일 전송 시 각 실행 결과를 수신자 {{count}}명에게 보냅니다."
+  },
+  "jobs_form_liveSummary_deliveryEmail_one": {
+    "message": "이메일로 전송(수신자 {{count}}명)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_other": {
+    "message": "이메일로 전송(수신자 {{count}}명)"
+  },
+  "jobs_deleteConfirmActiveRunsWarning_one": {
+    "message": "이 모니터에는 진행 중이거나 대기 중인 실행이 {{count}}개 있습니다. 삭제해도 진행 중인 실행은 취소되지 않습니다."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_other": {
+    "message": "이 모니터에는 진행 중이거나 대기 중인 실행이 {{count}}개 있습니다. 삭제해도 진행 중인 실행은 취소되지 않습니다."
+  },
+  "outputs_deliveryIssuesBannerTitle_one": {
+    "message": "보고서 {{count}}개에서 전송 문제가 발견되었습니다."
+  },
+  "outputs_deliveryIssuesBannerTitle_other": {
+    "message": "보고서 {{count}}개에서 전송 문제가 발견되었습니다."
+  },
+  "runs_detail_filteredSampleSummary_one": {
+    "message": "빠른 진단을 위해 최근 필터링된 항목 {{count}}개를 표시합니다."
+  },
+  "runs_detail_filteredSampleSummary_other": {
+    "message": "빠른 진단을 위해 최근 필터링된 항목 {{count}}개를 표시합니다."
+  },
+  "sources_form_testSourceSuccess_one": {
+    "message": "테스트 성공: 미리 보기 항목 {{count}}개를 찾았습니다."
+  },
+  "sources_form_testSourceSuccess_other": {
+    "message": "테스트 성공: 미리 보기 항목 {{count}}개를 찾았습니다."
+  },
+  "sources_importRetryFailedSuccess_one": {
+    "message": "실패한 피드 {{count}}개를 다시 시도했습니다."
+  },
+  "sources_importRetryFailedSuccess_other": {
+    "message": "실패한 피드 {{count}}개를 다시 시도했습니다."
+  },
+  "sources_importFailedCount_one": {
+    "message": "실패한 피드 {{count}}개를 복구할 수 있습니다."
+  },
+  "sources_importFailedCount_other": {
+    "message": "실패한 피드 {{count}}개를 복구할 수 있습니다."
+  },
+  "sources_importConfirm_one": {
+    "message": "피드 {{count}}개 가져오기"
+  },
+  "sources_importConfirm_other": {
+    "message": "피드 {{count}}개 가져오기"
+  },
+  "sources_deleteConfirmInUseDescription_one": {
+    "message": "이 피드는 활성 모니터 {{count}}개에서 사용 중입니다. 삭제하면 예약된 실행이 중단될 수 있습니다."
+  },
+  "sources_deleteConfirmInUseDescription_other": {
+    "message": "이 피드는 활성 모니터 {{count}}개에서 사용 중입니다. 삭제하면 예약된 실행이 중단될 수 있습니다."
+  },
+  "sources_deleteConfirmInUseMore_one": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "sources_deleteConfirmInUseMore_other": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "sources_bulkDeleteConfirmInUseSummary_one": {
+    "message": "선택한 피드 {{count}}개가 {{monitors}}에서 사용 중입니다."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_other": {
+    "message": "선택한 피드 {{count}}개가 {{monitors}}에서 사용 중입니다."
+  },
+  "sources_activeMonitorCount_one": {
+    "message": "활성 모니터 {{count}}개"
+  },
+  "sources_activeMonitorCount_other": {
+    "message": "활성 모니터 {{count}}개"
+  },
+  "sources_bulkDeleteConfirmInUseMore_one": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "sources_bulkDeleteConfirmInUseMore_other": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "sources_checkNowSuccess_one": {
+    "message": "피드 {{count}}개를 확인했습니다"
+  },
+  "sources_checkNowSuccess_other": {
+    "message": "피드 {{count}}개를 확인했습니다"
+  },
+  "sources_groupCount_one": {
+    "message": "그룹 {{count}}개"
+  },
+  "sources_groupCount_other": {
+    "message": "그룹 {{count}}개"
+  },
+  "sources_tagCount_one": {
+    "message": "태그 {{count}}개"
+  },
+  "sources_tagCount_other": {
+    "message": "태그 {{count}}개"
+  },
+  "templates_deleteConfirmInUseDescription_one": {
+    "message": "이 템플릿은 활성 모니터 {{count}}개에서 사용 중입니다. 삭제하면 예약된 보고서에 영향을 줄 수 있습니다."
+  },
+  "templates_deleteConfirmInUseDescription_other": {
+    "message": "이 템플릿은 활성 모니터 {{count}}개에서 사용 중입니다. 삭제하면 예약된 보고서에 영향을 줄 수 있습니다."
+  },
+  "templates_deleteConfirmInUseMore_one": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "templates_deleteConfirmInUseMore_other": {
+    "message": "외 활성 모니터 {{count}}개"
+  },
+  "templates_versionCount_one": {
+    "message": "버전 {{count}}개"
+  },
+  "templates_versionCount_other": {
+    "message": "버전 {{count}}개"
+  },
+  "sources_checkNowPartial_one": {
+    "message": "피드 {{count}}개를 확인했으며 {{failed}}개가 실패했습니다"
+  },
+  "sources_checkNowPartial_other": {
+    "message": "피드 {{count}}개를 확인했으며 {{failed}}개가 실패했습니다"
+  },
+  "reports_builder_queuedCount_one": {
+    "message": "대기열의 업데이트 {{count}}개"
+  },
+  "reports_builder_queuedCount_other": {
+    "message": "대기열의 업데이트 {{count}}개"
+  },
+  "reports_builder_sourceCount_one": {
+    "message": "소스 {{count}}개"
+  },
+  "reports_builder_sourceCount_other": {
+    "message": "소스 {{count}}개"
+  },
+  "reports_builder_excludedCount_one": {
+    "message": "대기열에 없는 업데이트 {{count}}개"
+  },
+  "reports_builder_excludedCount_other": {
+    "message": "대기열에 없는 업데이트 {{count}}개"
+  },
+  "jobs_scope_summary_feedCount_one": {
+    "message": "피드 {{count}}개"
+  },
+  "jobs_scope_summary_feedCount_other": {
+    "message": "피드 {{count}}개"
+  },
+  "jobs_scope_summary_groupCount_one": {
+    "message": "그룹 {{count}}개"
+  },
+  "jobs_scope_summary_groupCount_other": {
+    "message": "그룹 {{count}}개"
+  },
+  "jobs_scope_summary_tagCount_one": {
+    "message": "태그 {{count}}개"
+  },
+  "jobs_scope_summary_tagCount_other": {
+    "message": "태그 {{count}}개"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceUrl": {
+    "message": "https://example.com/feed.xml"
+  },
+  "sources_columns_url": {
+    "message": "URL"
+  },
+  "sources_form_url": {
+    "message": "URL"
+  },
+  "jobs_form_audioBackgroundTrackPlaceholder": {
+    "message": "file:///path/to/bed.mp3"
+  },
+  "runs_detail_itemsSourceReference": {
+    "message": "#{{id}}"
+  },
+  "templates_namePlaceholder": {
+    "message": "my-briefing-template"
+  },
+  "settings_diagnostics_adminCrossUser": {
+    "message": "admin_cross_user"
+  },
+  "sources_compactSummary": {
+    "message": "{{groups}} • {{tags}}"
+  },
+  "commandPalette_commands_exportRuns": {
+    "message": "활동 CSV 내보내기"
+  },
+  "commandPalette_commands_exportSources": {
+    "message": "피드 OPML 내보내기"
+  },
+  "containers_create": {
+    "message": "관심 목록 만들기"
+  },
+  "containers_createTitle": {
+    "message": "관심 목록 만들기"
+  },
+  "containers_created": {
+    "message": "관심 목록을 만들었습니다"
+  },
+  "containers_descriptionLabel": {
+    "message": "설명"
+  },
+  "containers_domainLabel": {
+    "message": "분야"
+  },
+  "containers_editTitle": {
+    "message": "관심 목록 편집"
+  },
+  "containers_emptyDescription": {
+    "message": "관심 목록을 피드, 모니터, 활동, 업데이트, 보고서를 위한 작업 공간으로 사용하세요."
+  },
+  "containers_emptyTitle": {
+    "message": "관심 목록 만들기"
+  },
+  "containers_errorTitle": {
+    "message": "관심 목록을 사용할 수 없음"
+  },
+  "containers_fetchError": {
+    "message": "관심 목록을 불러오지 못했습니다"
+  },
+  "containers_loading": {
+    "message": "관심 목록 불러오는 중"
+  },
+  "containers_loadingDescription": {
+    "message": "모니터링 작업 공간을 준비하는 중입니다."
+  },
+  "containers_nameLabel": {
+    "message": "이름"
+  },
+  "containers_namePlaceholder": {
+    "message": "의료 기관 랜섬웨어"
+  },
+  "containers_nameRequired": {
+    "message": "관심 목록 이름을 입력하세요"
+  },
+  "containers_objectiveLabel": {
+    "message": "목표"
+  },
+  "containers_objectivePlaceholder": {
+    "message": "이 조사와 관련된 새 업데이트와 알림이 필요한 변경 사항을 추적합니다."
+  },
+  "containers_priorityLabel": {
+    "message": "우선순위"
+  },
+  "containers_saveError": {
+    "message": "관심 목록을 저장하지 못했습니다"
+  },
+  "containers_selectorLabel": {
+    "message": "관심 목록"
+  },
+  "containers_shellAria": {
+    "message": "선택한 관심 목록"
+  },
+  "containers_statusLabel": {
+    "message": "상태"
+  },
+  "containers_tagsLabel": {
+    "message": "태그"
+  },
+  "containers_tagsPlaceholder": {
+    "message": "랜섬웨어, 병원"
+  },
+  "containers_updated": {
+    "message": "관심 목록을 업데이트했습니다"
+  },
+  "emptyState_activity_title": {
+    "message": "아직 활동이 없습니다"
+  },
+  "emptyState_feeds_title": {
+    "message": "아직 피드가 없습니다"
+  },
+  "emptyState_monitors_title": {
+    "message": "아직 모니터가 없습니다"
+  },
+  "emptyState_reports_title": {
+    "message": "아직 보고서가 없습니다"
+  },
+  "emptyState_templates_title": {
+    "message": "아직 템플릿이 없습니다"
+  },
+  "errors_operation_apply": {
+    "message": "적용"
+  },
+  "filters_addPreset": {
+    "message": "사전 설정 추가"
+  },
+  "filters_advancedApplied": {
+    "message": "고급 JSON을 적용했습니다"
+  },
+  "filters_advancedHelp": {
+    "message": "필터를 원시 JSON으로 편집"
+  },
+  "filters_advancedMode": {
+    "message": "고급 JSON"
+  },
+  "filters_applyJson": {
+    "message": "JSON 적용"
+  },
+  "filters_arrayRequired": {
+    "message": "필터 JSON은 배열이어야 합니다"
+  },
+  "filters_formatJson": {
+    "message": "JSON 서식 정리"
+  },
+  "filters_invalidAction": {
+    "message": "인덱스 {{index}}의 필터 작업이 잘못되었습니다"
+  },
+  "filters_invalidEntry": {
+    "message": "인덱스 {{index}}의 필터는 객체여야 합니다"
+  },
+  "filters_invalidJson": {
+    "message": "잘못된 JSON"
+  },
+  "filters_invalidPriority": {
+    "message": "필터 우선순위는 0 이상의 숫자여야 합니다"
+  },
+  "filters_invalidType": {
+    "message": "인덱스 {{index}}의 필터 유형이 잘못되었습니다"
+  },
+  "filters_invalidValue": {
+    "message": "인덱스 {{index}}의 필터 값은 객체여야 합니다"
+  },
+  "filters_moveDown": {
+    "message": "아래로 이동"
+  },
+  "filters_moveUp": {
+    "message": "위로 이동"
+  },
+  "filters_presets": {
+    "message": "사전 설정"
+  },
+  "filters_priority": {
+    "message": "우선순위"
+  },
+  "filters_selectPreset": {
+    "message": "사전 설정 선택"
+  },
+  "items_articleListAria": {
+    "message": "업데이트 목록"
+  },
+  "items_articleListRegionAria": {
+    "message": "업데이트 목록 및 분류 컨트롤"
+  },
+  "items_batch_chatSelected": {
+    "message": "선택 항목으로 채팅 ({{count}})"
+  },
+  "items_batch_watchlistRequired": {
+    "message": "먼저 관심 목록을 선택하세요."
+  },
+  "items_chatAbout": {
+    "message": "이 업데이트에 대해 채팅"
+  },
+  "items_chatAboutButton": {
+    "message": "채팅"
+  },
+  "items_chatSizeWarningCancel": {
+    "message": "취소"
+  },
+  "items_chatSizeWarningContent": {
+    "message": "선택한 업데이트에 {{chars}}자 분량의 콘텐츠가 있습니다. 토큰을 많이 사용할 수 있습니다. 전체 콘텐츠로 계속할까요?"
+  },
+  "items_chatSizeWarningOk": {
+    "message": "전체 콘텐츠 사용"
+  },
+  "items_chatSizeWarningTitle": {
+    "message": "대용량 콘텐츠 경고"
+  },
+  "items_createWatchlist": {
+    "message": "관심 목록 만들기"
+  },
+  "items_emptyNoWatchlists": {
+    "message": "아직 관심 목록 피드가 없습니다. 관심 목록을 만들어 업데이트 수집을 시작하세요."
+  },
+  "items_feedFiltersRegionAria": {
+    "message": "피드 필터"
+  },
+  "items_feedListAria": {
+    "message": "피드 목록"
+  },
+  "items_readerRegionAria": {
+    "message": "업데이트 리더"
+  },
+  "items_sourceCapHint": {
+    "message": "처음 {{limit}}개 피드를 표시합니다. 피드 탭의 필터로 피드 목록을 좁히세요."
+  },
+  "jobs_clone": {
+    "message": "복제"
+  },
+  "jobs_cloneError": {
+    "message": "모니터를 복제하지 못했습니다"
+  },
+  "jobs_cloneMonitorAria": {
+    "message": "{{name}} 복제"
+  },
+  "jobs_cloneSuccess": {
+    "message": "모니터를 일시 중지된 사본으로 복제했습니다. 검토한 후 준비되면 사용 설정하세요."
+  },
+  "jobs_filters_action_exclude": {
+    "message": "제외"
+  },
+  "jobs_filters_action_flag": {
+    "message": "플래그 지정"
+  },
+  "jobs_filters_action_include": {
+    "message": "포함"
+  },
+  "jobs_filters_type_all": {
+    "message": "전체"
+  },
+  "jobs_filters_type_author": {
+    "message": "작성자"
+  },
+  "jobs_filters_type_dateRange": {
+    "message": "날짜 범위"
+  },
+  "jobs_filters_type_keyword": {
+    "message": "키워드"
+  },
+  "jobs_filters_type_regex": {
+    "message": "정규식"
+  },
+  "jobs_form_applyPreset": {
+    "message": "사전 설정 적용"
+  },
+  "jobs_form_applySavedOutputPreset": {
+    "message": "저장된 설정 적용"
+  },
+  "jobs_form_chatbookConversationId": {
+    "message": "대화 ID(선택 사항)"
+  },
+  "jobs_form_chatbookDelivery": {
+    "message": "Chatbook 전송"
+  },
+  "jobs_form_chatbookDescription": {
+    "message": "설명(선택 사항)"
+  },
+  "jobs_form_chatbookTitle": {
+    "message": "문서 제목(선택 사항)"
+  },
+  "jobs_form_confidenceChecks": {
+    "message": "점검 {{complete}}/{{total}}개 완료"
+  },
+  "jobs_form_confidenceNeedsAttention": {
+    "message": "확인 필요"
+  },
+  "jobs_form_confidenceNoRisks": {
+    "message": "해결되지 않은 위험이 없습니다."
+  },
+  "jobs_form_confidenceReady": {
+    "message": "저장 준비 완료"
+  },
+  "jobs_form_confidenceRiskEmail": {
+    "message": "저장하기 전에 잘못된 이메일 수신자를 수정하세요."
+  },
+  "jobs_form_confidenceRiskHiddenAdvanced": {
+    "message": "고급 설정은 유지되며 기본 모드에서는 숨겨집니다."
+  },
+  "jobs_form_confidenceRiskName": {
+    "message": "모니터 이름을 추가하세요."
+  },
+  "jobs_form_confidenceRiskSchedule": {
+    "message": "일정이 설정되지 않았습니다. 이 모니터는 수동으로만 실행됩니다."
+  },
+  "jobs_form_confidenceRiskScope": {
+    "message": "피드, 그룹 또는 태그를 하나 이상 선택하세요."
+  },
+  "jobs_form_confidenceTitle": {
+    "message": "구성 준비도"
+  },
+  "jobs_form_confirmationAudio": {
+    "message": "실행할 때마다 오디오 브리핑이 생성됩니다({{voice}}, 목표 {{minutes}}분)."
+  },
+  "jobs_form_confirmationChatbook": {
+    "message": "실행할 때마다 Chatbook 전송으로 출력 파일이 게시됩니다."
+  },
+  "jobs_form_confirmationDescription": {
+    "message": "이 모니터를 저장하기 전에 반복 작업을 검토하세요."
+  },
+  "jobs_form_confirmationTitle": {
+    "message": "반복 전송 설정 확인"
+  },
+  "jobs_form_createScheduledOutput": {
+    "message": "보고서 저장소"
+  },
+  "jobs_form_createScheduledOutputHint": {
+    "message": "모든 브리핑에는 보고서에 저장되는 필수 텍스트 보고서가 포함됩니다."
+  },
+  "jobs_form_defaultTemplate": {
+    "message": "기본 템플릿"
+  },
+  "jobs_form_defaultTemplateFormat": {
+    "message": "기본 출력 형식"
+  },
+  "jobs_form_defaultTemplateFormatAuto": {
+    "message": "템플릿/기본값"
+  },
+  "jobs_form_defaultTemplateName": {
+    "message": "템플릿 이름"
+  },
+  "jobs_form_defaultTemplatePlaceholder": {
+    "message": "템플릿 선택"
+  },
+  "jobs_form_defaultTemplateVersion": {
+    "message": "템플릿 버전"
+  },
+  "jobs_form_defaultTemplateVersionAuto": {
+    "message": "최신"
+  },
+  "jobs_form_deleteOutputPreset": {
+    "message": "선택 항목 삭제"
+  },
+  "jobs_form_deleteOutputPresetDescription": {
+    "message": "앞으로 만드는 모니터에서 {{name}}을(를) 사용할 수 없게 됩니다. 기존 모니터 설정은 변경되지 않습니다."
+  },
+  "jobs_form_deleteOutputPresetTitle": {
+    "message": "출력 사전 설정을 삭제할까요?"
+  },
+  "jobs_form_emailAttachFile": {
+    "message": "출력 파일 첨부"
+  },
+  "jobs_form_emailBodyAuto": {
+    "message": "자동"
+  },
+  "jobs_form_emailBodyFormat": {
+    "message": "본문 형식"
+  },
+  "jobs_form_emailBodyHtml": {
+    "message": "HTML"
+  },
+  "jobs_form_emailBodyText": {
+    "message": "텍스트"
+  },
+  "jobs_form_emailDelivery": {
+    "message": "이메일 전송"
+  },
+  "jobs_form_emailRecipients": {
+    "message": "수신자"
+  },
+  "jobs_form_emailRecipientsPlaceholder": {
+    "message": "이메일 주소 입력"
+  },
+  "jobs_form_emailSubject": {
+    "message": "기본 제목"
+  },
+  "jobs_form_emailSubjectPlaceholder": {
+    "message": "기본값은 출력 제목입니다"
+  },
+  "jobs_form_guidedPresets": {
+    "message": "가이드 사전 설정"
+  },
+  "jobs_form_liveSummary_audio": {
+    "message": "오디오 브리핑"
+  },
+  "jobs_form_liveSummary_audioDisabled": {
+    "message": "텍스트 보고서만"
+  },
+  "jobs_form_liveSummary_audioEnabled": {
+    "message": "목표 {{minutes}}분 오디오 브리핑({{voice}})"
+  },
+  "jobs_form_liveSummary_delivery": {
+    "message": "전송"
+  },
+  "jobs_form_liveSummary_deliveryChatbook": {
+    "message": "Chatbook에 저장"
+  },
+  "jobs_form_liveSummary_deliveryReportsOnly": {
+    "message": "보고서(필수)"
+  },
+  "jobs_form_liveSummary_hiddenAdvanced": {
+    "message": "고급 설정이 적용 중이며 기본 모드에서는 숨겨집니다."
+  },
+  "jobs_form_liveSummary_manualOutput": {
+    "message": "수동 또는 테스트 실행 후마다 텍스트 보고서 저장"
+  },
+  "jobs_form_liveSummary_output": {
+    "message": "출력"
+  },
+  "jobs_form_liveSummary_outputTemplate": {
+    "message": "템플릿"
+  },
+  "jobs_form_liveSummary_scheduledOutput": {
+    "message": "예약 실행 후마다 텍스트 보고서 저장"
+  },
+  "jobs_form_outputPrefs": {
+    "message": "출력 및 전송"
+  },
+  "jobs_form_outputPresetApplied": {
+    "message": "저장된 사전 설정을 적용했습니다"
+  },
+  "jobs_form_outputPresetApplyError": {
+    "message": "출력 사전 설정을 적용할 수 없습니다."
+  },
+  "jobs_form_outputPresetDeleteError": {
+    "message": "출력 사전 설정을 삭제할 수 없습니다."
+  },
+  "jobs_form_outputPresetDeleted": {
+    "message": "출력 사전 설정을 삭제했습니다"
+  },
+  "jobs_form_outputPresetName": {
+    "message": "사전 설정 이름"
+  },
+  "jobs_form_outputPresetNameRequired": {
+    "message": "저장하기 전에 사전 설정 이름을 입력하세요."
+  },
+  "jobs_form_outputPresetSaveError": {
+    "message": "출력 사전 설정을 저장할 수 없습니다."
+  },
+  "jobs_form_outputPresetSaved": {
+    "message": "출력 사전 설정을 저장했습니다"
+  },
+  "jobs_form_outputPresetUpdateError": {
+    "message": "출력 사전 설정을 업데이트할 수 없습니다."
+  },
+  "jobs_form_outputPresetUpdated": {
+    "message": "출력 사전 설정을 업데이트했습니다"
+  },
+  "jobs_form_outputPresetsContext": {
+    "message": "출력 사전 설정"
+  },
+  "jobs_form_outputPresetsLoadError": {
+    "message": "저장된 출력 사전 설정을 불러올 수 없습니다."
+  },
+  "jobs_form_presetApplied": {
+    "message": "사전 설정을 적용했습니다"
+  },
+  "jobs_form_presetBriefingMd": {
+    "message": "일일 브리핑(Markdown)"
+  },
+  "jobs_form_presetNewsletterHtml": {
+    "message": "뉴스레터(HTML + 이메일)"
+  },
+  "jobs_form_presetPlaceholder": {
+    "message": "사전 설정 선택"
+  },
+  "jobs_form_previewContext": {
+    "message": "모니터 미리 보기"
+  },
+  "jobs_form_retentionDefaults": {
+    "message": "기본 보관 기간"
+  },
+  "jobs_form_retentionHint": {
+    "message": "만료 없이 보관하려면 0으로 설정하세요. 비워 두면 서버 기본값을 사용합니다. 저장할 때 값은 초 단위로 안전하게 변환됩니다."
+  },
+  "jobs_form_saveContext": {
+    "message": "모니터"
+  },
+  "jobs_form_saveOutputPreset": {
+    "message": "현재 설정 저장"
+  },
+  "jobs_form_savedOutputPresetHint": {
+    "message": "사전 설정은 출력, 전송, 오디오 설정만 재사용합니다. 범위, 필터, 피드 규칙, 중복 제거, 주기는 변경되지 않습니다."
+  },
+  "jobs_form_savedOutputPresetPlaceholder": {
+    "message": "저장된 사전 설정 선택"
+  },
+  "jobs_form_savedOutputPresets": {
+    "message": "저장된 출력 사전 설정"
+  },
+  "jobs_form_steps_reviewDelivery": {
+    "message": "전송"
+  },
+  "jobs_form_templateSource_current": {
+    "message": "현재 선택"
+  },
+  "jobs_form_templateSource_legacy": {
+    "message": "레거시 관심 목록 템플릿"
+  },
+  "jobs_form_templateSource_outputs": {
+    "message": "보고서 템플릿"
+  },
+  "jobs_form_updateOutputPreset": {
+    "message": "선택 항목 업데이트"
+  },
+  "jobs_outputLinkage_audioTextOnly": {
+    "message": "텍스트 보고서만"
+  },
+  "jobs_outputLinkage_chatbook": {
+    "message": "Chatbook에 저장"
+  },
+  "jobs_outputLinkage_email": {
+    "message": "이메일로 전송"
+  },
+  "jobs_outputLinkage_manualReports": {
+    "message": "수동/테스트 보고서만"
+  },
+  "jobs_preview_columns_reason": {
+    "message": "사유"
+  },
+  "jobs_tableAria": {
+    "message": "모니터 표"
+  },
+  "outputs_chatAbout": {
+    "message": "이 항목에 대해 채팅"
+  },
+  "runs_detail_audioRetryError": {
+    "message": "오디오를 다시 시도하지 못했습니다"
+  },
+  "runs_detail_audioRetrySkipped": {
+    "message": "오디오 재시도가 시작되지 않았습니다."
+  },
+  "runs_detail_audioRetrySuccess": {
+    "message": "오디오 재시도가 대기열에 추가되었습니다."
+  },
+  "runs_detail_audioStatusError": {
+    "message": "오디오 상태를 불러오지 못했습니다"
+  },
+  "runs_detail_context": {
+    "message": "실행 세부정보"
+  },
+  "runs_detail_deliveryRetryError": {
+    "message": "전송을 다시 시도하지 못했습니다"
+  },
+  "runs_detail_deliveryRetrySkipped": {
+    "message": "전송 재시도가 시작되지 않았습니다."
+  },
+  "runs_detail_deliveryRetrySuccess": {
+    "message": "보고서 #{{id}}의 전송 재시도를 완료했습니다."
+  },
+  "runs_detail_diagnosticsExportError": {
+    "message": "진단 정보를 다운로드하지 못했습니다"
+  },
+  "runs_detail_diagnosticsExported": {
+    "message": "진단 정보를 다운로드했습니다"
+  },
+  "runs_detail_downloadDiagnostics": {
+    "message": "진단 정보 다운로드"
+  },
+  "runs_detail_downloadTalliesCsv": {
+    "message": "집계 CSV 다운로드"
+  },
+  "runs_detail_retryDelivery": {
+    "message": "전송 다시 시도"
+  },
+  "runs_detail_talliesEmpty": {
+    "message": "내보낼 집계가 없습니다"
+  },
+  "runs_detail_talliesExportError": {
+    "message": "집계 CSV를 내보내지 못했습니다"
+  },
+  "runs_detail_talliesExported": {
+    "message": "집계 CSV를 내보냈습니다"
+  },
+  "runs_exportCsv": {
+    "message": "CSV 내보내기"
+  },
+  "runs_exportCsvWithMode": {
+    "message": "{{label}} ({{mode}})"
+  },
+  "runs_exportEmpty": {
+    "message": "내보낼 실행 기록이 없습니다"
+  },
+  "runs_exportMode_aggregate": {
+    "message": "전체 집계 요약"
+  },
+  "runs_exportMode_perRun": {
+    "message": "실행별 집계"
+  },
+  "runs_exportMode_standard": {
+    "message": "표준 CSV"
+  },
+  "runs_statusLabels_queued": {
+    "message": "대기 중"
+  },
+  "schedule_cronInvalidValueError": {
+    "message": "Cron 필드 값이 지원 범위를 벗어났습니다."
+  },
+  "schedule_hourA11y": {
+    "message": "시"
+  },
+  "schedule_intervalUnit": {
+    "message": "단위"
+  },
+  "schedule_intervalUnitA11y": {
+    "message": "간격 단위"
+  },
+  "schedule_intervalValue": {
+    "message": "간격"
+  },
+  "schedule_intervalValueA11y": {
+    "message": "간격 값"
+  },
+  "schedule_minuteA11y": {
+    "message": "분"
+  },
+  "schedule_preset_interval_description": {
+    "message": "선택한 간격으로 반복 실행합니다."
+  },
+  "schedule_preset_interval_label": {
+    "message": "N시간/N분마다"
+  },
+  "schedule_preset_weekdays_description": {
+    "message": "월요일부터 금요일까지 선택한 시간에 실행합니다."
+  },
+  "schedule_preset_weekdays_label": {
+    "message": "평일"
+  },
+  "schedule_weekdayA11y": {
+    "message": "요일"
+  },
+  "setupRequired": {
+    "message": "관심 목록은 연결된 tldw 서버를 통해 피드를 모니터링하고, 예약된 모니터를 실행하고, 보고서를 저장합니다."
+  },
+  "setupWizard_errors_sources": {
+    "message": "관심 목록 피드를 모두 만들지 못했습니다"
+  },
+  "sources_checkNow": {
+    "message": "지금 확인"
+  },
+  "sources_checkNowError": {
+    "message": "선택한 피드를 확인하지 못했습니다"
+  },
+  "sources_checkNowMultiConfirmDescription": {
+    "message": "선택한 모든 피드를 수동으로 강제 새로 고칩니다."
+  },
+  "sources_clone": {
+    "message": "복제"
+  },
+  "sources_cloneFeedAria": {
+    "message": "{{name}} 복제"
+  },
+  "sources_cloneSuccess": {
+    "message": "피드를 비활성 사본으로 복제했습니다. 검토한 후 준비되면 사용 설정하세요."
+  },
+  "sources_delete": {
+    "message": "삭제"
+  },
+  "sources_emptyInitialDescription": {
+    "message": "피드를 추가하거나 이미 구독 중인 피드를 가져오세요."
+  },
+  "sources_emptyInitialTitle": {
+    "message": "아직 피드가 없습니다"
+  },
+  "sources_form_advancedRules": {
+    "message": "고급 가져오기 및 추출 규칙"
+  },
+  "sources_form_contentSelector": {
+    "message": "콘텐츠 선택자"
+  },
+  "sources_form_contentSelectorPlaceholder": {
+    "message": "css:.article-body"
+  },
+  "sources_form_dateSelector": {
+    "message": "게시일 선택자"
+  },
+  "sources_form_dateSelectorPlaceholder": {
+    "message": "css:time"
+  },
+  "sources_form_dedupePreviewKeyLine": {
+    "message": "중복 제거 미리 보기 키: {{value}}"
+  },
+  "sources_form_discoverAuto": {
+    "message": "자동"
+  },
+  "sources_form_discoverFrontpage": {
+    "message": "첫 페이지 링크"
+  },
+  "sources_form_discoverMethod": {
+    "message": "탐색 방법"
+  },
+  "sources_form_discoverSearch": {
+    "message": "검색 제공자"
+  },
+  "sources_form_fetchErrorLine": {
+    "message": "가져오기 문제: {{value}}"
+  },
+  "sources_form_fetchModeLine": {
+    "message": "가져오기 모드: {{value}}"
+  },
+  "sources_form_fetchStatusLine": {
+    "message": "가져오기 상태: HTTP {{value}}"
+  },
+  "sources_form_guidSelector": {
+    "message": "중복 제거 식별자 XPath"
+  },
+  "sources_form_guidSelectorHelp": {
+    "message": "URL만으로는 신뢰하기 어려울 때 사용할 항목별 고정 식별자입니다(선택 사항)."
+  },
+  "sources_form_guidSelectorPlaceholder": {
+    "message": ".//@data-id"
+  },
+  "sources_form_itemSelector": {
+    "message": "항목 선택자"
+  },
+  "sources_form_itemSelectorPlaceholder": {
+    "message": "css:article"
+  },
+  "sources_form_linkSelector": {
+    "message": "링크 XPath"
+  },
+  "sources_form_linkSelectorPlaceholder": {
+    "message": ".//a/@href"
+  },
+  "sources_form_scrapeLimit": {
+    "message": "수집 항목 한도"
+  },
+  "sources_form_scrapeLimitPlaceholder": {
+    "message": "예: 20"
+  },
+  "sources_form_scrapeListUrl": {
+    "message": "목록 페이지 URL"
+  },
+  "sources_form_scrapeListUrlPlaceholder": {
+    "message": "기본값은 피드 URL입니다"
+  },
+  "sources_form_summarySelector": {
+    "message": "요약 선택자"
+  },
+  "sources_form_summarySelectorPlaceholder": {
+    "message": "css:.summary"
+  },
+  "sources_form_testSourceContext": {
+    "message": "피드 사전 점검"
+  },
+  "sources_form_titleSelector": {
+    "message": "제목 선택자"
+  },
+  "sources_form_titleSelectorPlaceholder": {
+    "message": "css:h2"
+  },
+  "sources_form_topN": {
+    "message": "상위 링크 수 한도"
+  },
+  "sources_form_topNHelp": {
+    "message": "수집 규칙이 없는 웹사이트에서 확인할 발견 링크 수를 선택하세요."
+  },
+  "sources_form_topNPlaceholder": {
+    "message": "예: 10"
+  },
+  "sources_form_validationDiagnostics": {
+    "message": "검증 진단"
+  },
+  "sources_importTooltip": {
+    "message": "OPML 파일에서 피드 가져오기(표준 RSS 리더 내보내기 형식)"
+  },
+  "sources_seen_activeBackoff": {
+    "message": "활성 ({{n}})"
+  },
+  "sources_seen_adminSection": {
+    "message": "관리자: 다른 사용자 검사"
+  },
+  "sources_seen_backoffDetails": {
+    "message": "백오프 세부정보"
+  },
+  "sources_seen_backoffStatus": {
+    "message": "백오프 상태"
+  },
+  "sources_seen_clearAll": {
+    "message": "모두 지우기 + 백오프 초기화"
+  },
+  "sources_seen_clearAllConfirm": {
+    "message": "확인한 항목을 지우고 백오프 상태도 초기화할까요?"
+  },
+  "sources_seen_clearConfirm": {
+    "message": "이 피드에서 확인한 항목을 모두 지울까요?"
+  },
+  "sources_seen_clearSeen": {
+    "message": "확인한 항목 지우기"
+  },
+  "sources_seen_consecNotModified": {
+    "message": "연속 미변경 횟수"
+  },
+  "sources_seen_deferUntil": {
+    "message": "연기 기한"
+  },
+  "sources_seen_highBackoff": {
+    "message": "높음 ({{n}})"
+  },
+  "sources_seen_latestSeen": {
+    "message": "최근 확인"
+  },
+  "sources_seen_loadUser": {
+    "message": "불러오기"
+  },
+  "sources_seen_never": {
+    "message": "없음"
+  },
+  "sources_seen_noBackoff": {
+    "message": "없음"
+  },
+  "sources_seen_recentKeys": {
+    "message": "최근 키 ({{count}})"
+  },
+  "sources_seen_resetControls": {
+    "message": "초기화 제어"
+  },
+  "sources_seen_resetError": {
+    "message": "확인 데이터를 초기화하지 못했습니다"
+  },
+  "sources_seen_seenCount": {
+    "message": "확인한 항목 수"
+  },
+  "sources_seen_targetUserId": {
+    "message": "사용자 ID"
+  },
+  "sources_tableAria": {
+    "message": "피드 표"
+  },
+  "sources_viewRuns": {
+    "message": "활동 보기"
+  },
+  "tabs_jobsTooltip": {
+    "message": "피드에서 새 콘텐츠를 확인하는 예약 작업"
+  },
+  "tabs_outputsTooltip": {
+    "message": "피드에서 생성된 보고서 및 요약"
+  },
+  "tabs_runsTooltip": {
+    "message": "모니터의 개별 실행 기록"
+  },
+  "tabs_sourcesTooltip": {
+    "message": "모니터링할 RSS 피드, 웹사이트 또는 포럼"
+  },
+  "templates_docs_snippets": {
+    "message": "스니펫"
+  },
+  "templates_docs_variables": {
+    "message": "변수"
+  },
+  "templates_latestLoadError": {
+    "message": "최신 템플릿을 불러오지 못했습니다"
+  },
+  "templates_latestLoaded": {
+    "message": "최신 템플릿 버전을 불러왔습니다"
+  },
+  "templates_loadLatest": {
+    "message": "최신 버전 불러오기"
+  },
+  "templates_loadVersion": {
+    "message": "버전 불러오기"
+  },
+  "templates_loadedVersionHint": {
+    "message": "현재 불러온 버전: v{{version}}. 저장하면 이 내용이 새 최신 버전으로 복원됩니다."
+  },
+  "templates_selectVersion": {
+    "message": "이전 버전 선택"
+  },
+  "templates_snippetBriefingSummary": {
+    "message": "브리핑 요약"
+  },
+  "templates_snippetGroupsLoop": {
+    "message": "그룹 반복"
+  },
+  "templates_unsavedDrift": {
+    "message": "현재 편집기 내용이 불러온 버전과 다릅니다."
+  },
+  "templates_versionCurrent": {
+    "message": "v{{version}} (현재)"
+  },
+  "templates_versionLoadError": {
+    "message": "템플릿 버전을 불러오지 못했습니다"
+  },
+  "templates_versionLoaded": {
+    "message": "템플릿 버전 {{version}}을(를) 불러왔습니다"
+  },
+  "templates_versionTools": {
+    "message": "버전 도구"
+  },
+  "templates_visual_tab": {
+    "message": "비주얼"
+  },
+  "jobs_outputLinkage_audioRequested": {
+    "message": "목표 {{minutes}}분 {{format}} 오디오"
+  },
+  "jobs_outputLinkage_scheduledReport": {
+    "message": "실행할 때마다 보고서에 {{outcome}} 저장"
+  },
+  "runs_exportError": {
+    "message": "활동 CSV를 내보내지 못했습니다"
+  },
+  "runs_exported": {
+    "message": "활동 CSV를 내보냈습니다"
+  },
+  "sources_emptyTableDescription": {
+    "message": "아직 피드가 없습니다. 피드를 추가하거나 OPML을 가져와 시작하세요"
+  },
+  "sources_emptyTableFiltered": {
+    "message": "현재 필터와 일치하는 피드가 없습니다"
+  },
+  "healthBar_runsSourceErrors_one": {
+    "message": "피드 오류 {{count}}건"
+  },
+  "healthBar_runsSourceErrors_other": {
+    "message": "피드 오류 {{count}}건"
+  },
+  "healthBar_runsZeroItemSourceErrors_one": {
+    "message": "업데이트 0건 피드 오류 실행 {{count}}건"
+  },
+  "healthBar_runsZeroItemSourceErrors_other": {
+    "message": "업데이트 0건 피드 오류 실행 {{count}}건"
+  },
+  "sources_checkNowMultiConfirmTitle_one": {
+    "message": "피드 {{count}}개를 지금 확인할까요?"
+  },
+  "sources_checkNowMultiConfirmTitle_other": {
+    "message": "피드 {{count}}개를 지금 확인할까요?"
+  },
+  "sources_checkNowSelectedTooltip_one": {
+    "message": "선택한 피드 {{count}}개 지금 확인"
+  },
+  "sources_checkNowSelectedTooltip_other": {
+    "message": "선택한 피드 {{count}}개 지금 확인"
+  },
+  "sources_seen_resetSuccess_one": {
+    "message": "확인한 항목 {{count}}개를 지웠습니다"
+  },
+  "sources_seen_resetSuccess_other": {
+    "message": "확인한 항목 {{count}}개를 지웠습니다"
+  },
+  "catalog_pageOf": {
+    "message": "{{pages}}페이지 중 {{page}}페이지"
+  },
+  "catalog_workspacePages": {
+    "message": "관심 목록 페이지"
+  },
+  "catalog_rulePages": {
+    "message": "규칙 페이지"
+  },
+  "jobs_preview_loadError": {
+    "message": "모니터 미리 보기를 불러올 수 없습니다."
   }
 }

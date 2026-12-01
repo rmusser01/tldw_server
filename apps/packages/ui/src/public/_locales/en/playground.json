@@ -5102,5 +5102,26 @@
   },
   "tools_images": {
     "message": "Images"
+  },
+  "drop_attachedSingle": {
+    "message": "Attached {{name}}."
+  },
+  "drop_attachedMultiple": {
+    "message": "Attached {{count}} files."
+  },
+  "drop_preparing": {
+    "message": "Preparing dropped files…"
+  },
+  "drop_extraImages": {
+    "message": "Each message supports one image. Send {{names}} separately."
+  },
+  "drop_rejected": {
+    "message": "Could not attach {{names}}."
+  },
+  "drop_overLimit": {
+    "message": "Drop {{names}} separately. Up to five files can be dropped at once."
+  },
+  "drop_busy": {
+    "message": "Wait for this drop to finish, then try {{names}} again."
   }
 }
