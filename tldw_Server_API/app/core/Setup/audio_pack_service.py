@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import platform
 import re
 import stat
@@ -113,6 +115,32 @@ def _sha256_file_hexdigest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _audio_asset_roots() -> tuple[Path, ...]:
+    """Use installation-owned model locations and any explicit operator-configured roots."""
+    roots = [
+        Path(setup_manager.get_project_root()) / "models",
+        CONFIG_ROOT / AUDIO_PACKS_DIRNAME / "assets",
+    ]
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+    except ImportError:
+        pass  # The optional hub installer is unavailable.
+    else:
+        roots.append(Path(HF_HUB_CACHE))
+    roots.extend(
+        Path(entry) for entry in os.getenv("TLDW_AUDIO_PACK_ASSET_ROOTS", "").split(os.pathsep) if entry
+    )
+    return tuple(root.expanduser().resolve() for root in roots)
+
+
+def _approved_asset_file(path: Path, roots: tuple[Path, ...]) -> Path:
+    """Resolve symlinks before opening an operator-approved local model asset."""
+    candidate = path.resolve(strict=True)
+    if not any(candidate.is_relative_to(root) for root in roots):
+        raise ValueError("Audio asset is outside the approved model directories.")
+    return candidate
+
+
 def _copy_asset_manifest(installed_assets: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [dict(entry) for entry in (installed_assets or []) if isinstance(entry, dict)]
 
@@ -124,6 +152,7 @@ def _append_issue(issues: list[str], issue_codes: list[str], code: str, message:
 
 def _calculate_asset_checksums(assets: list[dict[str, Any]]) -> dict[str, str]:
     checksums: dict[str, str] = {}
+    roots = _audio_asset_roots()
     for asset in assets:
         path_value = asset.get("path") or asset.get("asset_path")
         if not path_value:
@@ -131,7 +160,7 @@ def _calculate_asset_checksums(assets: list[dict[str, Any]]) -> dict[str, str]:
         asset_path = Path(path_value)
         if not asset_path.is_file():
             continue
-        checksums[str(asset_path)] = _sha256_file_hexdigest(asset_path)
+        checksums[str(asset_path)] = _sha256_file_hexdigest(_approved_asset_file(asset_path, roots))
     return checksums
 
 
@@ -174,11 +203,13 @@ def build_audio_pack_manifest(
         "checksums": {},
     }
 
+    asset_checksums = _calculate_asset_checksums(assets)
+    manifest["asset_checksums_sha256"] = _sha256_hexdigest(_canonical_manifest_payload(asset_checksums))
     manifest_without_checksums = dict(manifest)
     manifest_without_checksums["checksums"] = {}
     manifest["checksums"] = {
         "manifest_sha256": _sha256_hexdigest(_canonical_manifest_payload(manifest_without_checksums)),
-        "assets": _calculate_asset_checksums(assets),
+        "assets": asset_checksums,
     }
     return manifest
 
@@ -205,14 +236,17 @@ def write_audio_pack_manifest(
     )
     destination = resolve_audio_pack_path(pack_name)
     # Concurrent readers of this pack name must see one complete manifest.
-    handle = tempfile.NamedTemporaryFile(dir=destination.parent, mode="w", encoding="utf-8", delete=False)
-    temporary = Path(handle.name)
-    try:
-        with handle:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        temporary = Path(staging) / "manifest.json"
+        with temporary.open("x", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
+        try:
+            previous_mode = destination.stat().st_mode
+        except FileNotFoundError:
+            pass  # The staged file has the creating process's normal umask.
+        else:
+            temporary.chmod(stat.S_IMODE(previous_mode))
         temporary.replace(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
     return manifest
 
 
@@ -357,7 +391,13 @@ def validate_audio_pack_manifest(
     if not isinstance(asset_digests, dict):
         _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid asset checksum map.")
         asset_digests = {}
-    visited: set[Path] = set()
+    asset_map_matches = "asset_checksums_sha256" not in manifest or manifest["asset_checksums_sha256"] == (
+        _sha256_hexdigest(_canonical_manifest_payload(asset_digests))
+    )
+    if not asset_map_matches:
+        _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_CHECKSUM, "Audio asset checksum map mismatch.")
+    roots = _audio_asset_roots()
+    visited: set[str] = set()
     for asset in manifest_assets:
         if not isinstance(asset, dict):
             _append_issue(issues, issue_codes, "invalid_asset", "Manifest assets entries must be objects.")
@@ -369,30 +409,37 @@ def validate_audio_pack_manifest(
             _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid audio asset path.")
             continue
         asset_path = Path(path_value)
-        if asset_path in visited:
+        key = str(asset_path)
+        if key in visited:
             continue
-        visited.add(asset_path)
+        visited.add(key)
         try:
             mode = asset_path.stat().st_mode
-            if str(asset_path) not in asset_digests:
-                if stat.S_ISREG(mode):
-                    warnings.append(f"No checksum supplied for local asset: {asset_path}")
+            if not stat.S_ISREG(mode) and key not in asset_digests:
                 continue
             if not stat.S_ISREG(mode):
                 _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Expected a regular audio asset file.")
                 continue
-            expected = asset_digests[str(asset_path)]
+            local_file = _approved_asset_file(asset_path, roots)
+            if key not in asset_digests:
+                warnings.append(f"No checksum supplied for local asset: {asset_path}")
+                continue
+            expected = asset_digests[key]
             if not isinstance(expected, str) or not re.fullmatch("[0-9a-fA-F]{64}", expected):
                 _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid audio asset checksum.")
             elif (
                 actual_manifest_checksum == expected_manifest_checksum
-                and _sha256_file_hexdigest(asset_path) != expected.lower()
+                and asset_map_matches
+                and _sha256_file_hexdigest(local_file) != expected.lower()
             ):
                 _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_CHECKSUM, "Audio asset checksum mismatch.")
-        except FileNotFoundError:
-            warnings.append(f"Referenced asset is not present locally: {asset_path}")
-        except (OSError, ValueError):
-            _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Could not verify local audio asset.")
+        except OSError as exc:
+            if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+                warnings.append(f"Referenced asset is not present locally: {asset_path}")
+            else:
+                _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Could not verify local audio asset.")
+        except ValueError:
+            _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Invalid or unapproved audio asset path.")
 
     selection_key = manifest.get("selection_key") if isinstance(manifest.get("selection_key"), str) else None
     if not selection_key and isinstance(bundle_id, str) and isinstance(resource_profile, str):
