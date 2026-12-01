@@ -15,7 +15,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
 NOTE_STUDIO_RENDER_VERSION = 1
 _CUE_SECTION_TITLES = {"cue", "cues", "key questions", "questions"}
 _SUMMARY_SECTION_TITLES = {"summary", "summaries"}
-_FENCE = re.compile(r"^ {0,3}(?P<bullet>[-*] {1,4})?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
+_FENCE = re.compile(r"^ {0,3}(?P<bullet>[-*+] {1,4})?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
 _DEFAULT_SECTION_TITLES = {
     "cue": "Key Questions",
     "notes": "Notes",
@@ -287,14 +287,18 @@ def _parse_studio_markdown(markdown: str) -> tuple[str | None, list[tuple[str, l
 def _markdown_lines(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
     """Yield original lines and whether Markdown treats them as literal code."""
     fence = ""
+    item_indent = ""
     for line in lines:
-        marker = _FENCE.match(line)
+        # Accept closers relative to the list item and Studio's existing flat cue rendering.
+        marker = _FENCE.match(line.removeprefix(item_indent))
         if fence:
             if marker and not marker["bullet"] and marker["run"].startswith(fence) and not marker["info"].strip():
                 fence = ""
+                item_indent = ""
             yield line, True
         elif marker and (marker["run"][0] == "~" or "`" not in marker["info"]):
             fence = marker["run"]
+            item_indent = " " * marker.start("run") if marker["bullet"] else ""
             yield line, not marker["bullet"]
         else:
             yield line, line.expandtabs(4).startswith("    ")
@@ -415,7 +419,7 @@ def _parse_bullet_items(lines: list[str]) -> list[str]:
             current_item = line if current_item is None else f"{current_item}\n{line}"
             continue
         stripped = line.strip()
-        if stripped.startswith("- ") or stripped.startswith("* "):
+        if stripped.startswith(("- ", "* ", "+ ")):
             if current_item is not None:
                 items.append(current_item.rstrip("\n"))
             current_item = line.lstrip()[2:]

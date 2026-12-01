@@ -589,6 +589,32 @@ def test_regenerate_preserves_intro_and_literal_heading_lines(client_with_notes_
 
 
 @_NATIVE
+@pytest.mark.parametrize("bullet", ["-", "*", "+"])
+def test_list_item_fences_keep_section_and_cue_boundaries(client_with_notes_studio_db, bullet):
+    client = client_with_notes_studio_db
+    note = _derive_for_edit(client)
+    url = f"/api/v1/notes/{note['id']}/studio"
+    cue_code = "~~~text\n  ## cue example\n  - literal bullet\n  ~~~"
+    notes = (
+        f"Examples\n\n{bullet} ```md\n  ## note example\n  ```"
+        f"\n\n  {bullet} ~~~text\n    ## indented example\n    ~~~\n\nAfter the list."
+    )
+    suffix = f"\n\n## Notes\n\n{notes}\n\n## Summary\n\nKeep this section."
+    authored = f"# Study\n\n## Key Questions\n\n- Before\n{bullet} {cue_code}\n* After{suffix}"
+    canonical = f"# Study\n\n## Key Questions\n\n- Before\n- {cue_code}\n- After{suffix}"
+    for edit in ({"current_markdown": authored}, {}):
+        response = client.post(f"{url}/regenerate", json={"expected_version": note["version"], **edit})
+        assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+        saved = client.get(url).json()
+        sections = saved["studio_document"]["payload_json"]["sections"]
+        assert [section["id"] for section in sections] == ["cue-1", "notes-1", "summary-1"]  # nosec B101 - pytest assertion
+        assert sections[0]["items"] == ["Before", cue_code, "After"]  # nosec B101 - pytest assertion
+        assert sections[1]["content"] == notes  # nosec B101 - pytest assertion
+        note = saved["note"]
+        assert note["content"] == canonical  # nosec B101 - pytest assertion
+
+
+@_NATIVE
 def test_inserted_preamble_keeps_an_existing_introduction_and_its_diagram(client_with_notes_studio_db):
     client = client_with_notes_studio_db
     note = _derive_for_edit(client)

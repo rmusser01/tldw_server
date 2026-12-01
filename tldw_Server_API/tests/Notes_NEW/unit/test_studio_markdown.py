@@ -167,6 +167,23 @@ def test_cues_keep_standalone_code_and_prose_after_a_fence():
     assert render_studio_markdown(payload) == edited  # nosec B101 - pytest assertion
 
 
+def test_list_fence_closers_respect_the_item_indentation():
+    options = {"template_type": "lined", "handwriting_mode": "off"}
+    for bullet, fence, leading, padding, closing_indent in product(
+        "-*+", ("```", "~~~"), range(4), range(1, 5), range(4)
+    ):
+        prefix = " " * leading + bullet + " " * padding
+        indent = " " * len(prefix)
+        block = (
+            f"{prefix}{fence}md\n{indent}## literal\n{indent}    {fence}\n"
+            f"{indent}## still literal\n{indent}{' ' * closing_indent}{fence}"
+        )
+        markdown = f"# Study\n\n## Notes\n\n{block}\n\n## Summary\n\nKeep"
+        parsed = studio_payload_from_markdown(markdown, **options)
+        assert [section["title"] for section in parsed["sections"]] == ["Notes", "Summary"]  # nosec B101 - pytest assertion
+        assert render_studio_markdown(parsed) == markdown  # nosec B101 - pytest assertion
+
+
 def test_rendered_cue_item_boundaries_can_be_read_without_an_existing_sidecar():
     item_shapes = ("Why?", "    ## indented", "```md\n## literal\n```", "~~~\n- literal\n~~~")
     for length in range(2, 7):
