@@ -12311,6 +12311,7 @@ for _persona_state_store_method in (
     "_require_active_persona_profile_owner",
     "_normalize_persona_exemplar_tone",
     "create_persona_exemplar",
+    "import_persona_exemplars",
     "get_persona_exemplar",
     "list_persona_exemplars",
     "update_persona_exemplar",
