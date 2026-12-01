@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.exceptions import (
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError
@@ -8708,36 +8709,64 @@ class CollectionsDatabase:
         res = self.backend.execute(q, (_utcnow_iso(), consumer_name, lease_owner_id))
         return bool(res.rowcount and res.rowcount > 0)
 
+    def _output_purge_condition(
+        self, backend_type: BackendType, now_iso: str, soft_deleted_grace_days: int | None,
+    ) -> tuple[str, tuple]:
+        """Build an owner-scoped condition for retention or for the soft-delete grace period."""
+        cutoff = parse_iso_utc(now_iso)
+        if cutoff is None:
+            raise ValueError("Invalid output purge time")
+        column = "retention_until"
+        scope = "user_id = ?"
+        if soft_deleted_grace_days is not None:
+            column = "deleted_at"
+            scope += " AND deleted = TRUE"
+            try:
+                cutoff -= timedelta(days=soft_deleted_grace_days)
+            except OverflowError:
+                if soft_deleted_grace_days > 0:
+                    return "FALSE", ()
+                cutoff = datetime.max.replace(tzinfo=timezone.utc)
+
+        if backend_type == BackendType.POSTGRESQL:
+            # Outputs store ISO text. The PG 13+ silent ISO parser validates historic
+            # input before casting. Normalize compact offsets and Python's six-digit
+            # precision. Naive dates are UTC whatever the serving session's time zone.
+            due = rf"""(
+                SELECT CASE WHEN stamp ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}([T ]|$)'
+                      AND jsonb_path_query_first(to_jsonb(stamp), '$.datetime()', '{{}}', TRUE) IS NOT NULL
+                    THEN CASE WHEN substr(stamp, 11) ~ '[Zz+-]' THEN stamp::timestamptz
+                              ELSE stamp::timestamp AT TIME ZONE 'UTC' END
+                    END
+                FROM (VALUES (regexp_replace(regexp_replace(btrim({column}),
+                    '([.][0-9]{{6}})[0-9]+', '\1'), '([+-][0-9]{{2}})([0-9]{{2}})$', '\1:\2'))) AS input(stamp)
+            ) BETWEEN TIMESTAMPTZ '0001-01-01 00:00:00+00' AND ?::timestamptz"""  # nosec B608 - internal column only
+        else:
+            # SQLite's julianday() rounds fractional seconds to milliseconds.
+            due = f"tldw_utc_iso({column}) <= ?"
+        return f"{scope} AND {column} IS NOT NULL AND {due}", (self.user_id, cutoff.isoformat(timespec="microseconds"))
+
+    def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
+        """List retained outputs due by now, or aged soft deletions when given a grace period."""
+        backend = self.backend
+        condition, params = self._output_purge_condition(backend.backend_type, now_iso, soft_deleted_grace_days)
+        rows = backend.execute(
+            f"SELECT id, storage_path FROM outputs WHERE {condition}", params,  # nosec B608 - fixed internal predicates
+        ).rows
+        return {int(row["id"]): row["storage_path"] for row in rows}
+
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""
         now = _utcnow_iso()
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            r1 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until::timestamptz <= ?",
-                (self.user_id, now),
-            )
-            try:
-                r2 = self.backend.execute(
-                    "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND (NOW() - deleted_at::timestamptz) >= INTERVAL '30 days'",
-                    (self.user_id,),
-                )
-                return int((r1.rowcount or 0) + (r2.rowcount or 0))
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                return int(r1.rowcount or 0)
-        # Hard delete those with retention_until past
-        r1 = self.backend.execute(
-            "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (self.user_id, now),
-        )
-        # Soft-deleted older than 30 days
+        backend = self.backend
+        condition, params = self._output_purge_condition(backend.backend_type, now, None)
+        retained = backend.execute(f"DELETE FROM outputs WHERE {condition}", params)  # nosec B608
         try:
-            r2 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= 30",
-                (self.user_id, now),
-            )
-            return int((r1.rowcount or 0) + (r2.rowcount or 0))
+            condition, params = self._output_purge_condition(backend.backend_type, now, 30)
+            deleted = backend.execute(f"DELETE FROM outputs WHERE {condition}", params)  # nosec B608
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return int(r1.rowcount or 0)
+            return int(retained.rowcount or 0)
+        return int((retained.rowcount or 0) + (deleted.rowcount or 0))
 
     # ------------------------
     # File artifacts API

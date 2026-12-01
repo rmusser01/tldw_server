@@ -27,6 +27,7 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, resolve_user_id_for_request, User
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.services.outputs_service import (
     _build_output_filename,
     _ingest_output_to_media_db,
@@ -860,7 +861,7 @@ async def purge_outputs(
         error_status=500,
         invalid_detail="invalid user_id",
     )
-    now = datetime.utcnow().replace(microsecond=0).isoformat()
+    now = utc_now_iso()
     ids: set[int] = set()
     paths: dict[int, str] = {}
 
