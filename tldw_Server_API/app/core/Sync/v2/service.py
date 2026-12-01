@@ -197,7 +197,7 @@ if TYPE_CHECKING:
         PublicationSourceRow,
     )
 
-from .store import PersonalContextAuthorityScan, SyncV2Store
+from .store import PersonalContextAuthorityScan, SyncRetentionAcknowledgments, SyncV2Store
 
 SYNC_PULL_TOKEN_MAX_ENCODED_BYTES = 32_768
 SYNC_PULL_TOKEN_MAX_DECODED_BYTES = 24_576
@@ -3503,13 +3503,7 @@ class SyncV2Service:
         pinned_cursors = {item.server_cursor for item in pinned_envelopes}
         seen_cursors = {item.server_cursor for item in envelopes}
         envelopes.extend(item for item in pinned_envelopes if item.server_cursor not in seen_cursors)
-        restore_window_blocked = self._retention_restore_window_active(
-            active_devices,
-            offline_restore_window_seconds,
-        )
-        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
-        candidates: list[SyncRetentionCandidate] = []
-
+        envelope_candidates: list[tuple[SyncEnvelope, str]] = []
         for envelope in envelopes:
             if envelope.domain not in selected_domains:
                 continue
@@ -3520,8 +3514,28 @@ class SyncV2Service:
             if envelope.server_cursor in pinned_cursors:
                 # Preserve informational pins without inventing eligible compaction work.
                 candidate_type = candidate_type or "conflict_pin"
-            if candidate_type is None:
-                continue
+            if candidate_type is not None:
+                envelope_candidates.append((envelope, candidate_type))
+
+        remaining = scan_limit - len(envelopes) if "attachment.ref" in selected_domains else 0
+        bindings = self._retention_unreleased_bindings(dataset, remaining)
+        blobs = self._retention_blob_page(dataset.dataset_id, remaining - len(bindings))
+        acknowledgments = self.store.retention_acknowledgments(
+            dataset,
+            domain_versions={
+                (envelope.domain, envelope.adapter_version) for envelope, _ in envelope_candidates
+            },
+            bindings=bindings,
+            blobs=blobs,
+        )
+        restore_window_blocked = self._retention_restore_window_active(
+            active_devices,
+            offline_restore_window_seconds,
+        )
+        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
+        candidates: list[SyncRetentionCandidate] = []
+
+        for envelope, candidate_type in envelope_candidates:
             blockers: list[str] = []
             if envelope.server_cursor in pinned_cursors:
                 blockers.append("retention_conflict_pinned")
@@ -3544,7 +3558,7 @@ class SyncV2Service:
             if workspace_ack_scope_blocked:
                 blockers.append("retention_workspace_ack_scope_unknown")
             unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset_id,
+                acknowledgments=acknowledgments,
                 domain=envelope.domain,
                 adapter_version=envelope.adapter_version,
                 server_sequence=envelope.server_sequence,
@@ -3580,30 +3594,31 @@ class SyncV2Service:
                 )
             )
 
-        remaining_budget = scan_limit - len(envelopes)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            binding_candidates = self._retention_binding_release_candidates(
+        candidates.extend(
+            self._retention_binding_release_candidate(
                 dataset=dataset,
+                binding=binding,
+                acknowledgments=acknowledgments,
                 active_devices=active_devices,
                 audit_mode=audit_mode,
                 restore_window_blocked=restore_window_blocked,
                 minimum_envelope_age_seconds=minimum_envelope_age_seconds,
                 minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                limit=remaining_budget,
             )
-            candidates.extend(binding_candidates)
-            remaining_budget -= len(binding_candidates)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            candidates.extend(
-                self._retention_blob_candidates(
-                    dataset=dataset,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    limit=remaining_budget,
-                )
+            for binding in bindings
+        )
+        candidates.extend(
+            self._retention_blob_candidate(
+                dataset=dataset,
+                blob=blob,
+                acknowledgments=acknowledgments,
+                active_devices=active_devices,
+                audit_mode=audit_mode,
+                restore_window_blocked=restore_window_blocked,
+                minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
             )
+            for blob in blobs
+        )
 
         blocker_counts = _retention_blocker_counts(candidates)
         return SyncRetentionDryRunResult(
@@ -8687,13 +8702,18 @@ class SyncV2Service:
                     active_devices,
                     offline_restore_window_seconds,
                 )
+                envelopes = {
+                    candidate.server_sequence: guarded.get_envelope_by_server_cursor(candidate.server_sequence)
+                    for candidate in domain_candidates
+                    if candidate.server_sequence is not None
+                }
+                acknowledgments = guarded.retention_acknowledgments(
+                    dataset,
+                    domain_versions={(domain, env.adapter_version) for env in envelopes.values() if env},
+                )
                 revalidated: list[SyncRetentionCandidate] = []
                 for candidate in domain_candidates:
-                    envelope = (
-                        guarded.get_envelope_by_server_cursor(candidate.server_sequence)
-                        if candidate.server_sequence is not None
-                        else None
-                    )
+                    envelope = envelopes.get(candidate.server_sequence) if candidate.server_sequence is not None else None
                     current_head = (
                         guarded.get_current_head(
                             dataset.dataset_id,
@@ -8748,12 +8768,11 @@ class SyncV2Service:
                         if self._retention_workspace_ack_scope_blocked(dataset):
                             blockers.append("retention_workspace_ack_scope_unknown")
                         unacknowledged = self._retention_unacknowledged_devices(
-                            dataset_id=dataset.dataset_id,
+                            acknowledgments=acknowledgments,
                             domain=domain,
                             adapter_version=envelope.adapter_version,
                             server_sequence=envelope.server_sequence,
                             active_devices=active_devices,
-                            store=guarded,
                         )
                         if unacknowledged:
                             blockers.append("retention_unacknowledged_device")
@@ -8923,6 +8942,7 @@ class SyncV2Service:
                 revalidated = self._retention_binding_release_candidate(
                     dataset=current_dataset,
                     binding=binding,
+                    acknowledgments=guarded.retention_acknowledgments(current_dataset, bindings=[binding]),
                     active_devices=current_devices,
                     audit_mode=False,
                     restore_window_blocked=self._retention_restore_window_active(
@@ -9002,6 +9022,7 @@ class SyncV2Service:
                 revalidated = self._retention_blob_candidate(
                     dataset=current_dataset,
                     blob=blob,
+                    acknowledgments=guarded.retention_acknowledgments(current_dataset, blobs=[blob]),
                     active_devices=active_devices,
                     audit_mode=False,
                     restore_window_blocked=(
@@ -9160,89 +9181,43 @@ class SyncV2Service:
     def _retention_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         domain: SyncDomain,
         adapter_version: int,
         server_sequence: int,
         active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            if not _device_supports_adapter_version(
-                device,
-                domain,
-                adapter_version,
-            ):
-                continue
-            ack = active_store.get_device_domain_ack(
-                dataset_id,
-                device.device_id,
-                domain,
-                adapter_version=adapter_version,
-            )
-            if ack is None or ack.through_server_sequence < server_sequence:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        return [
+            device.device_id
+            for device in active_devices
+            if _device_supports_adapter_version(device, domain, adapter_version)
+            and acknowledgments.through_sequences.get((device.device_id, domain, adapter_version), -1)
+            < server_sequence
+        ]
 
-    def _retention_blob_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+    def _retention_blob_page(self, dataset_id: str, limit: int) -> list[SyncBlobObject]:
+        blobs: list[SyncBlobObject] = []
         for status in ("deleting", "available"):
-            remaining = limit - len(candidates)
+            remaining = limit - len(blobs)
             if remaining <= 0:
                 break
-            for blob in active_store.list_blob_objects_for_dataset_page(
-                dataset.dataset_id,
-                status=status,
-                limit=remaining,
-            ):
-                candidates.append(
-                    self._retention_blob_candidate(
-                        dataset=dataset,
-                        blob=blob,
-                        active_devices=active_devices,
-                        audit_mode=audit_mode,
-                        restore_window_blocked=restore_window_blocked,
-                        minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                        store=active_store,
-                    )
-                )
-        return candidates
+            blobs.extend(
+                self.store.list_blob_objects_for_dataset_page(dataset_id, status=status, limit=remaining)
+            )
+        return blobs
 
-    def _retention_binding_release_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_envelope_age_seconds: int,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        """Return a bounded keyset scan of unreleased binding candidates."""
+    def _retention_unreleased_bindings(
+        self, dataset: SyncDataset, limit: int
+    ) -> list[SyncAttachmentRevisionBinding]:
+        """Return a bounded keyset scan of unreleased bindings."""
 
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+        bindings: list[SyncAttachmentRevisionBinding] = []
         after_cursor = 0
         after_attachment_id = ""
         after_attachment_revision = 0
-        while len(candidates) < limit:
-            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(candidates))
-            bindings = active_store.list_unreleased_attachment_revision_bindings(
+        while len(bindings) < limit:
+            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(bindings))
+            page = self.store.list_unreleased_attachment_revision_bindings(
                 dataset.dataset_id,
                 owner_user_id=dataset.owner_user_id,
                 after_establishing_server_cursor=after_cursor,
@@ -9250,34 +9225,21 @@ class SyncV2Service:
                 after_attachment_revision=after_attachment_revision,
                 limit=page_limit,
             )
-            if not bindings:
+            bindings.extend(page)
+            if len(page) < page_limit:
                 break
-            candidates.extend(
-                self._retention_binding_release_candidate(
-                    dataset=dataset,
-                    binding=binding,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_envelope_age_seconds=minimum_envelope_age_seconds,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    store=active_store,
-                )
-                for binding in bindings
-            )
-            last = bindings[-1]
+            last = page[-1]
             after_cursor = last.establishing_server_cursor
             after_attachment_id = last.attachment_id
             after_attachment_revision = last.attachment_revision
-            if len(bindings) < page_limit:
-                break
-        return candidates
+        return bindings
 
     def _retention_binding_release_candidate(
         self,
         *,
         dataset: SyncDataset,
         binding: SyncAttachmentRevisionBinding,
+        acknowledgments: SyncRetentionAcknowledgments,
         active_devices: Sequence[SyncDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
@@ -9357,12 +9319,11 @@ class SyncV2Service:
         blob: SyncBlobObject | None = None
         if not current_live:
             ref_unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding.establishing_server_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if ref_unacknowledged:
                 blockers.append("retention_blob_ref_unacknowledged")
@@ -9384,13 +9345,12 @@ class SyncV2Service:
                 elif blob.status not in {"available", "deleted"}:
                     blockers.append("retention_blob_repair_pending")
                 blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-                    dataset_id=dataset.dataset_id,
+                    acknowledgments=acknowledgments,
                     attachment_id=binding.attachment_id,
                     blob_id=binding.resolved_blob_id,
                     payload_hash=binding.blob_hash,
                     adapter_version=2,
                     active_devices=required_devices,
-                    store=active_store,
                 )
                 if blob_unacknowledged:
                     blockers.append("retention_blob_unverified_by_device")
@@ -9419,6 +9379,7 @@ class SyncV2Service:
         *,
         dataset: SyncDataset,
         blob: SyncBlobObject,
+        acknowledgments: SyncRetentionAcknowledgments,
         active_devices: Sequence[SyncDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
@@ -9503,12 +9464,11 @@ class SyncV2Service:
             blockers.append("retention_blob_binding_invalid")
         ref_unacknowledged = (
             self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if adapter_version == 2
             and binding_valid
@@ -9518,13 +9478,12 @@ class SyncV2Service:
         if ref_unacknowledged:
             blockers.append("retention_blob_ref_unacknowledged")
         blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-            dataset_id=dataset.dataset_id,
+            acknowledgments=acknowledgments,
             attachment_id=blob.attachment_id,
             blob_id=blob.blob_id,
             payload_hash=blob.payload_hash,
             adapter_version=adapter_version,
             active_devices=required_devices,
-            store=active_store,
         )
         if blob_unacknowledged:
             blockers.append("retention_blob_unverified_by_device")
@@ -9780,35 +9739,18 @@ class SyncV2Service:
     def _retention_blob_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         attachment_id: str,
         blob_id: str,
         payload_hash: str,
         adapter_version: int,
         active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            summary = active_store.list_device_acknowledgments(
-                dataset_id,
-                device.device_id,
-            )
-            acknowledged = (
-                any(
-                    ack.blob_id == blob_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_id_acks
-                )
-                if adapter_version == 2
-                else any(
-                    ack.attachment_id == attachment_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_acks
-                )
-            )
-            if not acknowledged:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        item_id = blob_id if adapter_version == 2 else attachment_id
+        return [
+            device.device_id for device in active_devices
+            if acknowledgments.blob_hashes.get((device.device_id, item_id, adapter_version)) != payload_hash
+        ]
 
     def _retention_window_active(
         self,

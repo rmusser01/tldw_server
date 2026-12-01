@@ -165,6 +165,14 @@ _NOTES_TASK_LOCAL_UNBOUND_DATASET_ID = "local-unbound"
 
 
 @dataclass(frozen=True, slots=True)
+class SyncRetentionAcknowledgments:
+    """Watermarks and verified digests for one scoped retention decision."""
+
+    through_sequences: dict[tuple[str, str, int], int]
+    blob_hashes: dict[tuple[str, str, int], str]
+
+
+@dataclass(frozen=True, slots=True)
 class PersonalContextHistoryShredReceipt:
     """Content-free proof that one old Personal Context generation was scrubbed."""
 
@@ -5397,6 +5405,82 @@ class SyncDatabase:
                 )
             )
         return _device_blob_id_ack_from_row(row)
+
+    def retention_acknowledgments(
+        self,
+        dataset_id: str,
+        owner_user_id: str,
+        *,
+        domain_versions: set[tuple[SyncDomain, int]],
+        attachment_ids: set[str],
+        blob_ids: set[str],
+        connection: Any | None = None,
+    ) -> SyncRetentionAcknowledgments:
+        """Read only the selected evidence at one native statement snapshot."""
+
+        snapshot = SyncRetentionAcknowledgments({}, {})
+        keys = [
+            *(("domain", domain, version) for domain, version in domain_versions),
+            *(("blob", attachment_id, 1) for attachment_id in attachment_ids),
+            *(("blob", blob_id, 2) for blob_id in blob_ids),
+        ]
+        if not keys:
+            return snapshot
+
+        # One bound JSON array avoids driver parameter limits on large scan pages.
+        if self.backend_type == BackendType.POSTGRESQL:
+            key_rows = """
+                SELECT value->>0, value->>1, CAST(value->>2 AS INTEGER)
+                FROM jsonb_array_elements(CAST(? AS jsonb))
+            """
+        else:
+            key_rows = """
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]') FROM json_each(?)
+            """
+        query = """
+            WITH devices(dataset_id, device_id) AS (
+                SELECT s.dataset_id, d.device_id
+                FROM sync_datasets s JOIN sync_devices d ON d.user_id = s.owner_user_id
+                WHERE s.dataset_id = ? AND s.owner_user_id = ?
+                  AND COALESCE(NULLIF(d.status, ''), 'active') = 'active' AND d.revoked_at IS NULL
+            ), wanted(kind, item, version) AS (KEY_ROWS)
+            SELECT 'domain' AS kind, device_id, domain AS item, adapter_version AS version,
+                   through_server_sequence, NULL AS payload_hash
+            FROM sync_device_adapter_domain_acks
+            WHERE (dataset_id, device_id) IN (SELECT * FROM devices)
+              AND (domain, adapter_version) IN (SELECT item, version FROM wanted WHERE kind = 'domain')
+            UNION ALL
+            SELECT 'domain', device_id, domain, 1, through_server_sequence, NULL
+            FROM sync_device_domain_acks
+            WHERE (dataset_id, device_id) IN (SELECT * FROM devices)
+              AND domain IN (SELECT item FROM wanted WHERE kind = 'domain' AND version = 1)
+            UNION ALL
+            SELECT 'blob', device_id, attachment_id, 1, NULL, payload_hash
+            FROM sync_device_blob_acks
+            WHERE (dataset_id, device_id) IN (SELECT * FROM devices)
+              AND attachment_id IN (SELECT item FROM wanted WHERE kind = 'blob' AND version = 1)
+            UNION ALL
+            SELECT 'blob', device_id, blob_id, 2, NULL, payload_hash
+            FROM sync_device_blob_id_acks
+            WHERE (dataset_id, device_id) IN (SELECT * FROM devices)
+              AND blob_id IN (SELECT item FROM wanted WHERE kind = 'blob' AND version = 2)
+            """
+        rows = self.execute(
+            query.replace("KEY_ROWS", key_rows),
+            (dataset_id, owner_user_id, json.dumps(keys)),
+            connection=connection,
+        ).rows
+        for row in rows:
+            key = (row["device_id"], row["item"], row["version"])
+            if row["kind"] == "domain":
+                # Either the historical v1 or versioned watermark may be ahead.
+                snapshot.through_sequences[key] = max(
+                    row["through_server_sequence"], snapshot.through_sequences.get(key, -1)
+                )
+            else:
+                snapshot.blob_hashes[key] = row["payload_hash"]
+        return snapshot
 
     def list_device_acknowledgments(
         self,

@@ -12,6 +12,7 @@ from typing import Any, Literal
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
+    SyncRetentionAcknowledgments,
 )
 
 from .errors import SyncStoreError
@@ -567,6 +568,30 @@ class SyncV2Store:
     ) -> SyncDeviceBlobIdAck:
         return self.db.upsert_device_blob_id_ack(
             acknowledgment,
+            connection=self._connection,
+        )
+
+    def retention_acknowledgments(
+        self,
+        dataset: SyncDataset,
+        *,
+        domain_versions: set[tuple[SyncDomain, int]] | None = None,
+        bindings: Sequence[SyncAttachmentRevisionBinding] = (),
+        blobs: Sequence[SyncBlobObject] = (),
+    ) -> SyncRetentionAcknowledgments:
+        """Snapshot the current page's evidence on this store's guarded connection."""
+
+        versions = set(domain_versions or ())
+        available = [blob for blob in blobs if blob.status == "available"]
+        if bindings or available:
+            versions.add(("attachment.ref", 2))
+        return self.db.retention_acknowledgments(
+            dataset.dataset_id,
+            dataset.owner_user_id,
+            domain_versions=versions,
+            attachment_ids={blob.attachment_id for blob in available},
+            blob_ids={blob.blob_id for blob in available}
+            | {binding.resolved_blob_id for binding in bindings if binding.resolved_blob_id is not None},
             connection=self._connection,
         )
 
