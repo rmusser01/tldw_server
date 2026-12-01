@@ -329,13 +329,8 @@ def test_collections_database_refreshes_shared_backend_after_cache_rotation(monk
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
     monkeypatch.setattr(collections_db, "load_comprehensive_config", lambda: _make_config("pw1", "prefer"))
     monkeypatch.setattr(collections_db, "get_content_backend", lambda _cfg: holder["backend"])
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "ensure_schema", lambda self: None)
-    monkeypatch.setattr(collections_db, "ensure_tag_identity", lambda *_args: None)
-    monkeypatch.setattr(
-        collections_db.CollectionsDatabase,
-        "_seed_watchlists_output_templates",
-        lambda self: None,
-    )
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     monkeypatch.setattr(
         collections_db,
         "prepare_backend_statement",
@@ -366,7 +361,8 @@ def test_collections_database_keeps_existing_shared_backend_when_refresh_falls_b
         return sqlite_fallback, False
 
     monkeypatch.setattr(collections_db.CollectionsDatabase, "_resolve_backend", fake_resolve)
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     monkeypatch.setattr(
         collections_db,
         "prepare_backend_statement",
@@ -397,7 +393,6 @@ def test_collections_database_keeps_previous_backend_when_rotated_bootstrap_fail
         "_resolve_backend",
         lambda self: (holder["backend"], True),
     )
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
 
     def fail_bootstrap(self, backend) -> None:
         if backend is new_backend:
@@ -466,7 +461,8 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
         "_resolve_backend",
         lambda self: (holder["backend"], True),
     )
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
 
     db = collections_db.CollectionsDatabase(user_id="1")
 
@@ -738,13 +734,12 @@ def test_collections_database_reruns_bootstrap_when_shared_backend_target_change
     monkeypatch.setattr(collections_db, "get_content_backend", lambda _cfg: holder["backend"])
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "ensure_schema",
-        lambda self: schema_calls.append(self._backend.label),
+        "_migrate_postgres_schema",
+        lambda self, backend: schema_calls.append(backend.label),
     )
-    monkeypatch.setattr(collections_db, "ensure_tag_identity", lambda *_args: None)
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "_seed_watchlists_output_templates",
+        "_initialize_owner_data",
         lambda self: seed_calls.append(self._backend.label),
     )
     monkeypatch.setattr(
@@ -767,6 +762,8 @@ def test_collections_database_bootstrap_runs_once_per_shared_target_across_insta
 ) -> None:
     shared_backend = _FakeBackend(label="shared")
     bootstrap_calls: list[str] = []
+    owners: list[str] = []
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: owners.append(self.user_id))
 
     monkeypatch.setattr(collections_db.CollectionsDatabase, "_bootstrapped_backend_targets", set())
     monkeypatch.setattr(
@@ -776,13 +773,15 @@ def test_collections_database_bootstrap_runs_once_per_shared_target_across_insta
     )
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "_run_backend_bootstrap",
-        lambda self: bootstrap_calls.append(self._backend_target_key(self._backend) or "<none>"),
+        "_migrate_postgres_schema",
+        lambda self, backend: bootstrap_calls.append(self._backend_target_key(backend) or "<none>"),
     )
 
     _ = collections_db.CollectionsDatabase(user_id="1")
     _ = collections_db.CollectionsDatabase(user_id="1")
 
+    _ = collections_db.CollectionsDatabase(user_id="2")
+    assert owners == ["1", "1", "2"]  # nosec B101
     assert bootstrap_calls == [collections_db.CollectionsDatabase._backend_target_key(shared_backend)]  # nosec B101 -- Pytest asserts the updated real contract.
 
 
