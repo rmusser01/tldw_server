@@ -609,7 +609,8 @@ describe("background proxy web token refresh", () => {
 
     // The sign-out ends the session that was refused and no other: not another user's, not the same user
     // id's on another server, and not a newer sign-in of the same account (the owner unlocked in another tab
-    // while this answer was on its way). The first case is a guard that passed before the change too.
+    // while this answer was on its way). Guards: all three pass on the handler from before this branch too;
+    // they fail when the comparison of the stored tokens with the refused ones is taken away.
     it.each([
       ["another user", "https://api.example.com", jwtForUser(43)],
       ["the same user id on another server", "https://other.example.com", jwtForUser(42)],
