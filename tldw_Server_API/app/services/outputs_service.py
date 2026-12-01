@@ -71,63 +71,6 @@ def _normalize_template_syntax(template_str: str) -> str:
     return out
 
 
-def _extract_output_byte_size(metadata_json: str | None) -> int | None:
-    if not metadata_json:
-        return None
-    try:
-        payload = json.loads(metadata_json)
-    except _OUTPUTS_JSON_PARSE_EXCEPTIONS:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    raw = payload.get("byte_size")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value >= 0 else None
-
-
-def _sum_audiobook_output_bytes_for_ids(cdb, user_id: int, ids: list[int]) -> int:
-    if not ids:
-        return 0
-    placeholders = ",".join(["?"] * len(ids))
-    total_bytes = 0
-    try:
-        rows = cdb.backend.execute(
-            f"SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([user_id] + list(ids)),
-        ).rows
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-        logger.warning("outputs_service: audiobook quota lookup failed: {}", exc)
-        return 0
-    outputs_dir = _outputs_dir_for_user(user_id)
-    for row in rows:
-        record = row if isinstance(row, dict) else {
-            "type": row[1],
-            "metadata_json": row[2],
-            "storage_path": row[3],
-            "deleted": row[4],
-        }
-        if int(record.get("deleted") or 0) != 0:
-            continue
-        type_value = record.get("type") or ""
-        if not str(type_value).startswith("audiobook_"):
-            continue
-        size_bytes = _extract_output_byte_size(record.get("metadata_json"))
-        if size_bytes is None:
-            try:
-                size_bytes = (outputs_dir / str(record.get("storage_path") or "")).stat().st_size
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                logger.warning("outputs_service: failed to stat output for quota: {}", exc)
-                continue
-        if size_bytes:
-            total_bytes += size_bytes
-    return total_bytes
-
-
 def render_output_template(template_str: str, context: dict[str, Any]) -> str:
     """Render output templates with a shared sandbox and normalization."""
     try:
@@ -582,53 +525,23 @@ def find_outputs_to_purge(
     Combines retention-based and aged soft-deleted selections.
     """
     paths: dict[int, str] = {}
-    # Retention-based candidates
     if include_retention:
         try:
-            cur = cdb.backend.execute(
-                "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-                (cdb.user_id, now_iso),
-            )
-            for row in cur.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-            logger.warning(f"outputs_service.purge: retention scan failed: {e}")
-    # Soft-deleted grace candidates
+            paths.update(cdb.list_due_output_paths(now_iso=now_iso))
+        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+            logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: retention scan failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (cdb.user_id, now_iso, soft_deleted_grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-        logger.warning(f"outputs_service.purge: soft-deleted scan failed: {e}")
+        paths.update(cdb.list_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
+    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: soft-deleted scan failed")
     return paths
 
 
 def delete_outputs_by_ids(cdb, user_id: int, ids: list[int]) -> int:
-    """Delete output rows by IDs for a user. Returns number of IDs requested (best-effort)."""
-    if not ids:
-        return 0
-    placeholders = ",".join(["?"] * len(ids))
-    audiobook_bytes = _sum_audiobook_output_bytes_for_ids(cdb, user_id, ids)
-    try:
-        cdb.backend.execute(
-            f"DELETE FROM outputs WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([user_id] + list(ids)),
-        )
-        if audiobook_bytes:
-            try:
-                cdb.update_audiobook_output_usage(-audiobook_bytes)
-            except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-                logger.warning("outputs_service: failed to decrement audiobook usage: {}", exc)
-        return len(ids)
-    except Exception as e:
-        logger.error(f"outputs_service.purge: delete failed: {e}")
-        raise
-
+    """Delete unique outputs through their lifecycle and quota-accounting boundary."""
+    if str(user_id) != str(cdb.user_id):
+        raise ValueError("output_user_mismatch")
+    return sum(cdb.delete_output_artifact(output_id, hard=True) for output_id in dict.fromkeys(ids))
 
 # ---------------------------------------------------------------------------
 # LLM Summarization helpers for watchlist outputs

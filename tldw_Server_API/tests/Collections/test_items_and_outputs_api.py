@@ -945,6 +945,8 @@ async def test_outputs_purge_enumerate_failure_log_is_sanitized(monkeypatch):
     class _CollectionsDB:
         user_id = 123
 
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.output_purge.pending", lambda db: [])
+
     def _raise_enumerate_failure(*args: Any, **kwargs: Any):
         raise RuntimeError("purge enumerate exploded at /private/outputs.db")
 
@@ -976,7 +978,7 @@ async def test_outputs_purge_db_delete_failure_log_is_sanitized(monkeypatch):
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.delete_outputs_by_ids", _raise_delete_failure)
+    monkeypatch.setattr(outputs_endpoint, "purge_candidates", _raise_delete_failure)
 
     result = await outputs_endpoint.purge_outputs(
         payload=outputs_endpoint.OutputsPurgeRequest(delete_files=False),
@@ -990,40 +992,6 @@ async def test_outputs_purge_db_delete_failure_log_is_sanitized(monkeypatch):
     assert "777" not in logged
     assert "purge delete exploded" not in logged
     assert "/private/outputs.db" not in logged
-
-
-@pytest.mark.asyncio
-async def test_outputs_purge_file_delete_failure_log_is_sanitized(monkeypatch):
-    class _CollectionsDB:
-        user_id = 123
-
-    class _OutputPath:
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise OSError("purge file delete exploded at /private/output.md")
-
-    logger = _LoggerStub()
-    monkeypatch.setattr(outputs_endpoint, "logger", logger)
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.delete_outputs_by_ids", lambda **_kwargs: 1)
-    monkeypatch.setattr(outputs_endpoint, "_normalize_output_storage_path_for_user", lambda **_kwargs: "output.md")
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
-
-    result = await outputs_endpoint.purge_outputs(
-        payload=outputs_endpoint.OutputsPurgeRequest(delete_files=True),
-        current_user=User(id=123, username="tester", email=None, is_active=True),
-        cdb=_CollectionsDB(),
-    )
-
-    assert result == {"removed": 1, "files_deleted": 0}
-    assert logger.warnings == ["outputs.purge: failed to delete file"]
-    logged = "\n".join(logger.warnings)
-    assert "777" not in logged
-    assert "output.md" not in logged
-    assert "purge file delete exploded" not in logged
-    assert "/private/output.md" not in logged
 
 
 @pytest.mark.asyncio
@@ -1401,10 +1369,11 @@ def test_outputs_purge_skips_invalid_path_delete_files(client_with_user, tmp_pat
     r = client.post("/api/v1/outputs/purge", json={"delete_files": True})
     assert r.status_code == 200, r.text
     payload = r.json()
-    assert payload["removed"] == 1
+    assert payload == {"removed": 0, "files_deleted": 0}  # nosec B101
     assert external.exists()
     with pytest.raises(KeyError):
-        cdb.get_output_artifact(row_id, include_deleted=True)
+        cdb.get_output_artifact(row_id)
+    assert cdb.get_output_artifact(row_id, include_deleted=True).storage_path == str(external)  # nosec B101
 
 
 def test_outputs_resolve_path_rejects_traversal(client_with_user):  # noqa: ARG001 - fixture sets up USER_DB_BASE_DIR

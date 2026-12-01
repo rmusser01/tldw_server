@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
     OutputUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, resolve_user_id_for_request, User
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.services.outputs_service import (
@@ -37,6 +38,8 @@ from tldw_Server_API.app.services.outputs_service import (
     build_items_context_from_content_items,
 )
 import tldw_Server_API.app.services.outputs_service as _outputs_service
+from starlette.concurrency import run_in_threadpool
+from tldw_Server_API.app.services.output_cleanup import purge_candidates
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
 
@@ -855,55 +858,26 @@ async def purge_outputs(
     cdb = Depends(get_collections_db_for_user),
 ):
     user_id = resolve_user_id_for_request(
-        current_user,
-        as_int=True,
-        error_status=500,
-        invalid_detail="invalid user_id",
+        current_user, as_int=True, error_status=500, invalid_detail="invalid user_id",
     )
-    now = datetime.utcnow().replace(microsecond=0).isoformat()
-    ids: set[int] = set()
-    paths: dict[int, str] = {}
-
+    if str(user_id) != str(cdb.user_id):
+        raise HTTPException(status_code=403, detail="invalid user_id")
+    now = utc_now_iso()
     try:
-        candidate_paths = _outputs_service.find_outputs_to_purge(
-            cdb=cdb,
-            now_iso=now,
-            soft_deleted_grace_days=payload.soft_deleted_grace_days,
+        paths = await run_in_threadpool(
+            _outputs_service.find_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
             include_retention=payload.include_retention,
         )
-        for rid, pth in candidate_paths.items():
-            ids.add(rid)
-            paths[rid] = pth
-    except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
         logger.error("outputs.purge: failed to enumerate purge candidates")
+        paths = {}
 
-    files_deleted = 0
-    if payload.delete_files and ids:
-        for rid, pth in list(paths.items()):
-            try:
-                storage_name = _normalize_output_storage_path_for_user(
-                    cdb=cdb,
-                    user_id=user_id,
-                    output_id=rid,
-                    storage_path=pth,
-                    update_db=False,
-                )
-                p = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
-                if p.exists():
-                    p.unlink()
-                    files_deleted += 1
-            except HTTPException as e:
-                logger.warning(f"outputs.purge: invalid output path for {rid}: {e.detail}")
-            except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-                logger.warning("outputs.purge: failed to delete file")
-                continue
-
-    removed = 0
-    if ids:
-        try:
-            removed = _outputs_service.delete_outputs_by_ids(cdb=cdb, user_id=cdb.user_id, ids=list(ids))
-        except _OUTPUTS_NONCRITICAL_EXCEPTIONS:
-            logger.error("outputs.purge: DB delete failed")
-            removed = 0
-
+    try:
+        removed, files_deleted = await run_in_threadpool(
+            purge_candidates, cdb, paths, now_iso=now, grace_days=payload.soft_deleted_grace_days,
+            include_retention=payload.include_retention, delete_files=payload.delete_files, mark_history=False,
+        )
+    except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
+        logger.error("outputs.purge: DB delete failed")
+        removed = files_deleted = 0
     return {"removed": removed, "files_deleted": files_deleted}

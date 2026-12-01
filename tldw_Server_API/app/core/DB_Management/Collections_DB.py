@@ -21,7 +21,7 @@ import re
 import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.exceptions import (
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError
@@ -102,6 +103,29 @@ def _count_row_total(row: Any) -> int:
 
 def _utcnow_iso() -> str:
     return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+
+
+def _output_instant(value: object) -> datetime | None:
+    """Read historical output timestamps as UTC, retaining supported ISO spellings."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("z"):
+        text = text[:-1] + "Z"
+    try:
+        instant = parse_iso_utc(text)
+        if instant is not None:
+            return instant
+        # Python 3.12 rejects ISO end-of-day while newer runtimes accept it.
+        end = re.fullmatch(r"(.+[Tt ])24:?00(?::?00)?(?:[.,]0+)?(Z|[+-].+)?", text)
+        if end is not None:
+            midnight = parse_iso_utc(f"{end[1]}00:00:00{end[2] or ''}")
+            if midnight is not None:
+                return midnight + timedelta(days=1)
+    except OverflowError:
+        # A valid local year 1 or 9999 can fall outside the UTC datetime range.
+        return None
+    return None
 
 
 def _extract_output_byte_size(metadata_json: str | None) -> int | None:
@@ -688,7 +712,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     ),
     "outputs": (
         "id user_id job_id run_id type title format storage_path metadata_json workspace_tag created_at "
-        "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until",
+        "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until purge_state purge_keep_identity",
         "id",
     ),
     "reading_digest_schedules": (
@@ -1431,14 +1455,14 @@ class CollectionsDatabase:
         """
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
+            "(?, ?, ?, ?, ?, ?, ?, ?) OR (type='index' AND name='idx_outputs_pending_purge')",
             _COLLECTIONS_REQUIRED_TABLES,
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+        return found.issuperset((*_COLLECTIONS_REQUIRED_TABLES, "idx_outputs_pending_purge"))
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1858,7 +1882,9 @@ class CollectionsDatabase:
                 idempotency_key TEXT,
                 deleted BOOLEAN NOT NULL DEFAULT FALSE,
                 deleted_at TEXT,
-                retention_until TEXT
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
             CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
@@ -2267,7 +2293,9 @@ class CollectionsDatabase:
                 idempotency_key TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0,
                 deleted_at TEXT,
-                retention_until TEXT
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
             CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
@@ -2673,6 +2701,16 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.retention_until already exists or skipped")
                 else:
                     raise
+        for column in ("purge_state", "purge_keep_identity"):
+            if column not in output_columns:
+                try:
+                    self.backend.execute(f"ALTER TABLE outputs ADD COLUMN {column} TEXT")  # nosec B608: fixed columns
+                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    if not _is_backfill_noop_error(exc):
+                        raise
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_outputs_pending_purge ON outputs(user_id, id) WHERE purge_state IS NOT NULL"
+        )
         if "workspace_tag" not in output_columns:
             try:
                 self.backend.execute("ALTER TABLE outputs ADD COLUMN workspace_tag TEXT", ())
@@ -5831,7 +5869,7 @@ class CollectionsDatabase:
                 size_bytes = _resolve_output_size_bytes(self.user_id, storage_path)
 
         if hard:
-            q = "DELETE FROM outputs WHERE id = ? AND user_id = ?"
+            q = "DELETE FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL"
             res = self.backend.execute(q, (output_id, self.user_id))
         else:
             q = "UPDATE outputs SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ? AND deleted = 0"
@@ -6004,7 +6042,7 @@ class CollectionsDatabase:
         )
         return value
 
-    def update_audiobook_output_usage(self, delta_bytes: int) -> int:
+    def update_audiobook_output_usage(self, delta_bytes: int, *, connection: Any | None = None) -> int:
         delta = int(delta_bytes or 0)
         now = _utcnow_iso()
         initial = max(0, delta)
@@ -6019,6 +6057,7 @@ class CollectionsDatabase:
                 RETURNING used_bytes
                 """,
                 (self.user_id, initial, now, delta),
+                connection=connection,
             ).first
             if row:
                 return int(row["used_bytes"] if isinstance(row, dict) else row[0] or 0)
@@ -6032,10 +6071,12 @@ class CollectionsDatabase:
                 updated_at = excluded.updated_at
             """,
             (self.user_id, initial, now, delta),
+            connection=connection,
         )
         row = self.backend.execute(
             "SELECT used_bytes FROM audiobook_output_usage WHERE user_id = ?",
             (self.user_id,),
+            connection=connection,
         ).first
         if not row:
             return initial
@@ -8707,6 +8748,56 @@ class CollectionsDatabase:
         )
         res = self.backend.execute(q, (_utcnow_iso(), consumer_name, lease_owner_id))
         return bool(res.rowcount and res.rowcount > 0)
+
+    def _due_output_batches(
+        self, backend: DatabaseBackend, now_iso: str, grace_days: int | None, *, connection: Any = None,
+    ) -> Generator[list[dict[str, Any]], None, None]:
+        """Read possible deadlines in bounded owner/ID order, validating each with one ISO parser."""
+        cutoff = _output_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("Invalid output purge time")
+        column = "retention_until" if grace_days is None else "deleted_at"
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        try:
+            cutoff -= timedelta(days=grace_days or 0)
+        except OverflowError:
+            if grace_days and grace_days > 0:
+                return
+            cutoff = datetime.max.replace(tzinfo=timezone.utc)
+
+        # An ISO UTC offset is less than a day. For a YYYY-MM-DD prefix, a later local
+        # day cannot be due. Other ISO layouts (including week/basic dates) need the
+        # parser. The binary collation keeps the date-prefix comparison locale independent.
+        last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
+        collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
+        query = (
+            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
+            f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
+        )
+        page_size = 250
+        after_id = None
+        while True:
+            params: tuple = (self.user_id, last_local_day)
+            page_query = query
+            if after_id is not None:
+                page_query += " AND id > ?"
+                params += (after_id,)
+            rows = backend.execute(page_query + " ORDER BY id LIMIT ?", (*params, page_size), connection=connection).rows
+            due = [row for row in rows if (instant := _output_instant(row["deadline"])) is not None and instant <= cutoff]
+            if due:
+                yield due
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
+
+    def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
+        """List retained outputs due by now, or aged soft deletions when given a grace period."""
+        return {
+            int(row["id"]): row["storage_path"]
+            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
+            for row in batch
+        }
 
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""

@@ -328,12 +328,22 @@ def soft_delete_tts_history_entry(
         return False
 
 
+def get_tts_history_output_watermark(self, *, user_id: str, output_id: int) -> int:
+    """Bound delivery to the monotonically allocated history IDs linked to this output."""
+    row = self.execute_query(
+        "SELECT MAX(id) AS last_id FROM tts_history WHERE user_id=? AND output_id=? AND deleted=0",
+        (str(user_id), int(output_id)),
+    ).fetchone()
+    return int(row["last_id"] or 0)
+
+
 def mark_tts_history_artifacts_deleted_for_output(
     self,
     *,
     user_id: str,
     output_id: int,
     deleted_at: str | None = None,
+    max_history_id: int | None = None,
 ) -> int:
     """Clear artifact linkage for rows attached to the given output artifact."""
     ts = deleted_at or self._get_current_utc_timestamp_str()
@@ -341,9 +351,9 @@ def mark_tts_history_artifacts_deleted_for_output(
         (
             "UPDATE tts_history "
             "SET artifact_deleted_at = ?, output_id = NULL, artifact_ids = NULL "
-            "WHERE user_id = ? AND output_id = ? AND deleted = 0"
+            "WHERE user_id = ? AND output_id = ? AND deleted = 0 AND id <= COALESCE(?, id)"
         ),
-        (ts, str(user_id), int(output_id)),
+        (ts, str(user_id), int(output_id), max_history_id),
         commit=True,
     )
     try:
@@ -479,6 +489,7 @@ __all__ = [
     "get_tts_history_entry",
     "update_tts_history_favorite",
     "soft_delete_tts_history_entry",
+    "get_tts_history_output_watermark",
     "mark_tts_history_artifacts_deleted_for_output",
     "mark_tts_history_artifacts_deleted_for_file_id",
     "purge_tts_history_for_user",
