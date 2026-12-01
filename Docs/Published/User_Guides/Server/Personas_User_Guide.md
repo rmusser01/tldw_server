@@ -93,6 +93,12 @@ curl -s -X PUT "$BASE_URL/api/v1/persona/profiles/$PERSONA_ID/state" \
   }' | jq
 ```
 
+A state update saves all supplied fields together. Omitted fields keep their current
+revision. Sending `null` clears a field and retains its earlier versions in history.
+Use a retained entry ID to restore or archive a revision, including entries older
+than the history page you are viewing. Restoring a state document from a
+character’s memory list updates that Persona’s current revision as well.
+
 View state history:
 
 ```bash
