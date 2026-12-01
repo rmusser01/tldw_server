@@ -1,0 +1,321 @@
+"""Native SQLite publication, rollback and retry through the Kanban facade."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from functools import partial
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.Kanban_DB import ConflictError, KanbanDB
+
+
+@pytest.fixture(params=["file", "memory"])
+def store(request, temp_db_path) -> Iterator[KanbanDB]:
+    """The same command must work with a fresh checkout or a retained memory connection."""
+    path = ":memory:" if request.param == "memory" else str(temp_db_path)
+    with KanbanDB(path, user_id="1") as db:
+        yield db
+
+
+def _board(db):
+    return db.create_board(name="Research", client_id="board")["id"]
+
+
+def _cards(db):
+    board_id = _board(db)
+    source = db.create_list(board_id, "Queue", client_id="source")["id"]
+    target = db.create_list(board_id, "Done", client_id="target")["id"]
+    card_id = db.create_card(source, "Draft", client_id="card")["id"]
+    return board_id, source, target, card_id
+
+
+def _snapshot(db):
+    """Read persisted domain rows, including inactive policy members and approval receipts."""
+    tables = (
+        "kanban_boards",
+        "kanban_lists",
+        "kanban_cards",
+        "kanban_activities",
+        "board_workflow_policies",
+        "board_workflow_statuses",
+        "board_workflow_transitions",
+        "kanban_card_workflow_state",
+        "kanban_card_workflow_approvals",
+        "kanban_card_workflow_events",
+    )
+    with closing(db._connect()) as conn:
+        assert not conn.in_transaction
+        return {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]  # nosec B608 - fixed test tables above
+            for table in tables
+        }
+
+
+@contextmanager
+def _reject_write(db, operation, *, ignore=False):
+    """Install a real SQLite failure at the selected publication step."""
+    # operation is one of the fixed trigger clauses below, never API input.
+    action = "RAISE(IGNORE)" if ignore else "RAISE(ABORT, 'injected write failure')"
+    with closing(db._connect()) as conn:
+        conn.execute(f"CREATE TRIGGER reject_write BEFORE {operation} BEGIN SELECT {action}; END")  # nosec B608
+    try:
+        yield
+    finally:
+        with closing(db._connect()) as conn:
+            conn.execute("DROP TRIGGER reject_write")
+
+
+def _policy(db, board_id, target, approval=False):
+    return db.upsert_workflow_policy(
+        board_id=board_id,
+        statuses=[
+            {"status_key": "todo", "display_name": "Queue"},
+            {"status_key": "done", "display_name": "Done", "sort_order": 1},
+        ],
+        transitions=[
+            {
+                "from_status_key": "todo",
+                "to_status_key": "done",
+                "auto_move_list_id": target,
+                "requires_claim": False,
+                "requires_approval": approval,
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "failure"),
+    [
+        ("patch", "INSERT ON kanban_card_workflow_events"),
+        ("claim", "INSERT ON kanban_card_workflow_events"),
+        ("release", "INSERT ON kanban_card_workflow_events"),
+        ("reassign", "INSERT ON kanban_card_workflow_events"),
+        ("transition", "UPDATE OF list_id ON kanban_cards"),
+        ("transition", "INSERT ON kanban_card_workflow_events"),
+        ("request", "INSERT ON kanban_card_workflow_approvals"),
+        ("request", "INSERT ON kanban_card_workflow_events"),
+        ("approved", "UPDATE OF workflow_status_key ON kanban_card_workflow_state"),
+        ("approved", "UPDATE OF list_id ON kanban_cards"),
+        ("approved", "INSERT ON kanban_card_workflow_events"),
+        ("rejected", "INSERT ON kanban_card_workflow_events"),
+    ],
+)
+def test_failed_workflow_command_preserves_state_and_retries(store, command, failure):
+    board_id, source, target, card_id = _cards(store)
+    _policy(store, board_id, target, approval=command in {"request", "approved", "rejected"})
+    initial = store.get_card_workflow_state(card_id)
+    if command == "release":
+        initial = store.claim_card_workflow(card_id=card_id, owner="editor", idempotency_key="original-claim")
+    if command in {"approved", "rejected"}:
+        initial = store.transition_card_workflow(
+            card_id=card_id,
+            actor="editor",
+            to_status_key="done",
+            expected_version=initial["version"],
+            idempotency_key="original-request",
+        )
+
+    receipt = {"card_id": card_id, "idempotency_key": "retry-key", "correlation_id": "work-42"}
+    version = {"expected_version": initial["version"]}
+    if command == "patch":
+        write = partial(
+            store.patch_card_workflow_state, **receipt, **version, workflow_status_key="done", lease_owner=None
+        )
+    elif command == "claim":
+        write = partial(store.claim_card_workflow, **receipt, owner="editor")
+    elif command == "release":
+        write = partial(store.release_card_workflow, **receipt, owner="editor")
+    elif command == "reassign":
+        write = partial(store.force_reassign_workflow_claim, **receipt, new_owner="reviewer")
+    elif command in {"request", "transition"}:
+        write = partial(store.transition_card_workflow, **receipt, **version, actor="editor", to_status_key="done")
+    else:
+        write = partial(
+            store.decide_card_workflow_approval, **receipt, **version, reviewer="reviewer", decision=command
+        )
+
+    before = _snapshot(store)
+    with _reject_write(store, failure), pytest.raises(sqlite3.IntegrityError, match="injected write failure"):
+        write()
+    assert _snapshot(store) == before
+    result = write()
+    assert result["version"] == initial["version"] + 1
+    assert write() == result
+    events = [e for e in store.list_card_workflow_events(card_id=card_id) if e["idempotency_key"] == "retry-key"]
+    assert len(events) == 1
+    assert (events[0]["before_snapshot"], events[0]["after_snapshot"]) == (initial, result)
+    assert store.get_card(card_id)["list_id"] == (target if command in {"transition", "approved"} else source)
+
+
+@pytest.mark.parametrize("read", ["policy", "statuses", "transitions", "state", "pause"])
+def test_cold_workflow_initialization_rolls_back_as_one_command(store, read):
+    board_id, _, _, card_id = _cards(store)
+    operations = {
+        "policy": lambda: store.get_workflow_policy(board_id),
+        "statuses": lambda: store.list_workflow_statuses(board_id),
+        "transitions": lambda: store.list_workflow_transitions(board_id),
+        "state": lambda: store.get_card_workflow_state(card_id),
+        "pause": lambda: store.update_workflow_policy_flags(board_id=board_id, is_paused=True),
+    }
+    before = _snapshot(store)
+    with _reject_write(store, "INSERT ON board_workflow_transitions"), pytest.raises(sqlite3.IntegrityError):
+        operations[read]()
+    assert _snapshot(store) == before
+    assert operations[read]()
+    assert len(store.get_workflow_policy(board_id)["statuses"]) == 3
+
+
+def test_policy_replacement_keeps_previous_version_and_members_on_failure(store):
+    board_id, _, target, _ = _cards(store)
+    original = store.get_workflow_policy(board_id)
+    before = _snapshot(store)
+    with _reject_write(store, "INSERT ON board_workflow_transitions"), pytest.raises(sqlite3.IntegrityError):
+        _policy(store, board_id, target)
+    assert _snapshot(store) == before
+    updated = _policy(store, board_id, target)
+    assert updated["version"] == original["version"] + 1
+    assert [row["to_status_key"] for row in updated["transitions"]] == ["done"]
+
+
+@pytest.mark.parametrize("entity", ["board", "list", "card"])
+@pytest.mark.parametrize("refusal", ["activity", "unchanged"])
+def test_entity_and_activity_publish_only_after_success(store, entity, refusal):
+    board_id, source, _, card_id = _cards(store)
+    entity_id = {"board": board_id, "list": source, "card": card_id}[entity]
+    get = getattr(store, f"get_{entity}")
+    update = getattr(store, f"update_{entity}")
+    patch = {"board": {"name": "Edited"}, "list": {"name": "Edited", "position": 1}, "card": {"title": "Edited"}}[
+        entity
+    ]
+    version = get(entity_id)["version"]
+    before = _snapshot(store)
+    if refusal == "activity":
+        trigger = "INSERT ON kanban_activities"
+        expected = sqlite3.IntegrityError
+    else:
+        trigger = f"UPDATE ON kanban_{entity}s WHEN OLD.id = {entity_id}"
+        expected = ConflictError
+    with _reject_write(store, trigger, ignore=refusal == "unchanged"), pytest.raises(expected):
+        update(entity_id, expected_version=version, **patch)
+    assert _snapshot(store) == before
+    assert update(entity_id, expected_version=version, **patch)["version"] == version + 1
+
+
+@pytest.mark.parametrize("resource", ["policy", "state"])
+def test_other_workflow_reader_sees_committed_state_while_command_is_publishing(kanban_db, monkeypatch, resource):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    board_id, _, target, card_id = _cards(kanban_db)
+    old_policy = kanban_db.get_workflow_policy(board_id)
+    old_state = kanban_db.get_card_workflow_state(card_id)
+    with KanbanDB(kanban_db.db_path, user_id="1") as observer:
+        if resource == "policy":
+            before = old_policy
+            read = partial(observer.get_workflow_policy, board_id)
+            write = partial(_policy, kanban_db, board_id, target)
+            marker = "INSERT INTO BOARD_WORKFLOW_TRANSITIONS"
+        else:
+            before = old_state
+            read = partial(observer.get_card_workflow_state, card_id)
+            write = partial(kanban_db.claim_card_workflow, card_id=card_id, owner="editor", idempotency_key="held")
+            marker = "INSERT INTO KANBAN_CARD_WORKFLOW_EVENTS"
+
+        pending = Event()
+        finish = Event()
+        connect = kanban_db._connect
+
+        def observe(sql):
+            if " ".join(sql.upper().split()).startswith(marker) and not pending.is_set():
+                pending.set()
+                finish.wait(10)
+
+        def traced_connection():
+            conn = connect()
+            conn.set_trace_callback(observe)
+            return conn
+
+        monkeypatch.setattr(kanban_db, "_connect", traced_connection)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            publishing = pool.submit(write)
+            try:
+                assert pending.wait(10)
+                assert pool.submit(read).result(timeout=5) == before
+                assert observer.list_card_workflow_events(card_id=card_id) == []
+            finally:
+                finish.set()
+            after = publishing.result(timeout=10)
+        assert read() == after
+
+
+def test_committed_transition_retry_survives_policy_pause(store):
+    board_id, _, target, card_id = _cards(store)
+    _policy(store, board_id, target)
+    before = store.get_card_workflow_state(card_id)
+    transition = partial(store.transition_card_workflow, card_id=card_id, actor="editor", to_status_key="done")
+    receipt = transition(expected_version=before["version"], idempotency_key="published")
+    store.update_workflow_policy_flags(board_id=board_id, is_paused=True)
+    assert transition(expected_version=before["version"], idempotency_key="published") == receipt
+    with pytest.raises(ConflictError, match="policy_paused"):
+        transition(expected_version=receipt["version"], idempotency_key="new")
+    assert len(store.list_card_workflow_events(card_id=card_id)) == 1
+
+
+def test_deferred_commit_failure_rolls_back_workflow_receipt_and_allows_retry(store):
+    _, _, _, card_id = _cards(store)
+    initial = store.get_card_workflow_state(card_id)
+    before = _snapshot(store)
+    # The failure is reported by COMMIT, after both state and event statements return successfully.
+    with closing(store._connect()) as conn:
+        conn.executescript("""
+            CREATE TABLE expected_target (id INTEGER PRIMARY KEY);
+            CREATE TABLE deferred_check (
+                target INTEGER REFERENCES expected_target(id) DEFERRABLE INITIALLY DEFERRED
+            );
+            CREATE TRIGGER defer_receipt AFTER INSERT ON kanban_card_workflow_events
+            BEGIN INSERT INTO deferred_check VALUES (12); END;
+        """)
+    claim = partial(store.claim_card_workflow, card_id=card_id, owner="editor", idempotency_key="deferred")
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        claim()
+    assert _snapshot(store) == before
+    with closing(store._connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM deferred_check").fetchone()[0] == 0
+        conn.execute("INSERT INTO expected_target VALUES (12)")
+    assert claim()["version"] == initial["version"] + 1
+    assert len(store.list_card_workflow_events(card_id=card_id)) == 1
+
+
+def test_policy_row_and_children_come_from_one_read_snapshot(kanban_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    board_id, _, target, _ = _cards(kanban_db)
+    original = kanban_db.get_workflow_policy(board_id)
+    reading_members = Event()
+    finish = Event()
+    with KanbanDB(kanban_db.db_path, user_id="1") as writer:
+        connect = kanban_db._connect
+
+        def observe(sql):
+            if "FROM BOARD_WORKFLOW_STATUSES" in sql.upper() and not reading_members.is_set():
+                reading_members.set()
+                finish.wait(10)
+
+        def traced_connection():
+            conn = connect()
+            conn.set_trace_callback(observe)
+            return conn
+
+        monkeypatch.setattr(kanban_db, "_connect", traced_connection)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reading = pool.submit(kanban_db.get_workflow_policy, board_id)
+            try:
+                assert reading_members.wait(10)
+                updated = pool.submit(_policy, writer, board_id, target).result(timeout=5)
+            finally:
+                finish.set()
+            assert reading.result(timeout=10) == original
+        assert kanban_db.get_workflow_policy(board_id) == updated

@@ -30,7 +30,7 @@ import os  # noqa: E402
 import sqlite3  # noqa: E402
 import threading  # noqa: E402
 import uuid as uuid_module  # noqa: E402
-from collections.abc import Callable  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any, NoReturn  # noqa: E402
@@ -413,6 +413,15 @@ class KanbanDB:
                 conn.close()
                 raise
             return conn
+
+    @contextlib.contextmanager
+    def _transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        """Run one command on an autocommit connection while the caller holds the facade lock."""
+        with contextlib.closing(self._connect()) as conn:
+            # Reserve the writer before reading preconditions. WAL readers can still see the last commit.
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            with conn:
+                yield conn
 
     def _ensure_schema(self) -> None:
         """Create all tables, indexes, and triggers if they don't exist."""
@@ -1241,9 +1250,8 @@ END;
         metadata: dict[str, Any] | None | object = _WORKFLOW_METADATA_UNSET,
     ) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._upsert_workflow_policy_internal(
+            with self._transaction() as conn:
+                return self._upsert_workflow_policy_internal(
                     conn,
                     board_id=board_id,
                     statuses=statuses,
@@ -1254,10 +1262,6 @@ END;
                     strict_projection=strict_projection,
                     metadata=metadata,
                 )
-                conn.commit()
-                return policy
-            finally:
-                conn.close()
 
     def update_workflow_policy_flags(
         self,
@@ -1268,8 +1272,7 @@ END;
     ) -> dict[str, Any]:
         """Update policy control flags without rewriting statuses/transitions."""
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 policy = self._ensure_workflow_policy_for_board(conn, board_id)
                 policy_row = self._get_workflow_policy_row(conn, board_id)
                 if not policy_row:
@@ -1297,42 +1300,23 @@ END;
                 updated = self._get_workflow_policy_internal(conn, board_id)
                 if not updated:
                     raise KanbanDBError("workflow_policy_update_failed")  # noqa: TRY003
-                conn.commit()
                 return updated
-            finally:
-                conn.close()
 
-    def get_workflow_policy(self, board_id: int) -> dict[str, Any] | None:
+    def get_workflow_policy(self, board_id: int) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                conn.commit()
-                return policy
-            finally:
-                conn.close()
+            # The policy row, statuses and transitions must describe a single committed revision.
+            with self._transaction(write=False) as conn:
+                policy = self._get_workflow_policy_internal(conn, board_id)
+                if policy is not None:
+                    return policy
+            with self._transaction() as conn:
+                return self._ensure_workflow_policy_for_board(conn, board_id)
 
     def list_workflow_statuses(self, board_id: int) -> list[dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                statuses = self._list_workflow_statuses_for_policy(conn, int(policy["id"]))
-                conn.commit()
-                return statuses
-            finally:
-                conn.close()
+        return self.get_workflow_policy(board_id)["statuses"]
 
     def list_workflow_transitions(self, board_id: int) -> list[dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                transitions = self._list_workflow_transitions_for_policy(conn, int(policy["id"]))
-                conn.commit()
-                return transitions
-            finally:
-                conn.close()
+        return self.get_workflow_policy(board_id)["transitions"]
 
     def _get_card_workflow_state_row(self, conn: sqlite3.Connection, card_id: int) -> sqlite3.Row | None:
         return conn.execute(
@@ -1397,13 +1381,13 @@ END;
 
     def get_card_workflow_state(self, card_id: int) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction(write=False) as conn:
+                state_row = self._get_card_workflow_state_row(conn, card_id)
+                if state_row is not None:
+                    return self._row_to_card_workflow_state_dict(state_row)
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
-                conn.commit()
                 return self._row_to_card_workflow_state_dict(state_row)
-            finally:
-                conn.close()
 
     def patch_card_workflow_state(
         self,
@@ -1425,8 +1409,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1439,7 +1422,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if int(current_state["version"]) != int(expected_version):
@@ -1517,10 +1499,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def claim_card_workflow(
         self,
@@ -1538,8 +1517,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1552,7 +1530,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if lease_ttl_sec is None:
@@ -1637,10 +1614,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def release_card_workflow(
         self,
@@ -1657,8 +1631,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1671,7 +1644,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if current_state["lease_owner"] and current_state["lease_owner"] != owner.strip():
@@ -1719,10 +1691,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def transition_card_workflow(
         self,
@@ -1749,8 +1718,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
                 card_row = conn.execute(
@@ -1764,13 +1732,6 @@ END;
                 if not card_row:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
-                policy_row = conn.execute(
-                    "SELECT is_paused, strict_projection FROM board_workflow_policies WHERE id = ?",
-                    (current_state["policy_id"],),
-                ).fetchone()
-                if policy_row and bool(policy_row["is_paused"]):
-                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
-
                 replay = conn.execute(
                     """
                     SELECT id
@@ -1782,8 +1743,14 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
+
+                policy_row = conn.execute(
+                    "SELECT is_paused, strict_projection FROM board_workflow_policies WHERE id = ?",
+                    (current_state["policy_id"],),
+                ).fetchone()
+                if policy_row and bool(policy_row["is_paused"]):
+                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
 
                 if int(current_state["version"]) != int(expected_version):
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
@@ -1882,7 +1849,6 @@ END;
                         ),
                     )
 
-                    conn.commit()
                     return updated_state
 
                 update_cur = conn.execute(
@@ -1940,10 +1906,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def decide_card_workflow_approval(
         self,
@@ -1969,8 +1932,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1983,7 +1945,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if int(current_state["version"]) != int(expected_version):
@@ -2103,10 +2064,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def list_card_workflow_events(
         self,
@@ -2228,8 +2186,7 @@ END;
         owner = new_owner.strip()
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -2242,7 +2199,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 ttl_row = conn.execute(
@@ -2294,10 +2250,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     # =========================================================================
     # BOARD OPERATIONS
@@ -2597,8 +2550,7 @@ END;
             ConflictError: If expected_version doesn't match.
         """
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 # Get current board
                 board = self._get_board_by_id(conn, board_id)
                 if not board:
@@ -2648,8 +2600,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(board_id)
 
-                sql = f"UPDATE kanban_boards SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_boards SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)  # noqa: TRY003
 
                 # Log activity
                 self._log_activity_internal(
@@ -2657,12 +2614,7 @@ END;
                     entity_id=board_id, details={"updated_fields": [u.split(" = ")[0] for u in updates if "version" not in u and "updated_at" not in u]}
                 )
 
-                conn.commit()
-
                 return self._get_board_by_id(conn, board_id)
-
-            finally:
-                conn.close()
 
     def archive_board(self, board_id: int, archive: bool = True) -> dict[str, Any]:
         """
@@ -3183,8 +3135,7 @@ END;
     ) -> dict[str, Any]:
         """Update a list."""
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 lst = self._get_list_by_id(conn, list_id)
                 if not lst:
                     raise NotFoundError("List not found", entity="list", entity_id=list_id)  # noqa: TRY003
@@ -3262,8 +3213,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(list_id)
 
-                sql = f"UPDATE kanban_lists SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_lists SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)  # noqa: TRY003
 
                 # Log activity with updated fields
                 updated_fields = []
@@ -3276,12 +3232,7 @@ END;
                     list_id=list_id, details={"updated_fields": updated_fields}
                 )
 
-                conn.commit()
-
                 return self._get_list_by_id(conn, list_id)
-
-            finally:
-                conn.close()
 
     def reorder_lists(self, board_id: int, list_ids: list[int]) -> list[dict[str, Any]]:
         """
@@ -4205,8 +4156,7 @@ END;
         """Update a card."""
         card: dict[str, Any] | None = None
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 card = self._get_card_by_id(conn, card_id)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
@@ -4281,8 +4231,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(card_id)
 
-                sql = f"UPDATE kanban_cards SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_cards SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)  # noqa: TRY003
 
                 # Log activity
                 self._log_activity_internal(
@@ -4291,12 +4246,7 @@ END;
                     details={"updated_fields": updated_fields}
                 )
 
-                conn.commit()
-
                 card = self._get_card_by_id(conn, card_id)
-
-            finally:
-                conn.close()
 
         if card:
             self._sync_vector_index_for_card_id(card_id)
