@@ -29,11 +29,12 @@ def owner_db(request, monkeypatch, tmp_path):
         return path
 
     monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", output_dir)
-    config = (
-        request.getfixturevalue("pg_database_config")
-        if request.param == "postgres"
-        else DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "collections.db"))
-    )
+    if request.param == "postgres":
+        config = request.getfixturevalue("pg_database_config")
+        # The pool resets session state on return. Set the libpq startup default for every new connection.
+        monkeypatch.setenv("PGTZ", "America/Los_Angeles")
+    else:
+        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "collections.db"))
     backend = DatabaseBackendFactory.create_backend(config)
     try:
         yield CollectionsDatabase.from_backend(41, backend)
@@ -60,7 +61,7 @@ def _artifact(db, title, *, retention=None, deleted_at=None):
     return row.id
 
 
-def test_selector_compares_instants_at_inclusive_boundaries_for_one_owner(owner_db):
+def test_selector_compares_instants_at_inclusive_boundaries_for_one_owner(owner_db, monkeypatch):
     db = owner_db
     now = "2026-05-04T00:00:00.123456Z"
     due = {
@@ -81,8 +82,17 @@ def test_selector_compares_instants_at_inclusive_boundaries_for_one_owner(owner_
     _artifact(db, "time-only", retention="10:00:00")
     _artifact(db, "relative", retention="today")
     _artifact(CollectionsDatabase.from_backend(42, db.backend), "other-owner", retention=now, deleted_at=now)
+    zones = set()
     if db.backend_type == BackendType.POSTGRESQL:
-        db.backend.execute("SET TIME ZONE 'America/Los_Angeles'")
+        pool = db.backend.get_pool()
+        checkout = pool.get_connection
+
+        def observe_checkout():
+            conn = checkout()
+            zones.add(conn.execute("SELECT current_setting('TimeZone') AS zone").fetchone()["zone"])
+            return conn
+
+        monkeypatch.setattr(pool, "get_connection", observe_checkout)
 
     deleted = {at_grace: "at-grace.md", both: "both.md"}
     assert find_outputs_to_purge(db, now, 2, True) == due | deleted  # nosec B101
@@ -91,6 +101,8 @@ def test_selector_compares_instants_at_inclusive_boundaries_for_one_owner(owner_
     assert find_outputs_to_purge(db, now, -(10**15), False) == deleted | {within_grace: "within-grace.md"}  # nosec B101
     assert find_outputs_to_purge(db, now, 3, False) == {both: "both.md"}  # nosec B101
     assert find_outputs_to_purge(db, now, 1, False) == deleted | {within_grace: "within-grace.md"}  # nosec B101
+    if db.backend_type == BackendType.POSTGRESQL:
+        assert zones == {"America/Los_Angeles"}  # nosec B101
 
 
 @pytest.mark.parametrize("delete_files", [False, True])
