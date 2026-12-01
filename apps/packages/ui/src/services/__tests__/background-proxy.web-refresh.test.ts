@@ -566,6 +566,46 @@ describe("background proxy web token refresh", () => {
       expect(accountLockedNotice()).toBe("locked")
       expect(await currentConfig()).not.toHaveProperty("accessToken")
     })
+
+    // The first request answers 401, the refresh rotates the tokens, the retry answers 423.
+    const refreshThenLocked = (beforeTheLock?: () => void) => {
+      let requests = 0
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/api/v1/auth/refresh")) {
+          return Response.json({
+            access_token: `header.${btoa(JSON.stringify({ sub: "42", jti: "rotated" }))}.signature`,
+            refresh_token: "rotated-refresh"
+          })
+        }
+        requests += 1
+        if (requests === 1) return new Response("unauthorized", { status: 401 })
+        beforeTheLock?.()
+        return Response.json(lockedBody, { status: 423 })
+      })
+    }
+
+    it("signs the session out when the retry after a token refresh answers 423", async () => {
+      refreshThenLocked()
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({ status: 423 })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+
+    // guard: passes before the change too; it pins that the sign-out never reaches another account
+    it("leaves another account's session alone when a retry answers 423", async () => {
+      const other = {
+        serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+        accessToken: jwtForUser(43), refreshToken: "other-refresh"
+      }
+      refreshThenLocked(() => { mocks.store.tldwConfig = other }) // a second tab signed another account in
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toBeTruthy()
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).not.toBe("locked")
+      expect(await currentConfig()).toMatchObject({ accessToken: other.accessToken, refreshToken: "other-refresh" })
+    })
   })
 
   it("keeps cancellation during refresh out of the backend-unreachable modal", async () => {

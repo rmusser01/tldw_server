@@ -778,9 +778,18 @@ export const createDirectRuntime = (
     },
     // Signs this browser out: the marker drops the tokens at config resolution
     // and its config-updated event sends the shell to /login.
+    // The config is read again: a refresh since this request began rotated the tokens
+    // the marker is keyed to. Another account's sign-in meanwhile is left alone.
     onAccountLocked: async () => {
-      if (!originalConfig || await hasInvalidatedRefreshSession(storage, originalConfig)) return
-      if (await invalidateRefreshSessionIfCurrent(storage, originalConfig, assertCurrent)) noteAccountLocked()
+      if (!originalConfig) return
+      const current = servicePromptConfig
+        ? await resolveCurrentServicePromptConfig(storage, servicePromptConfig)
+        : await resolveDirectConfig(storage)
+      const principal = (config: Pick<TldwConfig, "authMode" | "accessToken">) =>
+        deriveScopedUserId({ authMode: config.authMode, accessToken: config.accessToken })
+      if (!current || principal(current) !== principal(originalConfig)) return
+      if (await hasInvalidatedRefreshSession(storage, current)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, current, assertCurrent)) noteAccountLocked()
     }
   }
 }
