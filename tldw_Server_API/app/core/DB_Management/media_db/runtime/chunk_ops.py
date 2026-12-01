@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
     chunk_batch_ops,
     chunk_template_ops,
@@ -51,12 +52,15 @@ def replace_unvectorized_chunk_snapshot(self: Any, media_id: int, chunks: list[d
     """Replace the complete normalized chunk list and its derived navigation together."""
     if any(not isinstance(ch, dict) or ch.get("chunk_text") is None or ch.get("chunk_index") is None for ch in chunks):
         raise InputError("A replacement chunk requires text and an index.")  # noqa: TRY003
-    with chunk_snapshot_transaction(self) as conn:
-        lock_chunk_snapshot(self, conn, media_id)
-        self.clear_unvectorized_chunks(media_id)
-        if chunks:
-            self.process_unvectorized_chunks(media_id, chunks)
-        replace_chunk_structure(self, conn, media_id, chunks, text_field="chunk_text")
+    try:
+        with chunk_snapshot_transaction(self) as conn:
+            lock_chunk_snapshot(self, conn, media_id)
+            self.clear_unvectorized_chunks(media_id)
+            if chunks:
+                self.process_unvectorized_chunks(media_id, chunks)
+            replace_chunk_structure(self, conn, media_id, chunks, text_field="chunk_text")
+    except sqlite3.Error as exc:
+        raise DatabaseError("Failed to replace the media chunk snapshot.") from exc  # noqa: TRY003
 
 
 def create_chunking_template(
