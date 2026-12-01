@@ -82,6 +82,18 @@ def _stored(api):
 
 @contextmanager
 def _on_second_candidate(api, monkeypatch, stage):
+    if stage == "response":
+        project = persona._persona_exemplar_to_response
+
+        def refuse_response(row):
+            if row["content"] == LINES[1]:
+                raise ValueError("Controlled response projection failure")
+            return project(row)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(persona, "_persona_exemplar_to_response", refuse_response)
+            yield
+        return
     if stage == "decode":
         decode = PersonaStateStore._persona_exemplar_row_to_dict
 
@@ -102,6 +114,7 @@ def _on_second_candidate(api, monkeypatch, stage):
         ),
         "missing": "UPDATE persona_exemplars SET deleted=TRUE WHERE id=NEW.id;",
         "amend": "UPDATE persona_exemplars SET notes='Reviewed in storage' WHERE id=NEW.id;",
+        "bad-version": "UPDATE persona_exemplars SET version='broken' WHERE id=NEW.id;",
     }[stage]
     with api.db.transaction() as conn:
         if api.pg:
@@ -129,7 +142,7 @@ def _on_second_candidate(api, monkeypatch, stage):
             )
 
 
-@pytest.mark.parametrize("stage", ["insert", "missing", "decode"])
+@pytest.mark.parametrize("stage", ["insert", "missing", "decode", "response"])
 def test_failure_rolls_back_all_rows_and_retry_creates_the_batch_once(api, monkeypatch, stage):
     with _on_second_candidate(api, monkeypatch, stage):
         failed = _import(api)
@@ -144,13 +157,18 @@ def test_failure_rolls_back_all_rows_and_retry_creates_the_batch_once(api, monke
 
 @pytest.mark.parametrize("size", [1, 10])
 def test_import_uses_one_offloaded_transaction_and_returns_ordered_drafts(api, monkeypatch, size):
-    loop_threads, write_threads, readbacks = [], [], []
+    loop_threads, write_threads, projection_threads, readbacks = [], [], [], []
     offload = persona._run_persona_db_call
     transaction = api.db.transaction
+    project = persona._persona_exemplar_to_response
 
     async def trace_offload(operation, *args, **kwargs):
         loop_threads.append(threading.get_ident())
         return await offload(operation, *args, **kwargs)
+
+    def trace_projection(row):
+        projection_threads.append(threading.get_ident())
+        return project(row)
 
     @contextmanager
     def trace_transaction(*args, **kwargs):
@@ -166,12 +184,14 @@ def test_import_uses_one_offloaded_transaction_and_returns_ordered_drafts(api, m
 
     with monkeypatch.context() as patch:
         patch.setattr(persona, "_run_persona_db_call", trace_offload)
+        patch.setattr(persona, "_persona_exemplar_to_response", trace_projection)
         patch.setattr(api.db, "transaction", trace_transaction)
         response = _import(api, size)
     assert response.status_code == 201, response.text
     rows = response.json()
     assert [item["content"] for item in rows] == _stored(api) == LINES[:size]
     assert len(loop_threads) == len(write_threads) == 1 and loop_threads != write_threads
+    assert projection_threads == write_threads * size
     assert len(readbacks) == 1
     assert len({item["id"] for item in rows}) == size
     assert [item["priority"] for item in rows] == list(range(size, 0, -1))
@@ -264,3 +284,13 @@ def test_successful_batch_respects_caller_rollback(api):
         assert _stored(api) == []
         raise RuntimeError("Discard outer work")
     assert _stored(api) == []
+
+
+@pytest.mark.parametrize("api", ["sqlite"], indirect=True)
+def test_malformed_stored_version_rolls_back_before_the_http_error(api, monkeypatch):
+    with _on_second_candidate(api, monkeypatch, "bad-version"):
+        response = _import(api)
+    assert response.status_code == 500 and response.json()["detail"] == "Failed to import persona exemplars"
+    assert _stored(api) == []
+    assert _import(api).status_code == 201
+    assert _stored(api) == LINES[:3]
