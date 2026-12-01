@@ -166,18 +166,23 @@ def test_a_serializer_failure_leaves_the_raw_table_between_two_successes(method,
     ("| City |\r\n|---|\r\n| Tokyo | \t\r\n||", 2),
 ])
 async def test_unified_search_returns_the_final_row_in_derived_content(monkeypatch, original, rows):
+    from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import UnifiedRAGRequest
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.transport import build_unified_pipeline_kwargs
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     article = Document(id="cities", content=original, metadata={}, source=DataSource.MEDIA_DB, score=0.9)
     retriever = SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
     monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", lambda *args, **kwargs: retriever)
-    result = await unified_pipeline.unified_rag_pipeline(
-        query="cities", enable_table_processing=True, table_method="entities",
+    request = UnifiedRAGRequest(
+        query="cities", enable_table_processing=True, table_method="hybrid",
         enable_generation=False, enable_cache=False, enable_reranking=False,
     )
+    kwargs = build_unified_pipeline_kwargs(request, db_paths={}, media_db=None, chacha_db=None, current_user=None)
+    result = await unified_pipeline.unified_rag_pipeline(**kwargs)
     (document,) = result.documents
     (table,) = document["metadata"]["table_metadata"]
+    assert table["serialization_method"] == "hybrid"
     assert table["table_info"]["num_rows"] == rows
     assert "City: Tokyo" in document["content"][len(original):table["end_pos"]]
 
