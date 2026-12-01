@@ -11,7 +11,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.tests.Collections.test_output_purge_recovery import OWNER, purge, seed, stats
+from tldw_Server_API.tests.Collections.test_output_purge_recovery import OWNER, history_row, purge, seed, stats
 from tldw_Server_API.tests.Collections.test_output_purge_recovery import reopen as reopen
 
 
@@ -70,14 +70,14 @@ def test_mounted_purge_clears_active_output_history_and_retries_outages(
         with pytest.raises(KeyError):
             db.get_output_artifact(output_id)
         with media_api.managed_media_database("previous", db_path=str(path), existing_only=True) as media:
-            assert media.get_tts_history_entry(user_id=str(OWNER), history_id=owned)["output_id"] == output_id  # nosec B101
+            assert history_row(media, owned)["output_id"] == output_id  # nosec B101
         assert purge(reopen(), delete_files=not delete_files, include_retention=False) == stats(1)  # nosec B101
     else:
         assert purge(db, delete_files=delete_files) == stats(1, int(delete_files))  # nosec B101
     assert file.exists() is not delete_files  # nosec B101
     with media_api.managed_media_database("history-read", db_path=str(path), existing_only=True) as media:
-        row = media.get_tts_history_entry(user_id=str(OWNER), history_id=owned)
-        other = media.get_tts_history_entry(user_id=str(OWNER + 1), history_id=foreign)
+        row = history_row(media, owned)
+        other = history_row(media, foreign, owner=OWNER + 1)
     assert row["output_id"] is None and row["artifact_deleted_at"] and row["favorite"]  # nosec B101
     assert not row["artifact_ids"]  # nosec B101
     assert other["output_id"] == output_id and other["favorite"] and not other["artifact_deleted_at"]  # nosec B101
@@ -132,7 +132,7 @@ def test_preexisting_manual_intent_audits_real_history_before_final_deletion(sto
     assert purge(db, delete_files=True, include_retention=False) == stats(1)  # nosec B101
     assert file.exists()  # nosec B101
     with media_api.managed_media_database("history-read", db_path=str(path), existing_only=True) as media:
-        row = media.get_tts_history_entry(user_id=str(OWNER), history_id=old)
+        row = history_row(media, old)
     assert row["output_id"] is None and row["artifact_deleted_at"]  # nosec B101
 
 
@@ -158,7 +158,7 @@ def test_store_failures_do_not_acknowledge_history(stores, reopen, monkeypatch, 
     assert db.get_output_artifact(output_id, include_deleted=True).id == output_id  # nosec B101
     assert purge(reopen(), include_retention=False) == stats(1)  # nosec B101
     with media_api.managed_media_database("read-history", db_path=str(path), existing_only=True) as media:
-        assert media.get_tts_history_entry(user_id=str(OWNER), history_id=old)["output_id"] is None  # nosec B101
+        assert history_row(media, old)["output_id"] is None  # nosec B101
 
 
 def test_verified_link_waits_for_the_original_history_table_to_return(stores, reopen, monkeypatch):
@@ -184,4 +184,4 @@ def test_verified_link_waits_for_the_original_history_table_to_return(stores, re
     assert purge(reopen(), include_retention=False) == stats(1)  # nosec B101
     assert file.exists()  # nosec B101
     with media_api.managed_media_database("history", db_path=str(path), existing_only=True) as media:
-        assert media.get_tts_history_entry(user_id=str(OWNER), history_id=old)["output_id"] is None  # nosec B101
+        assert history_row(media, old)["output_id"] is None  # nosec B101

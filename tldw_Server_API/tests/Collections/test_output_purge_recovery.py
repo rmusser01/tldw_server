@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -86,6 +87,14 @@ def stats(removed=0, files=0):
     return {"removed": removed, "files_deleted": files}
 
 
+def history_row(media: MediaDatabase, history_id: int | None, *, owner: int = OWNER) -> dict[str, Any]:
+    """Read an existing history entry through its owner's native Media session."""
+    assert history_id is not None  # nosec B101
+    row = media.get_tts_history_entry(user_id=str(owner), history_id=history_id)
+    assert row is not None  # nosec B101
+    return row
+
+
 def test_unlink_failure_retains_intent_across_reopen_and_different_request(reopen, monkeypatch):
     db = reopen()
     output_id, path = seed(db)
@@ -131,7 +140,7 @@ async def test_history_failure_recovers_original_scheduled_effect_without_deleti
     assert purge(reopen(), delete_files=False, include_retention=False) == stats(1)  # nosec B101
     assert path.read_bytes() == b"replacement"  # nosec B101
     with scheduler.managed_media_database("read", db_path=history_path, initialize=False) as media:
-        row = media.get_tts_history_entry(user_id=str(OWNER), history_id=history)
+        row = history_row(media, history)
     assert row["output_id"] is None and row["artifact_deleted_at"]  # nosec B101
 
 
@@ -277,8 +286,8 @@ async def test_delayed_history_delivery_cannot_clear_a_reused_output_id(reopen, 
             resume.set()
         assert delayed.result(timeout=15) == (0, 1)  # nosec B101
     with scheduler.managed_media_database("read", db_path=history_path, initialize=False) as media:
-        assert media.get_tts_history_entry(user_id=str(OWNER), history_id=old_history)["output_id"] is None  # nosec B101
-        assert media.get_tts_history_entry(user_id=str(OWNER), history_id=new_history)["output_id"] == new.id  # nosec B101
+        assert history_row(media, old_history)["output_id"] is None  # nosec B101
+        assert history_row(media, new_history)["output_id"] == new.id  # nosec B101
 
 
 def test_audiobook_quota_is_charged_back_once_even_when_final_delete_is_retried(reopen, monkeypatch):
@@ -341,7 +350,7 @@ async def test_colocated_collections_and_media_can_complete_one_history_delivery
     assert await scheduler._purge_for_user(OWNER, True, 30) == (1, 1)  # nosec B101
     assert not path.exists()  # nosec B101
     with media_context() as media:
-        history = media.get_tts_history_entry(user_id=str(OWNER), history_id=history_id)
+        history = history_row(media, history_id)
     assert history["output_id"] is None and history["artifact_deleted_at"]  # nosec B101
 
 
@@ -456,7 +465,7 @@ def _exit_before_final_delete(db_path, output_path):
 
     from tldw_Server_API.app.services import output_cleanup as cleanup
 
-    DatabasePaths.get_user_outputs_dir = staticmethod(lambda owner: Path(output_path))
+    pytest.MonkeyPatch().setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda owner: Path(output_path)))
     backend = DatabaseBackendFactory.create_backend(
         DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
     )
@@ -644,7 +653,7 @@ async def test_history_insert_during_delivery_keeps_the_original_row_recoverable
     assert purge(reopen(), delete_files=False, include_retention=False) == stats(1)  # nosec B101
     with scheduler.managed_media_database("observe", db_path=history_path, initialize=False) as media:
         assert all(
-            media.get_tts_history_entry(user_id=str(OWNER), history_id=row)["output_id"] is None
+            history_row(media, row)["output_id"] is None
             for row in (original, *late_ids)
         )  # nosec B101
     assert not path.exists()  # nosec B101

@@ -7,6 +7,7 @@ import stat
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -17,10 +18,12 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaDatabaseFileNotFound
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError, StorageUnavailableError
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services.outputs_service import normalize_output_storage_path
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 _RETRYABLE = (DatabaseError, MediaError, sqlite3.Error, StoragePathValidationError, OSError, RuntimeError, ValueError)
 
@@ -52,8 +55,8 @@ def _deferred(event: str, exc: Exception) -> None:
 
 @contextmanager
 def _existing_media_history(
-    user_id: int, media_context: Callable[..., AbstractContextManager[MediaDbLike]]
-) -> Iterator[MediaDbLike | None]:
+    user_id: int, media_context: Callable[..., AbstractContextManager[MediaDatabase]]
+) -> Iterator[MediaDatabase | None]:
     """Open existing owner storage for delivery, yielding None for a confirmed absent SQLite file."""
     path = DatabasePaths.get_media_db_path(user_id)
     with ExitStack() as stack:
@@ -72,7 +75,7 @@ def purge_candidates(
     grace_days: int,
     include_retention: bool,
     delete_files: bool,
-    media_context=managed_media_database,
+    media_context: Callable[..., AbstractContextManager[MediaDatabase]] = managed_media_database,
 ) -> tuple[int, int]:
     """Resume admitted work with its saved options and return actual row/file removals."""
     user_id = int(db.user_id)
