@@ -57,3 +57,13 @@ def test_completion_receives_normalized_model_ids(completion):
     assert result.status_code == 200
     payload, _ = complete.await_args.args
     assert payload.install_plan.embeddings.custom == ["m", "second"]
+
+
+def test_custom_install_requires_acknowledgement_before_completion(completion):
+    client, complete = completion
+    result = client.post("/setup/complete", json={"install_plan": {"embeddings": {
+        "custom": [" custom/model "], "trusted_custom_model_acknowledged": False,
+    }}})
+    assert result.status_code == 422
+    assert "acknowledgement" in result.json()["detail"][0]["msg"]
+    complete.assert_not_awaited()
