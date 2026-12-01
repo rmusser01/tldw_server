@@ -345,7 +345,7 @@ export const useAuth = () => {
 
 ```python
 # Python example
-async def setup_mfa(access_token: str):
+async def setup_mfa(access_token: str, password: str):
     """Complete MFA setup process"""
 
     # 1. Initialize MFA setup
@@ -887,7 +887,7 @@ def test_complete_auth_flow():
     totp = pyotp.TOTP(secret)
     verify_response = await auth_client.post(
         "/auth/mfa/verify",
-        json={"token": totp.now(), "current_password": password},  # the password is required
+        json={"token": totp.now(), "current_password": "TestPass123!"},  # the password is required
         headers={**headers, "X-MFA-Secret": secret}
     )
     assert verify_response.status_code == 200

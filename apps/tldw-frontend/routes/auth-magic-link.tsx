@@ -162,9 +162,13 @@ const MagicLinkLanding = () => {
   const [code, setCode] = React.useState("")
   const codeField = React.useRef<HTMLInputElement>(null)
 
+  // When the field appears, and again after each refused code: the keyboard is in
+  // the field and what is in it is selected, so the next code replaces it.
   React.useEffect(() => {
-    if (codeAsked) codeField.current?.focus()
-  }, [codeAsked])
+    if (!codeAsked || pending) return
+    codeField.current?.focus()
+    codeField.current?.select()
+  }, [codeAsked, pending, refusal])
 
   React.useEffect(() => {
     if (!token) return
@@ -256,7 +260,9 @@ const MagicLinkLanding = () => {
             ) : null}
             {codeAsked && (!refusal || refusal.retry) ? (
               <div className="space-y-2">
-                <p className="text-sm text-text">{CODE_LINE}</p>
+                <p id="magic-link-code-help" className="text-sm text-text">
+                  {CODE_LINE}
+                </p>
                 <label htmlFor="magic-link-code" className="block text-sm font-medium text-text">
                   {CODE_LABEL}
                 </label>
@@ -265,12 +271,15 @@ const MagicLinkLanding = () => {
                   ref={codeField}
                   type="text"
                   autoComplete="one-time-code"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-describedby="magic-link-code-help"
                   value={code}
                   onChange={(event) => setCode(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") void redeem()
                   }}
-                  disabled={pending}
+                  readOnly={pending}
                   className="w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text"
                 />
               </div>

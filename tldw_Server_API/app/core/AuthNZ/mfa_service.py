@@ -87,7 +87,7 @@ class MFAService:
             self.db_pool = await get_db_pool()
 
         self._initialized = True
-        logger.info("MFAService initialized")
+        logger.debug("MFAService initialized")
 
     def _ensure_db_pool(self) -> DatabasePool:
         """Ensure database pool is initialized, raising DatabaseError if not."""

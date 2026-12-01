@@ -453,5 +453,9 @@ async def test_unlock_writes_an_audit_event(real_audit_service, two_user_client,
 
     events = ctx.client.portal.call(_events)
     assert [(e["event_type"], e["context_user_agent"], json.loads(e["metadata"])) for e in events] == [
-        ("auth.account.unlocked", "unlock-agent/1.0", {"via": "magic_link", "took_back_address": False})
+        (
+            "auth.account.unlocked",
+            "unlock-agent/1.0",
+            {"via": "magic_link", "took_back_address": False, "mfa_turned_off": False},
+        )
     ]

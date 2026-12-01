@@ -255,6 +255,10 @@ describe("/auth/magic-link", () => {
     )).toBeInTheDocument()
     expect(screen.queryByRole("alert")).toBeNull()
     await waitFor(() => expect(field).toHaveFocus())
+    // A screen reader hears why the field is there, and a phone does not "correct" a backup code.
+    expect(field).toHaveAccessibleDescription(/This account uses two-factor authentication/)
+    expect(field).toHaveAttribute("autocapitalize", "off")
+    expect(field).toHaveAttribute("spellcheck", "false")
     expect(authMock.verifyMagicLink).toHaveBeenLastCalledWith(token, undefined)
     signInWith(field, "123456")
     await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/"))
@@ -273,7 +277,11 @@ describe("/auth/magic-link", () => {
     signInWith(field, "000000")
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "That code did not work. Enter a new code from your authenticator app, or a backup code.")
-    expect(screen.getByLabelText(CODE_LABEL)).toBeInTheDocument()
+    // The field keeps the keyboard focus and its text is selected, so the next code replaces the wrong one.
+    const again = screen.getByLabelText(CODE_LABEL) as HTMLInputElement
+    expect(again).toHaveFocus()
+    expect(again).not.toBeDisabled()
+    expect([again.selectionStart, again.selectionEnd]).toEqual([0, 6])
     expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
     expect(screen.queryByLabelText("Your email address")).toBeNull()
   })

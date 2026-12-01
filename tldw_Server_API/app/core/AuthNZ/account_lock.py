@@ -225,18 +225,33 @@ async def _restore_address(users: AuthnzUsersRepo, user_id: int, address: str, p
                 )
             except _UNIQUE_VIOLATIONS:
                 raise RollbackSignal() from None  # passes through the transaction wrapper, which rolls back
+            if restored.affected_user_ids:
+                await _turn_mfa_off(users, user_id, conn)  # an error here rolls the restore back
     except RollbackSignal:
         raise TakeBackUnavailableError() from None
     return bool(restored.affected_user_ids)
 
 
+async def _turn_mfa_off(users: AuthnzUsersRepo, user_id: int, conn: Any) -> None:
+    """Turn two-factor authentication off on the take-back's own transaction (owner decision, 2026-11-29).
+
+    The authenticator may be the intruder's, and a take-back that asked for its code would keep the owner out for
+    good. It shares the transaction that restores the address or replaces the password: MFA is never off while the
+    address is still the newer one, and a restore that fails leaves MFA as it was (TASK-15680).
+    """
+    await AuthnzMfaRepo(users.db_pool).clear_mfa_config(
+        user_id=user_id, updated_at=datetime.now(timezone.utc), conn=conn
+    )
+
+
 async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str, since: datetime) -> None:
-    """Step 5: drop the SSO links made since ``since``, turn MFA off, restore ``address``, end password sign-in.
+    """Step 5: drop the SSO links made since ``since``, restore ``address`` and turn MFA off, end password sign-in.
 
     Raises ``TakeBackUnavailableError``, with the account still locked, when the address cannot be restored.
     Any error deleting the SSO links or turning MFA off propagates, with the account still locked: nothing else
-    removes an intruder's link or authenticator. Both go first, so such an error leaves ``previous_email`` set
-    and the next link to that address runs the whole take-back again (TASK-15679, TASK-15680).
+    removes an intruder's link or authenticator. The links go first and MFA is turned off in the transaction that
+    restores the address, so such an error leaves ``previous_email`` set and the next link to that address runs
+    the whole take-back again (TASK-15679, TASK-15680).
     """
     links = FederatedIdentityRepo(users.db_pool)
     await links.ensure_tables()
@@ -246,22 +261,18 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
         # PostgreSQL creates the SSO tables on first use; where the role could not, no link can exist.
         logger.info("Take-back of user {}: no SSO link table, so no SSO links to drop", user_id)
     passwords = PasswordService()
-    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared. Hashed
-    # before MFA is turned off: the hash takes 100 to 300 ms, and until the address is restored a link to the
-    # newer address needs no code.
+    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
     password_hash = passwords.hash_password(passwords.generate_secure_password(64))
-    # Two-factor authentication is turned off (owner decision, 2026-11-29; TASK-15680): the authenticator may be
-    # the intruder's, and a take-back that asked for its code would keep the owner out for good. An error
-    # propagates with the account still locked and ``previous_email`` kept, as an SSO-link error does.
-    await AuthnzMfaRepo(users.db_pool).clear_mfa_config(user_id=user_id, updated_at=datetime.now(timezone.utc))
     if not await _restore_address(users, user_id, address, password_hash):
         current = str(((await users.get_user_by_id(user_id)) or {}).get("email") or "")
         if current.strip().lower() != address.strip().lower():
             logger.info("Take-back of user {} refused: the previous address is no longer on the account", user_id)
             raise TakeBackUnavailableError()
-        # Already restored (a retry, or a second link to the same address): the password is replaced anyway.
+        # Already restored (a retry, or a second link to the same address): the password is replaced anyway,
+        # and MFA is turned off again.
         async with users.db_pool.transaction() as conn:
             await passwords.set_password(user_id, password_hash, conn, is_postgres=users._is_postgres_backend())
+            await _turn_mfa_off(users, user_id, conn)
 
 
 async def _clear_once(
@@ -442,7 +453,11 @@ async def redeem_unlock(
             )
     if valid_after is None:
         return False
-    metadata: dict[str, Any] = {"via": via, "took_back_address": take_back is not None}
+    metadata: dict[str, Any] = {
+        "via": via,
+        "took_back_address": take_back is not None,
+        "mfa_turned_off": take_back is not None,  # a take-back always does, whether or not MFA was on
+    }
     if report is not None:
         metadata.update(report.audit_metadata())
     await write_account_audit(

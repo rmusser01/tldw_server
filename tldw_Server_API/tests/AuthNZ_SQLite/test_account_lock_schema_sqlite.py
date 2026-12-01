@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_change import EmailChangeRefused, authorize_own_email_change
+from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.migrations import migration_109_add_account_lock_columns
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, hash_password
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
@@ -679,11 +680,38 @@ async def test_take_back_fails_closed_when_mfa_cannot_be_cleared(lock_db, monkey
         raise RuntimeError("database is down")
 
     monkeypatch.setattr(AuthnzMfaRepo, "clear_mfa_config", _cannot_clear)
-    with pytest.raises(RuntimeError):
+    # MFA is turned off inside the transaction that restores the address; SQLite's transaction wrapper reports an
+    # error raised in it as its own TransactionError, PostgreSQL lets it through.
+    with pytest.raises((RuntimeError, TransactionError)):
         await clear_lock(uid, take_back=OLD)
     row = await _row(lock_db)
     assert row["security_locked_at"] is not None and bool(row["two_factor_enabled"])
-    assert (row["email"], row["previous_email"]) == (NEW, OLD)
+    assert (row["email"], row["previous_email"]) == (NEW, OLD)  # the restore was rolled back with it
+
+
+async def test_take_back_that_cannot_restore_the_address_leaves_mfa_as_it_was(lock_db, monkeypatch) -> None:
+    """MFA is turned off in the transaction that restores the address. A take-back that is refused there (another
+    account took the address while it ran) changes nothing, so it must not leave the account, with the newer
+    address and the old password still on it, without its second factor."""
+    await _mfa_on(lock_db)
+    await _move_email(lock_db, NEW)
+    await set_lock(lock_db.user_id)
+    sweep = AuthnzApiKeysRepo.suspend_keys_created_since
+    taken: dict[str, int] = {}
+
+    async def _someone_registers_the_address_during_the_first_sweep(self, **kwargs):
+        if not taken:
+            taken["by"] = await _user(lock_db, "late-holder", OLD)
+        return await sweep(self, **kwargs)
+
+    monkeypatch.setattr(
+        AuthnzApiKeysRepo, "suspend_keys_created_since", _someone_registers_the_address_during_the_first_sweep
+    )
+    with pytest.raises(TakeBackUnavailableError):
+        await clear_lock(lock_db.user_id, take_back=OLD)
+    row = await _row(lock_db)
+    assert "by" in taken and row["security_locked_at"] is not None
+    assert (row["email"], bool(row["two_factor_enabled"]), row["totp_secret"]) == (NEW, True, "synthetic")
 
 
 async def test_mfa_enrolment_after_a_committed_take_back_is_refused_on_the_new_hash(lock_db) -> None:

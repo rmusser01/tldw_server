@@ -146,48 +146,59 @@ class AuthnzMfaRepo:
         *,
         user_id: int,
         updated_at: datetime,
+        conn: Any | None = None,
     ) -> None:
         """
         Disable MFA for a user and clear secret/backup codes.
+
+        With ``conn`` the update runs on that connection, inside the caller's transaction, and none is opened
+        here: a take-back turns MFA off in the transaction that restores the address (TASK-15680).
         """
-        try:
-            async with self.db_pool.transaction() as conn:
-                gateway = VersionedUserWriteGateway(
-                    "postgres" if self._is_postgres_backend() else "sqlite"
+
+        async def _write(target: Any) -> None:
+            gateway = VersionedUserWriteGateway(
+                "postgres" if self._is_postgres_backend() else "sqlite"
+            )
+            if self._is_postgres_backend():
+                ts = self._normalize_datetime_for_postgres(updated_at)
+                await gateway.execute_update(
+                    target,
+                    user_id=user_id,
+                    profile_visible_fields=("two_factor_enabled",),
+                    statement=
+                    """
+                    UPDATE users
+                    SET totp_secret = NULL,
+                        two_factor_enabled = FALSE,
+                        backup_codes = NULL,
+                        updated_at = $1
+                    WHERE id = $2
+                    """,
+                    parameters=(ts, user_id),
                 )
-                if self._is_postgres_backend():
-                    ts = self._normalize_datetime_for_postgres(updated_at)
-                    await gateway.execute_update(
-                        conn,
-                        user_id=user_id,
-                        profile_visible_fields=("two_factor_enabled",),
-                        statement=
-                        """
-                        UPDATE users
-                        SET totp_secret = NULL,
-                            two_factor_enabled = FALSE,
-                            backup_codes = NULL,
-                            updated_at = $1
-                        WHERE id = $2
-                        """,
-                        parameters=(ts, user_id),
-                    )
-                else:
-                    await gateway.execute_update(
-                        conn,
-                        user_id=user_id,
-                        profile_visible_fields=("two_factor_enabled",),
-                        statement=
-                        """
-                        UPDATE users
-                        SET totp_secret = NULL,
-                            two_factor_enabled = 0,
-                            backup_codes = NULL,
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        parameters=(updated_at.isoformat(), user_id),
-                    )
+            else:
+                await gateway.execute_update(
+                    target,
+                    user_id=user_id,
+                    profile_visible_fields=("two_factor_enabled",),
+                    statement=
+                    """
+                    UPDATE users
+                    SET totp_secret = NULL,
+                        two_factor_enabled = 0,
+                        backup_codes = NULL,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    parameters=(updated_at.isoformat(), user_id),
+                )
+
+        try:
+            if conn is not None:
+                await _write(conn)
+            else:
+                async with self.db_pool.transaction() as own:
+                    await _write(own)
         except ProfileVersionNotFound:
             msg = f"User {user_id} not found during clear_mfa_config"
             logger.warning(msg)

@@ -3349,7 +3349,8 @@ async def verify_magic_link(
 
     # The second factor, before the link is spent. Not for a take-back: the authenticator may be the intruder's,
     # and the take-back turns MFA off (owner decision, 2026-11-29).
-    if user and take_back_address(user, payload) is None:
+    is_take_back = payload.get("purpose") == UNLOCK_PURPOSE and take_back_address(user or {}, payload) is not None
+    if user and not is_take_back:
         await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
 
     try:
