@@ -621,6 +621,8 @@ class CreateJobCommand:
             raise ValueError("quarantine_threshold must be a positive integer")
         object.__setattr__(self, "expired_lease_policy", policy)
         object.__setattr__(self, "payload", copy.deepcopy(self.payload))
+        # Some producers pass an int id. The column is text: PostgreSQL will not compare text with an int.
+        object.__setattr__(self, "owner_user_id", None if self.owner_user_id is None else str(self.owner_user_id))
 
 
 @dataclass(frozen=True)
