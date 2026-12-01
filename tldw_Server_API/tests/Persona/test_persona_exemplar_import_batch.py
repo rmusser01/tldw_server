@@ -294,3 +294,37 @@ def test_malformed_stored_version_rolls_back_before_the_http_error(api, monkeypa
     assert _stored(api) == []
     assert _import(api).status_code == 201
     assert _stored(api) == LINES[:3]
+
+
+def test_driver_opened_transaction_can_roll_back_successful_import(api):
+    conn = api.db.get_connection()
+    conn.execute("BEGIN")
+    try:
+        conn.execute("UPDATE persona_profiles SET name = 'Before import' WHERE id = ?", (api.pid,))
+        rows = api.db.import_persona_exemplars(
+            persona_id=api.pid, user_id="21", candidates=[{"content": line} for line in LINES[:3]]
+        )
+        assert [row["content"] for row in rows] == LINES[:3]
+    finally:
+        conn.rollback()
+    assert _stored(api) == []
+    assert api.client.get(f"{PROFILES}/{api.pid}").json()["name"] == "Primary"
+
+
+def test_driver_opened_transaction_can_commit_unrelated_work_after_rejected_import(api, monkeypatch):
+    with _on_second_candidate(api, monkeypatch, "insert"):
+        conn = api.db.get_connection()
+        conn.execute("BEGIN")
+        try:
+            conn.execute("UPDATE persona_profiles SET name = 'Before import' WHERE id = ?", (api.pid,))
+            with pytest.raises(CharactersRAGDBError):
+                api.db.import_persona_exemplars(
+                    persona_id=api.pid, user_id="21", candidates=[{"content": line} for line in LINES[:3]]
+                )
+            conn.execute("UPDATE persona_profiles SET system_prompt = 'After import' WHERE id = ?", (api.pid,))
+            conn.commit()
+        finally:
+            conn.rollback()
+    profile = api.client.get(f"{PROFILES}/{api.pid}").json()
+    assert (profile["name"], profile["system_prompt"]) == ("Before import", "After import")
+    assert _stored(api) == []
