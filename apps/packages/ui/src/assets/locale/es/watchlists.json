@@ -1805,7 +1805,8 @@
         "action": "Acción",
         "source": "Fuente",
         "reason": "Motivo"
-      }
+      },
+      "loadError": "No se pudo cargar la vista previa del monitor."
     },
     "outputLinkage": {
       "label": "Salida",
@@ -2879,5 +2880,10 @@
     "action": "Abrir configuración de voz",
     "description": "El audio fallará hasta que este servidor tenga un proveedor de voz que funcione. Los informes escritos no se ven afectados."
   },
-  "setupRequired": "Las listas de seguimiento dependen de tu servidor tldw conectado para supervisar fuentes, ejecutar tareas programadas y guardar informes."
+  "setupRequired": "Las listas de seguimiento dependen de tu servidor tldw conectado para supervisar fuentes, ejecutar tareas programadas y guardar informes.",
+  "catalog": {
+    "pageOf": "Página {{page}} de {{pages}}",
+    "workspacePages": "Páginas de listas de seguimiento",
+    "rulePages": "Páginas de reglas"
+  }
 }

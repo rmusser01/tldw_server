@@ -7027,5 +7027,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} éléments vus effacés"
+  },
+  "catalog_pageOf": {
+    "message": "Page {{page}} sur {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Pages des listes de veille"
+  },
+  "catalog_rulePages": {
+    "message": "Pages des règles"
+  },
+  "jobs_preview_loadError": {
+    "message": "Impossible de charger l’aperçu du moniteur."
   }
 }

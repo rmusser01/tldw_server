@@ -1805,7 +1805,8 @@
         "action": "Ação",
         "source": "Fonte",
         "reason": "Motivo"
-      }
+      },
+      "loadError": "Não foi possível carregar a pré-visualização do monitor."
     },
     "outputLinkage": {
       "label": "Saída",
@@ -2879,5 +2880,10 @@
     "action": "Abrir configurações de fala",
     "description": "O áudio falhará até que este servidor tenha um provedor de fala funcionando. Os briefings escritos não são afetados."
   },
-  "setupRequired": "As listas de monitoramento dependem do seu servidor tldw conectado para monitorar feeds, executar tarefas agendadas e salvar relatórios."
+  "setupRequired": "As listas de monitoramento dependem do seu servidor tldw conectado para monitorar feeds, executar tarefas agendadas e salvar relatórios.",
+  "catalog": {
+    "pageOf": "Página {{page}} de {{pages}}",
+    "workspacePages": "Páginas de listas de monitoramento",
+    "rulePages": "Páginas de regras"
+  }
 }

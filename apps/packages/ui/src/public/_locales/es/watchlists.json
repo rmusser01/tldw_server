@@ -7027,5 +7027,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "Se borraron {{count}} elementos vistos"
+  },
+  "catalog_pageOf": {
+    "message": "Página {{page}} de {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Páginas de listas de seguimiento"
+  },
+  "catalog_rulePages": {
+    "message": "Páginas de reglas"
+  },
+  "jobs_preview_loadError": {
+    "message": "No se pudo cargar la vista previa del monitor."
   }
 }

@@ -1805,7 +1805,8 @@
         "action": "Action",
         "source": "Source",
         "reason": "Raison"
-      }
+      },
+      "loadError": "Impossible de charger l’aperçu du moniteur."
     },
     "outputLinkage": {
       "label": "Sortie",
@@ -2879,5 +2880,10 @@
     "action": "Ouvrir les paramètres de la voix",
     "description": "L’audio échouera tant que ce serveur n’aura pas de fournisseur vocal opérationnel. Les briefings écrits ne sont pas concernés."
   },
-  "setupRequired": "Les listes de veille dépendent de votre serveur tldw connecté pour surveiller les flux, exécuter les tâches planifiées et enregistrer les rapports."
+  "setupRequired": "Les listes de veille dépendent de votre serveur tldw connecté pour surveiller les flux, exécuter les tâches planifiées et enregistrer les rapports.",
+  "catalog": {
+    "pageOf": "Page {{page}} sur {{pages}}",
+    "workspacePages": "Pages des listes de veille",
+    "rulePages": "Pages des règles"
+  }
 }

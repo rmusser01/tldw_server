@@ -1802,7 +1802,8 @@
         "action": "操作",
         "source": "来源",
         "reason": "原因"
-      }
+      },
+      "loadError": "无法加载监视器预览。"
     },
     "outputLinkage": {
       "label": "输出",
@@ -2876,5 +2877,10 @@
     "action": "打开语音设置",
     "description": "在此服务器配置好可用的语音提供商之前，音频生成会失败。文字简报不受影响。"
   },
-  "setupRequired": "监视列表依赖已连接的 tldw 服务器来监控订阅源、运行计划监视器并保存报告。"
+  "setupRequired": "监视列表依赖已连接的 tldw 服务器来监控订阅源、运行计划监视器并保存报告。",
+  "catalog": {
+    "pageOf": "第 {{page}} 页，共 {{pages}} 页",
+    "workspacePages": "监视列表分页",
+    "rulePages": "规则分页"
+  }
 }

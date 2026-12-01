@@ -7420,5 +7420,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "Очищено {{count}} полученного элемента"
+  },
+  "catalog_pageOf": {
+    "message": "Страница {{page}} из {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Страницы списков наблюдения"
+  },
+  "catalog_rulePages": {
+    "message": "Страницы правил"
+  },
+  "jobs_preview_loadError": {
+    "message": "Не удалось загрузить предпросмотр монитора."
   }
 }

@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} sedda objekt rensades"
+  },
+  "catalog_pageOf": {
+    "message": "Sida {{page}} av {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Sidor med bevakningslistor"
+  },
+  "catalog_rulePages": {
+    "message": "Sidor med regler"
+  },
+  "jobs_preview_loadError": {
+    "message": "Det gick inte att läsa in förhandsgranskningen av bevakaren."
   }
 }

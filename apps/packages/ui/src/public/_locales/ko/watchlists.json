@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "확인한 항목 {{count}}개를 지웠습니다"
+  },
+  "catalog_pageOf": {
+    "message": "{{pages}}페이지 중 {{page}}페이지"
+  },
+  "catalog_workspacePages": {
+    "message": "관심 목록 페이지"
+  },
+  "catalog_rulePages": {
+    "message": "규칙 페이지"
+  },
+  "jobs_preview_loadError": {
+    "message": "모니터 미리 보기를 불러올 수 없습니다."
   }
 }

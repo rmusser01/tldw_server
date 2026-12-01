@@ -7027,5 +7027,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} elementi visti cancellati"
+  },
+  "catalog_pageOf": {
+    "message": "Pagina {{page}} di {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Pagine delle liste di controllo"
+  },
+  "catalog_rulePages": {
+    "message": "Pagine delle regole"
+  },
+  "jobs_preview_loadError": {
+    "message": "Impossibile caricare l’anteprima del monitor."
   }
 }

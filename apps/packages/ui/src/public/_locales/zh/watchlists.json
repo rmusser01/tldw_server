@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "已清除 {{count}} 个已见条目"
+  },
+  "catalog_pageOf": {
+    "message": "第 {{page}} 页，共 {{pages}} 页"
+  },
+  "catalog_workspacePages": {
+    "message": "监视列表分页"
+  },
+  "catalog_rulePages": {
+    "message": "规则分页"
+  },
+  "jobs_preview_loadError": {
+    "message": "无法加载监视器预览。"
   }
 }

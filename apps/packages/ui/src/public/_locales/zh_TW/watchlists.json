@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "已清除 {{count}} 個已見項目"
+  },
+  "catalog_pageOf": {
+    "message": "第 {{page}} 頁，共 {{pages}} 頁"
+  },
+  "catalog_workspacePages": {
+    "message": "監視清單分頁"
+  },
+  "catalog_rulePages": {
+    "message": "規則分頁"
+  },
+  "jobs_preview_loadError": {
+    "message": "無法載入監視器預覽。"
   }
 }

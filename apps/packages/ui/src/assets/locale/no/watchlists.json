@@ -1802,7 +1802,8 @@
         "action": "Handling",
         "source": "Kilde",
         "reason": "Årsak"
-      }
+      },
+      "loadError": "Kunne ikke laste inn forhåndsvisningen av monitoren."
     },
     "outputLinkage": {
       "label": "Utdata",
@@ -2876,5 +2877,10 @@
     "action": "Åpne taleinnstillinger",
     "description": "Lyd vil mislykkes til serveren har en fungerende taleleverandør. Skriftlige orienteringer påvirkes ikke."
   },
-  "setupRequired": "Overvåkingslister krever at tldw-serveren din er tilkoblet for å overvåke feeder, kjøre planlagte jobber og lagre utdata."
+  "setupRequired": "Overvåkingslister krever at tldw-serveren din er tilkoblet for å overvåke feeder, kjøre planlagte jobber og lagre utdata.",
+  "catalog": {
+    "pageOf": "Side {{page}} av {{pages}}",
+    "workspacePages": "Sider med overvåkingslister",
+    "rulePages": "Sider med regler"
+  }
 }

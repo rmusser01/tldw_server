@@ -1802,7 +1802,8 @@
         "action": "Aktion",
         "source": "Quelle",
         "reason": "Grund"
-      }
+      },
+      "loadError": "Die Monitor-Vorschau konnte nicht geladen werden."
     },
     "outputLinkage": {
       "label": "Ausgabe",
@@ -2876,5 +2877,10 @@
     "action": "Sprachsynthese-Einstellungen öffnen",
     "description": "Audio schlägt fehl, bis dieser Server einen funktionierenden Sprachsyntheseanbieter hat. Schriftliche Briefings sind nicht betroffen."
   },
-  "setupRequired": "Watchlists benötigt Ihren verbundenen tldw-Server, um Feeds zu überwachen, geplante Aufgaben auszuführen und Ausgaben zu speichern."
+  "setupRequired": "Watchlists benötigt Ihren verbundenen tldw-Server, um Feeds zu überwachen, geplante Aufgaben auszuführen und Ausgaben zu speichern.",
+  "catalog": {
+    "pageOf": "Seite {{page}} von {{pages}}",
+    "workspacePages": "Watchlist-Seiten",
+    "rulePages": "Regelseiten"
+  }
 }

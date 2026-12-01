@@ -7027,5 +7027,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} itens vistos limpos"
+  },
+  "catalog_pageOf": {
+    "message": "Página {{page}} de {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Páginas de listas de monitoramento"
+  },
+  "catalog_rulePages": {
+    "message": "Páginas de regras"
+  },
+  "jobs_preview_loadError": {
+    "message": "Não foi possível carregar a pré-visualização do monitor."
   }
 }

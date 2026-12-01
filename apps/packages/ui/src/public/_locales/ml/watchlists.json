@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "കണ്ട {{count}} ഇനങ്ങൾ മായ്ച്ചു"
+  },
+  "catalog_pageOf": {
+    "message": "പേജ് {{page}} / {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "നിരീക്ഷണപ്പട്ടിക പേജുകൾ"
+  },
+  "catalog_rulePages": {
+    "message": "നിയമ പേജുകൾ"
+  },
+  "jobs_preview_loadError": {
+    "message": "മോണിറ്റർ പ്രിവ്യൂ ലോഡ് ചെയ്യാനായില്ല."
   }
 }

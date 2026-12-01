@@ -1802,7 +1802,8 @@
         "action": "Åtgärd",
         "source": "Källa",
         "reason": "Orsak"
-      }
+      },
+      "loadError": "Det gick inte att läsa in förhandsgranskningen av bevakaren."
     },
     "outputLinkage": {
       "label": "Utdata",
@@ -2876,5 +2877,10 @@
     "action": "Öppna inställningar för talsyntes",
     "description": "Ljud misslyckas tills servern har en fungerande talsyntesleverantör. Skriftliga briefingar påverkas inte."
   },
-  "setupRequired": "Bevakningslistor kräver att din tldw-server är ansluten för att bevaka flöden, köra schemalagda jobb och spara utdata."
+  "setupRequired": "Bevakningslistor kräver att din tldw-server är ansluten för att bevaka flöden, köra schemalagda jobb och spara utdata.",
+  "catalog": {
+    "pageOf": "Sida {{page}} av {{pages}}",
+    "workspacePages": "Sidor med bevakningslistor",
+    "rulePages": "Sidor med regler"
+  }
 }

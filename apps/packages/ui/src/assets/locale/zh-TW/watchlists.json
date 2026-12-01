@@ -1802,7 +1802,8 @@
         "action": "動作",
         "source": "來源",
         "reason": "原因"
-      }
+      },
+      "loadError": "無法載入監視器預覽。"
     },
     "outputLinkage": {
       "label": "輸出",
@@ -2876,5 +2877,10 @@
     "action": "開啟語音設定",
     "description": "在此伺服器設定好可用的語音供應商之前，音訊產生會失敗。文字簡報不受影響。"
   },
-  "setupRequired": "監視清單需要已連線的 tldw 伺服器來監控訂閱來源、執行排程監視器並儲存報告。"
+  "setupRequired": "監視清單需要已連線的 tldw 伺服器來監控訂閱來源、執行排程監視器並儲存報告。",
+  "catalog": {
+    "pageOf": "第 {{page}} 頁，共 {{pages}} 頁",
+    "workspacePages": "監視清單分頁",
+    "rulePages": "規則分頁"
+  }
 }

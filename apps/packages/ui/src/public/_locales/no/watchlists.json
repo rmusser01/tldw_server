@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "Tømte {{count}} sette elementer"
+  },
+  "catalog_pageOf": {
+    "message": "Side {{page}} av {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Sider med overvåkingslister"
+  },
+  "catalog_rulePages": {
+    "message": "Sider med regler"
+  },
+  "jobs_preview_loadError": {
+    "message": "Kunne ikke laste inn forhåndsvisningen av monitoren."
   }
 }

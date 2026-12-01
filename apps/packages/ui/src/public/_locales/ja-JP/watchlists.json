@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "取得済み項目 {{count}} 件をクリアしました"
+  },
+  "catalog_pageOf": {
+    "message": "{{pages}} ページ中 {{page}} ページ"
+  },
+  "catalog_workspacePages": {
+    "message": "ウォッチリストのページ"
+  },
+  "catalog_rulePages": {
+    "message": "ルールのページ"
+  },
+  "jobs_preview_loadError": {
+    "message": "モニターのプレビューを読み込めませんでした。"
   }
 }

@@ -7822,5 +7822,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "مُسح {{count}} عنصر مرصود"
+  },
+  "catalog_pageOf": {
+    "message": "الصفحة {{page}} من {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "صفحات قوائم المراقبة"
+  },
+  "catalog_rulePages": {
+    "message": "صفحات القواعد"
+  },
+  "jobs_preview_loadError": {
+    "message": "تعذر تحميل معاينة المراقب."
   }
 }

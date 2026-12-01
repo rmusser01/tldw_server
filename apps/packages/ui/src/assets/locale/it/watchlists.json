@@ -1805,7 +1805,8 @@
         "action": "Azione",
         "source": "Fonte",
         "reason": "Motivo"
-      }
+      },
+      "loadError": "Impossibile caricare l’anteprima del monitor."
     },
     "outputLinkage": {
       "label": "Output",
@@ -2879,5 +2880,10 @@
     "action": "Apri le impostazioni vocali",
     "description": "L’audio non funzionerà finché questo server non avrà un provider vocale operativo. I briefing scritti non sono interessati."
   },
-  "setupRequired": "Le liste di controllo dipendono dal server tldw connesso per monitorare i feed, eseguire le attività pianificate e salvare i report."
+  "setupRequired": "Le liste di controllo dipendono dal server tldw connesso per monitorare i feed, eseguire le attività pianificate e salvare i report.",
+  "catalog": {
+    "pageOf": "Pagina {{page}} di {{pages}}",
+    "workspacePages": "Pagine delle liste di controllo",
+    "rulePages": "Pagine delle regole"
+  }
 }

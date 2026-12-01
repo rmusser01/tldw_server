@@ -7420,5 +7420,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "Очищено {{count}} баченого матеріалу"
+  },
+  "catalog_pageOf": {
+    "message": "Сторінка {{page}} з {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Сторінки списків спостереження"
+  },
+  "catalog_rulePages": {
+    "message": "Сторінки правил"
+  },
+  "jobs_preview_loadError": {
+    "message": "Не вдалося завантажити попередній перегляд монітора."
   }
 }

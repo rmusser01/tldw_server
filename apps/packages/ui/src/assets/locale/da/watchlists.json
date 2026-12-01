@@ -1802,7 +1802,8 @@
         "action": "Handling",
         "source": "Kilde",
         "reason": "Årsag"
-      }
+      },
+      "loadError": "Forhåndsvisningen af overvågningen kunne ikke indlæses."
     },
     "outputLinkage": {
       "label": "Output",
@@ -2876,5 +2877,10 @@
     "action": "Åbn indstillinger for talesyntese",
     "description": "Lyd mislykkes, indtil denne server har en fungerende udbyder af talesyntese. Skriftlige briefinger påvirkes ikke."
   },
-  "setupRequired": "Overvågningslister kræver din tilsluttede tldw-server for at overvåge feeds, køre planlagte job og gemme output."
+  "setupRequired": "Overvågningslister kræver din tilsluttede tldw-server for at overvåge feeds, køre planlagte job og gemme output.",
+  "catalog": {
+    "pageOf": "Side {{page}} af {{pages}}",
+    "workspacePages": "Sider med overvågningslister",
+    "rulePages": "Sider med regler"
+  }
 }

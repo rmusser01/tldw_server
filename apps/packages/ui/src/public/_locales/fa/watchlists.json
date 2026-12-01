@@ -7018,5 +7018,17 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} مورد دیده‌شده پاک شد"
+  },
+  "catalog_pageOf": {
+    "message": "صفحهٔ {{page}} از {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "صفحه‌های فهرست‌های پایش"
+  },
+  "catalog_rulePages": {
+    "message": "صفحه‌های قاعده‌ها"
+  },
+  "jobs_preview_loadError": {
+    "message": "پیش‌نمایش پایشگر بارگیری نشد."
   }
 }
