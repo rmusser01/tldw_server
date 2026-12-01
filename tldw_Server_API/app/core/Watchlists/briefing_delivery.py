@@ -6,14 +6,21 @@ import asyncio
 import html
 import inspect
 import json
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Notifications import NotificationsService
-from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import build_audio_projection
+from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
+    _PROJECTION_NONCRITICAL_EXCEPTIONS,
+    build_audio_projection,
+    mirror_audio_projection,
+)
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
@@ -588,8 +595,32 @@ def _load_audio_attempt(watchlists_db: Any, metadata: Mapping[str, Any]) -> tupl
     return watchlists_db.get_briefing_occurrence(occurrence_id), watchlists_db.get_briefing_attempt(attempt_id)
 
 
+def _mirror_audio_skip(watchlists_db: Any, *, user_id: int, run_id: int, reason: str) -> None:
+    """Show a skipped audio briefing on its watchlist run as failed with ``reason``; never raises.
+
+    A skip creates no Workflow run, so ``GET /watchlists/runs/{run_id}/audio`` answers from what is mirrored here.
+    """
+    try:
+        from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+        run = watchlists_db.get_run(run_id)
+        stats = _json_object(getattr(run, "stats_json", None))
+        audio = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+        projection = {
+            **audio,
+            "run_id": run_id,
+            "status": "failed",
+            "fallback_reason": reason,
+            "audio_request_id": stats.get("audio_request_id") or audio.get("audio_request_id"),
+        }
+        mirror_audio_projection(watchlists_db, CollectionsDatabase.for_user(user_id), run, projection, user_id=user_id)
+    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+        # The Scheduler task must still complete as skipped, or the dependent delivery task never runs.
+        logger.warning("Watchlists audio: could not show the skip of run {} ({})", run_id, type(exc).__name__)
+
+
 def record_audio_workflow_skipped(*, user_id: int, metadata: Mapping[str, Any], reason: str) -> None:
-    """Close the audio attempt of a skipped audio workflow as failed with ``reason``.
+    """Close the audio attempt of a skipped audio workflow as failed with ``reason``, and show it on the run.
 
     Returns normally: a dependent delivery task runs only after a completed dependency.
     """
@@ -597,7 +628,7 @@ def record_audio_workflow_skipped(*, user_id: int, metadata: Mapping[str, Any], 
 
     watchlists_db = WatchlistsDatabase.for_user(user_id)
     occurrence, attempt = _load_audio_attempt(watchlists_db, metadata)
-    _persist_audio_terminal_failure(
+    closed = _persist_audio_terminal_failure(
         watchlists_db=watchlists_db,
         occurrence=occurrence,
         attempt=attempt,
@@ -606,6 +637,8 @@ def record_audio_workflow_skipped(*, user_id: int, metadata: Mapping[str, Any], 
         code=reason,
         workflow_run_id="",
     )
+    if closed:  # the attempt was still open: a finished or already failed one keeps what its run shows
+        _mirror_audio_skip(watchlists_db, user_id=user_id, run_id=int(metadata["watchlist_run_id"]), reason=reason)
 
 
 def record_delivery_skipped(
