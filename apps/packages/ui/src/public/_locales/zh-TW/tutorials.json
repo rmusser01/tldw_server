@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "上一步"
+  },
+  "controls_close": {
+    "message": "關閉"
+  },
+  "controls_finish": {
+    "message": "完成"
+  },
+  "controls_next": {
+    "message": "下一步"
+  },
+  "controls_skip": {
+    "message": "略過導覽"
+  },
+  "controls_open": {
+    "message": "開啟對話方塊"
+  },
+  "status_completed": {
+    "message": "已完成"
+  },
+  "status_inProgress": {
+    "message": "進行中"
+  },
+  "status_notStarted": {
+    "message": "尚未開始"
+  },
+  "actions_start": {
+    "message": "開始"
+  },
+  "actions_replay": {
+    "message": "重新觀看"
+  },
+  "actions_locked": {
+    "message": "已鎖定"
+  },
+  "actions_resetProgress": {
+    "message": "重設進度"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "這將清除所有教學的完成狀態。你會再次看到首次造訪時的提示。"
+  },
+  "steps": {
+    "message": "{count, plural, other {# 個步驟}}"
+  },
+  "empty_noTutorials": {
+    "message": "此頁面沒有可用的教學。"
+  },
+  "empty_noTutorialsDescription": {
+    "message": "當你前往有導覽的頁面時，教學會顯示在這裡。"
+  },
+  "prompt_title": {
+    "message": "第一次使用此頁面？"
+  },
+  "prompt_description": {
+    "message": "快速導覽，了解主要功能。"
+  },
+  "prompt_dismiss": {
+    "message": "稍後再說"
+  },
+  "prompt_startTour": {
+    "message": "開始導覽"
+  },
+  "playground_basics_label": {
+    "message": "聊天基礎"
+  },
+  "playground_basics_description": {
+    "message": "了解如何選擇模型並傳送你的第一則訊息"
+  },
+  "playground_basics_modelTitle": {
+    "message": "選擇模型"
+  },
+  "playground_basics_modelContent": {
+    "message": "選擇要聊天的 AI 模型。不同模型具有不同的能力——留意「視覺」或「快速」等標籤。將常用的模型加上星號，以便快速存取。"
+  },
+  "playground_basics_inputTitle": {
+    "message": "開始對話"
+  },
+  "playground_basics_inputContent": {
+    "message": "在此輸入訊息，按 Enter 傳送。你可以提問、請求協助完成工作，或單純聊天。"
+  },
+  "playground_basics_slashTitle": {
+    "message": "斜線指令"
+  },
+  "playground_basics_slashContent": {
+    "message": "輸入 / 以查看可用的指令。試試用 /search 在知識庫中尋找內容，或用 /web 搜尋網路。"
+  },
+  "playground_basics_promptTitle": {
+    "message": "系統提示詞"
+  },
+  "playground_basics_promptContent": {
+    "message": "選擇系統提示詞來引導 AI 的回應方式。你可以在「提示詞」工作區中建立自訂提示詞。"
+  },
+  "playground_basics_newChatTitle": {
+    "message": "重新開始"
+  },
+  "playground_basics_newChatContent": {
+    "message": "點選此處開始新對話。先前的聊天會儲存在側邊欄中，方便隨時存取。"
+  },
+  "playground_basics_customizeTitle": {
+    "message": "自訂回應"
+  },
+  "playground_basics_customizeContent": {
+    "message": "系統提示詞會引導助理的回覆方式。使用聊天自訂控制項來選擇系統提示詞或調整回應；可在「提示詞」工作區中建立可重複使用的提示詞。"
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "從側邊欄，或使用鍵盤說明中列出的「新聊天」快速鍵開始新對話。已儲存的對話可透過「尋找對話」重新開啟。臨時對話在捨棄前會先詢問你。"
+  },
+  "playground_tools_label": {
+    "message": "工具與附件"
+  },
+  "playground_tools_description": {
+    "message": "探索知識搜尋、檔案上傳與進階工具"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "工具與附件"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "在此開啟知識搜尋、上傳檔案、設定 MCP 工具，以及使用更多進階功能。"
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "知識搜尋"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "搜尋你的文件、筆記與媒體，並將找到的內容加入聊天作為上下文。非常適合研究與查證事實。"
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "網頁搜尋"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "開啟網頁搜尋，讓 AI 在網路上搜尋最新資訊。非常適合查詢近期新聞或知識庫中沒有的主題。"
+  },
+  "playground_tools_uploadTitle": {
+    "message": "附加檔案"
+  },
+  "playground_tools_uploadContent": {
+    "message": "上傳圖片或文件，與 AI 一起討論。具備視覺能力的模型可以直接分析圖片。"
+  },
+  "playground_tools_ingestTitle": {
+    "message": "快速匯入"
+  },
+  "playground_tools_ingestContent": {
+    "message": "使用快速匯入將網頁、PDF 或其他內容加入知識庫，供日後參考。"
+  },
+  "playground_tools_mcpTitle": {
+    "message": "MCP 工具"
+  },
+  "playground_tools_mcpContent": {
+    "message": "MCP（模型上下文協定）工具讓 AI 能與外部服務互動，並代表你執行動作。"
+  },
+  "playground_voice_label": {
+    "message": "語音聊天"
+  },
+  "playground_voice_description": {
+    "message": "了解如何使用語音輸入並進行口語對話"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "語音聊天"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "開始免持語音對話。自然地說話，並聆聽 AI 朗讀回應。"
+  },
+  "playground_voice_dictationTitle": {
+    "message": "聽寫"
+  },
+  "playground_voice_dictationContent": {
+    "message": "使用聽寫，以說話代替打字輸入訊息。非常適合較長的輸入內容，或雙手忙碌時使用。"
+  },
+  "playground_voice_ttsTitle": {
+    "message": "文字轉語音"
+  },
+  "playground_voice_ttsContent": {
+    "message": "點選任一則 AI 回應即可朗讀。可在「設定」中自訂聲音與速度。"
+  },
+  "playground_voice_settingsTitle": {
+    "message": "語音設定"
+  },
+  "playground_voice_settingsContent": {
+    "message": "設定語音聊天選項，包括語音模型、自動傳送時間與觸發詞。"
+  },
+  "researchWorkspace_basics_label": {
+    "message": "研究工作區基礎"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "了解三窗格工作區流程：來源、聊天與工作室產出"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "工作區標頭"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "使用標頭來重新命名、切換、匯入與管理工作區，同時追蹤系統狀態。"
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "來源窗格"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "在此新增並選取來源。你選取的來源集合決定聊天與工作室使用的內容。"
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "聊天工作區"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "針對所選來源提問，並在產生產出前檢閱有依據的回答。"
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "工作室產出"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "將來源內容轉換為摘要、報告、測驗、抽認卡及其他產物。"
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "工作區切換器"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "開啟工作區切換器，在已儲存的工作區之間切換，繼續進行不同的專案。"
+  },
+  "media_basics_label": {
+    "message": "媒體基礎"
+  },
+  "media_basics_description": {
+    "message": "開啟已儲存的項目並檢視其內容。"
+  },
+  "media_basics_searchTitle": {
+    "message": "搜尋媒體"
+  },
+  "media_basics_searchContent": {
+    "message": "從這裡輸入查詢，依標題或內容尋找項目。"
+  },
+  "media_basics_filtersTitle": {
+    "message": "篩選與範圍"
+  },
+  "media_basics_filtersContent": {
+    "message": "執行搜尋前，依媒體類型、中繼資料、關鍵字與收藏篩選條件縮小範圍。"
+  },
+  "media_basics_submitTitle": {
+    "message": "執行搜尋"
+  },
+  "media_basics_submitContent": {
+    "message": "調整篩選條件後提交查詢，以重新整理結果集。"
+  },
+  "media_basics_resultsTitle": {
+    "message": "結果清單"
+  },
+  "media_basics_resultsContent": {
+    "message": "選取項目以檢視內容。如果清單是空的，請使用「新增媒體」加入檔案或 URL。"
+  },
+  "media_basics_viewerTitle": {
+    "message": "內容檢視器"
+  },
+  "media_basics_viewerContent": {
+    "message": "在主檢視窗格中檢視所選內容、中繼資料與導覽詳細資訊。"
+  },
+  "media_basics_toolsTitle": {
+    "message": "媒體庫工具"
+  },
+  "media_basics_toolsContent": {
+    "message": "開啟媒體庫工具，監控匯入工作並查看儲存空間與使用量統計資料。"
+  },
+  "knowledge_basics_label": {
+    "message": "知識基礎"
+  },
+  "knowledge_basics_description": {
+    "message": "搜尋已建立索引的來源，並檢閱附有引用的有依據回答"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "提出問題"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "提出已儲存來源可以回答的問題，例如「上次會議做了哪些決定？」"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "選擇來源"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "選擇要查詢的來源群組，讓回答只限於你關心的範圍。"
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "搜尋上下文列"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "執行搜尋前，調整檢索預設集與上下文選項。"
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "歷史記錄與復原"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "從歷史記錄中重複使用先前的討論串與查詢，讓你能快速繼續調查。"
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "結果工作區"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "搜尋完成後，檢閱回答、引用來源與證據。"
+  },
+  "characters_basics_label": {
+    "message": "角色基礎"
+  },
+  "characters_basics_description": {
+    "message": "建立、篩選並管理可在聊天工作流程中重複使用的角色助理"
+  },
+  "characters_basics_newTitle": {
+    "message": "建立角色"
+  },
+  "characters_basics_newContent": {
+    "message": "從這裡開始建立新角色，設定人設、提示詞、問候語與中繼資料。"
+  },
+  "characters_basics_searchTitle": {
+    "message": "搜尋角色"
+  },
+  "characters_basics_searchContent": {
+    "message": "依名稱、描述、標籤或提示詞內容篩選你的角色庫。"
+  },
+  "characters_basics_scopeTitle": {
+    "message": "使用中與已刪除"
+  },
+  "characters_basics_scopeContent": {
+    "message": "在使用中與已刪除的角色之間切換，以還原或永久移除項目。"
+  },
+  "characters_basics_viewTitle": {
+    "message": "表格與圖庫檢視"
+  },
+  "characters_basics_viewContent": {
+    "message": "依你需要密集的控制項或視覺化瀏覽，在表格與圖庫版面之間切換。"
+  },
+  "characters_basics_libraryTitle": {
+    "message": "角色庫"
+  },
+  "characters_basics_libraryContent": {
+    "message": "開啟角色動作，即可聊天、快速聊天、編輯、複製、匯出或檢閱版本歷史記錄。"
+  },
+  "prompts_basics_label": {
+    "message": "提示詞基礎"
+  },
+  "prompts_basics_description": {
+    "message": "儲存可在聊天中重複使用的指示。"
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "提示詞工作區"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "在「自訂」、「Copilot」、「工作室」與「垃圾桶」之間切換，以管理不同的提示詞來源。"
+  },
+  "prompts_basics_createTitle": {
+    "message": "建立提示詞"
+  },
+  "prompts_basics_createContent": {
+    "message": "選擇「新增提示詞」，儲存一組你常用的指示。需要時在聊天中插入已儲存的提示詞。"
+  },
+  "prompts_basics_searchTitle": {
+    "message": "搜尋提示詞"
+  },
+  "prompts_basics_searchContent": {
+    "message": "搜尋提示詞名稱、內容與關鍵字，快速找到合適的範本。"
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "篩選與範圍"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "在編輯或執行提示詞前，使用類型與標籤篩選條件縮小提示詞清單。"
+  },
+  "prompts_basics_transferTitle": {
+    "message": "匯入與匯出"
+  },
+  "prompts_basics_transferContent": {
+    "message": "匯出提示詞以備份或分享，並匯入提示詞集以快速建立新的工作流程。"
+  },
+  "evaluations_basics_label": {
+    "message": "評估基礎"
+  },
+  "evaluations_basics_description": {
+    "message": "建立評估、檢視最近的執行，並在評估分頁之間切換"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "評估工作區"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "使用此工作區定義評估規格，並持續監控品質。"
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "分頁導覽"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "依工作流程階段，在「評估」、「執行」、「資料集」、「Webhook」與「歷史記錄」之間切換。"
+  },
+  "evaluations_basics_createTitle": {
+    "message": "建立評估"
+  },
+  "evaluations_basics_createContent": {
+    "message": "從這裡開始定義新的評估，並附加資料集或內嵌樣本。"
+  },
+  "evaluations_basics_listTitle": {
+    "message": "最近的評估"
+  },
+  "evaluations_basics_listContent": {
+    "message": "從此清單選取評估，以檢視詳細資料、編輯或執行。"
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "評估詳細資料"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "檢閱所選評估的中繼資料，並複製自動化與偵錯所需的 ID。"
+  },
+  "notes_basics_label": {
+    "message": "筆記基礎"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "了解如何建立、編輯並儲存筆記。"
+  },
+  "notes_basics_createTitle": {
+    "message": "建立筆記"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "選擇「+」或「建立筆記」。如果筆記清單已關閉，請先開啟它。加入標題與內文，然後選擇「儲存」。"
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "加入標題與內文"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "為筆記取一個日後容易辨識的標題，然後在下方的編輯器中輸入內文。"
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "儲存筆記"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "選擇「儲存」以保留你的筆記。你也可以使用 Ctrl+S 或 ⌘S。"
+  },
+  "flashcards_basics_label": {
+    "message": "抽認卡基礎"
+  },
+  "flashcards_basics_description": {
+    "message": "使用學習、管理與傳輸流程維護間隔複習牌組"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "學習、管理、傳輸"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "切換分頁以學習卡片、管理牌組內容，以及匯入或匯出卡片資料。"
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "學習分頁"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "在此進行複習，並為記憶品質評分，以更新間隔複習排程。"
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "管理分頁"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "開啟「管理」分頁以搜尋卡片、依牌組／標籤篩選，並執行批次更新。"
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "傳輸分頁"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "使用「傳輸」進行 CSV/JSON/APKG 匯入與匯出流程。"
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "銜接測驗"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "從所選牌組直接進入測驗模式，透過評量確認記憶程度。"
+  },
+  "moderation_basics_label": {
+    "message": "內容規則基礎"
+  },
+  "moderation_basics_description": {
+    "message": "了解如何設定審核政策、封鎖清單、覆寫規則與測試。"
+  },
+  "moderation_basics_heroTitle": {
+    "message": "內容規則"
+  },
+  "moderation_basics_heroContent": {
+    "message": "這是你的規則設定中心。狀態徽章會顯示你的伺服器是否已連線。"
+  },
+  "moderation_basics_policyTitle": {
+    "message": "政策與設定"
+  },
+  "moderation_basics_policyContent": {
+    "message": "從這裡開始。設定基本的內容安全政策——要篩選哪些類別，以及篩選的嚴格程度。"
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "封鎖清單工作室"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "新增你想一律封鎖或標記的特定字詞、片語或模式。"
+  },
+  "moderation_basics_testTitle": {
+    "message": "測試沙箱"
+  },
+  "moderation_basics_testContent": {
+    "message": "即時試用你的規則。輸入訊息，看看它會被允許還是封鎖。"
+  },
+  "worldBooks_basics_label": {
+    "message": "世界書基礎"
+  },
+  "worldBooks_basics_description": {
+    "message": "建立世界書、依狀態篩選，並管理可重複使用的設定條目"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "世界書工作區"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "世界書保存可重複使用的世界設定與結構化上下文，可附加到角色與聊天工作階段。"
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "搜尋世界書"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "依標題、中繼資料與內容搜尋，快速找到合適的世界書。"
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "狀態篩選"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "在編輯或匯出前，依狀態與附加情況篩選。在較小的螢幕上，請開啟「篩選」以顯示這些控制項。"
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "世界書庫"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "選取已儲存的世界書以管理條目與附加項目。如果書庫是空的，請建立或匯入你的第一本世界書。"
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "建立與匯入"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "建立新的世界書，或匯入現有的 JSON 套件來充實你的知識庫。"
+  },
+  "mcpHub_basics_label": {
+    "message": "MCP Hub 基礎"
+  },
+  "mcpHub_basics_description": {
+    "message": "了解如何瀏覽工具、連線伺服器並管理權限。"
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "歡迎使用 MCP Hub"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "MCP Hub 負責管理外部 AI 工具。從這裡開始查看有哪些可用工具，並連線新的伺服器。"
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "工具目錄"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "在此瀏覽所有已註冊的工具。每個工具都會顯示其功能與風險等級。"
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "伺服器與憑證"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "在此連線外部 MCP 伺服器。每個伺服器都會為你的 AI 助理提供更多工具。"
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "存取工作流程"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "使用「存取」建立設定檔，並指派每位使用者或角色可使用的工具。"
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "治理稽核"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "檢閱所有 MCP Hub 設定中的政策發現與設定問題。"
+  },
+  "quiz_basics_label": {
+    "message": "測驗基礎"
+  },
+  "quiz_basics_description": {
+    "message": "了解如何從媒體內容產生測驗、作答並檢閱結果。"
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "測驗遊樂場"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "測驗遊樂場有五個分頁。你可以從媒體產生測驗、手動建立測驗、作答、管理測驗庫，以及檢閱結果。"
+  },
+  "quiz_basics_generateTitle": {
+    "message": "從媒體產生"
+  },
+  "quiz_basics_generateContent": {
+    "message": "從這裡開始。從媒體庫中選取影片、文章或文件，AI 就會為你產生測驗題目。"
+  },
+  "quiz_basics_createTitle": {
+    "message": "手動建立"
+  },
+  "quiz_basics_createContent": {
+    "message": "想自己出題嗎？建立包含選擇題、是非題、填空題與配對題的測驗。"
+  },
+  "quiz_basics_takeTitle": {
+    "message": "參加測驗"
+  },
+  "quiz_basics_takeContent": {
+    "message": "有了測驗之後，來這裡作答。你的答案會自動儲存並計分。"
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "檢閱結果"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "查看你的分數、檢閱答錯的題目，並追蹤你的長期進度。"
+  },
+  "watchlists_basics_label": {
+    "message": "監視清單基礎"
+  },
+  "watchlists_basics_description": {
+    "message": "了解如何新增訂閱來源、建立監視器，並檢閱收集到的更新"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "你的監視清單"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "在此選擇監視清單。「建立監視清單」會引導你完成來源、排程、格式與傳送設定。"
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "新增訂閱來源"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "訂閱來源是 RSS 訂閱或網站等來源，你的監視器會檢查其中是否有新內容。"
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "建立監視器"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "監視器會依排程從你的訂閱來源擷取並處理內容。你可以在訂閱來源旁邊找到它們，並選擇每日或每小時等預設排程。"
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "檢閱更新"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "更新是你的監視器收集到的內容。開啟「更新」即可閱讀並分類處理。"
+  },
+  "monitoring_basics_label": {
+    "message": "監控基礎"
+  },
+  "monitoring_basics_description": {
+    "message": "了解如何監控伺服器健康狀態並設定警示規則"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "系統總覽"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "此區塊顯示伺服器目前的健康指標與安全狀態。使用重新整理按鈕或啟用自動重新整理，讓資訊保持最新。"
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "建立警示規則"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "設定規則，在指標超過閾值時收到通知。選擇指標名稱、設定閾值與持續時間，然後選擇嚴重程度。"
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "警示歷史記錄"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "警示觸發時會顯示在這裡。你可以將警示指派給自己、暫停提醒，或升級為嚴重。"
+  },
+  "settings_basics_label": {
+    "message": "設定基礎"
+  },
+  "settings_basics_description": {
+    "message": "找到你需要的設定，並了解每個區段控制的內容。"
+  },
+  "settings_basics_overviewTitle": {
+    "message": "依區段分類的設定"
+  },
+  "settings_basics_overviewContent": {
+    "message": "切換區段後請查看標題，確認你的變更會影響哪些設定。"
+  },
+  "settings_basics_navigationTitle": {
+    "message": "尋找設定"
+  },
+  "settings_basics_navigationContent": {
+    "message": "在桌面版上搜尋區段，或在行動裝置上從「設定」選單中選擇區段。"
+  },
+  "collections_basics_label": {
+    "message": "收藏基礎"
+  },
+  "collections_basics_description": {
+    "message": "整理已儲存的文章、重點標示與閱讀摘要。"
+  },
+  "collections_basics_overviewTitle": {
+    "message": "你儲存的閱讀內容"
+  },
+  "collections_basics_overviewContent": {
+    "message": "收藏將你的閱讀清單、重點標示、範本與摘要排程集中在一起。"
+  },
+  "collections_basics_tabsTitle": {
+    "message": "選擇工具"
+  },
+  "collections_basics_tabsContent": {
+    "message": "使用「閱讀清單」管理文章、「重點標示」回顧段落，或使用「匯入/匯出」移動你的閱讀清單。"
+  }
+}

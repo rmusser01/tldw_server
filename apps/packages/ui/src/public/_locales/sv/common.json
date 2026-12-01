@@ -1339,5 +1339,1037 @@
   },
   "relativeTime_inDays_other": {
     "message": "om {{count}} dagar"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "Vill du kasta den här tillfälliga konversationen?\n\nAvbryt behåller den på den här enheten så att du kan kopiera meddelanden innan du fortsätter. OK kastar dess meddelanden."
+  },
+  "modelSelect_saveFailed": {
+    "message": "Den här modellen är vald för den här fliken. Din inställning kunde inte sparas."
+  },
+  "modelSelect_retrySave": {
+    "message": "Försök spara modellen igen"
+  },
+  "modelSelect_change": {
+    "message": "Byt modell"
+  },
+  "modelSelect_choose": {
+    "message": "Välj modell"
+  },
+  "modelSelect_group_default": {
+    "message": "Standard"
+  },
+  "modelSelect_group_local": {
+    "message": "Lokala"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "Inte kontrollerad"
+  },
+  "modelSelect_readiness_working": {
+    "message": "Fungerar"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "Kan inte nås"
+  },
+  "requestDetails": {
+    "message": "Begärandeinformation"
+  },
+  "diagnostics": {
+    "message": "Diagnostik"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "Lagringsutrymmet är nästan fullt"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "Lagringsutrymmet för arbetsytor är {{pct}} % fullt ({{usedMB}}/{{budgetMB}} MB). Nya data kanske inte sparas. Arkivera eller ta bort gamla arbetsytor för att frigöra utrymme."
+  },
+  "storageQuota_warningTitle": {
+    "message": "Lagringsutrymmet börjar bli fullt"
+  },
+  "storageQuota_warningDescription": {
+    "message": "Lagringsutrymmet för arbetsytor är {{pct}} % fullt ({{usedMB}}/{{budgetMB}} MB). Överväg att arkivera gamla arbetsytor."
+  },
+  "copyCode": {
+    "message": "Kopiera kod"
+  },
+  "codeCopied": {
+    "message": "Kopierat"
+  },
+  "copyFailed": {
+    "message": "Det gick inte att kopiera"
+  },
+  "copyFailedHint": {
+    "message": "Markera texten och kopiera den med Ctrl+C (⌘C på en Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "Skrolla för fler kolumner →"
+  },
+  "table_label": {
+    "message": "Tabell"
+  },
+  "table_labelWithColumns": {
+    "message": "Tabell: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "Vi kunde inte bekräfta borttagningen. Läs in den här konversationen igen för att kontrollera det sparade meddelandet innan du försöker igen."
+  },
+  "deleteMessage_descendants": {
+    "message": "Det här meddelandet har svar. Ta bort de svaren först, inklusive eventuella andra grenar, och försök sedan igen."
+  },
+  "deleteMessage_changed": {
+    "message": "Det sparade meddelandet har ändrats. Läs in den här konversationen igen och granska det senaste meddelandet innan du tar bort det."
+  },
+  "deleteMessage_busy": {
+    "message": "Ett svar pågår fortfarande. Vänta tills det är klart innan du tar bort ett sparat meddelande."
+  },
+  "deleteMessage_scope": {
+    "message": "Servern eller det inloggade kontot har ändrats. Gå tillbaka till rätt server och konto och läs sedan in den här konversationen igen."
+  },
+  "deleteMessage_unsupported": {
+    "message": "Den här konversationen har ännu inte stöd för att ta bort sparade meddelanden från den här vyn."
+  },
+  "deleteMessage_sync": {
+    "message": "Din synkroniseringskonfiguration har ännu inte stöd för att ta bort sparade meddelanden från den här vyn."
+  },
+  "deleteMessage_unavailable": {
+    "message": "Det här sparade meddelandet är inte tillgängligt. Läs in konversationen igen för att granska dess aktuella meddelanden."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "Meddelandet togs bort, men den här vyn eller dess sparade kopia kunde inte uppdateras. Läs in konversationen igen innan du fortsätter."
+  },
+  "editMessage_label": {
+    "message": "Redigera meddelande"
+  },
+  "editMessage_failed": {
+    "message": "Vi kunde inte bekräfta om din ändring sparades. Din redigerade text finns kvar. Kopiera den, avbryt sedan och läs in den här konversationen igen för att kontrollera det sparade meddelandet innan du sparar igen."
+  },
+  "editMessage_changed": {
+    "message": "Det sparade meddelandet har ändrats. Din redigerade text finns kvar. Kopiera den, avbryt sedan och läs in den här konversationen igen för att granska den senaste versionen."
+  },
+  "editMessage_busy": {
+    "message": "Ett svar pågår fortfarande. Din redigerade text finns kvar. Vänta tills det är klart och spara sedan din ändring."
+  },
+  "editMessage_scope": {
+    "message": "Servern eller det inloggade kontot har ändrats. Din redigerade text finns kvar. Kopiera den, gå sedan tillbaka till rätt server och konto och läs in den här konversationen igen."
+  },
+  "editMessage_unsupported": {
+    "message": "Den här konversationen har ännu inte stöd för den här redigeringsåtgärden. Din redigerade text finns kvar. Kopiera den innan du avbryter."
+  },
+  "editMessage_payload": {
+    "message": "Endast meddelanden med vanlig text som inte är tomma kan sparas här. Din redigerade text finns kvar. Kopiera den innan du avbryter."
+  },
+  "editMessage_sync": {
+    "message": "Din synkroniseringskonfiguration har ännu inte stöd för att redigera sparade meddelanden. Din redigerade text finns kvar. Kopiera den innan du avbryter."
+  },
+  "editMessage_retired": {
+    "message": "Konversationen eller den redigerade texten ändrades medan den sparades. Din redigerade text finns kvar. Granska det aktuella meddelandet innan du sparar igen."
+  },
+  "editMessage_setup": {
+    "message": "Din redigerade text finns kvar. Granska konversationens konfiguration och försök sedan med ”Spara & Skicka” igen."
+  },
+  "editMessage_unavailable": {
+    "message": "Det sparade meddelandet är inte tillgängligt i den här konversationen. Din redigerade text finns kvar. Kopiera den, avbryt sedan och läs in den här konversationen igen för att granska dess aktuella meddelanden."
+  },
+  "editMessage_access": {
+    "message": "Det här kontot eller den här anslutningen har inte åtkomst till det sparade meddelandet. Din redigerade text finns kvar. Kopiera den, kontrollera sedan serveranslutningen och inloggningen och läs in den här konversationen igen."
+  },
+  "editMessage_copy": {
+    "message": "Kopiera ändring"
+  },
+  "editMessage_copied": {
+    "message": "Ändringen har kopierats"
+  },
+  "editMessage_copying": {
+    "message": "Kopierar ändring..."
+  },
+  "editMessage_copyFailed": {
+    "message": "Kopieringen misslyckades. Markera din redigerade text och använd webbläsarens Kopiera-kommando."
+  },
+  "artifactsActions": {
+    "message": "Artefaktåtgärder"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "Stöds inte av {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "den här leverantören"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "Skickas inte: servern anger inte om den här modellen accepterar det"
+  },
+  "reasoning_edit": {
+    "message": "Redigera tänkande"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Ange tänkandetext och håll eventuella tänkandetaggar balanserade."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "Det gick inte att nå {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "Det gick inte att nå den här modellens leverantör."
+  },
+  "error_providerUnavailableHint": {
+    "message": "Din tldw-server fungerar, men den här modellens leverantör svarade inte. Starta leverantören eller byt modell."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "Modellens leverantör, eller en proxy framför din tldw-server, svarade inte. Kontrollera att båda körs, eller byt modell."
+  },
+  "error_switchModel": {
+    "message": "Byt modell"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "Din tldw-server har ännu inte stöd för bildgenerering."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "Uppdatera till en tldw_server2-version med filartefakter aktiverade och försök sedan igen."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "Bildgenerering är inte tillgänglig på din server."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "Aktivera en bildbackend (t.ex. Flux-Klein eller ZTurbo) i konfigurationen för din tldw-server och försök sedan igen."
+  },
+  "commandPalette_loading": {
+    "message": "Läser in kommandon…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "Kommandona kunde inte läsas in. Anslut igen, spara eventuella ändringar och läs sedan in sidan igen."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "Gå till Kunskap"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "Gå till Prompter"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "Gå till Dokumentation"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "Växla chatt med aktuell sida"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "Svara utifrån sidan som är öppen i den här webbläsarfliken"
+  },
+  "commandPalette_categoryChats": {
+    "message": "Chattar"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Anteckningar"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Söker i chattar och anteckningar…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Det gick inte att söka i chattar och anteckningar."
+  },
+  "commandPalette_newNote": {
+    "message": "Ny anteckning"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Chatt utan titel"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Anteckning utan titel"
+  },
+  "commandPalette_searchCommands": {
+    "message": "Sök kommandon"
+  },
+  "commandPalette_open": {
+    "message": "Sök kommandon"
+  },
+  "commandPalette_searchHistory": {
+    "message": "Hitta konversationer"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "Fokusera sökning i konversationshistoriken"
+  },
+  "undo_action": {
+    "message": "Ångra"
+  },
+  "undo_dismiss": {
+    "message": "Stäng"
+  },
+  "undo_failed": {
+    "message": "Det gick inte att återställa. Försök igen."
+  },
+  "undo_restoredStatus": {
+    "message": "Återställd."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Chatthistorik"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Meny"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "Alla"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "Server ({{count}} totalt)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "Mappar ({count, plural, one {# chatt} other {# chattar}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "Sök chattar på enheten…"
+  },
+  "chatSidebar_local_help": {
+    "message": "Chattar som är lagrade på den här enheten. Kontobundna chattar visas för det aktuella kontot."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "Din tillfälliga chatt förblir öppen. Välj en chatt för att förhandsgranska dess lagrade meddelanden."
+  },
+  "chatSidebar_local_readError": {
+    "message": "Det gick inte att läsa in chattar på den här enheten."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "Inga matchande chattar på den här enheten."
+  },
+  "chatSidebar_local_empty": {
+    "message": "Inga tillgängliga chattar på den här enheten."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "Förhandsgranska chatt: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "Det gick inte att läsa in fler chattar. Chattar som redan lästs in är fortfarande tillgängliga."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "Förhandsgranskning av meddelanden är inte tillgänglig. Du kan fortfarande öppna en chatt."
+  },
+  "chatSidebar_local_openError": {
+    "message": "Det gick inte att öppna den här chatten. Välj den igen för att försöka på nytt."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — skrivskyddad förhandsgranskning"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "Stäng förhandsgranskning"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "Din tillfälliga chatt förblir öppen. Detta är lagrade meddelanden i tidsordning; alternativ och jämförelseresultat kan ingå."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "Det gick inte att läsa den här chatten."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "Den här chatten är inte längre tillgänglig i den här vyn."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "Lagrade meddelanden"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "Inga lagrade meddelanden i den här chatten."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "Alternativt svar {{index}} av {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "Jämförelseresultat"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "Jämförelseprompt"
+  },
+  "chatSidebar_local_image": {
+    "message": "Bild {{index}} från {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "Du"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "Assistent"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "System"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "Verktyg"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "Förhandsgranska cachelagrad serverchatt: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "Cachelagrad serverkopia · Skrivskyddad"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "Arbetsyta {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "Okänt chattomfång"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "Chatt {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "Detta är meddelanden som lagrats på den här enheten. Kopian kan vara ofullständig eller innehålla lokala ändringar. Din öppna chatt förblir oförändrad; anslut igen och öppna Server-historiken för att fortsätta."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "Det gick inte att verifiera kontot för cachelagrade serverkopior. Chattar som ägs av profilen är fortfarande tillgängliga."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "Verifierar kontot för cachelagrade serverkopior. Chattar som ägs av profilen är fortfarande tillgängliga."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "Försök verifiera kontot igen"
+  },
+  "chatSidebar_findConversations": {
+    "message": "Hitta konversationer"
+  },
+  "chatSidebar_searchScope": {
+    "message": "Sök i historiken ({{source}})."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "När du skriver söks historiken under ”Server” och ”På den här enheten”."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "Sök i historiken under ”Server” och ”På den här enheten”."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "Serverresultat"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "Resultat från den här enheten"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "Det gick inte att verifiera kontot för Server-historiken."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "Verifierar kontot för Server-historiken…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "Server-historiken är offline. Egna cachelagrade kopior finns fortfarande under ”På den här enheten”."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "Det gick inte att uppdatera Server-historiken. Försök igen; cachelagrade kopior finns kvar under ”På den här enheten”."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "Inga matchande chattar på den här serversidan."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "Vissa serverresultat uteslöts eftersom de tillhör ett annat chattomfång."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "Sida {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "Konversation {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "Det gick inte att verifiera det här kontot."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "Mappar är inte tillgängliga på den här servern."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "Det gick inte att läsa in mappar för det här kontot."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "Tillfällig chatt kan förhandsgranska historik. Byt till Historik för att organisera den."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "Läser in konversationsinformation…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "Viss konversationsinformation är inte tillgänglig. Mapplänkarna är fortfarande synliga."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "Inga mappar ännu. Skapa en mapp för att organisera dina chattar."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "Mappen har skapats"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "Borttagen från serverhistoriken. En cachelagrad kopia finns kvar på den här enheten eftersom den inte kunde tas bort."
+  },
+  "chatSidebar_navigation": {
+    "message": "Navigering"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "Pågår"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "Löst"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "Eftersläpning"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "Inte genomförbar"
+  },
+  "chatSidebar_groups_today": {
+    "message": "Idag"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "Den här veckan"
+  },
+  "chatSidebar_groups_older": {
+    "message": "Äldre"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "Flyttade ”{{title}}” till papperskorgen."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "Flyttade {{count}} chatt till papperskorgen."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "Flyttade {{count}} chattar till papperskorgen."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "Återställde {{restored}} av {{total}} chattar."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "”{{title}}” ligger fortfarande i papperskorgen."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} chatt ligger fortfarande i papperskorgen."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} chattar ligger fortfarande i papperskorgen."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "Visa papperskorgen"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "Chatten har tagits bort permanent."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "Inga chattar matchar ”{{query}}”"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "Rensa sökning"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Chattinställningar"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Lägg till i mapp…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Chatten har exporterats."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "Det gick inte att exportera den här chatten. Försök igen."
+  },
+  "chatSidebar_exporting": {
+    "message": "Exporterar chatt…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "Den här chatten är för stor för att exporteras här. Använd Chattböcker för att exportera den."
+  },
+  "knowledgeSidebar_title": {
+    "message": "Kunskapshistorik"
+  },
+  "contextCopilotPopup": {
+    "message": "Kontextuell åtgärd"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "Markera text först för att använda kontextuell åtgärd."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "Ingen aktiv flik hittades för kontextuell åtgärd."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "Det gick inte att öppna det kontextuella popupfönstret. Kontrollera att tldw är tillåtet på den här webbplatsen och försök igen."
+  },
+  "popupStop": {
+    "message": "Stoppa"
+  },
+  "popupOpenSidepanel": {
+    "message": "Öppna sidopanelen"
+  },
+  "popupCopy": {
+    "message": "Kopiera"
+  },
+  "popupReplace": {
+    "message": "Ersätt markering"
+  },
+  "popupCancel": {
+    "message": "Avbryt"
+  },
+  "popupClose": {
+    "message": "Stäng"
+  },
+  "popupNoSelection": {
+    "message": "Ingen markering hittades."
+  },
+  "popupNoModel": {
+    "message": "Välj en modell för att fortsätta."
+  },
+  "popupStreaming": {
+    "message": "Strömmar…"
+  },
+  "popupError": {
+    "message": "Något gick fel. Försök igen."
+  },
+  "popupPreviewLabel": {
+    "message": "Förhandsgranskning"
+  },
+  "popupResponseLabel": {
+    "message": "Svar"
+  },
+  "help_pageHelp": {
+    "message": "Hjälp för sidan"
+  },
+  "help_tutorials": {
+    "message": "Guider"
+  },
+  "help_shortcuts": {
+    "message": "Genvägar"
+  },
+  "help_tutorialsHint": {
+    "message": "Gå igenom guiderna för att lära dig gränssnittet"
+  },
+  "help_tutorialList": {
+    "message": "Lista över guider"
+  },
+  "help_shortcutList": {
+    "message": "Lista över genvägar"
+  },
+  "shortcuts_title": {
+    "message": "Kortkommandon"
+  },
+  "shortcuts_showHelp": {
+    "message": "Visa hjälp och guider"
+  },
+  "shortcuts_groups_general": {
+    "message": "Allmänt"
+  },
+  "shortcuts_groups_chat": {
+    "message": "Chatt"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "Navigering"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "Meddelandekort"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "Öppna kommandopaletten"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "Visa kortkommandon"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "Fokusera meddelandefältet"
+  },
+  "shortcuts_newChat": {
+    "message": "Starta ny chatt"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "Växla chatt med aktuell sida"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "Växla webbsökning"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "Växla Snabbchatt-hjälparen"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "Växla sidofältet"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "Gå till lekplatsen"
+  },
+  "shortcuts_goToMedia": {
+    "message": "Gå till Medier"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "Gå till Kunskap"
+  },
+  "shortcuts_goToNotes": {
+    "message": "Gå till Anteckningar"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "Gå till Prompter"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "Gå till Flashkort"
+  },
+  "shortcuts_customizeHint": {
+    "message": "Genvägar kan anpassas i Inställningar"
+  },
+  "shortcuts_forCommands": {
+    "message": "för kommandon"
+  },
+  "shortcuts_goToChat": {
+    "message": "Gå till Chatt"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "Gå till Världsböcker"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "Gå till Ordböcker"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "Gå till Karaktärer"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "Växla chatt med aktuell sida"
+  },
+  "shortcuts_searchThread": {
+    "message": "Sök i den här konversationen"
+  },
+  "shortcuts_switchModel": {
+    "message": "Byt modell"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "Växla artefaktpanelen (när den är tillgänglig)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "Växla jämförelseläge (när det är aktiverat)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "Öppna lägesväljaren"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "Föregående / nästa svarsvariant (fokusera ett svar)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "Förgrena från det fokuserade meddelandet"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "Återskapa det senaste svaret (fokusera ett svar)"
+  },
+  "promptAssist_trigger": {
+    "message": "Förbättra prompt"
+  },
+  "promptAssist_label": {
+    "message": "Förbättra min prompt"
+  },
+  "promptAssist_menuLabel": {
+    "message": "Åtgärder för promptförbättring"
+  },
+  "promptAssist_autoModel": {
+    "message": "Auto"
+  },
+  "promptAssist_activeModel": {
+    "message": "Aktiv modell: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "Skriv ett utkast för att aktivera promptförbättring."
+  },
+  "promptAssist_unsupported": {
+    "message": "Promptförbättring kräver en nyare serverversion."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "Anslut igen för att kontrollera om promptförbättring är tillgänglig."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "Välj en chattmodell för att förbättra det här utkastet."
+  },
+  "promptAssist_selectModel": {
+    "message": "Välj modell"
+  },
+  "promptAssist_improveNow": {
+    "message": "Förbättra nu"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "Ersätt det här utkastet när kontrollerna har godkänts."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "Granska ändringar"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "Redigera och jämför innan du tillämpar."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "Bygg från recept"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "Kompilera ett strukturerat recept lokalt till det här utkastet."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "Receptbyggare"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "Läser in receptbyggaren…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "Bygg från recept"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "Kompilera lokalt och ersätt sedan bara det aktuella utkastet när du tillämpar."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "Receptet har tillämpats."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "Ångra recept"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "Recept utan titel"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "Det går inte att spara recept offline. Du kan fortfarande redigera, förhandsgranska och tillämpa det här lokala utkastet."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "Kontrollerar om den här servern har stöd för att spara recept. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "Den här servern har ännu inte stöd för att spara recept. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "Det går inte att spara recept eftersom serverns funktioner inte kunde bekräftas. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "Det går inte att spara recept i privat surfning. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "Det går inte att spara eller uppdatera recept eftersom det här kontot saknar behörighet. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "Det går inte att spara eller uppdatera recept eftersom behörigheten inte kunde bekräftas. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "Det gick inte att spara receptet, och den lokala återställningen misslyckades också. Uppdatera promptbiblioteket innan du försöker igen."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "Det gick inte att uppdatera receptet, och den lokala återställningen misslyckades också. Uppdatera promptbiblioteket innan du försöker igen."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "Receptet sparades lokalt, men resultatet på servern kunde inte verifieras. Stäm av det här receptet innan du sparar eller uppdaterar igen."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "Receptet uppdaterades lokalt, men resultatet på servern kunde inte verifieras. Stäm av det här receptet innan du sparar eller uppdaterar igen."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "Det här receptet finns lokalt, men resultatet på servern är inte verifierat. Stäm av det innan du sparar eller uppdaterar igen."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "Resultatet på servern och den ansvariga anslutningen är okända. Att spara och uppdatera är låst för alla anslutningar. Du kan fortfarande redigera, förhandsgranska och tillämpa."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "Glöm olöst åtgärd"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "Servern kan redan ha sparat det här receptet. Att glömma tar bara bort den här lokala varningen; ett nytt försök kan skapa en dubblett. Inga serverdata tas bort."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "Bekräfta glöm"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "Den olösta åtgärden har glömts. Inga serverdata ändrades."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "Det gick inte att glömma den här åtgärden. Den förblir låst; försök igen."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "Receptet har sparats lokalt och synkroniseras när servern är tillgänglig."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "Granska förbättrad prompt"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "Tillämpade ändringar"
+  },
+  "promptAssist_usedModel": {
+    "message": "Använde {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "Utkastet ändrades medan det här resultatet var öppet. Att tillämpa på vanligt sätt skriver inte över det."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "Den aktiva modellen ändrades medan det här resultatet var öppet. Granska innan du tillämpar."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "Granska säkerhetsmeddelandena innan du tillämpar."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "Granska säkerhetsmeddelandena innan du tillämpar."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "Säkerhetsmeddelanden"
+  },
+  "promptAssist_observations": {
+    "message": "Modellens iakttagelser"
+  },
+  "promptAssist_reviewViews": {
+    "message": "Granskningsvyer"
+  },
+  "promptAssist_editTab": {
+    "message": "Redigera"
+  },
+  "promptAssist_changesTab": {
+    "message": "Ändringar"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "Förslag på förbättrad prompt"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "Förslag på förbättrad prompt (vanlig text)"
+  },
+  "promptAssist_changesLabel": {
+    "message": "Promptändringar"
+  },
+  "promptAssist_removed": {
+    "message": "Borttaget"
+  },
+  "promptAssist_added": {
+    "message": "Tillagt"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "Den här jämförelsen är för stor för att markeras på ett säkert sätt. Visar förslaget som vanlig text."
+  },
+  "promptAssist_copy": {
+    "message": "Kopiera"
+  },
+  "promptAssist_copied": {
+    "message": "Förslaget har kopierats."
+  },
+  "promptAssist_copyFailed": {
+    "message": "Det gick inte att kopiera förslaget."
+  },
+  "promptAssist_apply": {
+    "message": "Tillämpa på utkastet"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "Ersätt aktuellt utkast"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "Vill du ersätta det aktuella utkastet med det här förslaget?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "Bekräfta ersättning"
+  },
+  "promptAssist_undo": {
+    "message": "Ångra förbättring"
+  },
+  "promptAssist_viewChanges": {
+    "message": "Visa ändringar"
+  },
+  "promptAssist_region": {
+    "message": "Promptförbättring"
+  },
+  "promptAssist_analyzing": {
+    "message": "Analyserar med {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "Kontrollerar tydlighet, struktur och skyddat innehåll."
+  },
+  "promptAssist_applied": {
+    "message": "Förbättringen har tillämpats."
+  },
+  "promptAssist_undone": {
+    "message": "Förbättringen har ångrats."
+  },
+  "promptAssist_noChange": {
+    "message": "Ingen användbar förbättring hittades."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "Välj en chattmodell och försök igen."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "Nytt försök möjligt om {{count}} sekunder."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "Kontrollera utkastet och försök igen."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "Välj en chattmodell och försök igen."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "Välj en chattmodell som stöds och försök igen."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "Konfigurera den valda leverantören och försök igen."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "Korta ner utkastet och försök igen."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "Den aktiva leverantören är tillfälligt hastighetsbegränsad."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "Begäran om promptförbättring tog för lång tid."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "Tjänsten för promptförbättring är inte tillgänglig."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "Den aktiva modellen avböjde att förbättra den här prompten."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "Modellen returnerade ett ogiltigt förbättringsresultat."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "Förslaget kunde inte bevara skyddat innehåll på ett säkert sätt."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "Promptförbättringen misslyckades."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "Modellen returnerade ett ostrukturerat förslag."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "Svarets mål matchade inte det här utkastet."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "En eller flera platshållare ändrades."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "En eller flera URL:er ändrades."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "Skyddat promptinnehåll ändrades."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "En eller flera kodblocksavgränsare ändrades eller blev obalanserade."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "En eller flera strukturerade avsnittsgränser ändrades."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "Omskrivningen är omfattande och behöver granskas."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "Säkerhetsmeddelande för prompt."
+  },
+  "regenerateMessage_settings": {
+    "message": "Konversationsinställningarna kunde inte verifieras. Inget nytt svar begärdes. Läs in den här sparade chatten igen eller försök igen; ditt ursprungliga meddelandeutbyte och utkast finns kvar."
+  },
+  "regenerateMessage_context": {
+    "message": "Servern nekade återskapning eftersom den här sparade chatten använder kontext som inte stöds. Granska den sparade konfigurationen eller starta en kompatibel chatt; ditt ursprungliga meddelandeutbyte och utkast finns kvar."
+  },
+  "regenerateMessage_changed": {
+    "message": "Det sparade meddelandet eller konversationen har ändrats. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Läs in rätt chatt igen innan du återskapar igen."
+  },
+  "regenerateMessage_scope": {
+    "message": "Servern eller det inloggade kontot har ändrats. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Gå tillbaka till rätt server och konto och läs in den här chatten igen."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "Det här svaret eller dess aktiva konfiguration har ännu inte stöd för återskapning. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Granska konversations- och svarsinställningarna eller starta en kompatibel sparad chatt."
+  },
+  "regenerateMessage_failed": {
+    "message": "Vi kunde inte bekräfta det nya svaret. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Läs in den här chatten igen och granska återställningen innan du återskapar igen."
+  },
+  "continueMessage_settings": {
+    "message": "Konversationsinställningarna kunde inte verifieras, så svaret fortsattes inte. Läs in den här sparade chatten igen eller försök igen; ditt ursprungliga meddelandeutbyte och utkast finns kvar."
+  },
+  "continueMessage_context": {
+    "message": "Servern kunde inte fortsätta det här svaret eftersom den här sparade chatten använder kontext som inte stöds. Granska den sparade konfigurationen eller starta en kompatibel chatt; ditt ursprungliga meddelandeutbyte och utkast finns kvar."
+  },
+  "continueMessage_changed": {
+    "message": "Det sparade meddelandet eller konversationen har ändrats. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Läs in chatten igen innan du fortsätter svaret."
+  },
+  "continueMessage_scope": {
+    "message": "Servern eller det inloggade kontot har ändrats. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Gå tillbaka till rätt server och konto och läs in den här chatten igen."
+  },
+  "continueMessage_unsupported": {
+    "message": "Det här svaret kan inte fortsättas här. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Om du vill fortsätta kan du använda ”Ny gren” på det här svaret eller skicka ett uppföljningsmeddelande."
+  },
+  "continueMessage_failed": {
+    "message": "Vi kunde inte bekräfta det fortsatta svaret. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Läs in den här chatten igen och leta efter det sparade svaret innan du försöker igen."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Anteckningar är inte tillgängligt på den här servern."
+  },
+  "openNote": {
+    "message": "Öppna anteckning"
   }
 }

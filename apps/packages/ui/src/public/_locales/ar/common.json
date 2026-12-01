@@ -1411,5 +1411,1061 @@
   },
   "relativeTime_inDays_other": {
     "message": "خلال {{count}} يوم"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "هل تريد التخلص من هذه المحادثة المؤقتة؟\n\nيؤدي «إلغاء» إلى الاحتفاظ بها على هذا الجهاز لتتمكن من نسخ الرسائل قبل المتابعة. ويؤدي «موافق» إلى التخلص من رسائلها."
+  },
+  "modelSelect_saveFailed": {
+    "message": "تم اختيار هذا النموذج لعلامة التبويب هذه. تعذّر حفظ تفضيلك."
+  },
+  "modelSelect_retrySave": {
+    "message": "إعادة محاولة حفظ النموذج"
+  },
+  "modelSelect_change": {
+    "message": "تغيير النموذج"
+  },
+  "modelSelect_choose": {
+    "message": "اختيار نموذج"
+  },
+  "modelSelect_group_default": {
+    "message": "افتراضي"
+  },
+  "modelSelect_group_local": {
+    "message": "محلي"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "لم يُفحص"
+  },
+  "modelSelect_readiness_working": {
+    "message": "يعمل"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "يتعذّر الوصول إليه"
+  },
+  "requestDetails": {
+    "message": "تفاصيل الطلب"
+  },
+  "diagnostics": {
+    "message": "التشخيص"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "التخزين ممتلئ تقريبًا"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "تخزين مساحات العمل ممتلئ بنسبة {{pct}}% ({{usedMB}}/{{budgetMB}} ميغابايت). قد لا تُحفظ البيانات الجديدة. أرشِف مساحات العمل القديمة أو احذفها لتحرير المساحة."
+  },
+  "storageQuota_warningTitle": {
+    "message": "التخزين يقترب من الامتلاء"
+  },
+  "storageQuota_warningDescription": {
+    "message": "تخزين مساحات العمل ممتلئ بنسبة {{pct}}% ({{usedMB}}/{{budgetMB}} ميغابايت). يُنصح بأرشفة مساحات العمل القديمة."
+  },
+  "copyCode": {
+    "message": "نسخ الشيفرة"
+  },
+  "codeCopied": {
+    "message": "تم النسخ"
+  },
+  "copyFailed": {
+    "message": "تعذّر النسخ"
+  },
+  "copyFailedHint": {
+    "message": "حدّد النص وانسخه باستخدام Ctrl+C (أو ⌘C على Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "مرّر لعرض المزيد من الأعمدة →"
+  },
+  "table_label": {
+    "message": "جدول"
+  },
+  "table_labelWithColumns": {
+    "message": "جدول: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "تعذّر علينا تأكيد الحذف. أعد تحميل هذه المحادثة للتحقق من الرسالة المحفوظة قبل المحاولة مرة أخرى."
+  },
+  "deleteMessage_descendants": {
+    "message": "لهذه الرسالة ردود. احذف تلك الردود أولًا، بما في ذلك أي فروع أخرى، ثم حاول مرة أخرى."
+  },
+  "deleteMessage_changed": {
+    "message": "تغيّرت الرسالة المحفوظة. أعد تحميل هذه المحادثة وراجع أحدث رسالة قبل حذفها."
+  },
+  "deleteMessage_busy": {
+    "message": "لا يزال هناك رد قيد الإنشاء. انتظر حتى يكتمل قبل حذف رسالة محفوظة."
+  },
+  "deleteMessage_scope": {
+    "message": "تغيّر الخادم أو الحساب المسجّل دخوله. عُد إلى الخادم والحساب المقصودين، ثم أعد تحميل هذه المحادثة."
+  },
+  "deleteMessage_unsupported": {
+    "message": "لا تدعم هذه المحادثة حذف الرسائل المحفوظة من هذا العرض بعد."
+  },
+  "deleteMessage_sync": {
+    "message": "لا يدعم إعداد المزامنة لديك حذف الرسائل المحفوظة من هذا العرض بعد."
+  },
+  "deleteMessage_unavailable": {
+    "message": "هذه الرسالة المحفوظة غير متاحة. أعد تحميل المحادثة لمراجعة رسائلها الحالية."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "حُذفت الرسالة، لكن تعذّر تحديث هذا العرض أو نسخته المحفوظة. أعد تحميل المحادثة قبل المتابعة."
+  },
+  "editMessage_label": {
+    "message": "تعديل الرسالة"
+  },
+  "editMessage_failed": {
+    "message": "تعذّر علينا التأكد من حفظ تعديلك. تم الاحتفاظ بالنص المعدّل. انسخه، ثم ألغِ وأعد تحميل هذه المحادثة للتحقق من الرسالة المحفوظة قبل الحفظ مرة أخرى."
+  },
+  "editMessage_changed": {
+    "message": "تغيّرت الرسالة المحفوظة. تم الاحتفاظ بالنص المعدّل. انسخه، ثم ألغِ وأعد تحميل هذه المحادثة لمراجعة أحدث نسخة."
+  },
+  "editMessage_busy": {
+    "message": "لا يزال هناك رد قيد الإنشاء. تم الاحتفاظ بالنص المعدّل. انتظر حتى يكتمل، ثم احفظ تعديلك."
+  },
+  "editMessage_scope": {
+    "message": "تغيّر الخادم أو الحساب المسجّل دخوله. تم الاحتفاظ بالنص المعدّل. انسخه، ثم عُد إلى الخادم والحساب المقصودين وأعد تحميل هذه المحادثة."
+  },
+  "editMessage_unsupported": {
+    "message": "لا تدعم هذه المحادثة إجراء التعديل هذا بعد. تم الاحتفاظ بالنص المعدّل. انسخه قبل الإلغاء."
+  },
+  "editMessage_payload": {
+    "message": "لا يمكن هنا حفظ سوى الرسائل النصية العادية غير الفارغة. تم الاحتفاظ بالنص المعدّل. انسخه قبل الإلغاء."
+  },
+  "editMessage_sync": {
+    "message": "لا يدعم إعداد المزامنة لديك تعديل الرسائل المحفوظة بعد. تم الاحتفاظ بالنص المعدّل. انسخه قبل الإلغاء."
+  },
+  "editMessage_retired": {
+    "message": "تغيّرت المحادثة أو النص المعدّل أثناء هذا الحفظ. تم الاحتفاظ بالنص المعدّل. راجع الرسالة الحالية قبل الحفظ مرة أخرى."
+  },
+  "editMessage_setup": {
+    "message": "تم الاحتفاظ بالنص المعدّل. راجع إعداد المحادثة، ثم جرّب «حفظ وإرسال» مرة أخرى."
+  },
+  "editMessage_unavailable": {
+    "message": "الرسالة المحفوظة غير متاحة في هذه المحادثة. تم الاحتفاظ بالنص المعدّل. انسخه، ثم ألغِ وأعد تحميل هذه المحادثة لمراجعة رسائلها الحالية."
+  },
+  "editMessage_access": {
+    "message": "لا يمكن لهذا الحساب أو الاتصال الوصول إلى الرسالة المحفوظة. تم الاحتفاظ بالنص المعدّل. انسخه، ثم تحقّق من اتصالك بالخادم وتسجيل الدخول وأعد تحميل هذه المحادثة."
+  },
+  "editMessage_copy": {
+    "message": "نسخ التعديل"
+  },
+  "editMessage_copied": {
+    "message": "تم نسخ التعديل"
+  },
+  "editMessage_copying": {
+    "message": "جارٍ نسخ التعديل..."
+  },
+  "editMessage_copyFailed": {
+    "message": "فشل النسخ. حدّد النص المعدّل واستخدم أمر النسخ في متصفحك."
+  },
+  "artifactsActions": {
+    "message": "إجراءات المخرجات"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "غير مدعوم من {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "هذا المزوّد"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "لم يُرسل: لا يوضّح الخادم ما إذا كان هذا النموذج يقبله"
+  },
+  "reasoning_edit": {
+    "message": "تعديل التفكير"
+  },
+  "reasoning_invalidEdit": {
+    "message": "أدخل نص التفكير وحافظ على توازن وسوم التفكير."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "تعذّر الوصول إلى {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "تعذّر الوصول إلى مزوّد هذا النموذج."
+  },
+  "error_providerUnavailableHint": {
+    "message": "خادم tldw لديك يعمل بشكل سليم، لكن مزوّد هذا النموذج لم يستجب. شغّل المزوّد أو بدّل النموذج."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "لم يستجب مزوّد النموذج، أو خادم وكيل أمام خادم tldw لديك. تحقّق من أن كليهما يعمل، أو بدّل النموذج."
+  },
+  "error_switchModel": {
+    "message": "تبديل النموذج"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "خادم tldw لديك لا يدعم توليد الصور بعد."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "حدّث إلى إصدار من tldw_server2 تكون فيه مخرجات الملفات مفعّلة، ثم حاول مرة أخرى."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "توليد الصور غير متاح على خادمك."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "فعّل واجهة خلفية للصور (مثل Flux-Klein أو ZTurbo) في إعدادات خادم tldw، ثم حاول مرة أخرى."
+  },
+  "commandPalette_loading": {
+    "message": "جارٍ تحميل الأوامر…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "تعذّر تحميل الأوامر. أعد الاتصال واحفظ أي تعديلات، ثم أعد تحميل الصفحة."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "الانتقال إلى المعرفة"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "الانتقال إلى الموجّهات"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "الانتقال إلى الوثائق"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "تبديل الدردشة مع الصفحة الحالية"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "الإجابة باستخدام الصفحة المفتوحة في علامة تبويب المتصفح هذه"
+  },
+  "commandPalette_categoryChats": {
+    "message": "الدردشات"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "الملاحظات"
+  },
+  "commandPalette_searchingContent": {
+    "message": "جارٍ البحث في الدردشات والملاحظات…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "تعذّر البحث في الدردشات والملاحظات."
+  },
+  "commandPalette_newNote": {
+    "message": "ملاحظة جديدة"
+  },
+  "commandPalette_untitledChat": {
+    "message": "دردشة بلا عنوان"
+  },
+  "commandPalette_untitledNote": {
+    "message": "ملاحظة بلا عنوان"
+  },
+  "commandPalette_searchCommands": {
+    "message": "البحث في الأوامر"
+  },
+  "commandPalette_open": {
+    "message": "البحث في الأوامر"
+  },
+  "commandPalette_searchHistory": {
+    "message": "البحث عن المحادثات"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "التركيز على البحث في سجل المحادثات"
+  },
+  "undo_action": {
+    "message": "تراجع"
+  },
+  "undo_dismiss": {
+    "message": "تجاهل"
+  },
+  "undo_failed": {
+    "message": "تعذّرت الاستعادة. حاول مرة أخرى."
+  },
+  "undo_restoredStatus": {
+    "message": "تمت الاستعادة."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "سجل الدردشة"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "القائمة"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "الكل"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "الخادم ({{count}} إجمالًا)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "المجلدات ({count, plural, zero {لا دردشات} one {دردشة واحدة} two {دردشتان} few {# دردشات} many {# دردشة} other {# دردشة}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "البحث في الدردشات على هذا الجهاز…"
+  },
+  "chatSidebar_local_help": {
+    "message": "دردشات مخزّنة على هذا الجهاز. تظهر الدردشات المرتبطة بحساب للحساب الحالي."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "تبقى دردشتك المؤقتة مفتوحة. حدّد دردشة لمعاينة رسائلها المخزّنة."
+  },
+  "chatSidebar_local_readError": {
+    "message": "تعذّر تحميل الدردشات على هذا الجهاز."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "لا توجد دردشات مطابقة على هذا الجهاز."
+  },
+  "chatSidebar_local_empty": {
+    "message": "لا توجد دردشات متاحة على هذا الجهاز."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "معاينة الدردشة: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "تعذّر تحميل المزيد من الدردشات. لا تزال الدردشات المحمّلة سابقًا متاحة."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "معاينات الرسائل غير متاحة. لا يزال بإمكانك فتح دردشة."
+  },
+  "chatSidebar_local_openError": {
+    "message": "تعذّر فتح هذه الدردشة. حدّدها مرة أخرى لإعادة المحاولة."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — معاينة للقراءة فقط"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "إغلاق المعاينة"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "تبقى دردشتك المؤقتة مفتوحة. هذه رسائل مخزّنة بترتيب زمني؛ وقد تتضمن ردودًا بديلة ونتائج مقارنة."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "تعذّرت قراءة هذه الدردشة."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "لم تعد هذه الدردشة متاحة في هذا العرض."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "الرسائل المخزّنة"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "لا توجد رسائل مخزّنة في هذه الدردشة."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "الرد البديل {{index}} من {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "نتيجة المقارنة"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "موجّه المقارنة"
+  },
+  "chatSidebar_local_image": {
+    "message": "الصورة {{index}} من {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "أنت"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "المساعد"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "النظام"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "أداة"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "معاينة دردشة الخادم المخزّنة مؤقتًا: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "نسخة مخزّنة مؤقتًا من الخادم · للقراءة فقط"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "مساحة العمل {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "نطاق الدردشة غير معروف"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "الدردشة {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "هذه رسائل مخزّنة على هذا الجهاز. قد تكون النسخة غير مكتملة أو تحتوي على تعديلات محلية. تبقى دردشتك المفتوحة دون تغيير؛ أعد الاتصال وافتح سجل الخادم للمتابعة."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "تعذّر التحقق من الحساب لنسخ الخادم المخزّنة مؤقتًا. لا تزال الدردشات المملوكة للملف الشخصي متاحة."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "جارٍ التحقق من الحساب لنسخ الخادم المخزّنة مؤقتًا. لا تزال الدردشات المملوكة للملف الشخصي متاحة."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "إعادة محاولة التحقق من الحساب"
+  },
+  "chatSidebar_findConversations": {
+    "message": "البحث عن المحادثات"
+  },
+  "chatSidebar_searchScope": {
+    "message": "البحث في سجل {{source}}."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "الكتابة هنا تبحث في سجلّي «الخادم» و«على هذا الجهاز»."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "البحث في سجلّي «الخادم» و«على هذا الجهاز»."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "نتائج الخادم"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "نتائج «على هذا الجهاز»"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "تعذّر التحقق من الحساب لسجل الخادم."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "جارٍ التحقق من الحساب لسجل الخادم…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "سجل الخادم غير متصل. تظل النسخ المخزّنة مؤقتًا المملوكة لك متاحة في «على هذا الجهاز»."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "تعذّر تحديث سجل الخادم. حاول مرة أخرى؛ تظل النسخ المخزّنة مؤقتًا في «على هذا الجهاز»."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "لا توجد دردشات مطابقة في صفحة الخادم هذه."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "استُبعدت بعض نتائج الخادم لأنها تنتمي إلى نطاق دردشة مختلف."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "الصفحة {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "المحادثة {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "تعذّر التحقق من هذا الحساب."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "المجلدات غير متاحة على هذا الخادم."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "تعذّر تحميل المجلدات لهذا الحساب."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "يمكن للدردشة المؤقتة معاينة السجل. انتقل إلى «السجل» لتنظيمه."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "جارٍ تحميل تفاصيل المحادثات…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "بعض تفاصيل المحادثات غير متاحة. تظل روابط المجلدات ظاهرة."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "لا توجد مجلدات بعد. أنشئ مجلدًا لتنظيم دردشاتك."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "تم إنشاء المجلد بنجاح"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "أُزيلت من سجل الخادم. تبقى نسخة مخزّنة مؤقتًا على هذا الجهاز لأنه تعذّرت إزالتها."
+  },
+  "chatSidebar_navigation": {
+    "message": "التنقل"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "قيد التنفيذ"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "تم الحل"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "قائمة الانتظار"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "غير قابل للتنفيذ"
+  },
+  "chatSidebar_groups_today": {
+    "message": "اليوم"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "هذا الأسبوع"
+  },
+  "chatSidebar_groups_older": {
+    "message": "أقدم"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "نُقلت «{{title}}» إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_zero": {
+    "message": "لم تُنقل أي دردشة إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "نُقلت دردشة واحدة إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_two": {
+    "message": "نُقلت دردشتان إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_few": {
+    "message": "نُقلت {{count}} دردشات إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_many": {
+    "message": "نُقلت {{count}} دردشة إلى سلة المهملات."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "نُقلت {{count}} دردشة إلى سلة المهملات."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "تمت استعادة {{restored}} من أصل {{total}} دردشة."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "لا تزال «{{title}}» في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_zero": {
+    "message": "لم تبقَ أي دردشة في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "لا تزال دردشة واحدة في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_two": {
+    "message": "لا تزال دردشتان في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_few": {
+    "message": "لا تزال {{count}} دردشات في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_many": {
+    "message": "لا تزال {{count}} دردشة في سلة المهملات."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "لا تزال {{count}} دردشة في سلة المهملات."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "عرض سلة المهملات"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "حُذفت الدردشة نهائيًا."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "لا توجد دردشات تطابق «{{query}}»"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "مسح البحث"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "إعدادات الدردشة"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "إضافة إلى مجلد…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "تم تصدير الدردشة."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "تعذّر تصدير هذه الدردشة. حاول مرة أخرى."
+  },
+  "chatSidebar_exporting": {
+    "message": "جارٍ تصدير الدردشة…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "هذه الدردشة أكبر من أن تُصدَّر هنا. استخدم دفاتر الدردشة لتصديرها."
+  },
+  "knowledgeSidebar_title": {
+    "message": "سجل المعرفة"
+  },
+  "contextCopilotPopup": {
+    "message": "إجراء سياقي"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "حدّد نصًا أولًا لاستخدام الإجراء السياقي."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "لم يُعثر على علامة تبويب نشطة للإجراء السياقي."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "تعذّر فتح النافذة المنبثقة السياقية. تأكّد من أن tldw مسموح له على هذا الموقع، ثم حاول مرة أخرى."
+  },
+  "popupStop": {
+    "message": "إيقاف"
+  },
+  "popupOpenSidepanel": {
+    "message": "فتح اللوحة الجانبية"
+  },
+  "popupCopy": {
+    "message": "نسخ"
+  },
+  "popupReplace": {
+    "message": "استبدال التحديد"
+  },
+  "popupCancel": {
+    "message": "إلغاء"
+  },
+  "popupClose": {
+    "message": "إغلاق"
+  },
+  "popupNoSelection": {
+    "message": "لم يُعثر على تحديد."
+  },
+  "popupNoModel": {
+    "message": "اختر نموذجًا للمتابعة."
+  },
+  "popupStreaming": {
+    "message": "جارٍ البث…"
+  },
+  "popupError": {
+    "message": "حدث خطأ ما. يُرجى المحاولة مرة أخرى."
+  },
+  "popupPreviewLabel": {
+    "message": "معاينة"
+  },
+  "popupResponseLabel": {
+    "message": "الاستجابة"
+  },
+  "help_pageHelp": {
+    "message": "مساعدة الصفحة"
+  },
+  "help_tutorials": {
+    "message": "الدروس التعليمية"
+  },
+  "help_shortcuts": {
+    "message": "الاختصارات"
+  },
+  "help_tutorialsHint": {
+    "message": "أكمل الدروس التعليمية لتتعلّم الواجهة"
+  },
+  "help_tutorialList": {
+    "message": "قائمة الدروس التعليمية"
+  },
+  "help_shortcutList": {
+    "message": "قائمة الاختصارات"
+  },
+  "shortcuts_title": {
+    "message": "اختصارات لوحة المفاتيح"
+  },
+  "shortcuts_showHelp": {
+    "message": "عرض المساعدة والدروس التعليمية"
+  },
+  "shortcuts_groups_general": {
+    "message": "عام"
+  },
+  "shortcuts_groups_chat": {
+    "message": "الدردشة"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "التنقل"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "بطاقات الرسائل"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "فتح لوحة الأوامر"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "عرض اختصارات لوحة المفاتيح"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "التركيز على حقل إدخال الرسالة"
+  },
+  "shortcuts_newChat": {
+    "message": "بدء دردشة جديدة"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "تبديل الدردشة مع الصفحة الحالية"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "تبديل البحث على الويب"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "تبديل مساعد الدردشة السريعة"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "تبديل الشريط الجانبي"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "الانتقال إلى ساحة التجربة"
+  },
+  "shortcuts_goToMedia": {
+    "message": "الانتقال إلى الوسائط"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "الانتقال إلى المعرفة"
+  },
+  "shortcuts_goToNotes": {
+    "message": "الانتقال إلى الملاحظات"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "الانتقال إلى الموجّهات"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "الانتقال إلى البطاقات التعليمية"
+  },
+  "shortcuts_customizeHint": {
+    "message": "يمكن تخصيص الاختصارات في الإعدادات"
+  },
+  "shortcuts_forCommands": {
+    "message": "للأوامر"
+  },
+  "shortcuts_goToChat": {
+    "message": "الانتقال إلى الدردشة"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "الانتقال إلى كتب العوالم"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "الانتقال إلى القواميس"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "الانتقال إلى الشخصيات"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "تبديل الدردشة مع الصفحة الحالية"
+  },
+  "shortcuts_searchThread": {
+    "message": "البحث في هذه المحادثة"
+  },
+  "shortcuts_switchModel": {
+    "message": "تبديل النموذج"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "تبديل لوحة المخرجات (عند توفرها)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "تبديل وضع المقارنة (عند تفعيله)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "فتح مشغّل الأوضاع"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "صيغة الاستجابة السابقة / التالية (ركّز على رد)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "التفرّع من الرسالة المحددة"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "إعادة توليد الرد الأخير (ركّز على رد)"
+  },
+  "promptAssist_trigger": {
+    "message": "تحسين الموجّه"
+  },
+  "promptAssist_label": {
+    "message": "حسّن موجّهي"
+  },
+  "promptAssist_menuLabel": {
+    "message": "إجراءات تحسين الموجّه"
+  },
+  "promptAssist_autoModel": {
+    "message": "تلقائي"
+  },
+  "promptAssist_activeModel": {
+    "message": "النموذج النشط: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "اكتب مسودة لتفعيل تحسين الموجّه."
+  },
+  "promptAssist_unsupported": {
+    "message": "يتطلب تحسين الموجّه إصدارًا أحدث من الخادم."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "أعد الاتصال للتحقق من توفر تحسين الموجّه."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "اختر نموذج دردشة لتحسين هذه المسودة."
+  },
+  "promptAssist_selectModel": {
+    "message": "اختيار نموذج"
+  },
+  "promptAssist_improveNow": {
+    "message": "تحسين الآن"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "استبدال هذه المسودة عند اجتياز الفحوصات."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "مراجعة التغييرات"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "عدّل وقارن قبل التطبيق."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "البناء من وصفة"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "حوّل وصفة منظّمة محليًا إلى هذه المسودة."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "منشئ الوصفات"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "جارٍ تحميل منشئ الوصفات…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "البناء من وصفة"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "حوّل محليًا، ثم استبدل المسودة الحالية فقط عند التطبيق."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "تم تطبيق الوصفة."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "التراجع عن الوصفة"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "وصفة بلا عنوان"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "حفظ الوصفات غير متاح دون اتصال. لا يزال بإمكانك تعديل هذه المسودة المحلية ومعاينتها وتطبيقها."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "جارٍ التحقق مما إذا كان هذا الخادم يدعم حفظ الوصفات. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "لا يدعم هذا الخادم حفظ الوصفات بعد. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "حفظ الوصفات غير متاح لأنه تعذّر تأكيد قدرات الخادم. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "حفظ الوصفات غير متاح في التصفح الخاص. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "حفظ الوصفات أو تحديثها غير متاح لأن هذا الحساب غير مخوّل. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "حفظ الوصفات أو تحديثها غير متاح لأنه تعذّر تأكيد التخويل. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "تعذّر حفظ الوصفة، وفشل أيضًا التراجع المحلي عنها. حدّث مكتبة الموجّهات قبل إعادة المحاولة."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "تعذّر تحديث الوصفة، وفشل أيضًا التراجع المحلي عنها. حدّث مكتبة الموجّهات قبل إعادة المحاولة."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "حُفظت الوصفة محليًا، لكن تعذّر التحقق من نتيجة الخادم. وفّق هذه الوصفة قبل الحفظ أو التحديث مرة أخرى."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "حُدّثت الوصفة محليًا، لكن تعذّر التحقق من نتيجة الخادم. وفّق هذه الوصفة قبل الحفظ أو التحديث مرة أخرى."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "هذه الوصفة موجودة محليًا، لكن نتيجتها على الخادم لم يُتحقق منها. وفّقها قبل الحفظ أو التحديث مرة أخرى."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "نتيجة الخادم والاتصال المسؤول غير معروفين. الحفظ والتحديث مقفلان عبر جميع الاتصالات. لا يزال بإمكانك التعديل والمعاينة والتطبيق."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "نسيان العملية غير المحسومة"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "ربما حفظ الخادم هذه الوصفة بالفعل. يؤدي النسيان إلى إزالة هذا التحذير المحلي فقط؛ وقد تؤدي إعادة المحاولة إلى إنشاء نسخة مكررة. لن تُحذف أي بيانات من الخادم."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "تأكيد النسيان"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "تم نسيان العملية غير المحسومة. لم تتغير أي بيانات على الخادم."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "تعذّر نسيان هذه العملية. لا تزال مقفلة؛ حاول مرة أخرى."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "حُفظت الوصفة محليًا وستُزامَن عندما يصبح الخادم متاحًا."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "مراجعة الموجّه المحسَّن"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "التغييرات المطبّقة"
+  },
+  "promptAssist_usedModel": {
+    "message": "تم استخدام {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "تغيّرت المسودة أثناء فتح هذه النتيجة. لن يؤدي التطبيق العادي إلى استبدالها."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "تغيّر النموذج النشط أثناء فتح هذه النتيجة. راجعها قبل التطبيق."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "راجع إشعارات الأمان قبل التطبيق."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "راجع إشعارات الأمان قبل التطبيق."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "إشعارات الأمان"
+  },
+  "promptAssist_observations": {
+    "message": "ملاحظات النموذج"
+  },
+  "promptAssist_reviewViews": {
+    "message": "طرق عرض المراجعة"
+  },
+  "promptAssist_editTab": {
+    "message": "تعديل"
+  },
+  "promptAssist_changesTab": {
+    "message": "التغييرات"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "الموجّه المحسَّن المقترح"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "الموجّه المحسَّن المقترح كنص عادي"
+  },
+  "promptAssist_changesLabel": {
+    "message": "تغييرات الموجّه"
+  },
+  "promptAssist_removed": {
+    "message": "محذوف"
+  },
+  "promptAssist_added": {
+    "message": "مُضاف"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "هذه المقارنة أكبر من أن تُبرَز بأمان. يُعرض المقترح كنص عادي."
+  },
+  "promptAssist_copy": {
+    "message": "نسخ"
+  },
+  "promptAssist_copied": {
+    "message": "تم نسخ المقترح."
+  },
+  "promptAssist_copyFailed": {
+    "message": "تعذّر نسخ المقترح."
+  },
+  "promptAssist_apply": {
+    "message": "تطبيق على المسودة"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "استبدال المسودة الحالية"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "هل تريد استبدال المسودة الحالية بهذا المقترح؟"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "تأكيد الاستبدال"
+  },
+  "promptAssist_undo": {
+    "message": "التراجع عن التحسين"
+  },
+  "promptAssist_viewChanges": {
+    "message": "عرض التغييرات"
+  },
+  "promptAssist_region": {
+    "message": "تحسين الموجّه"
+  },
+  "promptAssist_analyzing": {
+    "message": "جارٍ التحليل باستخدام {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "جارٍ فحص الوضوح والبنية والمحتوى المحمي."
+  },
+  "promptAssist_applied": {
+    "message": "تم تطبيق التحسين."
+  },
+  "promptAssist_undone": {
+    "message": "تم التراجع عن التحسين."
+  },
+  "promptAssist_noChange": {
+    "message": "لم يُعثر على تحسين مفيد."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "اختر نموذج دردشة وحاول مرة أخرى."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "تتاح إعادة المحاولة خلال {{count}} ث."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "تحقّق من المسودة وحاول مرة أخرى."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "اختر نموذج دردشة وحاول مرة أخرى."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "اختر نموذج دردشة مدعومًا وحاول مرة أخرى."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "اضبط المزوّد المحدد وحاول مرة أخرى."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "اختصر المسودة وحاول مرة أخرى."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "المزوّد النشط مقيّد بحد المعدل مؤقتًا."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "انتهت مهلة طلب تحسين الموجّه."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "خدمة تحسين الموجّه غير متاحة."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "رفض النموذج النشط تحسين هذا الموجّه."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "أعاد النموذج نتيجة تحسين غير صالحة."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "تعذّر على المقترح الحفاظ على المحتوى المحمي بأمان."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "فشل تحسين الموجّه."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "أعاد النموذج مقترحًا غير منظّم."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "هدف الاستجابة لا يطابق هذه المسودة."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "تغيّر عنصر نائب واحد أو أكثر."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "تغيّر عنوان URL واحد أو أكثر."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "تغيّر محتوى الموجّه المحمي."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "تغيّر محدِّد كتلة شيفرة واحد أو أكثر أو أصبح غير متوازن."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "تغيّرت حدود قسم منظّم واحد أو أكثر."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "إعادة الكتابة واسعة وتحتاج إلى مراجعة."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "إشعار أمان الموجّه."
+  },
+  "regenerateMessage_settings": {
+    "message": "تعذّر التحقق من إعدادات المحادثة. لم يُطلب رد جديد. أعد تحميل هذه الدردشة المحفوظة أو حاول مرة أخرى؛ تم الاحتفاظ بتبادلك الأصلي ومسودتك."
+  },
+  "regenerateMessage_context": {
+    "message": "رفض الخادم إعادة التوليد لأن هذه الدردشة المحفوظة تستخدم سياقًا غير مدعوم. راجع الإعداد المحفوظ أو ابدأ دردشة متوافقة؛ تم الاحتفاظ بتبادلك الأصلي ومسودتك."
+  },
+  "regenerateMessage_changed": {
+    "message": "تغيّرت الرسالة المحفوظة أو المحادثة. تم الاحتفاظ بتبادلك الأصلي ومسودتك. أعد تحميل الدردشة المقصودة قبل إعادة التوليد مرة أخرى."
+  },
+  "regenerateMessage_scope": {
+    "message": "تغيّر الخادم أو الحساب المسجّل دخوله. تم الاحتفاظ بتبادلك الأصلي ومسودتك. عُد إلى الخادم والحساب المقصودين وأعد تحميل هذه الدردشة."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "لا يدعم هذا الرد أو إعداده النشط إعادة التوليد بعد. تم الاحتفاظ بتبادلك الأصلي ومسودتك. راجع إعدادات المحادثة والاستجابة أو ابدأ دردشة محفوظة متوافقة."
+  },
+  "regenerateMessage_failed": {
+    "message": "تعذّر علينا تأكيد الرد الجديد. تم الاحتفاظ بتبادلك الأصلي ومسودتك. أعد تحميل هذه الدردشة وراجع الاسترداد قبل إعادة التوليد مرة أخرى."
+  },
+  "continueMessage_settings": {
+    "message": "تعذّر التحقق من إعدادات المحادثة، لذا لم تتم متابعة الرد. أعد تحميل هذه الدردشة المحفوظة أو حاول مرة أخرى؛ تم الاحتفاظ بتبادلك الأصلي ومسودتك."
+  },
+  "continueMessage_context": {
+    "message": "تعذّر على الخادم متابعة هذا الرد لأن هذه الدردشة المحفوظة تستخدم سياقًا غير مدعوم. راجع الإعداد المحفوظ أو ابدأ دردشة متوافقة؛ تم الاحتفاظ بتبادلك الأصلي ومسودتك."
+  },
+  "continueMessage_changed": {
+    "message": "تغيّرت الرسالة المحفوظة أو المحادثة. تم الاحتفاظ بتبادلك الأصلي ومسودتك. أعد تحميل الدردشة قبل متابعة الرد."
+  },
+  "continueMessage_scope": {
+    "message": "تغيّر الخادم أو الحساب المسجّل دخوله. تم الاحتفاظ بتبادلك الأصلي ومسودتك. عُد إلى الخادم والحساب المقصودين وأعد تحميل هذه الدردشة."
+  },
+  "continueMessage_unsupported": {
+    "message": "لا يمكن متابعة هذا الرد هنا. تم الاحتفاظ بتبادلك الأصلي ومسودتك. للاستمرار، استخدم «فرع جديد» على هذا الرد أو أرسل رسالة متابعة."
+  },
+  "continueMessage_failed": {
+    "message": "تعذّر علينا تأكيد الرد المُتابَع. تم الاحتفاظ بتبادلك الأصلي ومسودتك. أعد تحميل هذه الدردشة وتحقّق من الرد المحفوظ قبل المحاولة مرة أخرى."
+  },
+  "saveToNotesUnavailable": {
+    "message": "الملاحظات غير متاحة على هذا الخادم."
+  },
+  "openNote": {
+    "message": "فتح الملاحظة"
   }
 }

@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "قبلی"
+  },
+  "controls_close": {
+    "message": "بستن"
+  },
+  "controls_finish": {
+    "message": "پایان"
+  },
+  "controls_next": {
+    "message": "بعدی"
+  },
+  "controls_skip": {
+    "message": "رد کردن تور"
+  },
+  "controls_open": {
+    "message": "باز کردن پنجره"
+  },
+  "status_completed": {
+    "message": "تکمیل‌شده"
+  },
+  "status_inProgress": {
+    "message": "در حال انجام"
+  },
+  "status_notStarted": {
+    "message": "شروع‌نشده"
+  },
+  "actions_start": {
+    "message": "شروع"
+  },
+  "actions_replay": {
+    "message": "اجرای دوباره"
+  },
+  "actions_locked": {
+    "message": "قفل"
+  },
+  "actions_resetProgress": {
+    "message": "بازنشانی پیشرفت"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "این کار وضعیت تکمیل همهٔ آموزش‌ها را پاک می‌کند. راهنماهای بازدید اول دوباره نمایش داده می‌شوند."
+  },
+  "steps": {
+    "message": "{count, plural, one {# مرحله} other {# مرحله}}"
+  },
+  "empty_noTutorials": {
+    "message": "هیچ آموزشی برای این صفحه در دسترس نیست."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "وقتی به صفحه‌هایی بروید که تور راهنما دارند، آموزش‌ها اینجا نمایش داده می‌شوند."
+  },
+  "prompt_title": {
+    "message": "با این صفحه آشنا نیستید؟"
+  },
+  "prompt_description": {
+    "message": "یک تور کوتاه ببینید تا با ویژگی‌های اصلی آشنا شوید."
+  },
+  "prompt_dismiss": {
+    "message": "حالا نه"
+  },
+  "prompt_startTour": {
+    "message": "شروع تور"
+  },
+  "playground_basics_label": {
+    "message": "مبانی گفتگو"
+  },
+  "playground_basics_description": {
+    "message": "یاد بگیرید چگونه مدل انتخاب کنید و اولین پیام خود را بفرستید"
+  },
+  "playground_basics_modelTitle": {
+    "message": "انتخاب مدل"
+  },
+  "playground_basics_modelContent": {
+    "message": "یک مدل هوش مصنوعی برای گفتگو انتخاب کنید. مدل‌های مختلف توانایی‌های متفاوتی دارند؛ به برچسب‌هایی مانند «بینایی» یا «سریع» توجه کنید. مدل‌های موردعلاقه‌تان را برای دسترسی سریع ستاره‌دار کنید."
+  },
+  "playground_basics_inputTitle": {
+    "message": "شروع گفتگو"
+  },
+  "playground_basics_inputContent": {
+    "message": "پیام خود را اینجا بنویسید و برای ارسال Enter را بزنید. می‌توانید سؤال بپرسید، برای انجام کارها کمک بخواهید یا گفتگو کنید."
+  },
+  "playground_basics_slashTitle": {
+    "message": "فرمان‌های اسلش"
+  },
+  "playground_basics_slashContent": {
+    "message": "برای دیدن فرمان‌های موجود، / را تایپ کنید. /search را برای یافتن محتوا در پایگاه دانش خود یا /web را برای جستجو در اینترنت امتحان کنید."
+  },
+  "playground_basics_promptTitle": {
+    "message": "پرامپت‌های سیستم"
+  },
+  "playground_basics_promptContent": {
+    "message": "یک پرامپت سیستم انتخاب کنید تا نحوهٔ پاسخ‌گویی هوش مصنوعی را هدایت کند. می‌توانید پرامپت‌های سفارشی را در فضای کاری پرامپت‌ها بسازید."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "شروع تازه"
+  },
+  "playground_basics_newChatContent": {
+    "message": "برای شروع گفتگوی جدید اینجا کلیک کنید. گفتگوهای قبلی شما برای دسترسی آسان در نوار کناری ذخیره می‌شوند."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "سفارشی‌سازی پاسخ‌ها"
+  },
+  "playground_basics_customizeContent": {
+    "message": "پرامپت سیستم نحوهٔ پاسخ‌گویی دستیار را هدایت می‌کند. از کنترل‌های سفارشی‌سازی گفتگو برای انتخاب یک پرامپت یا تنظیم پاسخ استفاده کنید؛ پرامپت‌های قابل استفادهٔ دوباره را در فضای کاری پرامپت‌ها بسازید."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "گفتگوی جدید را از نوار کناری یا با میان‌بر «گفتگوی جدید» که در راهنمای صفحه‌کلید آمده است شروع کنید. گفتگوهای ذخیره‌شده را می‌توان با «یافتن گفتگوها» دوباره باز کرد. گفتگوی موقت پیش از دور انداخته شدن از شما تأیید می‌گیرد."
+  },
+  "playground_tools_label": {
+    "message": "ابزارها و پیوست‌ها"
+  },
+  "playground_tools_description": {
+    "message": "با «زمینه و دانش»، بارگذاری فایل و ابزارهای پیشرفته آشنا شوید"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "ابزارها و پیوست‌ها"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "از اینجا «زمینه و دانش» را باز کنید، فایل بارگذاری کنید، ابزارهای MCP را پیکربندی کنید و به ویژگی‌های پیشرفتهٔ دیگر دسترسی داشته باشید."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "زمینه و دانش"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "در اسناد، یادداشت‌ها و رسانه‌های خود جستجو کنید و یافته‌ها را به‌عنوان زمینه به گفتگو اضافه کنید. برای پژوهش و راستی‌آزمایی عالی است."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "جستجوی وب"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "جستجوی وب را روشن کنید تا هوش مصنوعی برای یافتن اطلاعات به‌روز در اینترنت جستجو کند. برای اخبار اخیر یا موضوعاتی که در پایگاه دانش شما نیستند ایدئال است."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "پیوست فایل"
+  },
+  "playground_tools_uploadContent": {
+    "message": "تصاویر یا اسناد را بارگذاری کنید تا دربارهٔ آن‌ها با هوش مصنوعی گفتگو کنید. مدل‌های دارای قابلیت بینایی می‌توانند تصاویر را مستقیماً تحلیل کنند."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "درون‌ریزی سریع"
+  },
+  "playground_tools_ingestContent": {
+    "message": "با «درون‌ریزی سریع» صفحه‌های وب، فایل‌های PDF یا محتوای دیگر را برای مراجعهٔ بعدی به پایگاه دانش خود اضافه کنید."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "ابزارهای MCP"
+  },
+  "playground_tools_mcpContent": {
+    "message": "ابزارهای MCP (پروتکل زمینهٔ مدل) به هوش مصنوعی امکان می‌دهند با سرویس‌های خارجی تعامل کند و از طرف شما کارهایی انجام دهد."
+  },
+  "playground_voice_label": {
+    "message": "گفتگوی صوتی"
+  },
+  "playground_voice_description": {
+    "message": "استفاده از ورودی صوتی و گفتگوی گفتاری را یاد بگیرید"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "گفتگوی صوتی"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "یک گفتگوی صوتی بدون نیاز به دست شروع کنید. طبیعی صحبت کنید و پاسخ‌های هوش مصنوعی را با صدای بلند بشنوید."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "دیکته"
+  },
+  "playground_voice_dictationContent": {
+    "message": "با دیکته، پیام‌هایتان را به‌جای تایپ کردن بگویید. برای ورودی‌های طولانی‌تر یا وقتی دستتان بند است عالی است."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "تبدیل متن به گفتار"
+  },
+  "playground_voice_ttsContent": {
+    "message": "روی هر پاسخ هوش مصنوعی کلیک کنید تا با صدای بلند خوانده شود. صدا و سرعت را در تنظیمات سفارشی کنید."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "تنظیمات صدا"
+  },
+  "playground_voice_settingsContent": {
+    "message": "تنظیمات گفتگوی صوتی، از جمله مدل صدا، زمان‌بندی ارسال خودکار و عبارت‌های فعال‌ساز را پیکربندی کنید."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "مبانی فضای کاری پژوهش"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "روند فضای کاری سه‌بخشی را یاد بگیرید: منابع، گفتگو و خروجی‌های استودیو"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "سربرگ فضای کاری"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "از سربرگ برای تغییر نام، جابه‌جایی، درون‌ریزی و مدیریت فضاهای کاری و پیگیری وضعیت سیستم استفاده کنید."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "بخش منابع"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "منابع را اینجا اضافه و انتخاب کنید. مجموعهٔ منابع انتخاب‌شده تعیین می‌کند که گفتگو و استودیو از چه چیزی استفاده کنند."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "فضای گفتگو"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "دربارهٔ منابع انتخاب‌شده سؤال بپرسید و پیش از تولید خروجی‌ها، پاسخ‌های مستند را بررسی کنید."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "خروجی‌های استودیو"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "زمینهٔ منابع را به خلاصه، گزارش، آزمون، فلش‌کارت و خروجی‌های دیگر تبدیل کنید."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "تعویض‌گر فضای کاری"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "تعویض‌گر فضای کاری را باز کنید تا بین فضاهای کاری ذخیره‌شده جابه‌جا شوید و پروژه‌های مختلف را ادامه دهید."
+  },
+  "media_basics_label": {
+    "message": "مبانی رسانه"
+  },
+  "media_basics_description": {
+    "message": "یک مورد ذخیره‌شده را باز کنید و محتوای آن را بررسی کنید."
+  },
+  "media_basics_searchTitle": {
+    "message": "جستجوی رسانه"
+  },
+  "media_basics_searchContent": {
+    "message": "با یک عبارت جستجو در اینجا شروع کنید تا موارد را بر اساس عنوان یا محتوا پیدا کنید."
+  },
+  "media_basics_filtersTitle": {
+    "message": "فیلتر و دامنه"
+  },
+  "media_basics_filtersContent": {
+    "message": "پیش از اجرای جستجو، نتایج را بر اساس نوع رسانه، فراداده، کلیدواژه‌ها و فیلترهای مجموعه محدود کنید."
+  },
+  "media_basics_submitTitle": {
+    "message": "اجرای جستجو"
+  },
+  "media_basics_submitContent": {
+    "message": "پس از تنظیم فیلترها، عبارت جستجو را ارسال کنید تا مجموعهٔ نتایج تازه‌سازی شود."
+  },
+  "media_basics_resultsTitle": {
+    "message": "فهرست نتایج"
+  },
+  "media_basics_resultsContent": {
+    "message": "یک مورد را برای بررسی انتخاب کنید. اگر این فهرست خالی است، با «افزودن رسانه» یک فایل یا URL اضافه کنید."
+  },
+  "media_basics_viewerTitle": {
+    "message": "نمایشگر محتوا"
+  },
+  "media_basics_viewerContent": {
+    "message": "محتوای انتخاب‌شده، فراداده و جزئیات ناوبری را در بخش اصلی نمایشگر بررسی کنید."
+  },
+  "media_basics_toolsTitle": {
+    "message": "ابزارهای کتابخانه"
+  },
+  "media_basics_toolsContent": {
+    "message": "ابزارهای کتابخانه را برای پایش کارهای درون‌ریزی و آمار ذخیره‌سازی و مصرف باز کنید."
+  },
+  "knowledge_basics_label": {
+    "message": "مبانی دانش"
+  },
+  "knowledge_basics_description": {
+    "message": "در منابع نمایه‌شدهٔ خود جستجو کنید و پاسخ‌های مستند همراه با ارجاع را بررسی کنید"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "پرسیدن سؤال"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "سؤالی بپرسید که منابع ذخیره‌شدهٔ شما بتوانند به آن پاسخ دهند، مانند «در جلسهٔ گذشته چه تصمیم‌هایی گرفته شد؟»"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "انتخاب منابع"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "گروه‌های منبعی را که می‌خواهید جستجو شوند انتخاب کنید تا پاسخ‌ها به موضوعات موردنظرتان محدود بمانند."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "نوار زمینهٔ جستجو"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "پیش از اجرای جستجو، پیش‌تنظیم بازیابی و گزینه‌های زمینه را تنظیم کنید."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "تاریخچه و بازیابی"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "رشته‌ها و جستجوهای قبلی را از تاریخچه دوباره به کار ببرید تا بتوانید بررسی‌ها را سریع ادامه دهید."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "فضای نتایج"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "پس از پایان جستجو، پاسخ، منابع ارجاع‌شده و شواهد را بررسی کنید."
+  },
+  "characters_basics_label": {
+    "message": "مبانی شخصیت‌ها"
+  },
+  "characters_basics_description": {
+    "message": "شخصیت‌های دستیار قابل استفادهٔ دوباره را برای روندهای گفتگو بسازید، فیلتر و مدیریت کنید"
+  },
+  "characters_basics_newTitle": {
+    "message": "ساخت شخصیت"
+  },
+  "characters_basics_newContent": {
+    "message": "از اینجا یک شخصیت جدید با پرسونا، پرامپت، خوشامدگویی و فراداده بسازید."
+  },
+  "characters_basics_searchTitle": {
+    "message": "جستجوی شخصیت‌ها"
+  },
+  "characters_basics_searchContent": {
+    "message": "کتابخانهٔ شخصیت‌ها را بر اساس نام، توضیحات، برچسب‌ها یا محتوای پرامپت فیلتر کنید."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "فعال در برابر حذف‌شده"
+  },
+  "characters_basics_scopeContent": {
+    "message": "بین شخصیت‌های فعال و حذف‌شده جابه‌جا شوید تا موارد را بازیابی یا برای همیشه حذف کنید."
+  },
+  "characters_basics_viewTitle": {
+    "message": "نمای جدولی و گالری"
+  },
+  "characters_basics_viewContent": {
+    "message": "بسته به اینکه به کنترل‌های فشرده نیاز دارید یا مرور بصری، بین چیدمان جدولی و گالری جابه‌جا شوید."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "کتابخانهٔ شخصیت‌ها"
+  },
+  "characters_basics_libraryContent": {
+    "message": "کنش‌های شخصیت را باز کنید تا گفتگو، گفتگوی سریع، ویرایش، تکثیر، برون‌ریزی یا بررسی تاریخچهٔ نسخه‌ها را انجام دهید."
+  },
+  "prompts_basics_label": {
+    "message": "مبانی پرامپت‌ها"
+  },
+  "prompts_basics_description": {
+    "message": "دستورهایی را ذخیره کنید که بتوانید در گفتگو دوباره از آن‌ها استفاده کنید."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "فضاهای کاری پرامپت"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "بین «سفارشی»، «کوپایلوت»، «استودیو» و «سطل زباله» جابه‌جا شوید تا منابع مختلف پرامپت را مدیریت کنید."
+  },
+  "prompts_basics_createTitle": {
+    "message": "ساخت پرامپت"
+  },
+  "prompts_basics_createContent": {
+    "message": "«پرامپت جدید» را انتخاب کنید و مجموعه‌ای از دستورهایی را که اغلب به کار می‌برید ذخیره کنید. هر وقت لازم داشتید، پرامپت ذخیره‌شده را در گفتگو درج کنید."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "جستجوی پرامپت‌ها"
+  },
+  "prompts_basics_searchContent": {
+    "message": "در نام، محتوا و کلیدواژه‌های پرامپت‌ها جستجو کنید تا قالب مناسب را سریع پیدا کنید."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "فیلتر و دامنه"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "پیش از ویرایش یا اجرای پرامپت‌ها، فهرست پرامپت‌ها را با فیلترهای نوع و برچسب محدود کنید."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "درون‌ریزی و برون‌ریزی"
+  },
+  "prompts_basics_transferContent": {
+    "message": "پرامپت‌ها را برای پشتیبان‌گیری یا اشتراک‌گذاری برون‌ریزی کنید و مجموعه‌های پرامپت را برای راه‌اندازی روندهای کاری جدید درون‌ریزی کنید."
+  },
+  "evaluations_basics_label": {
+    "message": "مبانی ارزیابی‌ها"
+  },
+  "evaluations_basics_description": {
+    "message": "ارزیابی بسازید، اجراهای اخیر را بررسی کنید و بین زبانه‌های ارزیابی جابه‌جا شوید"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "فضای کاری ارزیابی‌ها"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "از این فضای کاری برای تعریف مشخصات ارزیابی و پایش کیفیت در طول زمان استفاده کنید."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "ناوبری زبانه‌ها"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "بسته به مرحلهٔ روند کاری خود، بین «ارزیابی‌ها»، «اجراها»، «مجموعه‌داده‌ها»، «وب‌هوک‌ها» و «تاریخچه» جابه‌جا شوید."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "ساخت ارزیابی"
+  },
+  "evaluations_basics_createContent": {
+    "message": "از اینجا یک ارزیابی جدید تعریف کنید و یک مجموعه‌داده یا نمونه‌های درون‌خطی به آن پیوست کنید."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "ارزیابی‌های اخیر"
+  },
+  "evaluations_basics_listContent": {
+    "message": "یک ارزیابی را از این فهرست انتخاب کنید تا جزئیات آن را بررسی، ویرایش یا اجرا کنید."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "جزئیات ارزیابی"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "فرادادهٔ ارزیابی انتخاب‌شده را بررسی کنید و شناسه‌های لازم برای خودکارسازی و اشکال‌زدایی را کپی کنید."
+  },
+  "notes_basics_label": {
+    "message": "مبانی یادداشت‌ها"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "ساختن، ویرایش و ذخیرهٔ یادداشت را یاد بگیرید."
+  },
+  "notes_basics_createTitle": {
+    "message": "ساخت یادداشت"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "+ یا «ساخت یادداشت» را انتخاب کنید. اگر فهرست یادداشت‌ها بسته است، ابتدا آن را باز کنید. یک عنوان و متن اضافه کنید و سپس «ذخیره» را انتخاب کنید."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "افزودن عنوان و متن"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "به یادداشت خود عنوانی بدهید که بعداً بتوانید آن را بشناسید، سپس متن خود را در ویرایشگر زیر بنویسید."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "ذخیرهٔ یادداشت"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "برای نگه‌داشتن یادداشت، «ذخیره» را انتخاب کنید. همچنین می‌توانید از Ctrl+S یا ⌘S استفاده کنید."
+  },
+  "flashcards_basics_label": {
+    "message": "مبانی فلش‌کارت‌ها"
+  },
+  "flashcards_basics_description": {
+    "message": "از روندهای مطالعه، مدیریت و انتقال برای نگهداری دِک‌های تکرار فاصله‌دار استفاده کنید"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "مطالعه، مدیریت، انتقال"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "بین زبانه‌ها جابه‌جا شوید تا کارت‌ها را مطالعه کنید، محتوای دِک را مدیریت کنید و دادهٔ کارت‌ها را درون‌ریزی یا برون‌ریزی کنید."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "زبانهٔ مطالعه"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "جلسه‌های مرور را اینجا اجرا کنید و کیفیت یادآوری را امتیاز دهید تا زمان‌بندی تکرار فاصله‌دار به‌روز شود."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "زبانهٔ مدیریت"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "زبانهٔ «مدیریت» را باز کنید تا کارت‌ها را جستجو کنید، بر اساس دِک/برچسب فیلتر کنید و به‌روزرسانی‌های گروهی انجام دهید."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "زبانهٔ انتقال"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "از «انتقال» برای روندهای درون‌ریزی و برون‌ریزی CSV/JSON/APKG استفاده کنید."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "پل به آزمون"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "از دِک انتخاب‌شده به حالت آزمون بروید تا میزان به‌خاطرسپاری را با سنجش بررسی کنید."
+  },
+  "moderation_basics_label": {
+    "message": "مبانی قوانین محتوا"
+  },
+  "moderation_basics_description": {
+    "message": "تنظیم سیاست‌های نظارت، فهرست‌های مسدودسازی، استثناها و آزمون‌ها را یاد بگیرید."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "قوانین محتوا"
+  },
+  "moderation_basics_heroContent": {
+    "message": "اینجا مرکز پیکربندی قوانین شماست. نشان وضعیت نشان می‌دهد که سرور شما متصل است یا نه."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "سیاست و تنظیمات"
+  },
+  "moderation_basics_policyContent": {
+    "message": "از اینجا شروع کنید. سیاست پایهٔ ایمنی محتوا را تنظیم کنید — اینکه چه دسته‌هایی و با چه میزان سخت‌گیری فیلتر شوند."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "استودیوی فهرست مسدودسازی"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "واژه‌ها، عبارت‌ها یا الگوهای مشخصی را اضافه کنید که می‌خواهید همیشه مسدود یا علامت‌گذاری شوند."
+  },
+  "moderation_basics_testTitle": {
+    "message": "محیط آزمایشی"
+  },
+  "moderation_basics_testContent": {
+    "message": "قوانین خود را به‌صورت زنده امتحان کنید. پیامی بنویسید و ببینید مجاز می‌شود یا مسدود."
+  },
+  "worldBooks_basics_label": {
+    "message": "مبانی کتاب‌های جهان"
+  },
+  "worldBooks_basics_description": {
+    "message": "کتاب جهان بسازید، بر اساس وضعیت فیلتر کنید و مدخل‌های پیشینهٔ داستانی قابل استفادهٔ دوباره را مدیریت کنید"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "فضای کاری کتاب‌های جهان"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "کتاب‌های جهان پیشینهٔ داستانی و زمینهٔ ساختاریافتهٔ قابل استفادهٔ دوباره را نگه می‌دارند که می‌توان آن را به شخصیت‌ها و جلسه‌های گفتگو پیوست کرد."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "جستجوی کتاب‌های جهان"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "بر اساس عنوان، فراداده و محتوا جستجو کنید تا کتاب جهان مناسب را سریع پیدا کنید."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "فیلترهای وضعیت"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "پیش از ویرایش یا برون‌ریزی، بر اساس وضعیت و پیوست فیلتر کنید. در صفحه‌نمایش‌های کوچک‌تر، برای نمایش این کنترل‌ها «فیلترها» را باز کنید."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "کتابخانهٔ کتاب‌های جهان"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "یک کتاب جهان ذخیره‌شده را انتخاب کنید تا مدخل‌ها و پیوست‌ها را مدیریت کنید. اگر کتابخانه خالی است، اولین کتاب جهان خود را بسازید یا درون‌ریزی کنید."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "ساخت و درون‌ریزی"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "یک کتاب جهان جدید بسازید یا یک بستهٔ JSON موجود را درون‌ریزی کنید تا پایگاه دانش خود را راه‌اندازی کنید."
+  },
+  "mcpHub_basics_label": {
+    "message": "مبانی هاب MCP"
+  },
+  "mcpHub_basics_description": {
+    "message": "مرور ابزارها، اتصال سرورها و مدیریت مجوزها را یاد بگیرید."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "به هاب MCP خوش آمدید"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "هاب MCP ابزارهای هوش مصنوعی خارجی را مدیریت می‌کند. از اینجا شروع کنید تا ببینید چه ابزارهایی در دسترس‌اند و سرورهای جدید را متصل کنید."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "کاتالوگ ابزارها"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "همهٔ ابزارهای ثبت‌شده را اینجا مرور کنید. هر ابزار قابلیت‌ها و سطح ریسک خود را نشان می‌دهد."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "سرورها و اعتبارنامه‌ها"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "سرورهای MCP خارجی را اینجا متصل کنید. هر سرور ابزارهای بیشتری در اختیار دستیار هوش مصنوعی شما قرار می‌دهد."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "روند دسترسی"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "از «دسترسی» برای ساخت نمایه‌ها و تعیین اینکه هر کاربر یا پرسونا به کدام ابزارها دسترسی داشته باشد استفاده کنید."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "ممیزی حاکمیت"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "یافته‌های سیاست و مشکلات پیکربندی را در همهٔ تنظیمات هاب MCP بررسی کنید."
+  },
+  "quiz_basics_label": {
+    "message": "مبانی آزمون"
+  },
+  "quiz_basics_description": {
+    "message": "یاد بگیرید چگونه از محتوای رسانه‌ای خود آزمون بسازید، در آن شرکت کنید و نتایج را بررسی کنید."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "زمین بازی آزمون"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "زمین بازی آزمون پنج زبانه دارد. از رسانه‌های خود آزمون تولید کنید، آزمون‌ها را دستی بسازید، در آزمون‌ها شرکت کنید، کتابخانهٔ خود را مدیریت کنید و نتایج را بررسی کنید."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "تولید از رسانه"
+  },
+  "quiz_basics_generateContent": {
+    "message": "از اینجا شروع کنید. یک ویدیو، مقاله یا سند را از کتابخانهٔ رسانهٔ خود انتخاب کنید تا هوش مصنوعی برایتان سؤال‌های آزمون تولید کند."
+  },
+  "quiz_basics_createTitle": {
+    "message": "ساخت دستی"
+  },
+  "quiz_basics_createContent": {
+    "message": "ترجیح می‌دهید خودتان بنویسید؟ آزمون‌هایی با سؤال‌های چندگزینه‌ای، درست/نادرست، جای خالی و جورکردنی بسازید."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "شرکت در آزمون"
+  },
+  "quiz_basics_takeContent": {
+    "message": "وقتی آزمون داشتید، برای شرکت در آن‌ها به اینجا بیایید. پاسخ‌های شما به‌طور خودکار ذخیره و نمره‌دهی می‌شوند."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "بررسی نتایج"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "نمره‌های خود را ببینید، پاسخ‌های نادرست را مرور کنید و پیشرفت خود را در طول زمان دنبال کنید."
+  },
+  "watchlists_basics_label": {
+    "message": "مبانی فهرست‌های پایش"
+  },
+  "watchlists_basics_description": {
+    "message": "افزودن خوراک‌ها، ساخت پایشگرها و بررسی به‌روزرسانی‌های جمع‌آوری‌شده را یاد بگیرید"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "فهرست پایش شما"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "یک فهرست پایش را اینجا انتخاب کنید. «ساخت فهرست پایش» شما را در انتخاب منابع، زمان‌بندی، قالب و تحویل راهنمایی می‌کند."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "افزودن خوراک‌ها"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "خوراک‌ها منابعی مانند خوراک‌های RSS یا وب‌سایت‌ها هستند که پایشگرهای شما برای یافتن محتوای جدید بررسی می‌کنند."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "ساخت پایشگرها"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "پایشگرها طبق زمان‌بندی اجرا می‌شوند تا محتوای خوراک‌های شما را دریافت و پردازش کنند. آن‌ها را کنار خوراک‌هایتان پیدا کنید و یک زمان‌بندی ازپیش‌تعیین‌شده مانند روزانه یا ساعتی انتخاب کنید."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "بررسی به‌روزرسانی‌ها"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "به‌روزرسانی‌ها مطالبی هستند که پایشگرهای شما جمع‌آوری کرده‌اند. «به‌روزرسانی‌ها» را باز کنید تا آن‌ها را بخوانید و اولویت‌بندی کنید."
+  },
+  "monitoring_basics_label": {
+    "message": "مبانی پایش"
+  },
+  "monitoring_basics_description": {
+    "message": "پایش سلامت سرور و تنظیم قوانین هشدار را یاد بگیرید"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "نمای کلی سیستم"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "این بخش معیارهای فعلی سلامت سرور و وضعیت امنیتی آن را نشان می‌دهد. برای به‌روز نگه‌داشتن آن، از دکمهٔ تازه‌سازی استفاده کنید یا تازه‌سازی خودکار را فعال کنید."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "ساخت قوانین هشدار"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "قوانینی تنظیم کنید تا وقتی معیارها از آستانه‌ها عبور می‌کنند به شما اطلاع داده شود. نام یک معیار را انتخاب کنید، آستانه و مدت را تعیین کنید و سپس سطح شدت را انتخاب کنید."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "تاریخچهٔ هشدارها"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "وقتی هشدارها فعال می‌شوند، اینجا نمایش داده می‌شوند. می‌توانید هشدارها را به خودتان واگذار کنید، آن‌ها را به تعویق بیندازید یا به سطح بحرانی ارتقا دهید."
+  },
+  "settings_basics_label": {
+    "message": "مبانی تنظیمات"
+  },
+  "settings_basics_description": {
+    "message": "تنظیمات موردنیاز خود را پیدا کنید و ببینید هر بخش چه چیزی را کنترل می‌کند."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "تنظیمات بر اساس بخش"
+  },
+  "settings_basics_overviewContent": {
+    "message": "پس از رفتن به بخش دیگر، عنوان آن را بررسی کنید تا بدانید تغییرات شما روی کدام تنظیمات اثر می‌گذارد."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "یافتن یک تنظیم"
+  },
+  "settings_basics_navigationContent": {
+    "message": "در دسکتاپ، یک بخش را جستجو کنید یا در موبایل، یک بخش را از منوی «تنظیمات» انتخاب کنید."
+  },
+  "collections_basics_label": {
+    "message": "مبانی مجموعه‌ها"
+  },
+  "collections_basics_description": {
+    "message": "مقاله‌های ذخیره‌شده، هایلایت‌ها و گزیده‌های مطالعه را سازمان‌دهی کنید."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "مطالب ذخیره‌شدهٔ شما برای مطالعه"
+  },
+  "collections_basics_overviewContent": {
+    "message": "«مجموعه‌ها» فهرست مطالعه، هایلایت‌ها، قالب‌ها و زمان‌بندی گزیده‌های شما را یک‌جا نگه می‌دارد."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "انتخاب ابزار"
+  },
+  "collections_basics_tabsContent": {
+    "message": "از «فهرست مطالعه» برای مدیریت مقاله‌ها، از «هایلایت‌ها» برای مرور دوبارهٔ بخش‌ها، یا از «درون‌ریزی/برون‌ریزی» برای انتقال فهرست مطالعهٔ خود استفاده کنید."
+  }
+}

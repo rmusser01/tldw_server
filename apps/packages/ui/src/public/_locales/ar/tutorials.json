@@ -1,0 +1,692 @@
+{
+  "controls_back": {
+    "message": "رجوع"
+  },
+  "controls_close": {
+    "message": "إغلاق"
+  },
+  "controls_finish": {
+    "message": "إنهاء"
+  },
+  "controls_next": {
+    "message": "التالي"
+  },
+  "controls_skip": {
+    "message": "تخطي الجولة"
+  },
+  "controls_open": {
+    "message": "فتح مربع الحوار"
+  },
+  "status_completed": {
+    "message": "مكتمل"
+  },
+  "status_inProgress": {
+    "message": "قيد التقدم"
+  },
+  "status_notStarted": {
+    "message": "لم يبدأ"
+  },
+  "actions_start": {
+    "message": "بدء"
+  },
+  "actions_replay": {
+    "message": "إعادة التشغيل"
+  },
+  "actions_locked": {
+    "message": "مقفل"
+  },
+  "actions_resetProgress": {
+    "message": "إعادة تعيين التقدم"
+  },
+  "actions_resetProgressConfirm": {
+    "message": "سيؤدي هذا إلى مسح حالة إكمال جميع الدروس التعليمية. سترى مطالبات الزيارة الأولى مرة أخرى."
+  },
+  "steps": {
+    "message": "{count, plural, zero {لا خطوات} one {خطوة واحدة} two {خطوتان} few {# خطوات} many {# خطوة} other {# خطوة}}"
+  },
+  "empty_noTutorials": {
+    "message": "لا توجد دروس تعليمية متاحة لهذه الصفحة."
+  },
+  "empty_noTutorialsDescription": {
+    "message": "ستظهر الدروس التعليمية هنا عند الانتقال إلى صفحات تتضمن جولات إرشادية."
+  },
+  "prompt_title": {
+    "message": "جديد على هذه الصفحة؟"
+  },
+  "prompt_description": {
+    "message": "قم بجولة سريعة لتتعرّف على الميزات الرئيسية."
+  },
+  "prompt_dismiss": {
+    "message": "ليس الآن"
+  },
+  "prompt_startTour": {
+    "message": "بدء الجولة"
+  },
+  "playground_basics_label": {
+    "message": "أساسيات الدردشة"
+  },
+  "playground_basics_description": {
+    "message": "تعلّم كيفية اختيار النماذج وإرسال رسالتك الأولى"
+  },
+  "playground_basics_modelTitle": {
+    "message": "اختر نموذجًا"
+  },
+  "playground_basics_modelContent": {
+    "message": "اختر نموذج ذكاء اصطناعي للدردشة معه. تختلف قدرات النماذج، لذا ابحث عن وسوم مثل «الرؤية» أو «سريع». ميّز مفضلاتك بنجمة للوصول السريع."
+  },
+  "playground_basics_inputTitle": {
+    "message": "ابدأ محادثة"
+  },
+  "playground_basics_inputContent": {
+    "message": "اكتب رسالتك هنا واضغط Enter للإرسال. يمكنك طرح الأسئلة أو طلب المساعدة في المهام أو إجراء محادثة."
+  },
+  "playground_basics_slashTitle": {
+    "message": "أوامر الشرطة المائلة"
+  },
+  "playground_basics_slashContent": {
+    "message": "اكتب / لرؤية الأوامر المتاحة. جرّب /search للعثور على محتوى في قاعدة معرفتك، أو /web للبحث على الإنترنت."
+  },
+  "playground_basics_promptTitle": {
+    "message": "موجّهات النظام"
+  },
+  "playground_basics_promptContent": {
+    "message": "اختر موجّه نظام لتوجيه طريقة استجابة الذكاء الاصطناعي. يمكنك إنشاء موجّهات مخصصة في مساحة عمل الموجّهات."
+  },
+  "playground_basics_newChatTitle": {
+    "message": "ابدأ من جديد"
+  },
+  "playground_basics_newChatContent": {
+    "message": "انقر هنا لبدء محادثة جديدة. تُحفظ دردشاتك السابقة في الشريط الجانبي لسهولة الوصول إليها."
+  },
+  "playground_basics_customizeTitle": {
+    "message": "تخصيص الاستجابات"
+  },
+  "playground_basics_customizeContent": {
+    "message": "يوجّه موجّه النظام طريقة رد المساعد. استخدم عناصر تخصيص الدردشة لاختيار موجّه أو ضبط الاستجابة؛ وأنشئ موجّهات قابلة لإعادة الاستخدام في مساحة عمل الموجّهات."
+  },
+  "playground_basics_newChatContentV2": {
+    "message": "ابدأ محادثة جديدة من الشريط الجانبي أو باختصار «دردشة جديدة» المذكور في مساعدة لوحة المفاتيح. يمكن إعادة فتح المحادثات المحفوظة عبر «البحث عن المحادثات». تطلب المحادثة المؤقتة تأكيدك قبل التخلص منها."
+  },
+  "playground_tools_label": {
+    "message": "الأدوات والمرفقات"
+  },
+  "playground_tools_description": {
+    "message": "اكتشف السياق والمعرفة ورفع الملفات والأدوات المتقدمة"
+  },
+  "playground_tools_toolsButtonTitle": {
+    "message": "الأدوات والمرفقات"
+  },
+  "playground_tools_toolsButtonContent": {
+    "message": "افتح السياق والمعرفة، وارفع الملفات، واضبط أدوات MCP، والمزيد من الميزات المتقدمة من هنا."
+  },
+  "playground_tools_knowledgeTitle": {
+    "message": "السياق والمعرفة"
+  },
+  "playground_tools_knowledgeContent": {
+    "message": "ابحث في مستنداتك وملاحظاتك ووسائطك، وأضف ما تجده إلى الدردشة كسياق. مثالي للبحث والتحقق من الحقائق."
+  },
+  "playground_tools_webSearchTitle": {
+    "message": "البحث على الويب"
+  },
+  "playground_tools_webSearchContent": {
+    "message": "فعّل البحث على الويب ليتمكن الذكاء الاصطناعي من البحث على الإنترنت عن معلومات حديثة. مثالي للأخبار الأخيرة أو الموضوعات غير الموجودة في قاعدة معرفتك."
+  },
+  "playground_tools_uploadTitle": {
+    "message": "إرفاق ملفات"
+  },
+  "playground_tools_uploadContent": {
+    "message": "ارفع صورًا أو مستندات لمناقشتها مع الذكاء الاصطناعي. يمكن للنماذج الداعمة للرؤية تحليل الصور مباشرة."
+  },
+  "playground_tools_ingestTitle": {
+    "message": "الإدخال السريع"
+  },
+  "playground_tools_ingestContent": {
+    "message": "استخدم الإدخال السريع لإضافة صفحات الويب أو ملفات PDF أو محتوى آخر إلى قاعدة معرفتك للرجوع إليه لاحقًا."
+  },
+  "playground_tools_mcpTitle": {
+    "message": "أدوات MCP"
+  },
+  "playground_tools_mcpContent": {
+    "message": "تتيح أدوات MCP (بروتوكول سياق النموذج) للذكاء الاصطناعي التفاعل مع الخدمات الخارجية وتنفيذ إجراءات نيابةً عنك."
+  },
+  "playground_voice_label": {
+    "message": "الدردشة الصوتية"
+  },
+  "playground_voice_description": {
+    "message": "تعلّم استخدام الإدخال الصوتي وإجراء محادثات منطوقة"
+  },
+  "playground_voice_voiceChatTitle": {
+    "message": "الدردشة الصوتية"
+  },
+  "playground_voice_voiceChatContent": {
+    "message": "ابدأ محادثة صوتية دون استخدام اليدين. تحدّث بشكل طبيعي واستمع إلى ردود الذكاء الاصطناعي بصوت عالٍ."
+  },
+  "playground_voice_dictationTitle": {
+    "message": "الإملاء الصوتي"
+  },
+  "playground_voice_dictationContent": {
+    "message": "استخدم الإملاء الصوتي لنطق رسائلك بدلًا من كتابتها. مثالي للمدخلات الطويلة أو عندما تكون يداك مشغولتين."
+  },
+  "playground_voice_ttsTitle": {
+    "message": "تحويل النص إلى كلام"
+  },
+  "playground_voice_ttsContent": {
+    "message": "انقر على أي رد من الذكاء الاصطناعي لقراءته بصوت عالٍ. خصّص الصوت والسرعة في الإعدادات."
+  },
+  "playground_voice_settingsTitle": {
+    "message": "إعدادات الصوت"
+  },
+  "playground_voice_settingsContent": {
+    "message": "اضبط إعدادات الدردشة الصوتية، بما في ذلك نموذج الصوت وتوقيت الإرسال التلقائي وعبارات التشغيل."
+  },
+  "researchWorkspace_basics_label": {
+    "message": "أساسيات مساحة عمل البحث"
+  },
+  "researchWorkspace_basics_description": {
+    "message": "تعلّم سير العمل في مساحة العمل ثلاثية الأجزاء: المصادر والدردشة ومخرجات الاستوديو"
+  },
+  "researchWorkspace_basics_headerTitle": {
+    "message": "ترويسة مساحة العمل"
+  },
+  "researchWorkspace_basics_headerContent": {
+    "message": "استخدم الترويسة لإعادة تسمية مساحات العمل والتبديل بينها واستيرادها وإدارتها مع متابعة حالة النظام."
+  },
+  "researchWorkspace_basics_sourcesTitle": {
+    "message": "جزء المصادر"
+  },
+  "researchWorkspace_basics_sourcesContent": {
+    "message": "أضف المصادر وحدّدها هنا. تتحكم مجموعة المصادر المحددة فيما تستخدمه الدردشة والاستوديو."
+  },
+  "researchWorkspace_basics_chatTitle": {
+    "message": "مساحة عمل الدردشة"
+  },
+  "researchWorkspace_basics_chatContent": {
+    "message": "اطرح أسئلة على مصادرك المحددة وراجع الإجابات المستندة إليها قبل إنشاء المخرجات."
+  },
+  "researchWorkspace_basics_studioTitle": {
+    "message": "مخرجات الاستوديو"
+  },
+  "researchWorkspace_basics_studioContent": {
+    "message": "حوّل سياق المصادر إلى ملخصات وتقارير واختبارات وبطاقات تعليمية ومخرجات أخرى."
+  },
+  "researchWorkspace_basics_switcherTitle": {
+    "message": "مبدّل مساحات العمل"
+  },
+  "researchWorkspace_basics_switcherContent": {
+    "message": "افتح مبدّل مساحات العمل للتنقل بين مساحات العمل المحفوظة ومتابعة مشاريع مختلفة."
+  },
+  "media_basics_label": {
+    "message": "أساسيات الوسائط"
+  },
+  "media_basics_description": {
+    "message": "افتح عنصرًا محفوظًا وافحص محتواه."
+  },
+  "media_basics_searchTitle": {
+    "message": "البحث في الوسائط"
+  },
+  "media_basics_searchContent": {
+    "message": "ابدأ باستعلام هنا للعثور على العناصر حسب العنوان أو المحتوى."
+  },
+  "media_basics_filtersTitle": {
+    "message": "التصفية والنطاق"
+  },
+  "media_basics_filtersContent": {
+    "message": "حسّن النتائج حسب أنواع الوسائط والبيانات الوصفية والكلمات المفتاحية وعوامل تصفية المجموعات قبل تشغيل البحث."
+  },
+  "media_basics_submitTitle": {
+    "message": "تشغيل البحث"
+  },
+  "media_basics_submitContent": {
+    "message": "أرسل استعلامك بعد ضبط عوامل التصفية لتحديث مجموعة النتائج."
+  },
+  "media_basics_resultsTitle": {
+    "message": "قائمة النتائج"
+  },
+  "media_basics_resultsContent": {
+    "message": "حدّد عنصرًا لفحصه. إذا كانت هذه القائمة فارغة، فأضف ملفًا أو عنوان URL عبر «إضافة وسائط»."
+  },
+  "media_basics_viewerTitle": {
+    "message": "عارض المحتوى"
+  },
+  "media_basics_viewerContent": {
+    "message": "افحص المحتوى المحدد وبياناته الوصفية وتفاصيل التنقل في جزء العارض الرئيسي."
+  },
+  "media_basics_toolsTitle": {
+    "message": "أدوات المكتبة"
+  },
+  "media_basics_toolsContent": {
+    "message": "افتح أدوات المكتبة لمراقبة مهام الإدخال وإحصاءات التخزين والاستخدام."
+  },
+  "knowledge_basics_label": {
+    "message": "أساسيات المعرفة"
+  },
+  "knowledge_basics_description": {
+    "message": "ابحث في مصادرك المفهرسة وراجع الإجابات المستندة إليها مع الاستشهادات"
+  },
+  "knowledge_basics_searchTitle": {
+    "message": "اطرح سؤالًا"
+  },
+  "knowledge_basics_searchContent": {
+    "message": "اطرح سؤالًا يمكن لمصادرك المحفوظة الإجابة عنه، مثل «ما القرارات التي اتُّخذت في الاجتماع الأخير؟»"
+  },
+  "knowledge_basics_sourcesTitle": {
+    "message": "اختر المصادر"
+  },
+  "knowledge_basics_sourcesContent": {
+    "message": "حدّد مجموعات المصادر التي تريد الاستعلام منها لتبقى الإجابات ضمن ما يهمك."
+  },
+  "knowledge_basics_contextTitle": {
+    "message": "شريط سياق البحث"
+  },
+  "knowledge_basics_contextContent": {
+    "message": "اضبط إعداد الاسترجاع المسبق وخيارات السياق قبل تشغيل البحث."
+  },
+  "knowledge_basics_historyTitle": {
+    "message": "السجل والاسترداد"
+  },
+  "knowledge_basics_historyContent": {
+    "message": "أعد استخدام سلاسل المحادثات والاستعلامات السابقة من السجل لتتمكن من متابعة تحقيقاتك بسرعة."
+  },
+  "knowledge_basics_resultsTitle": {
+    "message": "مساحة عمل النتائج"
+  },
+  "knowledge_basics_resultsContent": {
+    "message": "راجع ناتج الإجابة والمصادر المستشهد بها والأدلة بعد اكتمال البحث."
+  },
+  "characters_basics_label": {
+    "message": "أساسيات الشخصيات"
+  },
+  "characters_basics_description": {
+    "message": "أنشئ مساعدي شخصيات قابلين لإعادة الاستخدام وصفِّهم وأدِرهم لسير عمل الدردشة"
+  },
+  "characters_basics_newTitle": {
+    "message": "إنشاء شخصية"
+  },
+  "characters_basics_newContent": {
+    "message": "ابدأ من هنا لإنشاء شخصية جديدة مع وصف الشخصية والموجّه والتحية والبيانات الوصفية."
+  },
+  "characters_basics_searchTitle": {
+    "message": "البحث في الشخصيات"
+  },
+  "characters_basics_searchContent": {
+    "message": "صفِّ مكتبة الشخصيات حسب الاسم أو الوصف أو الوسوم أو محتوى الموجّه."
+  },
+  "characters_basics_scopeTitle": {
+    "message": "النشطة مقابل المحذوفة"
+  },
+  "characters_basics_scopeContent": {
+    "message": "بدّل بين الشخصيات النشطة والمحذوفة لاستعادة الإدخالات أو إزالتها نهائيًا."
+  },
+  "characters_basics_viewTitle": {
+    "message": "عرض الجدول والمعرض"
+  },
+  "characters_basics_viewContent": {
+    "message": "بدّل بين تخطيط الجدول والمعرض حسب حاجتك إلى عناصر تحكم كثيفة أو تصفح مرئي."
+  },
+  "characters_basics_libraryTitle": {
+    "message": "مكتبة الشخصيات"
+  },
+  "characters_basics_libraryContent": {
+    "message": "افتح إجراءات الشخصية للدردشة أو الدردشة السريعة أو التعديل أو النسخ أو التصدير أو مراجعة سجل الإصدارات."
+  },
+  "prompts_basics_label": {
+    "message": "أساسيات الموجّهات"
+  },
+  "prompts_basics_description": {
+    "message": "احفظ تعليمات يمكنك إعادة استخدامها في الدردشة."
+  },
+  "prompts_basics_segmentedTitle": {
+    "message": "مساحات عمل الموجّهات"
+  },
+  "prompts_basics_segmentedContent": {
+    "message": "بدّل بين «مخصص» و«كوبيلوت» و«الاستوديو» و«سلة المهملات» لإدارة مصادر الموجّهات المختلفة."
+  },
+  "prompts_basics_createTitle": {
+    "message": "إنشاء موجّه"
+  },
+  "prompts_basics_createContent": {
+    "message": "اختر «موجّه جديد» واحفظ مجموعة تعليمات تستخدمها كثيرًا. أدرِج الموجّه المحفوظ في الدردشة عند الحاجة."
+  },
+  "prompts_basics_searchTitle": {
+    "message": "البحث في الموجّهات"
+  },
+  "prompts_basics_searchContent": {
+    "message": "ابحث في أسماء الموجّهات ومحتواها وكلماتها المفتاحية للعثور على القالب المناسب بسرعة."
+  },
+  "prompts_basics_filtersTitle": {
+    "message": "التصفية والنطاق"
+  },
+  "prompts_basics_filtersContent": {
+    "message": "استخدم عوامل التصفية حسب النوع والوسم لتضييق قائمة الموجّهات قبل تعديلها أو تشغيلها."
+  },
+  "prompts_basics_transferTitle": {
+    "message": "الاستيراد والتصدير"
+  },
+  "prompts_basics_transferContent": {
+    "message": "صدّر الموجّهات للنسخ الاحتياطي أو المشاركة، واستورد مجموعات موجّهات لبدء سير عمل جديد."
+  },
+  "evaluations_basics_label": {
+    "message": "أساسيات التقييمات"
+  },
+  "evaluations_basics_description": {
+    "message": "أنشئ التقييمات وافحص عمليات التشغيل الأخيرة وتنقّل بين علامات تبويب التقييم"
+  },
+  "evaluations_basics_headerTitle": {
+    "message": "مساحة عمل التقييمات"
+  },
+  "evaluations_basics_headerContent": {
+    "message": "استخدم مساحة العمل هذه لتعريف مواصفات التقييم ومراقبة الجودة بمرور الوقت."
+  },
+  "evaluations_basics_tabsTitle": {
+    "message": "التنقل بين علامات التبويب"
+  },
+  "evaluations_basics_tabsContent": {
+    "message": "بدّل بين «التقييمات» و«عمليات التشغيل» و«مجموعات البيانات» و«خطافات الويب» و«السجل» حسب مرحلة سير عملك."
+  },
+  "evaluations_basics_createTitle": {
+    "message": "إنشاء تقييم"
+  },
+  "evaluations_basics_createContent": {
+    "message": "ابدأ من هنا لتعريف تقييم جديد وإرفاق مجموعة بيانات أو عينات مضمّنة."
+  },
+  "evaluations_basics_listTitle": {
+    "message": "التقييمات الأخيرة"
+  },
+  "evaluations_basics_listContent": {
+    "message": "اختر تقييمًا من هذه القائمة لفحص تفاصيله أو تعديله أو تشغيله."
+  },
+  "evaluations_basics_detailTitle": {
+    "message": "تفاصيل التقييم"
+  },
+  "evaluations_basics_detailContent": {
+    "message": "راجع البيانات الوصفية للتقييم المحدد وانسخ المعرّفات اللازمة للأتمتة وتصحيح الأخطاء."
+  },
+  "notes_basics_label": {
+    "message": "أساسيات الملاحظات"
+  },
+  "notes_basics_quickStartDescription": {
+    "message": "تعلّم كيفية إنشاء ملاحظة وتعديلها وحفظها."
+  },
+  "notes_basics_createTitle": {
+    "message": "إنشاء ملاحظة"
+  },
+  "notes_basics_quickStartCreate": {
+    "message": "اختر + أو «إنشاء ملاحظة». إذا كانت قائمة الملاحظات مغلقة، فافتحها أولًا. أضف عنوانًا ونصًا، ثم اختر «حفظ»."
+  },
+  "notes_basics_quickStartEditTitle": {
+    "message": "أضف عنوانًا ونصًا"
+  },
+  "notes_basics_quickStartEdit": {
+    "message": "امنح ملاحظتك عنوانًا يمكنك التعرّف عليه لاحقًا، ثم أضف نصك في المحرر أدناه."
+  },
+  "notes_basics_quickStartSaveTitle": {
+    "message": "احفظ ملاحظتك"
+  },
+  "notes_basics_quickStartSave": {
+    "message": "اختر «حفظ» للاحتفاظ بملاحظتك. يمكنك أيضًا استخدام Ctrl+S أو ⌘S."
+  },
+  "flashcards_basics_label": {
+    "message": "أساسيات البطاقات التعليمية"
+  },
+  "flashcards_basics_description": {
+    "message": "استخدم مسارات الدراسة والإدارة والنقل للحفاظ على مجموعات التكرار المتباعد"
+  },
+  "flashcards_basics_tabsTitle": {
+    "message": "الدراسة والإدارة والنقل"
+  },
+  "flashcards_basics_tabsContent": {
+    "message": "بدّل بين علامات التبويب لدراسة البطاقات وإدارة محتوى المجموعات واستيراد بيانات البطاقات أو تصديرها."
+  },
+  "flashcards_basics_reviewTitle": {
+    "message": "علامة تبويب الدراسة"
+  },
+  "flashcards_basics_reviewContent": {
+    "message": "شغّل جلسات المراجعة هنا وقيّم جودة التذكّر لتحديث جداول التكرار المتباعد."
+  },
+  "flashcards_basics_manageTitle": {
+    "message": "علامة تبويب الإدارة"
+  },
+  "flashcards_basics_manageContent": {
+    "message": "افتح علامة تبويب «الإدارة» للبحث في البطاقات والتصفية حسب المجموعة/الوسوم وإجراء تحديثات جماعية."
+  },
+  "flashcards_basics_transferTitle": {
+    "message": "علامة تبويب النقل"
+  },
+  "flashcards_basics_transferContent": {
+    "message": "استخدم «النقل» لسير عمل الاستيراد والتصدير بتنسيقات CSV/JSON/APKG."
+  },
+  "flashcards_basics_quizTitle": {
+    "message": "الانتقال إلى الاختبار"
+  },
+  "flashcards_basics_quizContent": {
+    "message": "انتقل إلى وضع الاختبار من مجموعتك المحددة للتحقق من احتفاظك بالمعلومات عبر التقييمات."
+  },
+  "moderation_basics_label": {
+    "message": "أساسيات قواعد المحتوى"
+  },
+  "moderation_basics_description": {
+    "message": "تعلّم كيفية إعداد سياسات الإشراف وقوائم الحظر والاستثناءات والاختبارات."
+  },
+  "moderation_basics_heroTitle": {
+    "message": "قواعد المحتوى"
+  },
+  "moderation_basics_heroContent": {
+    "message": "هذا هو مركز إعداد القواعد. تُظهر شارة الحالة ما إذا كان خادمك متصلًا."
+  },
+  "moderation_basics_policyTitle": {
+    "message": "السياسة والإعدادات"
+  },
+  "moderation_basics_policyContent": {
+    "message": "ابدأ من هنا. اضبط سياسة أمان المحتوى الأساسية — ما الفئات التي تريد تصفيتها ومدى الصرامة."
+  },
+  "moderation_basics_blocklistTitle": {
+    "message": "استوديو قائمة الحظر"
+  },
+  "moderation_basics_blocklistContent": {
+    "message": "أضف كلمات أو عبارات أو أنماطًا محددة تريد حظرها أو الإشارة إليها دائمًا."
+  },
+  "moderation_basics_testTitle": {
+    "message": "بيئة الاختبار"
+  },
+  "moderation_basics_testContent": {
+    "message": "جرّب قواعدك في الوقت الفعلي. اكتب رسالة وشاهد ما إذا كانت ستُسمح أم ستُحظر."
+  },
+  "worldBooks_basics_label": {
+    "message": "أساسيات كتب العوالم"
+  },
+  "worldBooks_basics_description": {
+    "message": "أنشئ كتب العوالم وصفِّها حسب الحالة وأدِر إدخالات المعرفة القصصية القابلة لإعادة الاستخدام"
+  },
+  "worldBooks_basics_headerTitle": {
+    "message": "مساحة عمل كتب العوالم"
+  },
+  "worldBooks_basics_headerContent": {
+    "message": "تحتوي كتب العوالم على معرفة قصصية وسياق منظّم قابلين لإعادة الاستخدام يمكن إرفاقهما بالشخصيات وجلسات الدردشة."
+  },
+  "worldBooks_basics_searchTitle": {
+    "message": "البحث في كتب العوالم"
+  },
+  "worldBooks_basics_searchContent": {
+    "message": "ابحث حسب العنوان والبيانات الوصفية والمحتوى للعثور على كتاب العالم المناسب بسرعة."
+  },
+  "worldBooks_basics_filtersTitle": {
+    "message": "عوامل تصفية الحالة"
+  },
+  "worldBooks_basics_filtersContent": {
+    "message": "صفِّ حسب الحالة والإرفاق قبل التعديل أو التصدير. على الشاشات الأصغر، افتح «عوامل التصفية» لإظهار عناصر التحكم هذه."
+  },
+  "worldBooks_basics_tableTitle": {
+    "message": "مكتبة كتب العوالم"
+  },
+  "worldBooks_basics_tableContent": {
+    "message": "حدّد كتاب عالم محفوظًا لإدارة إدخالاته ومرفقاته. إذا كانت المكتبة فارغة، فأنشئ أول كتاب عالم أو استورده."
+  },
+  "worldBooks_basics_actionsTitle": {
+    "message": "الإنشاء والاستيراد"
+  },
+  "worldBooks_basics_actionsContent": {
+    "message": "أنشئ كتاب عالم جديدًا أو استورد حزمة JSON موجودة لتغذية قاعدة معرفتك."
+  },
+  "mcpHub_basics_label": {
+    "message": "أساسيات مركز MCP"
+  },
+  "mcpHub_basics_description": {
+    "message": "تعلّم كيفية تصفح الأدوات وربط الخوادم وإدارة الأذونات."
+  },
+  "mcpHub_basics_welcomeTitle": {
+    "message": "مرحبًا بك في مركز MCP"
+  },
+  "mcpHub_basics_welcomeContent": {
+    "message": "يدير مركز MCP أدوات الذكاء الاصطناعي الخارجية. ابدأ من هنا لمعرفة الأدوات المتاحة وربط خوادم جديدة."
+  },
+  "mcpHub_basics_catalogTitle": {
+    "message": "كتالوج الأدوات"
+  },
+  "mcpHub_basics_catalogContent": {
+    "message": "تصفّح جميع الأدوات المسجّلة هنا. تعرض كل أداة قدراتها ومستوى خطورتها."
+  },
+  "mcpHub_basics_credentialsTitle": {
+    "message": "الخوادم وبيانات الاعتماد"
+  },
+  "mcpHub_basics_credentialsContent": {
+    "message": "اربط خوادم MCP الخارجية هنا. يوفر كل خادم أدوات إضافية لمساعد الذكاء الاصطناعي لديك."
+  },
+  "mcpHub_basics_profilesTitle": {
+    "message": "سير عمل الوصول"
+  },
+  "mcpHub_basics_profilesContent": {
+    "message": "استخدم «الوصول» لإنشاء ملفات تعريف وتحديد الأدوات التي يمكن لكل مستخدم أو شخصية الوصول إليها."
+  },
+  "mcpHub_basics_auditTitle": {
+    "message": "تدقيق الحوكمة"
+  },
+  "mcpHub_basics_auditContent": {
+    "message": "راجع نتائج السياسات ومشكلات الإعداد عبر جميع إعدادات مركز MCP."
+  },
+  "quiz_basics_label": {
+    "message": "أساسيات الاختبارات"
+  },
+  "quiz_basics_description": {
+    "message": "تعلّم كيفية إنشاء الاختبارات من محتوى وسائطك وإجرائها ومراجعتها."
+  },
+  "quiz_basics_tabsTitle": {
+    "message": "ساحة تجربة الاختبارات"
+  },
+  "quiz_basics_tabsContent": {
+    "message": "تحتوي ساحة تجربة الاختبارات على خمس علامات تبويب. أنشئ اختبارات من وسائطك، أو أنشئها يدويًا، وأجرِ الاختبارات، وأدِر مكتبتك، وراجع النتائج."
+  },
+  "quiz_basics_generateTitle": {
+    "message": "إنشاء من الوسائط"
+  },
+  "quiz_basics_generateContent": {
+    "message": "ابدأ من هنا. اختر فيديو أو مقالًا أو مستندًا من مكتبة الوسائط، وسيُنشئ الذكاء الاصطناعي أسئلة الاختبار لك."
+  },
+  "quiz_basics_createTitle": {
+    "message": "الإنشاء يدويًا"
+  },
+  "quiz_basics_createContent": {
+    "message": "تفضّل كتابة اختباراتك بنفسك؟ أنشئ اختبارات بأسئلة الاختيار من متعدد، والصواب/الخطأ، وملء الفراغ، والمطابقة."
+  },
+  "quiz_basics_takeTitle": {
+    "message": "إجراء اختبار"
+  },
+  "quiz_basics_takeContent": {
+    "message": "عندما تتوفر لديك اختبارات، تعال إلى هنا لإجرائها. تُحفظ إجاباتك وتُصحَّح تلقائيًا."
+  },
+  "quiz_basics_resultsTitle": {
+    "message": "مراجعة النتائج"
+  },
+  "quiz_basics_resultsContent": {
+    "message": "اطّلع على درجاتك، وراجع الإجابات الخاطئة، وتابع تقدمك بمرور الوقت."
+  },
+  "watchlists_basics_label": {
+    "message": "أساسيات قوائم المراقبة"
+  },
+  "watchlists_basics_description": {
+    "message": "تعلّم كيفية إضافة الخلاصات وإنشاء المراقبين ومراجعة التحديثات المجمّعة"
+  },
+  "watchlists_basics_setupTitle": {
+    "message": "قائمة المراقبة الخاصة بك"
+  },
+  "watchlists_basics_setupContent": {
+    "message": "اختر قائمة مراقبة هنا. يرشدك «إنشاء قائمة مراقبة» خلال المصادر والجدول الزمني والتنسيق والتسليم."
+  },
+  "watchlists_basics_feedsTitle": {
+    "message": "إضافة خلاصات"
+  },
+  "watchlists_basics_feedsContent": {
+    "message": "الخلاصات مصادر مثل خلاصات RSS أو مواقع الويب التي يفحصها المراقبون بحثًا عن محتوى جديد."
+  },
+  "watchlists_basics_monitorsTitle": {
+    "message": "إنشاء مراقبين"
+  },
+  "watchlists_basics_monitorsContent": {
+    "message": "يعمل المراقبون وفق جدول زمني لجلب المحتوى من خلاصاتك ومعالجته. تجدهم بجانب خلاصاتك، ويمكنك اختيار جدول مُعدّ مسبقًا مثل يومي أو كل ساعة."
+  },
+  "watchlists_basics_articlesTitle": {
+    "message": "مراجعة التحديثات"
+  },
+  "watchlists_basics_articlesContent": {
+    "message": "التحديثات هي ما جمعه المراقبون. افتح «التحديثات» لقراءتها وفرزها."
+  },
+  "monitoring_basics_label": {
+    "message": "أساسيات المراقبة"
+  },
+  "monitoring_basics_description": {
+    "message": "تعلّم كيفية مراقبة صحة الخادم وإعداد قواعد التنبيه"
+  },
+  "monitoring_basics_overviewTitle": {
+    "message": "نظرة عامة على النظام"
+  },
+  "monitoring_basics_overviewContent": {
+    "message": "يعرض هذا القسم مقاييس الصحة الحالية لخادمك وحالة الأمان. استخدم زر التحديث أو فعّل التحديث التلقائي لإبقائه محدّثًا."
+  },
+  "monitoring_basics_createRuleTitle": {
+    "message": "إنشاء قواعد التنبيه"
+  },
+  "monitoring_basics_createRuleContent": {
+    "message": "أعدّ قواعد لتلقي إشعار عندما تتجاوز المقاييس الحدود. اختر اسم المقياس، وحدّد الحد والمدة، ثم اختر مستوى الخطورة."
+  },
+  "monitoring_basics_historyTitle": {
+    "message": "سجل التنبيهات"
+  },
+  "monitoring_basics_historyContent": {
+    "message": "عند تشغيل التنبيهات، تظهر هنا. يمكنك إسناد التنبيهات إلى نفسك أو تأجيلها أو تصعيدها إلى حرجة."
+  },
+  "settings_basics_label": {
+    "message": "أساسيات الإعدادات"
+  },
+  "settings_basics_description": {
+    "message": "اعثر على الإعدادات التي تحتاجها واعرف ما يتحكم فيه كل قسم."
+  },
+  "settings_basics_overviewTitle": {
+    "message": "الإعدادات حسب القسم"
+  },
+  "settings_basics_overviewContent": {
+    "message": "تحقّق من العنوان بعد التبديل بين الأقسام لتعرف الإعدادات التي ستتأثر بتغييراتك."
+  },
+  "settings_basics_navigationTitle": {
+    "message": "اعثر على إعداد"
+  },
+  "settings_basics_navigationContent": {
+    "message": "ابحث عن قسم على سطح المكتب، أو اختر قسمًا من قائمة الإعدادات على الهاتف المحمول."
+  },
+  "collections_basics_label": {
+    "message": "أساسيات المجموعات"
+  },
+  "collections_basics_description": {
+    "message": "نظّم المقالات المحفوظة والإبرازات وملخصات القراءة."
+  },
+  "collections_basics_overviewTitle": {
+    "message": "قراءاتك المحفوظة"
+  },
+  "collections_basics_overviewContent": {
+    "message": "تجمع «المجموعات» قائمة قراءتك وإبرازاتك وقوالبك وجداول الملخصات في مكان واحد."
+  },
+  "collections_basics_tabsTitle": {
+    "message": "اختر أداة"
+  },
+  "collections_basics_tabsContent": {
+    "message": "استخدم «قائمة القراءة» لإدارة المقالات، و«الإبرازات» للعودة إلى المقاطع، أو «الاستيراد/التصدير» لنقل قائمة قراءتك."
+  }
+}
