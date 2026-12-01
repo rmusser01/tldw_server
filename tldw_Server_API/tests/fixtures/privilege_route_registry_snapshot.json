@@ -3375,6 +3375,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user_if_present",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "personalization_deps.get_usage_event_logger",
           "module": "tldw_Server_API.app.api.v1.API_Deps.personalization_deps",
           "type": "dependency"
@@ -5544,6 +5549,11 @@
         },
         {
           "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user_if_present",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },

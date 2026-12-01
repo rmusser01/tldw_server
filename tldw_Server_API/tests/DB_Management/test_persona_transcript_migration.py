@@ -98,7 +98,7 @@ def test_sqlite_current_missing_transcript_table_is_not_silently_recreated(tmp_p
         CharactersRAGDB(path, client_id="1")
     assert isinstance(failed.value.__cause__, SchemaError)  # nosec B101 -- Preserve the exact migration/schema refusal.
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT version FROM db_schema_version").fetchone()[0] == 85  # nosec B101
+        assert conn.execute("SELECT version FROM db_schema_version").fetchone()[0] == CharactersRAGDB._CURRENT_SCHEMA_VERSION  # nosec B101
 
 
 def test_postgres_rls_denies_forged_owner_even_with_real_parent(pg_restricted_backend, tmp_path):
