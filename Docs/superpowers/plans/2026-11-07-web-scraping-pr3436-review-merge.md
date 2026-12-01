@@ -31,7 +31,7 @@ no Qodo invocation. Technical verification/CI remain Stage 3/4 gates.
 **Success Criteria:** Relevant regressions, native/security/consumer gates and normal
 hooks pass; existing unrelated failures are proven and reported, not suppressed.
 **Tests:** Appropriate pytest, Ruff/compile/format, Bandit, inventory/task/ID checks.
-**Status:** In Progress. Frozen-source service verification: 118 passed, zero
+**Status:** Complete. Frozen-source service verification: 118 passed, zero
 skips, including official PostgreSQL cases. Actual consumers: 770 passed,
 12 optional skips. Quality/workflow/docs: 288 passed. Strict MkDocs and shard
 coverage pass. All 117 PR Python paths pass Ruff/compile; all 39 repair paths
@@ -44,7 +44,7 @@ partition first found one remaining obsolete enhanced-policy empty-list test;
 its typed-report/no-fetch correction passed 94 focused cases and independent
 delta review. Final complementary rerun: 4,149 passed/28 optional or environment
 skips in 193.21s. Together the disjoint partitions account for all 4,251 collected
-cases; the interrupted run is not relabelled green. Publication is next.
+cases; the interrupted run is not relabelled green.
 
 Default-config bare pytest collected 89,397 successfully with configured importlib;
 a bounded smoke was interrupted after 771 passes/12 skips. The older duplicate
@@ -53,15 +53,19 @@ No full-repository-green or diagnosed native-stall root cause is claimed.
 Advisory mypy diagnostics remain disclosed; no broad typing rewrite or ignore.
 Final metadata/inventory checks: 16 passed. Production remains identical to the
 independently approved tree; only the reviewed test correction, generated line
-references and execution receipts followed. Normal commit/push hooks and remote
-required checks remain necessary; Stage 4 is not pre-approved by local results.
+references and execution receipts followed. The local results did not replace
+normal commit/push hooks or the required GitHub checks recorded in Stage 4.
 
 ## Stage 4: Merge And Verify
 **Goal:** Merge only the reviewed final head once repository gates permit.
 **Success Criteria:** Actual GitHub merge receipt and resulting dev commit verified;
 PR-specific summary waiver recorded; no unapproved check bypass or unrelated cleanup.
 **Tests:** Latest base/head/check/review audit; verify merged state and merge commit.
-**Status:** Not Started.
+**Status:** Complete. All eight required checks passed on final head
+`ce7ba70859`. GitHub merged [PR #3436](https://github.com/rmusser01/tldw_server/pull/3436)
+on 2026-11-28 at 12:02 UTC. Verified that merge commit
+[`ea8d50d1bc`](https://github.com/rmusser01/tldw_server/commit/ea8d50d1bcfce45dda1c3a3037312e2dc33fbb31)
+is in `dev`.
 
 ## November 13 CI Follow-Up
 
@@ -125,4 +129,6 @@ PR-specific summary waiver recorded; no unapproved check bypass or unrelated cle
    checked against dev and open PRs, and the accepted decision is unchanged.
 3. Independently review the integration delta and publish using an exact head
    lease. Arm protected auto-merge and verify the resulting commit on `dev`.
-   Status: pending.
+   Status: complete. The independent review found no rebase regressions and 271
+   local CI contract tests passed before publication. See Stage 4 for the
+   required-check and merge receipt.

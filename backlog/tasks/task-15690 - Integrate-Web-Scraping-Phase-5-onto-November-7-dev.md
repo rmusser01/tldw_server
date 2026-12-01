@@ -1,7 +1,7 @@
 ---
 id: TASK-15690
 title: Integrate Web Scraping Phase 5 onto November 7 dev
-status: In Progress
+status: Done
 labels:
 - web-scraping
 - integration
@@ -58,7 +58,7 @@ Rebased the queue head 360344d516 onto dev 1ed6ab3e36 after the account-lock ADR
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Phase5 integrated onto dev dfac3ca7 with all72accepted patches and upstream egress/summary fixes preserved. Only native test synchronization/allowance corrections and generated line reference changed during integration; production limits/guards/APIs and analyzer behavior retained, no hook/newconnection/dependency/subsystem/functionality removal. Fresh scoped review accepted;4158sourcepasses28skips across distinct partitions,51native0skip,117services0skipinclPG,770consumers12optional,64quality0skip,finalcommitted8pass. Canonical/IDs/links/Ruff/compile/normalhooks pass; productionBandit8knownLOW, testassert notices reviewed. Fullrepo remains collection-blocked by unchanged Meetings duplicate basename; initialfailures and limits retained. Fresh publication scan resolved only our colliding identifiers to15466..15476/ADR096, preserving dated history/rationale. User-approved push and PR3436 created at https://github.com/rmusser01/tldw_server/pull/3436, base dev, OPEN/non-draft/unmerged; CI pending, not merge-ready. Requester-written Change summary remains a hard merge gate. No merge or CI cancellation performed; branch/worktree retained.
+Phase 5 landed in [PR #3436](https://github.com/rmusser01/tldw_server/pull/3436) on 2026-11-28. All eight required GitHub checks passed on the final head `ce7ba70859`. Merge commit [`ea8d50d1bc`](https://github.com/rmusser01/tldw_server/commit/ea8d50d1bcfce45dda1c3a3037312e2dc33fbb31) was verified in `dev`. The pre-scrape analyzer and existing public crawl and job behavior were preserved. Phase 6 search provider separation, durable Jobs migration, and compatibility cleanup remain separate.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
