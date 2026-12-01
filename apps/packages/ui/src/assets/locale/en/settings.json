@@ -512,7 +512,7 @@
     "unlockedKeysHint": "API keys created in the 7 days before the lock stay suspended until you restore them below.",
     "takenBackKeysHint": "API keys created in the 7 days before the lock or the email change stay suspended until you restore them below.",
     "takenBackTitle": "Your account is unlocked and its address restored",
-    "takenBackBody": "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If you use an authenticator app, nothing changes for you; if a sign-in ever asks for an authenticator code you never set up, someone may have added one before the lock, and an administrator can remove it. What the take-back paused or removed is listed in your notifications.",
+    "takenBackBody": "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If two-factor authentication was on, it was turned off, because the authenticator may not have been yours. What the take-back paused or removed is listed in your notifications.",
     "resetLink": "Email me a link to set a new password",
     "resetNoEmail": "This account has no email address. Ask an administrator to set a password.",
     "resetFailed": "Could not send the link. Try again.",

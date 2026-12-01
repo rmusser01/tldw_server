@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import pyotp
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import email_service
@@ -22,6 +23,33 @@ async def lock_user(user_id: int) -> None:
 async def unlock_user(user_id: int) -> None:
     """Unlock the account; returns once every token minted before it is older than credentials_valid_after."""
     assert await clear_lock(user_id) is not None, "the account was not locked"
+
+
+async def enable_mfa_for(user_id: int, monkeypatch) -> str:
+    """Turn TOTP on for the user, with the one backup code ``backup-code-1``; returns the TOTP secret.
+
+    A test that signs in over HTTP turns it off again with ``disable_mfa_for``. Nothing resets the process's MFA
+    service between tests: it stays bound to this test's database file, and the next test's password sign-in
+    reads the user with the same id there. Left on, MFA would answer that sign-in with a challenge.
+    """
+    from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
+
+    monkeypatch.setattr(mfa_module, "_mfa_service", None)  # a previous test's would hold another database
+    secret = pyotp.random_base32()
+    service = mfa_module.get_mfa_service()
+    await service.initialize()
+    assert await service.enable_mfa(user_id, secret, ["backup-code-1"])
+    return secret
+
+
+async def disable_mfa_for(user_id: int) -> None:
+    """Turn MFA off for the user, whatever state it is in."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+
+    await AuthnzMfaRepo(await get_db_pool()).clear_mfa_config(user_id=user_id, updated_at=datetime.now(timezone.utc))
 
 
 def take_back_before_the_next_session(monkeypatch, user_id: int, address: str) -> list:

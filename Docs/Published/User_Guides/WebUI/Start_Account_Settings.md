@@ -9,7 +9,7 @@ Use these pages when you are connecting to a server, setting up authentication, 
 | `/` | WebUI, extension options, sidepanel entry | Resolve to the right starting state for setup, home, or sidepanel. | First launch, returning-user entry, sidepanel home. |
 | `/setup` | WebUI, extension options | Configure server connection and complete first-run readiness checks. | Local setup, Docker WebUI onboarding, API key entry. |
 | `/login`, `/signup` | Hosted-only or multi-user | Authenticate or create an account when multi-user login is enabled. | Shared server login, hosted account entry. |
-| `/auth/magic-link`, `/auth/reset-password` | Multi-user self-hosted | Sign in or unlock with an emailed link; set a new password from a reset link. | Account lock recovery, forgotten passwords. |
+| `/auth/magic-link`, `/auth/reset-password` | Multi-user self-hosted | Sign in or unlock with an emailed link (an account with two-factor authentication also enters its authenticator code or a backup code); set a new password from a reset link. | Account lock recovery, forgotten passwords. |
 | `/account`, `/profile` | Hosted-only or authenticated user | Inspect identity, role, permissions, and current account state. | Permission debugging, profile review. |
 | `/privileges` | Advanced self-hosted | Inspect authorization privileges when RBAC features are enabled. | Admin-assisted troubleshooting. |
 | `/config` | Advanced self-hosted | Review server configuration and capability state outside the settings workspace. | Deployment diagnostics. |

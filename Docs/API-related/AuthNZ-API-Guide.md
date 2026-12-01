@@ -681,7 +681,7 @@ It answers 409 `{"code": "lock_unavailable", "reason": "..."}` when availability
 
 **What comes back.** The unlock link (valid for `MAGIC_LINK_EXPIRE_MINUTES`, 15 by default) unlocks the account and signs the redeemer in. Sessions and tokens issued before the unlock stay dead (a token issued before the unlock gets the ordinary 401, not the 423). Each unlock, by the link, by an administrator or by the console tool, finishes only once the next whole second has begun (up to a second later), because tokens issued before that second stay dead too. A password, MFA or SSO sign-in that read the account before an unlock or take-back committed, or while the unlock waits for that second, gets no session: password 401 `Incorrect username or password`, MFA 400 `MFA session expired or invalid`, SSO 401 `Sign-in expired. Please sign in again.` (423 instead while the account is still locked). It counts as no failed attempt, and signing in again with valid credentials works. API keys created in the 7 days before the lock stay suspended: `GET /users/api-keys` shows `suspended_at` on them, and `POST /users/api-keys/{key_id}/unsuspend` restores one (it answers the key's metadata, or 404 `api_key_not_suspended`). A suspended key cannot be rotated (409 `api_key_suspended`).
 
-**Previous address.** For 7 days after the account's email was changed, the lock mail also goes to the previous address, and that link takes the account back: it restores the previous address, voids the password, ends every session and every token issued before it, suspends the API keys and removes the SSO links created since a week before the email change or the lock (whichever is earlier), and makes the link sent to the newer address useless. It also pauses every workflow schedule, scheduled task and agent trigger of the account, cancels its active workflow runs, drops its pending webhook retries, and removes or revokes the Telegram links, share links and prototype collaborators made in that time and the workspace shares made or changed in it; the owner finds the list in an inbox notification of kind `account_taken_back` and turns back on what is theirs. Share links to single chat conversations are not revoked by it; the notification says so. A plain unlock does none of this. While an account is locked or deactivated, its public share links and prototype collaborator tokens are refused. The take-back is refused, and the account stays locked, when another account holds the previous address. Changing your email to an address another account released in the last 7 days is refused with `email_recently_released`.
+**Previous address.** For 7 days after the account's email was changed, the lock mail also goes to the previous address, and that link takes the account back: it restores the previous address, voids the password, ends every session and every token issued before it, suspends the API keys and removes the SSO links created since a week before the email change or the lock (whichever is earlier), turns two-factor authentication off, and makes the link sent to the newer address useless. It also pauses every workflow schedule, scheduled task and agent trigger of the account, cancels its active workflow runs, drops its pending webhook retries, and removes or revokes the Telegram links, share links and prototype collaborators made in that time and the workspace shares made or changed in it; the owner finds the list in an inbox notification of kind `account_taken_back` and turns back on what is theirs. Share links to single chat conversations are not revoked by it; the notification says so. A plain unlock does none of this. While an account is locked or deactivated, its public share links and prototype collaborator tokens are refused. The take-back is refused, and the account stays locked, when another account holds the previous address. Changing your email to an address another account released in the last 7 days is refused with `email_recently_released`.
 
 After a take-back the owner signs in by emailed link and sets a new password through forgot-password (the reset link goes to the restored address).
 
@@ -691,6 +691,26 @@ Other routes: a locked account's `magic-link/request` and `forgot-password` keep
 
 Known limits are in the ADR. The token can also be pasted into the "Magic link token" field in Settings, in the WebUI or the extension; that signs in without the after-unlock notice. `magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` are exempt from the CSRF check, like login and refresh: a browser calls them before it has a session.
 
+
+#### Two-factor authentication (MFA)
+
+**Turning it on needs the password.** `POST /auth/mfa/setup` returns the secret, a QR code and the backup codes, as before. `POST /auth/mfa/verify` then takes the first code and the account's current password:
+
+```json
+{"token": "123456", "current_password": "..."}
+```
+
+Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
+
+**An emailed link needs the code.** For an account with two-factor authentication on, `POST /auth/magic-link/verify` also takes `mfa_token`, an authenticator code or a backup code:
+
+```json
+{"token": "<the link's token>", "mfa_token": "123456"}
+```
+
+Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The backup codes are also in the mail sent when two-factor authentication is turned on: whoever can read that mail can use one with an emailed link. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
+
+**A lost authenticator.** Use a backup code. Without one, an administrator unlocks the account if it is locked (`POST /admin/users/{user_id}/security-unlock`) and turns two-factor authentication off (`POST /admin/users/{user_id}/mfa/disable`), or an operator runs `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --username U --new-password P --disable-mfa` on the server.
 
 ## Error Handling
 
@@ -726,6 +746,10 @@ Known limits are in the ADR. The token can also be pasted into the "Magic link t
 | `SESSION_EXPIRED` | Session has expired | Login again |
 | `account_locked` | The account's owner locked it (HTTP 423) | Use the link mailed to the account's address, or ask an administrator |
 | `lock_unavailable` | The account cannot be locked now (409); `reason` says why | See `GET /auth/account/lock-availability` |
+| `mfa_required` | The emailed link's account has two-factor authentication on (401); the link is unused | Send the same token again with `mfa_token` |
+| `mfa_invalid` | The code sent with an emailed link is wrong (401); the link is unused | Send a new authenticator code or a backup code |
+| `current_password_required` | Turning two-factor authentication on, or changing your email, needs the password (403) | Send `current_password` |
+| `current_password_invalid` | The password sent is wrong, or the account has none (403) | Check it, or set one through forgot-password |
 | `api_key_suspended` | The API key is suspended by an account lock (409 on rotate) | Restore it with `POST /users/api-keys/{key_id}/unsuspend` |
 | `email_recently_released` | The address left another account in the last 7 days | Try again later |
 

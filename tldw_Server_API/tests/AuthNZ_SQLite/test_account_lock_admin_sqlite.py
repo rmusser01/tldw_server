@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -12,8 +13,9 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.reset_admin_password import reset_user_password
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import disable_mfa_for, lock_user
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
 
 pytestmark = pytest.mark.asyncio
@@ -190,3 +192,63 @@ async def test_reset_admin_password_cli_reports_a_lock_it_could_not_clear(admin_
         "[reset-password] The password of user 'bob' was changed, but the account's security lock could not be"
         " cleared. Check server logs for details."
     ]
+
+
+# A lost authenticator (TASK-15680): the operator at the console can turn two-factor authentication off.
+# Each test turns it off again: a process MFA service left bound to this database would read it in a later test.
+
+
+async def _give_bob_mfa(ctx) -> None:
+    await AuthnzMfaRepo(await get_db_pool()).set_mfa_config(
+        user_id=ctx.bob_id, encrypted_secret="synthetic", backup_codes_json="[]", updated_at=datetime.now(timezone.utc)
+    )
+
+
+@pytest.mark.real_audit
+async def test_reset_admin_password_cli_can_turn_mfa_off(real_audit_service, admin_client, capsys) -> None:
+    ctx = admin_client
+    await _give_bob_mfa(ctx)
+    try:
+        ok = await reset_user_password("bob", "Tr1cky-Harbor-Quartz!", disable_mfa=True)
+        row = await _row(ctx.bob_id)
+        service = await api_key_audit._get_or_create_audit_service(ctx.bob_id)
+        events = await service.query_events(user_id=str(ctx.bob_id), event_types=[AuditEventType.CONFIG_CHANGED])
+        assert ok is True
+        assert (bool(row["two_factor_enabled"]), row["totp_secret"], row["backup_codes"]) == (False, None, None)
+        assert [json.loads(event["metadata"]) for event in events] == [{"via": "cli", "action": "mfa_disabled"}]
+        assert "[reset-password] Two-factor authentication was turned off." in capsys.readouterr().out.splitlines()
+    finally:
+        await disable_mfa_for(ctx.bob_id)
+
+
+async def test_reset_admin_password_cli_keeps_mfa_without_the_flag(admin_client) -> None:
+    ctx = admin_client
+    await _give_bob_mfa(ctx)
+    try:
+        assert await reset_user_password("bob", "Tr1cky-Harbor-Quartz!") is True
+        row = await _row(ctx.bob_id)
+        assert (bool(row["two_factor_enabled"]), row["totp_secret"]) == (True, "synthetic")
+    finally:
+        await disable_mfa_for(ctx.bob_id)
+
+
+async def test_reset_admin_password_cli_reports_mfa_it_could_not_turn_off(admin_client, monkeypatch, capsys) -> None:
+    ctx = admin_client
+    await _give_bob_mfa(ctx)
+
+    async def _cannot_clear(self, **_kwargs) -> None:
+        raise RuntimeError("database unavailable")
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(AuthnzMfaRepo, "clear_mfa_config", _cannot_clear)
+            ok = await reset_user_password("bob", "Tr1cky-Harbor-Quartz!", disable_mfa=True)
+        row = await _row(ctx.bob_id)
+        verified, _ = PasswordService().verify_password("Tr1cky-Harbor-Quartz!", row["password_hash"])
+        assert ok is False and verified and bool(row["two_factor_enabled"])
+        assert capsys.readouterr().out.splitlines()[-1] == (
+            "[reset-password] The password of user 'bob' was changed, but two-factor authentication could not be"
+            " turned off. Check server logs for details."
+        )
+    finally:
+        await disable_mfa_for(ctx.bob_id)

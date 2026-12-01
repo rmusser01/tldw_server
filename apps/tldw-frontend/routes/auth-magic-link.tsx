@@ -9,7 +9,7 @@ import { linkConnection } from "@web/routes/link-connection"
 import { useLinkToken } from "@web/routes/use-link-token"
 import { isServerUnreachableError, serverDetail } from "@/services/auth-errors"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
-import { isAccountLockedError, noteUnlockLanding } from "@/services/tldw/session-identity"
+import { errorCode, isAccountLockedError, noteUnlockLanding } from "@/services/tldw/session-identity"
 import { decodeJwtPayload } from "@/utils/media-navigation-scope"
 
 const PAGE_PATH = "/auth/magic-link"
@@ -19,6 +19,14 @@ const NO_TOKEN_LINE =
   "This page needs the link from your email. Open the link in the email again; if it has expired, send yourself a new one."
 const SERVER_FAILED_LINE =
   "The server could not finish signing you in. Try again, or send yourself a new link."
+// Two-factor authentication: the server asks for the code before it spends the link.
+const CODE_LINE =
+  "This account uses two-factor authentication. Enter the code from your authenticator app, or one of your backup codes, then press Sign in."
+const CODE_LABEL = "Authenticator code or backup code"
+const CODE_EMPTY_LINE = "Enter the code from your authenticator app, or a backup code."
+const CODE_WRONG_LINE =
+  "That code did not work. Enter a new code from your authenticator app, or a backup code."
+const CODE_WAIT_LINE = "Too many codes were tried. Wait a minute, then press Sign in again."
 
 type Claims = Record<string, unknown> | null
 
@@ -40,7 +48,7 @@ const linkLine = (claims: Claims): string => {
   if (!claims || typeof email !== "string" || email.length > 254 || !EMAIL_SHAPE.test(email)) return NEUTRAL_LINE
   if (claims.purpose === "account_unlock") {
     return claims.restore_email === true
-      ? `This link makes ${email} the account's email address again, replaces the password with one nobody knows, unlocks the account and signs you in. If this is not your address, close this page.`
+      ? `This link makes ${email} the account's email address again, replaces the password with one nobody knows, turns off two-factor authentication, unlocks the account and signs you in. If this is not your address, close this page.`
       : `This link unlocks the account with the address ${email} and signs you in. If this is not your address, close this page.`
   }
   if (claims.purpose === undefined) {
@@ -149,6 +157,18 @@ const MagicLinkLanding = () => {
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
   const busy = React.useRef(false)
+  // Set once the server has answered that this account needs its code.
+  const [codeAsked, setCodeAsked] = React.useState(false)
+  const [code, setCode] = React.useState("")
+  const codeField = React.useRef<HTMLInputElement>(null)
+
+  // When the field appears, and again after each refused code: the keyboard is in
+  // the field and what is in it is selected, so the next code replaces it.
+  React.useEffect(() => {
+    if (!codeAsked || pending) return
+    codeField.current?.focus()
+    codeField.current?.select()
+  }, [codeAsked, pending, refusal])
 
   React.useEffect(() => {
     if (!token) return
@@ -172,14 +192,34 @@ const MagicLinkLanding = () => {
 
   const redeem = async () => {
     if (!token || busy.current) return
+    // A code typed or pasted with spaces ("123 456") is sent without them.
+    const sentCode = codeAsked ? code.replace(/\s+/g, "") : ""
+    if (codeAsked && !sentCode) {
+      setRefusal({ text: CODE_EMPTY_LINE, retry: true })
+      return
+    }
     busy.current = true
     setPending(true)
     setRefusal(null)
     try {
       const { tldwAuth } = await import("@/services/tldw/TldwAuth")
-      await tldwAuth.verifyMagicLink(token, await linkConnection())
+      const connection = await linkConnection()
+      await (sentCode
+        ? tldwAuth.verifyMagicLink(token, connection, sentCode)
+        : tldwAuth.verifyMagicLink(token, connection))
     } catch (error) {
-      setRefusal(refusalFor(error))
+      const status = (error as { status?: unknown } | null)?.status
+      const reason = status === 401 ? errorCode(error) : undefined
+      if (reason === "mfa_required") {
+        // Not a refusal: the link is unspent and the page now asks for the code.
+        setCodeAsked(true)
+      } else if (reason === "mfa_invalid") {
+        setRefusal({ text: CODE_WRONG_LINE, retry: true })
+      } else if (status === 429 && sentCode) {
+        setRefusal({ text: CODE_WAIT_LINE, retry: true })
+      } else {
+        setRefusal(refusalFor(error))
+      }
       busy.current = false
       setPending(false)
       return
@@ -217,6 +257,32 @@ const MagicLinkLanding = () => {
                   Open Settings
                 </Link>
               </p>
+            ) : null}
+            {codeAsked && (!refusal || refusal.retry) ? (
+              <div className="space-y-2">
+                <p id="magic-link-code-help" className="text-sm text-text">
+                  {CODE_LINE}
+                </p>
+                <label htmlFor="magic-link-code" className="block text-sm font-medium text-text">
+                  {CODE_LABEL}
+                </label>
+                <input
+                  id="magic-link-code"
+                  ref={codeField}
+                  type="text"
+                  autoComplete="one-time-code"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-describedby="magic-link-code-help"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void redeem()
+                  }}
+                  readOnly={pending}
+                  className="w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text"
+                />
+              </div>
             ) : null}
             {!refusal || refusal.retry ? (
               <button
