@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
     chunk_batch_ops,
     chunk_template_ops,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
+    chunk_snapshot_transaction,
+    lock_chunk_snapshot,
+    replace_chunk_structure,
 )
 
 
@@ -39,6 +45,18 @@ def process_chunks(
 
 def clear_unvectorized_chunks(self: Any, media_id: int) -> int:
     return chunk_template_ops.clear_unvectorized_chunks(self, media_id)
+
+
+def replace_unvectorized_chunk_snapshot(self: Any, media_id: int, chunks: list[dict[str, Any]]) -> None:
+    """Replace the complete normalized chunk list and its derived navigation together."""
+    if any(not isinstance(ch, dict) or ch.get("chunk_text") is None or ch.get("chunk_index") is None for ch in chunks):
+        raise InputError("A replacement chunk requires text and an index.")  # noqa: TRY003
+    with chunk_snapshot_transaction(self) as conn:
+        lock_chunk_snapshot(self, conn, media_id)
+        self.clear_unvectorized_chunks(media_id)
+        if chunks:
+            self.process_unvectorized_chunks(media_id, chunks)
+        replace_chunk_structure(self, conn, media_id, chunks, text_field="chunk_text")
 
 
 def create_chunking_template(
@@ -144,5 +162,6 @@ __all__ = [
     "get_chunking_template",
     "process_chunks",
     "process_unvectorized_chunks",
+    "replace_unvectorized_chunk_snapshot",
     "update_chunking_template",
 ]
