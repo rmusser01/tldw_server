@@ -399,6 +399,12 @@ Use:
 
 Treat it as a second-step upgrade, not the first-run baseline.
 
+## Importing an offline audio pack
+
+Place the reviewed v1 manifest in the setup-managed `audio_packs` directory and pass its filename to `POST /api/v1/setup/audio/packs/import`. For each available regular file listed in the manifest, import compares its bytes with the exported SHA-256 digest. A mismatch or an unreadable checksummed file stops registration and preserves the previous readiness record.
+
+Packs can move between hosts. A missing local asset produces a warning. A legacy pack that omits a file's digest also produces a warning and can still be registered. Check these warnings before using the selected audio profile.
+
 ## Troubleshooting
 
 ### `ffmpeg` errors or audio conversion failures
