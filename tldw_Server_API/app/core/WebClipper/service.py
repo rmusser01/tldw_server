@@ -786,21 +786,21 @@ class WebClipperService:
         if truncated:
             marker = "Truncated. Full visible body preserved in clip metadata." if separate_body else _TRUNCATION_MARKER
             visible_body = f"{self._truncate_on_paragraph_boundary(normalized_body)}\n{marker}"
-        keep_full_extract = len(full_extract) > _FULL_EXTRACT_SPILLOVER_THRESHOLD or (truncated and not separate_body)
         content_budget = {
             "visible_body": visible_body,
             "visible_body_length": len(normalized_body),
             "visible_body_truncated": truncated,
             "visible_body_limit": _MAX_VISIBLE_BODY_INLINE,
             "full_extract_length": len(full_extract),
-            "full_extract_spillover": full_extract if keep_full_extract else None,
+            "full_extract_spillover": full_extract if len(full_extract) > _FULL_EXTRACT_SPILLOVER_THRESHOLD else None,
             "ocr_inline_limit": SUMMARY_LIMITS["ocr"],
             "vlm_inline_limit": SUMMARY_LIMITS["vlm"],
             "machine_inline_limit": MACHINE_LIMIT,
             "generated_attachment_slots": [],
         }
-        if separate_body:
-            content_budget["visible_body_spillover"] = body
+        if truncated:
+            body_slot = "visible_body_spillover" if separate_body else "full_extract_spillover"
+            content_budget[body_slot] = body
         return visible_body, content_budget, []
 
     def _truncate_on_paragraph_boundary(self, text: str) -> str:
