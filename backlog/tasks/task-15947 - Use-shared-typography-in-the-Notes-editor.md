@@ -29,6 +29,7 @@ Continue N25 in GitHub #3132 by migrating the Notes editor pane, header metadata
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The Notes editor adopts existing typography tokens. The advisory design drift report in ADR-098 and CI policy are unaffected.
 Verified on dev at 1a3fce33f0. The three targeted tests failed on their missing caption or label tokens before implementation. All 111 tests across 14 focused Notes suites passed afterward. Chromium checked visible save status, footer text, and Connections headings rendered by the real editor at 360 and 1024 px in both clients. Both sizes fit at default and enlarged theme typography. WebUI typechecking and the Impeccable typography scan passed. Shared UI typechecking reported the same 12 baseline diagnostics. Scoped ESLint matched the two inherited header warnings. The product-state verifier report matched clean dev exactly. Bandit scanned zero Python lines in the TypeScript scope. A prospective merge with the current head of PR #3700 was clean.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4041
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
