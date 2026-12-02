@@ -5,6 +5,7 @@ import Head from "next/head"
 import { useRouter } from "next/router"
 
 import { RouteRedirect } from "@web/components/navigation/RouteRedirect"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import {
   ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE,
@@ -38,6 +39,7 @@ type LoginTarget = {
  * settings, one small link away.
  */
 const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const router = useRouter()
   const [username, setUsername] = React.useState("")
   const [password, setPassword] = React.useState("")
@@ -61,7 +63,11 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
     setError(null)
     try {
       const { tldwAuth } = await import("@/services/tldw/TldwAuth")
-      await tldwAuth.login({ username: username.trim(), password })
+      const result = await tldwAuth.login({ username: username.trim(), password })
+      if (result?.mfa_required) {
+        setPassword("")
+        if (!await confirmMfa(result)) return
+      }
       void router.push("/")
     } catch (err) {
       if (isAccountLockedError(err)) {
@@ -87,6 +93,7 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg px-4">
+      {mfaPrompt}
       <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-8 shadow-sm">
         <h1 className="text-2xl font-semibold text-text">Sign in to tldw</h1>
         <p className="mt-1 text-sm text-text-muted">

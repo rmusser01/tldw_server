@@ -4,27 +4,48 @@
 // in-flight requests are deduplicated by storing the promise, and failures
 // are held against a short TTL so an unreachable server is not hammered.
 
-const specCache = new Map<string, Promise<Set<string>>>()   // serverUrl -> paths
-const failures = new Map<string, number>()                  // serverUrl -> monotonic-ish ms
+export type ServerPathMethods = Readonly<Record<string, readonly string[]>>
+
+const specCache = new Map<string, Promise<ServerPathMethods | null>>()
+const failures = new Map<string, number>()
 const FAILURE_RETRY_MS = 60_000
+const httpMethods = new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"])
+
+async function fetchServerPathMethods(serverUrl: string): Promise<ServerPathMethods> {
+  const response = await fetch(`${serverUrl}/openapi.json`)
+  if (!response.ok) throw new Error(`openapi probe ${response.status}`)
+  const spec = await response.json()
+  // Keep only names needed for lookup, leaving schema payloads eligible for GC.
+  return Object.fromEntries(Object.entries(spec?.paths ?? {}).map(([path, item]) => [
+    path,
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.keys(item).map(key => key.toLowerCase()).filter(key => httpMethods.has(key))
+      : []
+  ]))
+}
+
+export async function getServerPathMethods(serverUrl: string): Promise<ServerPathMethods | null> {
+  const baseUrl = serverUrl.replace(/\/+$/, "")
+  const cached = specCache.get(baseUrl)
+  if (cached) return cached
+  const failedAt = failures.get(baseUrl)
+  if (failedAt !== undefined && Date.now() - failedAt < FAILURE_RETRY_MS) return null
+
+  const request = fetchServerPathMethods(baseUrl).catch(() => {
+    specCache.delete(baseUrl)
+    failures.set(baseUrl, Date.now())
+    return null
+  })
+  specCache.set(baseUrl, request)
+  return request
+}
 
 // Tri-state answer: true = spec advertises the path; false = spec was fetched
 // and definitively lacks the path; null = the probe itself failed (network
 // error / non-ok response), so support is UNKNOWN - callers must not present
 // null as "not available on this server".
 export async function serverSupportsPath(serverUrl: string, path: string): Promise<boolean | null> {
-  const cached = specCache.get(serverUrl)
-  if (cached) {
-    try { return (await cached).has(path) } catch { return null }
-  }
-  if (Date.now() - (failures.get(serverUrl) ?? 0) < FAILURE_RETRY_MS) return null
-  const p = (async () => {
-    const res = await fetch(`${serverUrl}/openapi.json`)
-    if (!res.ok) throw new Error(`openapi probe ${res.status}`)
-    const spec = await res.json()
-    return new Set(Object.keys(spec?.paths ?? {}))
-  })()
-  specCache.set(serverUrl, p)
-  try { return (await p).has(path) } catch { specCache.delete(serverUrl); failures.set(serverUrl, Date.now()); return null }
+  const paths = await getServerPathMethods(serverUrl)
+  return paths === null ? null : Object.hasOwn(paths, path)
 }
 export function clearCapabilityProbeCacheForTests(): void { specCache.clear(); failures.clear() }

@@ -1,4 +1,7 @@
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import { servicePromptPrincipalMatches, servicePromptSingleUserApiKeyScopeMatches, servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
 import { isPlaceholderApiKey } from "@/utils/api-key"
 
@@ -18,6 +21,20 @@ const resolveSingleUserApiKey = (
   const apiKey = String(config.apiKey || "").trim()
   if (apiKey && !isPlaceholderApiKey(apiKey)) return apiKey
   return getRuntimeSingleUserApiKeyOverride()
+}
+
+/** Match local history to the identity and credential the ACP transport actually uses. */
+export const acpOwnerMatchesConnection = (
+  config: TldwConfig | null,
+  owner: ServicePromptRequestScope | null
+): boolean => {
+  if (!config || !owner || !servicePromptTargetsMatch(config, owner.config)) return false
+  if (isHostedTldwDeployment() || config.authSource === "cookie-session") return owner.userId != null
+  if (config.authMode === "multi-user") return owner.userId != null && servicePromptPrincipalMatches(config, owner.userId)
+  const apiKey = resolveSingleUserApiKey(config)
+  return Boolean(apiKey && servicePromptSingleUserApiKeyScopeMatches(
+    { authMode: config.authMode, apiKey }, owner.config.expectedSingleUserApiKeyScope
+  ))
 }
 
 export const buildACPAuthHeaders = (

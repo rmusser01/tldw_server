@@ -27,6 +27,8 @@ Use these pages when you want to add material, organize it, ask cited questions,
 
 The Media Inspector’s **Media types** filter includes types from later pages of your library. Selecting a type searches the whole library. When the server does not provide type suggestions, the filter lists types seen in the current session’s results.
 
+When you analyze a saved Media item, the server reads its current text directly. Analysis supports up to 2 MiB of text and must fit the selected model’s context window. If the text changes before the analysis is saved, run the analysis again on the updated item.
+
 ## Add sources with Quick Ingest
 
 Open **Quick Ingest** in Media. Choose **Files**, **Links**, or **Text**. You can switch between them to build one batch. The source list shows what is ready and why an item will be skipped. Use **Edit link** to repair an invalid URL.

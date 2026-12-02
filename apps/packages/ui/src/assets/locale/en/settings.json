@@ -2888,6 +2888,14 @@
       "serverUnreachable": "Couldn’t reach your tldw server. Check the server URL or open Health & diagnostics for more details.",
       "generic": "Login failed. See Health & diagnostics for server details."
     },
+    "mfa": {
+      "title": "Verify your sign-in",
+      "code": "Authenticator or backup code",
+      "verify": "Verify code",
+      "incorrect": "Incorrect code. Try another authenticator or backup code.",
+      "expired": "This sign-in request has expired or changed. Cancel and sign in again.",
+      "failed": "Could not verify the code. Please try again."
+    },
     "logout": {
       "success": "Logged out successfully",
       "failed": "Logout failed",

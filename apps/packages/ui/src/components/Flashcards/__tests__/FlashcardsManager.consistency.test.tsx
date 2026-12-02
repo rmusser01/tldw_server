@@ -5,7 +5,8 @@ import { FlashcardsManager } from "../FlashcardsManager"
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  useDecksQuery: vi.fn(),
+  useReviewDeckCatalog: vi.fn(),
+  refreshDeckCatalog: vi.fn(),
   decks: [{ id: 1, name: "Biology" }],
   locationKey: "initial-location",
   translationKeys: [] as string[]
@@ -50,7 +51,7 @@ vi.mock("react-router-dom", async () => {
 })
 
 vi.mock("../hooks", () => ({
-  useDecksQuery: (...args: unknown[]) => mocks.useDecksQuery(...args)
+  useReviewDeckCatalog: (...args: unknown[]) => mocks.useReviewDeckCatalog(...args)
 }))
 
 vi.mock("../tabs", () => ({
@@ -233,20 +234,16 @@ const renderFlashcardsManager = ({
 }
 
 describe("FlashcardsManager consistency standards", () => {
-  mocks.useDecksQuery.mockImplementation(() => ({
-    data: mocks.decks,
-    isLoading: false
-  }))
-
   beforeEach(() => {
     mocks.navigate.mockReset()
     mocks.decks = [{ id: 1, name: "Biology" }]
     mocks.locationKey = "initial-location"
     mocks.translationKeys = []
-    mocks.useDecksQuery.mockClear()
-    mocks.useDecksQuery.mockImplementation(() => ({
+    mocks.useReviewDeckCatalog.mockClear()
+    mocks.useReviewDeckCatalog.mockImplementation(() => ({
       data: mocks.decks,
-      isLoading: false
+      selectedDeckMissing: false,
+      refetch: mocks.refreshDeckCatalog
     }))
   })
 
@@ -562,10 +559,11 @@ describe("FlashcardsManager consistency standards", () => {
 
     render(<FlashcardsManager />)
 
-    expect(mocks.useDecksQuery).toHaveBeenCalledWith(
+    expect(mocks.useReviewDeckCatalog).toHaveBeenCalledWith(
       expect.objectContaining({
         includeWorkspaceItems: true
-      })
+      }),
+      9
     )
   })
 

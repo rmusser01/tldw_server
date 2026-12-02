@@ -1212,6 +1212,8 @@
     "segmentsLabel": "{{count}} segments"
   },
   "acp": {
+    "verifyingOwner": "Verifying your server account…",
+    "ownerUnavailable": "Connect to your server account to open its agent sessions.",
     "workspace": {
       "selectSession": "Select a session to open the workspace terminal.",
       "unavailable": "Workspace terminal is unavailable for this session.",

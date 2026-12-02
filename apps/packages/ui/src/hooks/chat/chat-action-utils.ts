@@ -2,9 +2,6 @@ import { useStoreMessageOption } from "@/store/option";
 import { captureChatDraftSource } from "./chat-draft-transition";
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes";
 import { isAbortLikeError } from "@/hooks/chat/abort-turn-cleanup";
-import {
-  isImageGenerationMessageType,
-} from "@/utils/image-generation-chat";
 import type { ImageGenerationEventSyncPolicy } from "@/utils/image-generation-chat";
 import type { Knowledge, Message, MessageMetadataExtra, ToolChoice } from "@/store/option";
 import type { UploadedFile } from "@/db/dexie/types";
@@ -13,8 +10,6 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
-import { isGreetingMessageType } from "@/utils/character-greetings";
-import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -336,89 +331,6 @@ export const getLastThreadMessageId = (
   );
   const lastThreadMessage = threadMessages[threadMessages.length - 1];
   return lastThreadMessage?.id || getCompareUserMessageId(items, clusterId);
-};
-
-export const getCompareBranchMessageIds = (
-  items: Message[],
-  clusterId: string,
-  modelId: string,
-) => {
-  const userIndex = items.findIndex(
-    (message) =>
-      message.messageType === "compare:user" &&
-      message.clusterId === clusterId,
-  );
-  if (userIndex === -1) {
-    return [];
-  }
-
-  const messageIds: string[] = [];
-  items.forEach((message, index) => {
-    if (!message.id) {
-      return;
-    }
-    if (index < userIndex) {
-      if (shouldIncludeMessageForModel(message, modelId)) {
-        messageIds.push(message.id);
-      }
-      return;
-    }
-    if (message.clusterId !== clusterId) {
-      return;
-    }
-    if (message.messageType === "compare:user") {
-      messageIds.push(message.id);
-      return;
-    }
-    if (shouldIncludeMessageForModel(message, modelId)) {
-      messageIds.push(message.id);
-    }
-  });
-
-  return messageIds;
-};
-
-export const buildHistoryFromMessagesFactory = (greetingEnabled: boolean) => {
-  return (items: Message[]) =>
-    items
-      .filter(
-        (message) =>
-          !isImageGenerationMessageType(message.messageType) &&
-          (greetingEnabled
-            ? true
-            : !isGreetingMessageType(message.messageType)),
-      )
-      .map((message) => ({
-        role: (message.isBot ? "assistant" : "user") as "assistant" | "user",
-        content: message.message,
-        image: message.images?.[0],
-        messageType: message.messageType,
-      }));
-};
-
-export const buildHistoryForModel = (
-  items: Message[],
-  modelId: string,
-  buildHistoryFromMessages: (items: Message[]) => any[],
-) =>
-  buildHistoryFromMessages(
-    items.filter((message) => shouldIncludeMessageForModel(message, modelId)),
-  );
-
-export const resolveCompareModelSelection = (modelKey: string) => {
-  const rawModelKey = String(modelKey || "").trim();
-  const modelSelection = parseProviderQualifiedModelSelection(rawModelKey);
-  const selectedModel = modelSelection.modelId || rawModelKey;
-  const historyModelKey =
-    modelSelection.provider && selectedModel
-      ? `${modelSelection.provider}:${selectedModel}`
-      : selectedModel;
-
-  return {
-    selectedModel,
-    historyModelKey,
-    provider: modelSelection.provider,
-  };
 };
 
 /** Capture a clicked stable boundary before asynchronous preparation; UI rows never certify ownership. */
