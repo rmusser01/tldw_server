@@ -62,6 +62,8 @@ class RuntimeHandles:
     media_db: Any = None
     chacha_db: Any = None
     research_progress_callback: Optional[Callable] = None
+    # Per-call recipe sink, kept out of the public request and response.
+    evaluation_stage_rankings: Optional[dict[str, list[dict[str, Any]]]] = None
     prompts_db_path: Any = None  # read from **kwargs
     world_books_db_path: Any = None  # read from **kwargs
     chat_dictionaries_db_path: Any = None  # read from **kwargs

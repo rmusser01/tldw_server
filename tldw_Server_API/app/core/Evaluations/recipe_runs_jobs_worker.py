@@ -71,6 +71,10 @@ _LOCAL_SUMMARIZATION_PROVIDERS = {
 }
 
 
+class RetrievalStageRankingsUnavailable(ValueError):
+    """The pipeline did not observe both boundaries needed for live tuning."""
+
+
 class RecipeRunJobError(RuntimeError):
     """Worker error wrapper with explicit retry semantics."""
 
@@ -397,7 +401,11 @@ async def _run_unified_rag_request(
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
+    rankings: dict[str, list[dict[str, Any]]] = {}
     payload.update(
+        evaluation_stage_rankings=rankings,
+        debug_mode=False,
+        enable_cache=False,
         enable_generation=False,
         enable_streaming=False,
         enable_intent_routing=False,
@@ -409,7 +417,13 @@ async def _run_unified_rag_request(
         adaptive_hybrid_weights=False,
         track_cost=False,
     )
-    return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    response = await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    errors = response.get("errors") or response.get("error")
+    if errors:
+        raise ValueError("Live recipe retrieval reported a pipeline error")
+    if "pre_rerank_documents" not in rankings or "reranked_documents" not in rankings:
+        raise RetrievalStageRankingsUnavailable("Live recipe retrieval stage rankings unavailable")
+    return {**response, "metadata": rankings}
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -419,7 +433,9 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
         if isinstance(doc, dict)
     ]
     metadata = response_payload.get("metadata") or {}
-    first_pass_docs = metadata.get("pre_rerank_documents") or metadata.get("first_pass_documents")
+    first_pass_docs = metadata.get("pre_rerank_documents")
+    if not isinstance(first_pass_docs, list):
+        first_pass_docs = metadata.get("first_pass_documents")
     reranked_docs = metadata.get("reranked_documents")
     if not isinstance(first_pass_docs, list):
         first_pass_docs = documents
@@ -963,11 +979,11 @@ def _execute_rag_retrieval_tuning_recipe_run(
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
             normalized_targets = _normalize_rag_targets(sample)
             first_pass_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
+                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
                 for doc in first_pass_docs
             ]
             reranked_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
+                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
                 for doc in reranked_docs
             ]
             query_results.append(
@@ -978,6 +994,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
                     "metrics": recipe.summarize_candidate_metrics(
                         first_pass_hits=first_pass_hits,
                         reranked_hits=reranked_hits,
+                        observed_rankings=True,
                     )["metrics"],
                     "first_pass_hits": first_pass_hits,
                     "reranked_hits": reranked_hits,
