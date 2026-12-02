@@ -105,25 +105,24 @@ def _entry_stat(path: Path, dir_fd: int | None) -> os.stat_result | None:
 
 
 def legacy_attachment_is_payload_name(path: Path, *, dir_fd: int | None = None) -> bool:
-    """An old metadata-like filename is data only when its own sidecar is unambiguous."""
+    """Distinguish a historical attachment from the exact file used for another attachment’s metadata."""
     if not path.name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
         return True
     base = path.name[: -len(LEGACY_ATTACHMENT_META_SUFFIX)]
     if base in {"", ".", ".."}:
         return False
-    own_sidecar = _entry_stat(legacy_attachment_metadata_path(path), dir_fd)
-    if own_sidecar is None or not stat.S_ISREG(own_sidecar.st_mode):
-        return False
     base_path = path.with_name(base)
-    if _entry_stat(base_path, dir_fd) is None:
-        return True
     private_path = legacy_attachment_metadata_path(base_path)
-    if private_path.name == path.name:
+    if path.name != private_path.name:
+        # A distinct spelling can identify user data even when its own sidecar is missing.
+        candidate = _entry_stat(path, dir_fd)
+        private = _entry_stat(private_path, dir_fd)
+        if candidate is not None and (private is None or not os.path.samestat(candidate, private)):
+            return True
+    if _entry_stat(base_path, dir_fd) is not None:
         return False
-    # A mixed-case suffix can refer to a different file on a case-sensitive volume.
-    private = _entry_stat(private_path, dir_fd)
-    candidate = _entry_stat(path, dir_fd)
-    return candidate is not None and (private is None or not os.path.samestat(private, candidate))
+    own_sidecar = _entry_stat(legacy_attachment_metadata_path(path), dir_fd)
+    return own_sidecar is not None and stat.S_ISREG(own_sidecar.st_mode)
 
 
 def legacy_attachment_has_ambiguous_sidecar(path: Path, *, dir_fd: int | None = None) -> bool:

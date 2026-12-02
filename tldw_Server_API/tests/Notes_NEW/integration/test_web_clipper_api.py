@@ -21,6 +21,7 @@ from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSav
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Notes.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
 
 pytestmark = pytest.mark.integration
@@ -370,25 +371,33 @@ def test_delete_file_without_sidecar_preserves_independent_nested_document(mount
     assert metadata.read_bytes() == b'{"content_type":"application/json"}'  # nosec B101
 
 
-def test_mixed_case_historical_suffix_follows_native_file_identity(mounted_attachment_namespace):
+@pytest.mark.parametrize("has_sidecar", [True, False], ids=["with-metadata", "bare-document"])
+def test_mixed_case_historical_suffix_follows_native_file_identity(mounted_attachment_namespace, has_sidecar):
     client, route, directory, _request = mounted_attachment_namespace
     canonical = directory / "page-screenshot.txt.meta.json"
     document = directory / "page-screenshot.txt.META.json"
     sidecar = directory / f"{document.name}.meta.json"
+    db = client.app.state.web_clipper_db
+    source = LegacyAttachmentSource(db, owner_user_id=db.client_id, user_root=directory.parent.parent)
     try:
         with document.open("xb") as stream:
             stream.write(b'{"history":42}')
     except FileExistsError:
         assert document.samefile(canonical)  # nosec B101
-        sidecar.write_bytes(b'{"content_type":"application/json"}')
+        if has_sidecar:
+            sidecar.write_bytes(b'{"content_type":"application/json"}')
         assert client.get(f"{route}/{document.name}").status_code == 404  # nosec B101
         assert client.delete(f"{route}/{document.name}").status_code == 404  # nosec B101
         return
     private = canonical.read_bytes()
-    sidecar.write_bytes(b'{"content_type":"application/json"}')
+    if has_sidecar:
+        sidecar.write_bytes(b'{"content_type":"application/json"}')
     for listing in (route, "/api/v1/web-clipper/namespace"):
         names = {row["file_name"] for row in client.get(listing).json()["attachments"]}
         assert document.name in names and canonical.name not in names  # nosec B101
+    assert {item.file_name for item in source.list_candidates(directory.name)} == {  # nosec B101
+        "page-screenshot.txt", document.name
+    }
     assert client.get(f"{route}/{document.name}").content == b'{"history":42}'  # nosec B101
     client.delete(f"{route}/{document.name}").raise_for_status()
     assert canonical.read_bytes() == private  # nosec B101
