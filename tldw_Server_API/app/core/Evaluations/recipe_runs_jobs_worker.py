@@ -861,7 +861,10 @@ def _execute_rag_retrieval_tuning_recipe_run(
             first_pass_hits = [
                 judgments.grade_hit(_extract_doc_identity(doc)) for doc in first_pass_docs[: request.top_k]
             ]
-            rerank_k = (request.rerank_top_k or request.top_k) if request.enable_reranking else request.top_k
+            rerank_k = (response_payload.get("metadata") or {}).get("final_k")
+            if rerank_k is None:
+                reranking = request.enable_reranking and request.reranking_strategy != "none"
+                rerank_k = (request.rerank_top_k or request.top_k) if reranking else request.top_k
             reranked_hits = [judgments.grade_hit(_extract_doc_identity(doc)) for doc in reranked_docs[:rerank_k]]
             query_results.append(
                 {

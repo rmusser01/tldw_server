@@ -1369,3 +1369,33 @@ def test_unambiguous_typed_hit_matches_only_its_source_span():
     actual = judgments.grade_hit(_extract_doc_identity({"media_id": 5, "start": 0, "end": 5}))
     ambiguous = judgments.grade_hit(_extract_doc_identity({"record_id": 5, "start": 0, "end": 5}))
     assert (actual["grade"], ambiguous["grade"]) == (2, 0)  # nosec B101
+
+
+@pytest.mark.parametrize(("strategy", "observed_k"), [("none", None), ("flashrank", 2)])
+def test_final_metrics_use_the_observed_retrieval_cutoff(tmp_path, monkeypatch, strategy, observed_k):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db, service, user = _service(tmp_path)
+    config = _rag_run_config()
+    config["corpus_scope"]["media_ids"] = [10, 20]
+    config["candidates"][0]["retrieval_config"].update(
+        top_k=2, enable_reranking=True, rerank_top_k=1, reranking_strategy=strategy,
+    )
+    dataset = [{"query": "catalog", "targets": {"relevant_media_ids": [10, 20]}}]
+    run = service.create_run("rag_retrieval_tuning", dataset=dataset, run_config=config)
+    docs = [{"media_id": 10}, {"media_id": 20}]
+
+    async def retrieve(*, request, user_id):
+        ranking = {"pre_rerank_documents": docs, "reranked_documents": docs}
+        if observed_k is not None:
+            ranking["final_k"] = observed_k
+        return {"metadata": ranking}
+
+    monkeypatch.setattr(worker, "_run_unified_rag_request", retrieve)
+    handle_recipe_run_job(
+        {"id": 18, "owner_user_id": user, "payload": build_recipe_run_job_payload(
+            run_id=run.run_id, recipe_id=run.recipe_id, owner_user_id=user,
+        )}, db=db, service=service,
+    )
+    query = db.get_recipe_run(run.run_id).metadata["candidate_results"][0]["query_results"][0]
+    assert query["rerank_k"] == query["metrics"]["post_rerank_hit_count"] == 2  # nosec B101
