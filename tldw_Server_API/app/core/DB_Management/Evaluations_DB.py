@@ -1887,7 +1887,7 @@ class EvaluationsDatabase:
                 )
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def cleanup_idempotency_keys(self, ttl_hours: int = 72) -> int:
@@ -2393,7 +2393,7 @@ class EvaluationsDatabase:
             cursor.execute("SELECT * FROM evaluation_recipe_runs WHERE run_id = ?", (run_id,))
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def update_recipe_run(
@@ -2470,24 +2470,28 @@ class EvaluationsDatabase:
         """List child run ids for a parent recipe run."""
 
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT child_run_id
-                FROM evaluation_recipe_run_children
-                WHERE parent_run_id = ?
-                ORDER BY child_order ASC, created_at ASC
-                """,
-                (parent_run_id,),
-            )
-            rows = cursor.fetchall()
-            result: list[str] = []
-            for row in rows:
-                if isinstance(row, dict):
-                    result.append(str(row["child_run_id"]))
-                else:
-                    result.append(str(row[0]))
-            return result
+            return self._read_recipe_run_children(conn.cursor(), parent_run_id)
+
+    @staticmethod
+    def _read_recipe_run_children(cursor: Any, parent_run_id: str) -> list[str]:
+        """Read ordered children using the caller's checkout."""
+        cursor.execute(
+            """
+            SELECT child_run_id
+            FROM evaluation_recipe_run_children
+            WHERE parent_run_id = ?
+            ORDER BY child_order ASC, created_at ASC
+            """,
+            (parent_run_id,),
+        )
+        rows = cursor.fetchall()
+        result: list[str] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result.append(str(row["child_run_id"]))
+            else:
+                result.append(str(row[0]))
+        return result
 
     def set_recipe_run_children(self, parent_run_id: str, child_run_ids: list[str]) -> None:
         """Replace the child run ids for a parent recipe run."""
@@ -2590,11 +2594,11 @@ class EvaluationsDatabase:
         except ValueError:
             return datetime.now(timezone.utc)
 
-    def _row_to_recipe_run_record(self, row: Any) -> RecipeRunRecord:
+    def _row_to_recipe_run_record(self, cursor: Any, row: Any) -> RecipeRunRecord:
         confidence_summary = self._json_maybe(row["confidence_summary_json"], default=None)
         recommendation_slots = self._json_maybe(row["recommendation_slots_json"], default={}) or {}
         metadata = self._json_maybe(row["metadata_json"], default={}) or {}
-        child_run_ids = self.list_recipe_run_children(str(row["run_id"]))
+        child_run_ids = self._read_recipe_run_children(cursor, str(row["run_id"]))
 
         payload = {
             "run_id": row["run_id"],
