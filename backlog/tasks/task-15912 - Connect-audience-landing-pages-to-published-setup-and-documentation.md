@@ -1,5 +1,5 @@
 ---
-id: TASK-15788
+id: TASK-15912
 title: Connect audience landing pages to published setup and documentation
 status: Done
 labels:
@@ -30,6 +30,7 @@ A clean Chromium context exposed an earlier blocker on the actual route: the pub
 Six link tests and three signed-out app-shell tests failed on dev. Server rendering exposed a title split across React text nodes; its regression test also failed before the single-string title change. All 183 navigation, layout and audience tests across 20 files now pass, including the existing sign-in checks and an unlisted /for route. The full WebUI typecheck and scoped ESLint passed. This TypeScript-only fix has no Python Bandit scope.
 Three real Chromium journeys began in a fresh signed-out context with no backend listening. On a 390px Researchers page, a 1280px Journalists page and a 390px OSINT page, Enter opened Getting Started (Self-Hosting Profiles), refresh returned HTTP 200, Back restored the audience page, the secondary pointer action opened the live docs or the server repository, and the footer scrolled the Features heading into view. The published docs and installation pages and the main-branch contributing guide were checked independently.
 The code and verification are published for dev review at https://github.com/rmusser01/tldw_server/pull/3796.
+PR #3796 was originally filed as TASK-15788. Renumbered to TASK-15912 during integration because dev already uses TASK-15788 for a separate merge-queue CI task.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
