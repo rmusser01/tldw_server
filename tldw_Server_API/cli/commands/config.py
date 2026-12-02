@@ -8,7 +8,7 @@ from typing import Any
 import click
 from loguru import logger
 
-from tldw_Server_API.cli.utils.config import save_config
+from tldw_Server_API.cli.utils.config import edit_cli_config
 from tldw_Server_API.cli.utils.output import print_config_section, print_error, print_json, print_success
 
 
@@ -76,12 +76,10 @@ def validate_config(ctx):
 @click.option('--type', 'value_type', type=click.Choice(['str', 'int', 'float', 'bool']), default='str')
 @click.pass_context
 def set_config_value(ctx, path, value, value_type):
-    """Set configuration value by path."""
+    """Set a value by path in the selected evaluation YAML file."""
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
-
         # Convert value to appropriate type
         if value_type == 'int':
             value = int(value)
@@ -90,11 +88,8 @@ def set_config_value(ctx, path, value, value_type):
         elif value_type == 'bool':
             value = value.lower() in ('true', '1', 'yes', 'on')
 
-        # Set value in config
-        _set_nested_value(cli_context.config, path, value)
-
-        # Save config
-        save_config(cli_context.config)
+        with edit_cli_config(cli_context.config_path) as document:
+            _set_nested_value(document, path, value)
 
         print_success(f"Configuration updated: {path} = {value}")
 
