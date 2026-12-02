@@ -638,7 +638,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     relationLabel?: string,
     unavailableReason?: string | null
   ) => (
-    <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] leading-none">
+    <span className="mt-0.5 flex flex-wrap items-center gap-1 text-caption">
       {relationLabel ? (
         <span className="rounded bg-surface3 px-1.5 py-0.5 text-text-muted">
           {relationLabel}
@@ -802,7 +802,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         ) : null}
         {loadingDetail && (
           <div
-            className="mb-3 inline-flex w-fit items-center gap-2 rounded border border-border bg-surface2 px-3 py-1.5 text-[12px] text-text-muted"
+            className="mb-3 inline-flex w-fit items-center gap-2 rounded border border-border bg-surface2 px-3 py-1.5 text-caption text-text-muted"
             role="status"
             aria-live="polite"
             data-testid="notes-editor-loading-detail"
@@ -958,7 +958,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             <div
               key={saveIssue.kind}
               ref={saveIssueRef}
-              className={`mt-2 flex flex-wrap items-center gap-2 rounded border px-2 py-2 text-[12px] ${
+              className={`mt-2 flex flex-wrap items-center gap-2 rounded border px-2 py-2 text-caption ${
                 saveIssue.kind === 'error'
                   ? 'border-danger/50 bg-danger/10 text-danger'
                   : 'border-warn/50 bg-warn/10 text-warn'
@@ -1054,7 +1054,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           {offlineStatusText && (
             <Typography.Text
               type={currentOfflineDraft?.syncState === 'conflict' ? 'danger' : 'secondary'}
-              className="block text-[11px] mt-1 text-text-muted"
+              className="block text-caption mt-1 text-text-muted"
               data-testid="notes-offline-sync-status"
             >
               {offlineStatusText}
@@ -1062,7 +1062,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           )}
           {monitoringNotice && (
             <div
-              className={`mt-2 rounded border px-2 py-2 text-[12px] ${monitoringNoticeClasses}`}
+              className={`mt-2 rounded border px-2 py-2 text-caption ${monitoringNoticeClasses}`}
               role="alert"
               aria-live="polite"
               data-testid="notes-monitoring-alert"
@@ -1073,7 +1073,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           )}
           {taskConflictNotice && (
             <div
-              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
+              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-caption text-warn"
               role="alert"
               aria-live="polite"
               data-testid="notes-task-conflict-notice"
@@ -1083,7 +1083,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           )}
           {taskReconciliation?.status === 'incomplete' && (
             <div
-              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
+              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-caption text-warn"
               role="status"
               data-testid="notes-task-reconciliation-warning"
             >
@@ -1177,7 +1177,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           >
             <div className="rounded-lg border border-border bg-surface2 p-3">
               <Typography.Text
-                className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
+                className="text-label uppercase text-text-muted"
                 data-testid="notes-related-heading"
               >
                 {t('option:notesSearch.relatedNotesHeading', {
@@ -1232,7 +1232,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               </div>
               <Typography.Text
                 type="secondary"
-                className="block mt-2 text-[11px] text-text-muted"
+                className="block mt-2 text-caption text-text-muted"
               >
                 {t('option:notesSearch.manualLinksHeading', {
                   defaultValue: 'Manual links'
@@ -1241,7 +1241,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               {noteRelations.manualLinks.length === 0 ? (
                 <Typography.Text
                   type="secondary"
-                  className="block mt-1 text-[12px] text-text-muted"
+                  className="block mt-1 text-caption text-text-muted"
                   data-testid="notes-manual-links-empty"
                 >
                   {t('option:notesSearch.manualLinksEmpty', {
@@ -1304,7 +1304,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               {noteNeighborsLoading ? (
                 <Typography.Text
                   type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
+                  className="block mt-2 text-caption text-text-muted"
                 >
                   {t('option:notesSearch.relatedNotesLoading', {
                     defaultValue: 'Loading related notes...'
@@ -1312,7 +1312,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 </Typography.Text>
               ) : noteNeighborsError ? (
                 <div className="mt-2" data-testid="notes-related-error">
-                  <Typography.Text type="danger" className="text-[12px]">
+                  <Typography.Text type="danger" className="text-caption">
                     {t('option:notesSearch.relatedNotesError', {
                       defaultValue: 'Could not load related notes.'
                     })}
@@ -1321,7 +1321,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     <Button
                       size="small"
                       type="link"
-                      className="ml-1 !px-0 text-[12px]"
+                      className="ml-1 !px-0 text-caption"
                       onClick={onRetryNeighbors}
                       data-testid="notes-related-retry"
                     >
@@ -1334,7 +1334,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               ) : relatedNotes.length === 0 ? (noteRelations.manualLinks.length > 0 ? null : (
                 <Typography.Text
                   type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
+                  className="block mt-2 text-caption text-text-muted"
                   data-testid="notes-related-empty"
                 >
                   {t('option:notesSearch.relatedNotesEmpty', {
@@ -1377,7 +1377,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </div>
             <div className="rounded-lg border border-border bg-surface2 p-3">
               <Typography.Text
-                className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
+                className="text-label uppercase text-text-muted"
                 data-testid="notes-backlinks-heading"
               >
                 {t('option:notesSearch.backlinksHeading', {
@@ -1387,7 +1387,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               {noteNeighborsLoading ? (
                 <Typography.Text
                   type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
+                  className="block mt-2 text-caption text-text-muted"
                 >
                   {t('option:notesSearch.backlinksLoading', {
                     defaultValue: 'Loading backlinks...'
@@ -1396,7 +1396,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               ) : noteNeighborsError ? (
                 <Typography.Text
                   type="danger"
-                  className="block mt-2 text-[12px]"
+                  className="block mt-2 text-caption"
                   data-testid="notes-backlinks-error"
                 >
                   {t('option:notesSearch.backlinksError', {
@@ -1406,7 +1406,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               ) : noteRelations.backlinks.length === 0 ? (
                 <Typography.Text
                   type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
+                  className="block mt-2 text-caption text-text-muted"
                   data-testid="notes-backlinks-empty"
                 >
                   {t('option:notesSearch.backlinksEmpty', {
@@ -1699,7 +1699,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               <div className="h-full flex flex-col">
                 <Typography.Text
                   type="secondary"
-                  className="block text-[11px] mb-2 text-text-muted"
+                  className="block text-caption mb-2 text-text-muted"
                 >
                   {t('option:notesSearch.previewTitle', {
                     defaultValue: 'Preview (Markdown + LaTeX)'
@@ -1729,7 +1729,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             ) : (
               <Typography.Text
                 type="secondary"
-                className="block text-[11px] mt-1 text-text-muted"
+                className="block text-caption mt-1 text-text-muted"
               >
                 {t('option:notesSearch.emptyPreview', {
                   defaultValue:
@@ -1747,7 +1747,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               <div className="flex min-h-0 flex-col">
                 <Typography.Text
                   type="secondary"
-                  className="block text-[11px] mb-2 text-text-muted"
+                  className="block text-caption mb-2 text-text-muted"
                 >
                   {t('option:notesSearch.editModeLabel', {
                     defaultValue: 'Edit'
@@ -1820,7 +1820,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   <>
                     <Typography.Text
                       type="secondary"
-                      className="block text-[11px] mb-2 text-text-muted"
+                      className="block text-caption mb-2 text-text-muted"
                     >
                       {t('option:notesSearch.previewTitle', {
                         defaultValue: 'Preview (Markdown + LaTeX)'
@@ -1850,7 +1850,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 ) : (
                   <Typography.Text
                     type="secondary"
-                    className="block text-[11px] mt-1 text-text-muted"
+                    className="block text-caption mt-1 text-text-muted"
                   >
                     {t('option:notesSearch.emptyPreview', {
                       defaultValue:
@@ -1929,14 +1929,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         <div className="mt-2 border-t border-border pt-2">
           <Typography.Text
             type="secondary"
-            className="text-[11px] text-text-muted"
+            className="text-caption text-text-muted"
             data-testid="notes-editor-metrics"
           >
             {metricSummaryText}
           </Typography.Text>
           <Typography.Text
             type="secondary"
-            className="block text-[11px] text-text-muted mt-1"
+            className="block text-caption text-text-muted mt-1"
             data-testid="notes-editor-provenance"
           >
             {provenanceSummaryText}
@@ -1950,7 +1950,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           {queuedOfflineDraftCount > 0 && (
             <Typography.Text
               type="secondary"
-              className="block text-[11px] text-text-muted mt-1"
+              className="block text-caption text-text-muted mt-1"
               data-testid="notes-editor-offline-queue-meta"
             >
               {t('option:notesSearch.offlineQueueFooterMeta', {
