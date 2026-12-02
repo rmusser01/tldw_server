@@ -115,6 +115,7 @@ class RequestBatcher:
         # Request queues per model
         self.queues: dict[tuple[str, str, str], deque] = {}
         self.processing_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
+        self._direct_requests: set[asyncio.Future[None]] = set()
 
         # Statistics
         self.stats = {
@@ -229,15 +230,21 @@ class RequestBatcher:
             rate_limit_applied = True
 
         if not self.enabled:
-            # Batching disabled, process immediately
-            return await self._process_single(
-                text,
-                model,
-                self._resolve_provider_name(provider, model, config_override),
-                metadata,
-                config_override=config_override,
-                rate_limit_applied=rate_limit_applied,
-            )
+            # Direct calls run in the submitter's task but still own provider resources until they finish.
+            finished = loop.create_future()
+            self._direct_requests.add(finished)
+            try:
+                return await self._process_single(
+                    text,
+                    model,
+                    self._resolve_provider_name(provider, model, config_override),
+                    metadata,
+                    config_override=config_override,
+                    rate_limit_applied=rate_limit_applied,
+                )
+            finally:
+                self._direct_requests.remove(finished)
+                finished.set_result(None)
 
         provider = self._resolve_provider_name(provider, model, config_override)
 
@@ -845,13 +852,13 @@ class RequestBatcher:
                 drain = asyncio.run_coroutine_threadsafe(self.shutdown(), self._loop)
                 await asyncio.wrap_future(drain)
                 return
-            if self.processing_tasks:
+            if self.processing_tasks or self._direct_requests:
                 raise RuntimeError("Cannot drain the embedding batcher while its event loop is stopped")
         self._shutdown_requested = True
         # A cancelled worker may hand queued requests to its successor as it exits.
-        while self.processing_tasks:
-            workers = asyncio.gather(*self.processing_tasks.values(), return_exceptions=True)
-            await asyncio.shield(workers)
+        while self.processing_tasks or self._direct_requests:
+            pending = asyncio.gather(*self.processing_tasks.values(), *self._direct_requests, return_exceptions=True)
+            await asyncio.shield(pending)
         self.cleanup_empty_queues()
 
         logger.info("Request batcher shutdown complete")
