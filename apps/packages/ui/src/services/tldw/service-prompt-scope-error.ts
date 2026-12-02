@@ -114,9 +114,11 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/agent-orchestration\/tasks\/[1-9][0-9]*$/.test(pathname) ||
     pathname === "/api/v1/acp/sessions"
   )) return true
+  if (/^\/api\/v1\/chat\/completions\/media\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "POST"
   if (requestMethod === "POST" && [
     "/api/v1/research-workspace/artifacts/generate", "/api/v1/quizzes/generate",
     "/api/v1/slides/generate/from-media", "/api/v1/audio/speech", "/api/v1/translate",
+    "/api/v1/buddies/import-preview", "/api/v1/buddies/import",
   ].includes(pathname)) return true
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs$/.test(pathname)) return requestMethod === "POST"
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"

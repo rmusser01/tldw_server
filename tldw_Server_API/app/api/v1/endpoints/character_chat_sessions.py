@@ -62,16 +62,12 @@ from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
     enforce_llm_quota,
     enforce_llm_quota_if_the_router_was_refused,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
-from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationScopeParams,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_import_schemas import ChatImportRequest
-from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     AssistantOverlaySettings,
     AuthorNoteInfoResponse,
@@ -103,20 +99,22 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     PresetUpdate,
     PromptPreviewResponse,
 )
+from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.workspace_chat_startup_schemas import (
     STARTUP_IDEMPOTENCY_KEY_PATTERN,
     WorkspaceChatStartupRequest,
 )
+from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _complete_message_images,
     _detect_image_mime_type,
     format_message_content,
     message_image_pixel_count,
-    read_messages_with_images,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -155,14 +153,32 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_default_author_note as _extract_character_default_author_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_memory_note as _extract_character_memory_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _inject_author_note_from_settings as _inject_author_note_from_settings,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_at_depth as _insert_author_note_at_depth,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_message as _insert_author_note_message,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_memory_scope as _normalize_memory_scope,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_note_text as _normalize_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_position as _resolve_author_note_position,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_text as _resolve_author_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     inject_character_memory_rows,
     insert_character_greeting,
 )
@@ -189,6 +205,20 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 MAX_STREAM_PERSIST_USAGE_BYTES = 4_096
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.constants as _constants
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.LLM_Calls.routing as _routing
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Utils.common as _common
+import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
 from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     CharacterEmoteEvent,
     append_character_emote_prompt_instruction,
@@ -295,20 +325,6 @@ from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentitySer
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 from .llm_providers import get_configured_providers
-import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Character_Chat.constants as _constants
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
-import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.LLM_Calls.routing as _routing
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Utils.common as _common
-import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
-import tldw_Server_API.app.core.config as _config
 
 _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     ChatAPIError,
