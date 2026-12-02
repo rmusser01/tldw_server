@@ -66,6 +66,10 @@ Dictionaries support include semantics through `included_dictionary_ids` (API-le
 
 This allows a base dictionary plus specialized overlays without duplicating entries.
 
+For an ordered preview, send `dictionary_ids` to `POST /api/v1/chat/dictionaries/process`. An explicit `token_budget` limits the size of the evolving text across all selected dictionaries. A replacement that reaches the limit exactly can succeed. If a replacement would exceed the limit, processing stops and returns the text from before that replacement. Unmatched input passes through unchanged, even if it already exceeds the limit.
+
+When the request omits `token_budget`, each dictionary uses its configured default, including applicable defaults from its included dictionaries. Activity records show the effective limit for each pass.
+
 ## Version History and Revert
 
 Version snapshots are stored for dictionary lifecycle actions (create/update/import/reorder/clone/revert). You can:
@@ -80,4 +84,3 @@ Revert restores dictionary metadata and entries from that revision.
 
 - Use `JSON` export/import for full fidelity (metadata + advanced entry fields).
 - Markdown export is useful for human-readable sharing but may not preserve every advanced field with the same fidelity as JSON.
-

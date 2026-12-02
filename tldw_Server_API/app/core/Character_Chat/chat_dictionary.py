@@ -503,6 +503,7 @@ def process_dictionary_entries(
     token_budget: Optional[int],
     count_tokens: Callable[[str], int],
     on_replacement: Optional[Callable[[ChatDictionaryEntry, int], None]] = None,
+    reject_over_budget: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Apply the existing iterative replacement loop to detached entry objects."""
     if len(text) > MAX_CHAT_DICTIONARY_TEXT_LENGTH:
@@ -525,14 +526,16 @@ def process_dictionary_entries(
                 finally:
                     entry.max_replacements = original_max
                 if count > 0:
-                    text = new_text
-                    iteration_replacements += count
-                    stats["replacements"] += count
-                    if entry.entry_id not in stats["entries_used"]:
-                        stats["entries_used"].append(entry.entry_id)
-                    if on_replacement is not None:
-                        on_replacement(entry, count)
-                    if token_budget and count_tokens(text) > token_budget:
+                    over_budget = bool(token_budget) and count_tokens(new_text) > token_budget
+                    if not (over_budget and reject_over_budget):
+                        text = new_text
+                        iteration_replacements += count
+                        stats["replacements"] += count
+                        if entry.entry_id not in stats["entries_used"]:
+                            stats["entries_used"].append(entry.entry_id)
+                        if on_replacement is not None:
+                            on_replacement(entry, count)
+                    if over_budget:
                         warnings.warn(
                             f"Token budget ({token_budget}) exceeded after {stats['replacements']} replacements",
                             TokenBudgetExceededWarning, stacklevel=2,
@@ -3213,6 +3216,8 @@ class ChatDictionaryService:
         max_iterations: int = 5,
         token_budget: Optional[int] = None,
         return_stats: bool = False,
+        *,
+        reject_over_budget: bool = False,
         **kwargs,
     ) -> Union[str, tuple[str, dict[str, Any]]]:
         """
@@ -3224,6 +3229,7 @@ class ChatDictionaryService:
             group: Optional group filter
             max_iterations: Maximum processing iterations
             token_budget: Optional token limit (alias: max_tokens)
+            reject_over_budget: Stop before applying a replacement that would exceed the limit.
 
         Returns:
             - When return_stats=True: a tuple of (processed_text, stats_dict)
@@ -3305,6 +3311,7 @@ class ChatDictionaryService:
         text, stats = process_dictionary_entries(
             text, entries, max_iterations=max_iterations, token_budget=effective_token_budget,
             count_tokens=self.count_tokens, on_replacement=track_replacement,
+            reject_over_budget=reject_over_budget,
         )
         self._record_entry_usage_counts(entry_usage_increments)
         self._record_transform_activity_snapshot(
