@@ -1,5 +1,5 @@
 ---
-id: TASK-15790
+id: TASK-15928
 title: Save Research Workspace selection using the reconciled server source IDs
 status: Done
 labels:
@@ -29,6 +29,7 @@ A local source can have a different ID from an existing server row for the same 
 Historical TASK-15723.212 belongs to #3732. On dev 99bb66c1ae, a production reconciliation against SQLite observed server-22 selected at version 1, zero creates, no errors and an outgoing [local-11], leaving server-22 unselected at version 2. TASK-478.4 addresses existing selection/status rules but does not cover aliases. Checked all 147 open PRs and every changed file; exact heads #3509, #3159, #3071 and #3020 all still submitted the original IDs. ADR required: no. This uses the existing workspace source identity, media deduplication and owner-scoped selection API. Plan: extend helper and mounted tests first, translate alias IDs at the reconcile boundary, verify real persistence and publish independently.
 Six permanent regressions failed before the fix. The final Research Workspace and client run passed all 1,461 tests across 77 files, including 91 tests across the three directly affected files. Three mounted workbench and real WebUI client cases against the FastAPI router with isolated SQLite verified the existing server-22 stayed selected at revision 1 with zero creates or selection writes, switching selected only server-22, and intentional clearing sent an empty array. The unpatched persistence case sent local-11 and cleared server-22 at revision 2. Three existing source endpoint tests and four task-format checks also passed. Scoped TypeScript passed. ESLint had zero errors and the same five existing test-fixture warnings as dev. Bandit found no applicable Python files in the changed TypeScript scope. Public, storage and permission contracts are unchanged.
 Implementation fd66edde1897aeb5390495de2accf84b59d5179c was published against dev in PR #3797. The original audit finding is TASK-15723.212 in PR #3732.
+PR #3797 was originally filed as TASK-15790. Renumbered to TASK-15928 during integration because dev already uses TASK-15790 for a separate merge-queue CI task.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
