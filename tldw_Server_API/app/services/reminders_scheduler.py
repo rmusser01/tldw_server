@@ -24,11 +24,12 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services.recurring_schedule_inventory import local_schedule_stores
 
 REMINDERS_DOMAIN = "notifications"
 REMINDER_JOB_TYPE = "reminder_due"
@@ -42,6 +43,7 @@ _NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
+_STORE_READ_ERRORS = (*_NONCRITICAL_EXCEPTIONS, DatabaseError)
 
 
 def reminders_jobs_queue() -> str:
@@ -144,26 +146,15 @@ class _RemindersScheduler:
             self._db_cache[user_id] = CollectionsDatabase.for_user(user_id)
         return self._db_cache[user_id]
 
-    def _enumerate_user_ids(self) -> set[int]:
-        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
-
-        user_ids: set[int] = set()
-        try:
-            base = DatabasePaths.get_user_db_base_dir()
-            user_ids.update(enumerate_user_ids_cached(base))
-        except _NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Reminders scheduler: failed to enumerate user dirs: {}", exc)
-        with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-            user_ids.add(int(core_settings.get("SINGLE_USER_FIXED_ID", 1)))
-        return user_ids
-
     async def _load_all(self) -> None:
         loaded = 0
-        for uid in sorted(self._enumerate_user_ids()):
+        inventory = local_schedule_stores(core_settings.get("SINGLE_USER_FIXED_ID", 1))
+        for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=False)
-            except _NONCRITICAL_EXCEPTIONS:
-                rows = []
+            except _STORE_READ_ERRORS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
+                continue
             for task in rows:
                 if task.enabled:
                     self._add_job(task, uid)
@@ -175,20 +166,25 @@ class _RemindersScheduler:
         if not self._aps:
             return
         desired: set[str] = set()
-        for uid in sorted(self._enumerate_user_ids()):
+        inventory = local_schedule_stores(core_settings.get("SINGLE_USER_FIXED_ID", 1))
+        for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=True)
-            except _NONCRITICAL_EXCEPTIONS:
-                rows = []
+            except _STORE_READ_ERRORS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
+                inventory.failed_reads.add(uid)
+                continue
             for task in rows:
                 if task.enabled:
                     desired.add(task.id)
                     self._add_job(task, uid)
         try:
-            current_ids = {job.id for job in (self._aps.get_jobs() or [])}
-            for stale_id in list(current_ids - desired):
+            for job in self._aps.get_jobs():
+                owner = job.args[1] if len(job.args) > 1 else None
+                if job.id in desired or not inventory.can_remove_missing(owner):
+                    continue
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                    self._aps.remove_job(stale_id)
+                    self._aps.remove_job(job.id)
         except _NONCRITICAL_EXCEPTIONS:
             pass
 
