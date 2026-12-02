@@ -4,6 +4,7 @@
 # Imports
 import asyncio
 from pathlib import Path
+from threading import Event
 from typing import Any, Optional
 
 #
@@ -11,6 +12,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils
+from tldw_Server_API.app.core.Local_LLM.huggingface_model_store import default_directory, installed_model, publish_model
 from tldw_Server_API.app.core.Local_LLM.LLM_Base_Handler import BaseLLMHandler
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import (
     InferenceError,
@@ -107,24 +109,30 @@ class HuggingFaceHandler(BaseLLMHandler):
     def _cache_key(self, model_name_or_path: str, quantization_config: Optional[dict]) -> tuple:
         return (model_name_or_path, self._freeze_config(quantization_config))
 
-    def _resolve_model_dir(self, model_name_or_path: str) -> Path | None:
-        candidate = Path(model_name_or_path).expanduser()
-        if candidate.is_dir():
-            try:
-                resolved = candidate.resolve()
-            except (OSError, RuntimeError, ValueError):
-                return None
-            if self._is_path_allowed(resolved) and (resolved / "config.json").exists():
-                return resolved
-            return None
-
-        local_model_path = (self.models_dir / model_name_or_path).expanduser()
+    def _legacy_tokenizer_available(self, directory: Path) -> bool:
+        """Recognize unusual legacy vocabularies with the same offline tokenizer used for inference."""
         try:
-            resolved_local = local_model_path.resolve()
-        except (OSError, RuntimeError, ValueError):
-            return None
-        if self._is_path_allowed(resolved_local) and (resolved_local / "config.json").exists():
-            return resolved_local
+            _, _, tokenizer, _, _ = self._ensure_hf_dependencies()
+            tokenizer.from_pretrained(directory, local_files_only=True)
+        except (OSError, ValueError, RuntimeError, TypeError, ImportError, InferenceError):
+            return False
+        return True
+
+    def _resolve_model_dir(self, model_name_or_path: str | Path) -> Path | None:
+        model_name_or_path = str(model_name_or_path)
+        candidate = Path(model_name_or_path).expanduser()
+        explicit_path = candidate.is_absolute() or model_name_or_path.startswith(("./", "../", "~/"))
+        if not explicit_path:
+            managed = default_directory(self.models_dir, model_name_or_path)
+            if self._is_path_allowed(managed) and installed_model(managed) == (True, model_name_or_path):
+                return managed.resolve()
+        directory = candidate if candidate.is_absolute() or candidate.is_dir() else self.models_dir / candidate
+        if self._is_path_allowed(directory):
+            resolved = directory.resolve()
+            ready, source = installed_model(resolved, self._legacy_tokenizer_available)
+            qualified_name = not explicit_path and model_name_or_path.count("/") == 1
+            if ready and (not qualified_name or source == model_name_or_path):
+                return resolved
         return None
 
     def _enforce_cache_limit(self) -> None:
@@ -139,62 +147,57 @@ class HuggingFaceHandler(BaseLLMHandler):
 
     async def list_models(self) -> list[str]:
         """Lists locally available Hugging Face models (directories in models_dir)."""
-        if not self.models_dir.exists():
-            return []
-        return await asyncio.to_thread(
-            lambda: [d.name for d in self.models_dir.iterdir() if d.is_dir()]
-        )
+        def _list() -> list[str]:
+            sources = set()
+            local = []
+            for directory in self.models_dir.iterdir():
+                if not directory.is_dir() or not self._is_path_allowed(directory):
+                    continue
+                ready, source = installed_model(directory.resolve(), self._legacy_tokenizer_available)
+                if ready and source and directory == default_directory(self.models_dir, source):
+                    sources.add(source)
+                elif ready:
+                    local.append(directory)
+            names = [str(directory.resolve()) if directory.name in sources else directory.name for directory in local]
+            return sorted([*sources, *names])
+
+        return await asyncio.to_thread(_list) if self.models_dir.exists() else []
 
     async def is_model_available(self, model_name: str) -> bool:
-        """Checks if a model is available locally (either as a full path or in models_dir)."""
-        return self._resolve_model_dir(model_name) is not None
-
+        """Check for a complete local installation through its source or allowed path."""
+        return await asyncio.to_thread(self._resolve_model_dir, model_name) is not None
 
     async def download_model(self, model_identifier: str, save_directory: Optional[str] = None) -> str:
-        """
-        Downloads a model and tokenizer from Hugging Face Hub.
-        model_identifier: Hugging Face model ID (e.g., 'gpt2' or 'meta-llama/Meta-Llama-3-8B-Instruct')
-        save_directory: Optional directory name (within self.models_dir) to save the model.
-                        If None, uses the last part of model_identifier.
-        """
-        if save_directory:
-            candidate = Path(save_directory)
-            model_save_path = candidate if candidate.is_absolute() else (self.models_dir / candidate)
-        else:
-            model_save_path = self.models_dir / model_identifier.split('/')[-1]
-
-        if not self._is_path_allowed(model_save_path):
+        """Install a complete model and tokenizer, preserving pre-existing destination content."""
+        if not model_identifier.strip():
+            raise ModelDownloadError("A Hugging Face model identifier is required.")
+        destination = (
+            self.models_dir / Path(save_directory).expanduser()
+            if save_directory else default_directory(self.models_dir, model_identifier)
+        )
+        if not self._is_path_allowed(destination) or not self._is_path_allowed(destination.parent):
             raise ModelDownloadError("Model save path must resolve under allowed directories.")
-
-        if model_save_path.exists() and (model_save_path / "config.json").exists():
-            self.logger.info(f"Model '{model_identifier}' already downloaded at {model_save_path}")
-            return str(model_save_path)
-
-        model_save_path.parent.mkdir(parents=True, exist_ok=True)
-        model_save_path.mkdir(parents=True, exist_ok=True)
-        self.logger.info(f"Downloading model '{model_identifier}' to {model_save_path}...")
-        _, auto_model_cls, auto_tokenizer_cls, _, _ = self._ensure_hf_dependencies()
-
+        cancelled = Event()
+        task = asyncio.create_task(asyncio.to_thread(
+            publish_model, model_identifier, destination, cancelled, self._ensure_hf_dependencies
+        ))
         try:
-            # Running in a separate thread to avoid blocking asyncio event loop
-            def _download():
-                tokenizer = auto_tokenizer_cls.from_pretrained(model_identifier)
-                model = auto_model_cls.from_pretrained(model_identifier) # Add quantization here if desired globally
-                tokenizer.save_pretrained(model_save_path)
-                model.save_pretrained(model_save_path)
-
-            await asyncio.to_thread(_download)
-            self.logger.info(f"Successfully downloaded model '{model_identifier}' to {model_save_path}")
-            return str(model_save_path)
-        except Exception as e:
-            self.logger.exception(f"Failed to download model '{model_identifier}': {e}")
-            if model_save_path.exists(): # Attempt to clean up partial download
-                 try:
-                    import shutil
-                    await asyncio.to_thread(shutil.rmtree, model_save_path, ignore_errors=False)
-                 except Exception as e_clean:
-                    self.logger.exception(f"Failed to cleanup partial download at {model_save_path}: {e_clean}")
-            raise ModelDownloadError(f"Failed to download model '{model_identifier}': {e}") from e
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled.set()
+            # Native provider calls cannot be interrupted. The worker owns its stage and lock until it drains.
+            drained = asyncio.gather(task, return_exceptions=True)
+            while not drained.done():
+                try:
+                    await asyncio.shield(drained)
+                except asyncio.CancelledError:
+                    continue
+            raise
+        except (ModelDownloadError, InferenceError):
+            raise
+        except Exception as exc:
+            self.logger.warning("Local Hugging Face model installation failed ({})", type(exc).__name__)
+            raise ModelDownloadError(f"Failed to download model '{model_identifier}'.") from exc
 
     def _get_torch_dtype(self, dtype_str: Optional[str], torch_module: Any = None):
         if torch_module is None:
@@ -219,7 +222,7 @@ class HuggingFaceHandler(BaseLLMHandler):
         if cache_key in self.loaded_models:
             return self.loaded_models[cache_key]
 
-        actual_path = self._resolve_model_dir(model_name_or_path)
+        actual_path = await asyncio.to_thread(self._resolve_model_dir, model_name_or_path)
         if actual_path is None:
             raise ModelNotFoundError("Model directory was not found under allowed HuggingFace model paths.")
 
