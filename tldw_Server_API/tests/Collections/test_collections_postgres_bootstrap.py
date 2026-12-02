@@ -19,6 +19,34 @@ def collections_backend(pg_database_config):
         backend.get_pool().close_all()
 
 
+def test_reading_import_receipt_commits_with_tags_on_one_postgres_connection(collections_backend):
+    """A rolled-back import leaves no rows; a committed reply can be replayed without replacing later tags."""
+    from tldw_Server_API.app.core.Collections.reading_importers import parse_instapaper_export
+    from tldw_Server_API.app.core.Collections.reading_service import ReadingImportService
+
+    db = CollectionsDatabase.from_backend("1", collections_backend)
+    importer = ReadingImportService(collections=db, normalize_url=lambda url, source: url)
+    items = parse_instapaper_export(b"URL,Title,Tags\nhttps://example.com/a,Book,red\n")
+
+    def apply(connection):
+        result = importer.import_items(items=items, merge_tags=False, connection=connection)
+        return {"imported": result.imported, "updated": result.updated}
+
+    def interrupt(connection):
+        apply(connection)
+        raise OSError("simulated storage interruption")
+
+    with pytest.raises(OSError, match="simulated storage"):
+        db.apply_reading_import_once("job-a", interrupt)
+    assert db.get_content_item_by_url(items[0].url) is None  # nosec B101
+    assert db.apply_reading_import_once("job-a", apply) == {"imported": 1, "updated": 0}  # nosec B101
+    row = db.get_content_item_by_url(items[0].url)
+    assert row.tags == ["red"]  # nosec B101
+    db.update_content_item(row.id, tags=["edited"])
+    assert db.apply_reading_import_once("job-a", apply) == {"imported": 1, "updated": 0}  # nosec B101
+    assert db.get_content_item(row.id).tags == ["edited"]  # nosec B101
+
+
 def test_fresh_and_repeated_postgres_collections_schema_preserve_content(collections_backend):
     """Fresh and explicit repeated bootstrap must keep usable canonical tables."""
     db = CollectionsDatabase.from_backend("1", collections_backend)
