@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _flatten_params,
 )
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 # File categories (used for file_category field)
 FILE_CATEGORY_TTS_AUDIO = "tts_audio"
@@ -140,6 +141,15 @@ class AuthnzGeneratedFilesRepo:
         """Detect whether the current AuthNZ backend is PostgreSQL."""
         return getattr(self.db_pool, "pool", None) is not None
 
+    def _expiry_parameter(self, expires_at: datetime | None) -> datetime | str | None:
+        """Bind UTC as a native timezone-free timestamp on PostgreSQL and ISO text on SQLite."""
+        if expires_at is None:
+            return None
+        instant = parse_iso_utc(expires_at)
+        if instant is None:
+            raise ValueError("Invalid generated-file expiry")
+        return instant.replace(tzinfo=None) if self._is_postgres() else instant.isoformat()
+
     @contextlib.asynccontextmanager
     async def vn_item_transaction(
         self, *, user_id: int, source_ref: str,
@@ -226,6 +236,7 @@ class AuthnzGeneratedFilesRepo:
         is_transient: bool = False,
         expires_at: datetime | None = None,
         retention_policy: str = RETENTION_POLICY_USER_DEFAULT,
+        file_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Create a new generated file record.
@@ -252,7 +263,7 @@ class AuthnzGeneratedFilesRepo:
         Returns:
             Created file record as dict
         """
-        file_uuid = str(uuid_module.uuid4())
+        file_uuid = file_uuid or str(uuid_module.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
         tags_json = json.dumps(tags) if tags else None
 
@@ -286,7 +297,7 @@ class AuthnzGeneratedFilesRepo:
                         file_uuid, user_id, org_id, team_id, filename, original_filename,
                         storage_path, mime_type, file_size_bytes, checksum,
                         file_category, source_feature, source_ref, folder_tag, tags_json,
-                        is_transient, expires_at, retention_policy,
+                        is_transient, self._expiry_parameter(expires_at), retention_policy,
                     )
                     return self._normalize_record(row)
                 else:
@@ -305,7 +316,7 @@ class AuthnzGeneratedFilesRepo:
                             file_uuid, user_id, org_id, team_id, filename, original_filename,
                             storage_path, mime_type, file_size_bytes, checksum,
                             file_category, source_feature, source_ref, folder_tag, tags_json,
-                            1 if is_transient else 0, expires_at.isoformat() if expires_at else None,
+                            1 if is_transient else 0, self._expiry_parameter(expires_at),
                             retention_policy, now_iso, now_iso,
                         ),
                     )
