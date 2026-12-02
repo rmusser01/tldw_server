@@ -49,6 +49,22 @@ class MetricData:
     description: str = ""
 
 
+
+def _sanitize_label(value: str, *, max_len: int = 32) -> str:
+    """Bucket a free-form label value to bounded cardinality.
+
+    Lowercase, keep alphanumerics/underscore, truncate; collapse empties to
+    'other'. Values like exception messages never become metric keys verbatim.
+    """
+    # Lowercase; non-alphanumerics -> underscore; digits collapsed (numeric
+    # variation is the dominant cardinality source in driver strings);
+    # repeated underscores squeezed; truncated.
+    cleaned = "".join(ch if (ch.isalpha() or ch == "_") else "_" for ch in str(value).lower())
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    cleaned = cleaned.strip("_")[:max_len]
+    return cleaned or "other"
+
 class MetricsCollector:
     """
     Centralized metrics collection for MCP.
@@ -89,6 +105,9 @@ class MetricsCollector:
 
         # Internal metrics storage
         self._metrics: dict[str, deque] = defaultdict(lambda: deque(maxlen=1000))
+        # Label-value sanitization: free-form driver/WS strings become dict
+        # keys below; unbounded values (errors, close reasons) are bucketed.
+        self._MAX_METRIC_KEYS = 512
         self._metric_definitions: dict[str, MetricData] = {}
 
         # Prometheus metrics (if available)
@@ -351,14 +370,15 @@ class MetricsCollector:
 
     def record_connection_error(self, connection_type: str, error: str):
         """Record a connection error"""
-        # Internal metrics
+        safe_type = _sanitize_label(connection_type)
+        # Internal metrics (error text stays a label VALUE, never a key)
         metric = MetricData(
-            name=f"connection_error_{connection_type}",
+            name=f"connection_error_{safe_type}",
             type=MetricType.COUNTER,
             value=1,
-            labels={"type": connection_type, "error": error}
+            labels={"type": safe_type, "error": _sanitize_label(error, max_len=64)}
         )
-        self._metrics[f"connection_error_{connection_type}"].append(metric)
+        self._metrics[f"connection_error_{safe_type}"].append(metric)
 
         # Prometheus metrics
         if self.enable_prometheus:
@@ -369,13 +389,14 @@ class MetricsCollector:
 
     def record_ws_session_closure(self, reason: str):
         """Record a WS session closure (e.g., idle, session_rate)."""
+        safe_reason = _sanitize_label(reason)
         metric = MetricData(
-            name=f"ws_session_closure_{reason}",
+            name=f"ws_session_closure_{safe_reason}",
             type=MetricType.COUNTER,
             value=1,
-            labels={"reason": reason}
+            labels={"reason": safe_reason}
         )
-        self._metrics[f"ws_session_closure_{reason}"].append(metric)
+        self._metrics[f"ws_session_closure_{safe_reason}"].append(metric)
         if self.enable_prometheus:
             self.ws_session_closures.labels(reason=reason).inc()
 

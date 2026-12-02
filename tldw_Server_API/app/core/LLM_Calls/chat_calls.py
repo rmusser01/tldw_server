@@ -314,12 +314,18 @@ def get_openai_embeddings_batch(
     # Resolve OpenAI API base URL using shared helper
     api_base = _resolve_openai_api_base(openai_cfg)
     api_url = api_base.rstrip('/') + '/embeddings'
+    # OpenAI caps embedding input arrays (2048 items / 300k tokens); split at
+    # 2048 items so large ingests succeed instead of hard-failing with a 400.
+    _EMBEDDING_INPUT_CAP = 2048
+    timeout = _safe_cast(openai_cfg.get('api_timeout'), float, 90.0)
+    session = create_session_with_retries(total=1)
     try:
-        logging.debug(f"OpenAI Embeddings (batch): Posting batch request of {len(texts)} items to API: {api_url}")
-        session = create_session_with_retries(total=1)
-        timeout = _safe_cast(openai_cfg.get('api_timeout'), float, 90.0)
-        try:
-            response = session.post(api_url, headers=headers, json=request_data, timeout=timeout)
+        all_embeddings: list = []
+        for chunk_start in range(0, len(texts), _EMBEDDING_INPUT_CAP):
+            chunk_request = dict(request_data)
+            chunk_request["input"] = texts[chunk_start:chunk_start + _EMBEDDING_INPUT_CAP]
+            logging.debug(f"OpenAI Embeddings (batch): Posting batch request of {len(chunk_request['input'])} items to API: {api_url}")
+            response = session.post(api_url, headers=headers, json=chunk_request, timeout=timeout)
             logging.debug(f"OpenAI Embeddings (batch): API response status: {response.status_code}")
 
             response.raise_for_status()  # Raises HTTPError for bad responses (4xx or 5xx)
@@ -327,10 +333,11 @@ def get_openai_embeddings_batch(
             response_data = response.json()
 
             if 'data' in response_data and isinstance(response_data['data'], list):
+                chunk_texts = chunk_request["input"]
                 # Ensure the number of embeddings matches the number of input texts
-                if len(response_data['data']) != len(texts):
+                if len(response_data['data']) != len(chunk_texts):
                     logging.error(
-                        f"OpenAI Embeddings (batch): Mismatch in count. Input: {len(texts)}, Output: {len(response_data['data'])}")
+                        f"OpenAI Embeddings (batch): Mismatch in count. Input: {len(chunk_texts)}, Output: {len(response_data['data'])}")
                     raise ValueError(
                         "OpenAI Embeddings (batch): API returned a different number of embeddings than texts provided.")
 
@@ -341,7 +348,7 @@ def get_openai_embeddings_batch(
                     if isinstance(item, dict) and 'index' in item
                 ]
                 if indexed_items:
-                    expected_indices = set(range(len(texts)))
+                    expected_indices = set(range(len(chunk_texts)))
                     if (
                         len(indexed_items) != len(response_items)
                         or any(isinstance(index, bool) or not isinstance(index, int) for index in indexed_items)
@@ -361,13 +368,13 @@ def get_openai_embeddings_batch(
                         raise ValueError("OpenAI Embeddings (batch): API response contained malformed embedding data.")
 
                 logging.debug(f"OpenAI Embeddings (batch): {len(embeddings_list)} embeddings retrieved successfully.")
-                return embeddings_list
+                all_embeddings.extend(embeddings_list)
             else:
                 logging.warning(
                     f"OpenAI Embeddings (batch): 'data' field not found or not a list in response: {response_data}")
                 raise ValueError("OpenAI Embeddings (batch): 'data' field not available or malformed in the API response.")
-        finally:
-            session.close()
+        logging.debug(f"OpenAI Embeddings (batch): {len(all_embeddings)} total embeddings across sub-batches.")
+        return all_embeddings
 
     except Exception as e:
         if is_http_status_error(e):
@@ -392,3 +399,5 @@ def get_openai_embeddings_batch(
             raise
         logging.error(f"OpenAI Embeddings (batch): Unexpected error: {str(e)}", exc_info=True)
         raise ValueError(f"OpenAI Embeddings (batch): Unexpected error occurred: {str(e)}") from e
+    finally:
+        session.close()

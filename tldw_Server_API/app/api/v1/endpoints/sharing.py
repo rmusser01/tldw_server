@@ -9,6 +9,7 @@ creating share links (tokens), and admin management.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -1787,22 +1788,48 @@ async def shared_with_me(
             from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
 
             owner_ids = {item.owner_user_id for item in items}
-            owner_dbs: dict[int, Any] = {}
-            for oid in owner_ids:
+
+            async def _open_owner_db(oid: int) -> tuple[int, Any | None]:
                 try:
-                    owner_dbs[oid] = await get_chacha_db_for_owner(oid)
+                    return oid, await get_chacha_db_for_owner(oid)
                 except Exception:
                     logger.debug("Skipping shared workspace name preload")
+                    return oid, None
+
+            owner_dbs: dict[int, Any] = {
+                oid: db
+                for oid, db in await asyncio.gather(*[_open_owner_db(oid) for oid in owner_ids])
+                if db is not None
+            }
+
+            # Batched workspace-name resolution per owner (one IN query each).
+            workspace_names: dict[tuple[int, str], str] = {}
+            workspace_ids_by_owner: dict[int, set[str]] = {}
+            for item in items:
+                workspace_ids_by_owner.setdefault(item.owner_user_id, set()).add(item.workspace_id)
+            for oid, db in owner_dbs.items():
+                ids = sorted(workspace_ids_by_owner.get(oid, ()))
+                if not ids:
+                    continue
+                try:
+                    if hasattr(db, "get_workspaces_by_ids"):
+                        for row in db.get_workspaces_by_ids(ids):
+                            if row.get("name"):
+                                workspace_names[(oid, str(row.get("id")))] = row["name"]
+                    else:
+                        # Key by the REQUESTED id: minimal fakes may return
+                        # rows without their own "id" field.
+                        for wid in ids:
+                            row = db.get_workspace(wid)
+                            if row and row.get("name"):
+                                workspace_names[(oid, str(wid))] = row["name"]
+                except Exception:
+                    logger.debug("Failed to resolve shared workspace name")
 
             for item in items:
-                db = owner_dbs.get(item.owner_user_id)
-                if db:
-                    try:
-                        ws = db.get_workspace(item.workspace_id)
-                        if ws:
-                            item.workspace_name = ws.get("name")
-                    except Exception:
-                        logger.debug("Failed to resolve shared workspace name")
+                name = workspace_names.get((item.owner_user_id, str(item.workspace_id)))
+                if name:
+                    item.workspace_name = name
         except Exception:
             logger.debug("Shared workspace name population skipped")
 

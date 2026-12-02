@@ -322,14 +322,40 @@ class SemanticCache:
             best_key = None
             best_similarity = 0.0
 
-            for key, cached_embedding in self._embeddings.items():
-                similarity = self._compute_similarity(embedding, cached_embedding)
+            if len(self._embeddings) >= 8:
+                # Vectorized scan: embeddings are unit-normalized at insert
+                # (see get_embedding/_normalize), so a stacked matrix-vector
+                # product is the cosine similarity — one BLAS call instead of
+                # per-entry norm computations.
+                try:
+                    keys = list(self._embeddings.keys())
+                    matrix = np.stack([self._embeddings[k] for k in keys])
+                    query_norm = np.linalg.norm(embedding)
+                    if query_norm > 0:
+                        sims = (matrix @ embedding) / (query_norm * np.linalg.norm(matrix, axis=1))
+                    else:
+                        sims = np.zeros(len(keys))
+                    valid_order = np.argsort(sims)[::-1]  # best first
+                    for idx in valid_order:
+                        sim = float(sims[idx])
+                        if sim < self.similarity_threshold:
+                            break
+                        key = keys[idx]
+                        if sim > best_similarity and key in self._cache and not self._cache[key].is_expired():
+                            best_similarity = sim
+                            best_key = key
+                            break  # best-first order: first valid >= threshold wins
+                except (ValueError, TypeError):
+                    best_key = None  # fall through to the loop below
+            if best_key is None:
+                for key, cached_embedding in self._embeddings.items():
+                    similarity = self._compute_similarity(embedding, cached_embedding)
 
-                if similarity > best_similarity and similarity >= self.similarity_threshold:
-                    # Check if entry is still valid
-                    if key in self._cache and not self._cache[key].is_expired():
-                        best_similarity = similarity
-                        best_key = key
+                    if similarity > best_similarity and similarity >= self.similarity_threshold:
+                        # Check if entry is still valid
+                        if key in self._cache and not self._cache[key].is_expired():
+                            best_similarity = similarity
+                            best_key = key
 
             if best_key:
                 entry = self._cache.get(best_key)

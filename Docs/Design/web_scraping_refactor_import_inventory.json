@@ -457,6 +457,22 @@
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_router_backend_selection.py",
         "target_name": "Article_Extractor_Lib"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "convert_to_markdown",
+        "line": 44,
+        "module": "tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib",
+        "path": "tldw_Server_API/tests/test_b6_ingestion_builders.py",
+        "target_name": "Article_Extractor_Lib"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "Article_Extractor_Lib",
+        "line": 19,
+        "module": "tldw_Server_API.app.core.Web_Scraping",
+        "path": "tldw_Server_API/tests/test_b6_stage57.py",
+        "target_name": "Article_Extractor_Lib"
       }
     ],
     "WebSearch_APIs": [
@@ -535,7 +551,7 @@
       {
         "import_kind": "from",
         "imported_name": "search_discussions",
-        "line": 3265,
+        "line": 3277,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py",
         "target_name": "WebSearch_APIs"
@@ -543,7 +559,7 @@
       {
         "import_kind": "from",
         "imported_name": "perform_websearch",
-        "line": 3294,
+        "line": 3306,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py",
         "target_name": "WebSearch_APIs"
@@ -551,7 +567,7 @@
       {
         "import_kind": "from",
         "imported_name": "process_web_search_results",
-        "line": 3294,
+        "line": 3306,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py",
         "target_name": "WebSearch_APIs"

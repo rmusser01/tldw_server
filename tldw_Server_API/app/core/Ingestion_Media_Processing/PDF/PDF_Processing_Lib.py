@@ -314,10 +314,10 @@ def extract_text_and_format_from_pdf(pdf_path):
         log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
         start_time = datetime.now()
 
-        markdown_text = ""
+        markdown_parts: list[str] = []
         with pymupdf.open(pdf_path) as doc:
             for page_num, page in enumerate(doc, 1):
-                markdown_text += f"## Page {page_num}\n\n"
+                markdown_parts.append(f"## Page {page_num}\n\n")
                 blocks = page.get_text("dict")["blocks"]
                 current_paragraph = ""
                 for block in blocks:
@@ -357,13 +357,14 @@ def extract_text_and_format_from_pdf(pdf_path):
                         if current_paragraph:
                             # Remove extra spaces
                             current_paragraph = re.sub(r'\s+', ' ', current_paragraph).strip()
-                            markdown_text += current_paragraph + "\n\n"
+                            markdown_parts.append(current_paragraph + "\n\n")
                             current_paragraph = ""
                     elif block["type"] == 1:  # Image block
-                        markdown_text += "[Image]\n\n"
-                markdown_text += "\n---\n\n"  # Page separator
+                        markdown_parts.append("[Image]\n\n")
+                markdown_parts.append("\n---\n\n")  # Page separator
 
         # Clean up hyphenated words
+        markdown_text = "".join(markdown_parts)
         markdown_text = re.sub(r'(\w+)-\s*\n(\w+)', r'\1\2', markdown_text)
 
         end_time = datetime.now()

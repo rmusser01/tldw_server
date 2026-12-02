@@ -183,7 +183,7 @@
   "api/v1/endpoints/vn_assets.py": {"monkeypatch": 5, "other": 0, "reason": null},
   "api/v1/endpoints/vn_play.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/voice_assistant.py": {"monkeypatch": 16, "other": 0, "reason": null},
-  "api/v1/endpoints/watchlists.py": {"monkeypatch": 45, "other": 31, "reason": null},
+  "api/v1/endpoints/watchlists.py": {"monkeypatch": 46, "other": 31, "reason": "TASK-13515: test_check_now_single_batched_fetch stubs run_watchlist_job on the endpoint module, as the existing tests of this endpoint do; the endpoint imports the pipeline run directly, so patching it at its home module would not reach it."},
   "api/v1/endpoints/web_clipper.py": {"monkeypatch": 32, "other": 0, "reason": null},
   "api/v1/endpoints/web_scraping.py": {"monkeypatch": 4, "other": 0, "reason": null},
   "api/v1/endpoints/workflows.py": {"monkeypatch": 11, "other": 0, "reason": null},

@@ -517,20 +517,42 @@ class WorkflowEngine:
         return create_workflows_database(backend=backend)
 
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
-        """Cooperatively wait while run is paused; break if cancel is requested."""
+        """Cooperatively wait while run is paused; break if cancel is requested.
+
+        Polls with exponential backoff (1s -> 5s cap) instead of a fixed
+        200ms loop, and heartbeats at roughly one fifth of the lock TTL
+        rather than every iteration.
+        """
+        pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0") or "1.0")
+        max_pause_poll = max(pause_poll, float(os.getenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "5.0") or "5.0"))
+        heartbeat_ttl = int(self.config.heartbeat_interval_sec * 5)
+        heartbeat_period = max(1.0, heartbeat_ttl / 5.0)  # seconds, not iterations
+        delay = pause_poll
+        next_heartbeat = 0.0
+        waited = 0.0
         while True:
-            run = self.db.get_run(run_id)
+            run = await asyncio.to_thread(self.db.get_run, run_id)
             if not run or run.status != "paused":
                 return
             try:
-                if step_run_id:
-                    # Keep lease alive while paused
-                    self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+                if step_run_id and waited >= next_heartbeat:
+                    # Keep lease alive while paused (at TTL/5 wall-clock cadence).
+                    # Re-arm BEFORE the heartbeat so the next due time is always
+                    # in the future relative to `waited`.
+                    next_heartbeat = waited + heartbeat_period
+                    await asyncio.to_thread(
+                        self.db.update_step_lock_and_heartbeat,
+                        step_run_id=step_run_id,
+                        locked_by="engine",
+                        lock_ttl_seconds=heartbeat_ttl,
+                    )
             except _WF_NONCRITICAL_EXCEPTIONS:
                 pass
-            if self.db.is_cancel_requested(run_id):
+            if await asyncio.to_thread(self.db.is_cancel_requested, run_id):
                 return
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(max_pause_poll, delay * 2)
 
     def _llm_user_for_run(self, run_id: str) -> Any:
         """The run's owner, for LLM usage accounting; None when the run cannot be read."""

@@ -133,14 +133,14 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
 
 
 def _xml_to_text_simple(element):
-    text = ''
+    parts: list[str] = []
     if element.text:
-        text += element.text.strip()
+        parts.append(element.text.strip())
     for child in element:
-        text += ' ' + _xml_to_text_simple(child)
+        parts.append(' ' + _xml_to_text_simple(child))
     if element.tail:
-        text += ' ' + element.tail.strip()
-    return text.strip()
+        parts.append(' ' + element.tail.strip())
+    return "".join(parts).strip()
 
 # ───────────────────────────  Conversion Function ───────────────────────────
 
@@ -253,8 +253,9 @@ def convert_document_to_text(
                 # Fallback: use original content if BeautifulSoup fails
                 sanitized_html = html_content
             content = h.handle(sanitized_html) # Convert to Markdown
-            # Try extracting title/author
-            soup = BeautifulSoup(html_content, 'html.parser')
+            # Try extracting title/author — from the SAME soup (the original
+            # HTML was parsed once above; a second full parse doubled the cost
+            # of every HTML document ingest).
             title_tag = soup.find('title')
             extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
             meta_author_tag = soup.find('meta', attrs={'name': 'author'})

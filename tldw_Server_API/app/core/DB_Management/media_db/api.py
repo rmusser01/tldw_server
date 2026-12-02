@@ -57,6 +57,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
 from tldw_Server_API.app.core.DB_Management.media_db.services import (
     media_details_service,
 )
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Sharing.clone_models import MediaCloneSnapshot
@@ -1379,6 +1380,15 @@ def permanently_delete_item(db: MediaDbLike, media_id: int) -> bool:
     )
 
 
+def permanently_delete_items(db: MediaDbLike, media_ids: list[int], *, chunk_size: int = 500) -> int:
+    """Permanently delete many media items in chunked batch transactions; returns how many were deleted."""
+    return legacy_maintenance.permanently_delete_items(
+        db_instance=db,
+        media_ids=media_ids,
+        chunk_size=chunk_size,
+    )
+
+
 def get_latest_transcription(db: MediaDbLike, media_id: int) -> str | None:
     """Return the most recent transcript text for a media item."""
     return legacy_reads.get_latest_transcription(db_instance=db, media_id=media_id)
@@ -1399,6 +1409,63 @@ def fetch_all_keywords(db: MediaDbLike | MediaDbReadLike) -> list[str]:
         error_message="db must expose the Media DB read contract.",
     )
     return reader.fetch_all_keywords()
+
+
+def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 100) -> list[str]:
+    """Return up to ``limit`` active keywords matching ``query`` (TASK-13516).
+
+    Autocomplete contract: prefix matches (``q%``) come first, ordered by the
+    backend-aware keyword ordering; the remainder of the budget is filled
+    with infix-only matches (``%q%``). At most two ``LIMIT``-bounded keyword
+    SELECTs are issued — never a full-table fetch filtered in Python.
+    """
+    if limit is None or limit <= 0:
+        return []
+    normalized_query = str(query or "").strip()
+    db_instance = unwrap_media_database_like(db)
+    if is_media_database_like(db_instance):
+        literal = (
+            normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        order_expr = db_instance._keyword_order_expression("keyword")
+        like_clause = "keyword LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        prefix_sql = (
+            f"SELECT keyword FROM Keywords "  # nosec B608
+            f"WHERE deleted = ? AND {like_clause} "
+            f"ORDER BY {order_expr} LIMIT ?"
+        )
+        cursor = db_instance.execute_query(prefix_sql, (False, f"{literal}%", limit))
+        results = [row["keyword"] for row in cursor.fetchall()]
+        if not normalized_query or len(results) >= limit:
+            return results
+        infix_sql = (
+            f"SELECT keyword FROM Keywords "  # nosec B608
+            f"WHERE deleted = ? AND {like_clause} "
+            f"AND keyword NOT LIKE ? ESCAPE '\\' COLLATE NOCASE "
+            f"ORDER BY {order_expr} LIMIT ?"
+        )
+        cursor = db_instance.execute_query(
+            infix_sql, (False, f"%{literal}%", f"{literal}%", limit - len(results))
+        )
+        return results + [row["keyword"] for row in cursor.fetchall()]
+
+    # A reader that has not adopted ``search_keywords`` but still lists its
+    # keywords: filter that list here, so such a reader keeps working.
+    fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
+    if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
+        needle = normalize_keyword_identity(normalized_query)
+        return [
+            keyword
+            for keyword in fetch_all_keywords()
+            if needle in normalize_keyword_identity(str(keyword))
+        ][:limit]
+
+    reader = _require_read_method(
+        db,
+        "search_keywords",
+        error_message="db must expose the Media DB read contract.",
+    )
+    return reader.search_keywords(query=normalized_query, limit=limit)
 
 
 def get_media_prompts(db: MediaDbLike, media_id: int) -> list[dict[str, Any]]:
@@ -1455,8 +1522,10 @@ __all__ = [
     "fetch_keywords_for_media",
     "fetch_keywords_for_media_batch",
     "fetch_all_keywords",
+    "search_keywords",
     "check_media_exists",
     "permanently_delete_item",
+    "permanently_delete_items",
     "read_media_clone_snapshots",
     "read_operation_owned_clone_media_readiness",
     "read_operation_owned_clone_media_publication_state",

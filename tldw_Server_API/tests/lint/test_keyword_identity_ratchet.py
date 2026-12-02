@@ -70,7 +70,7 @@ COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 # Per-module ad hoc keyword/tag normalization counts; modules not listed must stay at 0.
 KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py": 1,
-    "tldw_Server_API/app/api/v1/endpoints/media/listing.py": 2,
+    "tldw_Server_API/app/api/v1/endpoints/media/listing.py": 0,  # bump: list_media_keywords uses bounded SQL autocomplete (search_keywords) instead of a Python filter (TASK-13516)
     "tldw_Server_API/app/api/v1/endpoints/notes.py": 1,  # YAML front-matter key match, not identity
     "tldw_Server_API/app/api/v1/endpoints/paper_search.py": 1,
     "tldw_Server_API/app/api/v1/endpoints/vector_stores_openai.py": 1,

@@ -596,7 +596,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             logger.info("Stopping connectors worker on shutdown signal")
             return
         try:
-            job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
+            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue

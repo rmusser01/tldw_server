@@ -22,6 +22,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
+from collections import OrderedDict
 
 from loguru import logger
 
@@ -72,6 +73,82 @@ from .vector_stores import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+# Late-chunking: one shared lazy Chunker (strategy registration is
+# construction work) and an env-capped document budget — re-chunking is CPU
+# work on the event loop otherwise.
+_LATE_CHUNKER: Any = None
+_LATE_CHUNKER_LOCK = __import__("threading").Lock()
+
+
+def _get_late_chunker():
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        if _LATE_CHUNKER is None:
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+
+            _LATE_CHUNKER = Chunker()
+        return _LATE_CHUNKER
+
+
+def reset_late_chunker() -> None:
+    """Test hook."""
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        _LATE_CHUNKER = None
+
+
+# Query-embedding memoization: the same query text is embedded up to 4x per
+# pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
+# across requests. Bounded process LRU keyed (model_id, text digest).
+_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str], Any]" = OrderedDict()
+_QUERY_EMBEDDING_CACHE_MAX = 128
+
+
+def _query_embedding_cache_key(text: str, model_id) -> tuple[str, str]:
+    import hashlib
+
+    return (str(model_id or ""), hashlib.sha256(text.encode("utf-8")).hexdigest())
+
+
+def get_cached_query_embedding(text: str, model_id) -> Any | None:
+    key = _query_embedding_cache_key(text, model_id)
+    if key in _QUERY_EMBEDDING_CACHE:
+        _QUERY_EMBEDDING_CACHE.move_to_end(key)
+        return _QUERY_EMBEDDING_CACHE[key]
+    return None
+
+
+def put_cached_query_embedding(text: str, model_id, vector: Any) -> None:
+    key = _query_embedding_cache_key(text, model_id)
+    _QUERY_EMBEDDING_CACHE[key] = vector
+    _QUERY_EMBEDDING_CACHE.move_to_end(key)
+    while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+        _QUERY_EMBEDDING_CACHE.popitem(last=False)
+
+
+def _effective_query_embedding_model(embedding_config: Any, model_id_override: Any) -> Any:
+    """Resolve the model identity that dimensions the query-embedding cache key.
+
+    ``get_embedding_config()`` returns ``{"embedding_config": {"default_model_id": ...}}``
+    (a dict-of-dict) — attribute access is always None, and a None override must
+    not collapse the key dimension or a global provider/model rotation would
+    serve stale-dimension vectors for repeated queries.
+    """
+    if model_id_override:
+        return model_id_override
+    if isinstance(embedding_config, dict):
+        inner = embedding_config.get("embedding_config")
+        if isinstance(inner, dict):
+            return inner.get("default_model_id") or inner.get("embedding_model")
+        return embedding_config.get("default_model_id")
+    return getattr(embedding_config, "default_model_id", None)
+
+
+def clear_query_embedding_cache() -> None:
+    """Test/config-rotation hook."""
+    _QUERY_EMBEDDING_CACHE.clear()
 
 
 class DatabasePathError(ValueError):
@@ -1285,7 +1362,7 @@ class MediaDBRetriever(BaseRetriever):
                             apply_min_score=False,
                             **kwargs,
                         )
-                        late_chunk_documents = self._late_chunk_media_documents(
+                        late_chunk_documents = await self._late_chunk_media_documents(
                             query,
                             media_documents,
                             **kwargs,
@@ -1302,7 +1379,7 @@ class MediaDBRetriever(BaseRetriever):
                         apply_min_score=False,
                         **kwargs,
                     )
-                    late_chunk_documents = self._late_chunk_media_documents(
+                    late_chunk_documents = await self._late_chunk_media_documents(
                         query,
                         media_documents,
                         **kwargs,
@@ -1433,7 +1510,7 @@ class MediaDBRetriever(BaseRetriever):
         documents, _raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
         return documents
 
-    def _late_chunk_media_documents(
+    async     def _late_chunk_media_documents(
         self,
         query: str,
         media_documents: list[Document],
@@ -1461,19 +1538,28 @@ class MediaDBRetriever(BaseRetriever):
         query_terms = _extract_media_query_terms(query)
 
         try:
-            chunker = Chunker()
+            chunker = _get_late_chunker()
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
 
+        try:
+            import os as _os
+
+            late_chunk_doc_cap = max(1, int(_os.getenv("RAG_LATE_CHUNK_MAX_DOCS", "5") or 5))
+        except (TypeError, ValueError):
+            late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(media_documents[: max(1, self.config.max_results)]):
+        for parent_rank, media_doc in enumerate(
+            media_documents[: max(1, min(self.config.max_results, late_chunk_doc_cap))]
+        ):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
 
             try:
-                flat_chunks = chunker.chunk_text_hierarchical_flat(
+                flat_chunks = await asyncio.to_thread(
+                    chunker.chunk_text_hierarchical_flat,
                     parent_text,
                     method=chunk_method,
                     max_size=chunk_size,
@@ -2155,6 +2241,57 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
+    async def _memoized_query_embedding(
+        self,
+        query: str,
+        *,
+        create_embeddings_batch: Any,
+        user_app_config: Any,
+        model_id_override: Any,
+        call_kwargs: dict[str, Any],
+        credential_runtime: Any = None,
+        handle: Any = None,
+    ) -> list[Any]:
+        """The query's embedding, served from the process-wide memo when it has one.
+
+        Only a miss calls the embedding provider; the vector it returns is then
+        recorded under the effective model, so a repeated query skips the provider.
+        A call made with the caller's own credentials bypasses the memo both
+        ways: the vector then depends on who is asking, and the provider call is
+        where those credentials are checked.
+        """
+
+        async def embed() -> list[Any]:
+            return await _run_sync_embedding_call(
+                partial(
+                    create_embeddings_batch,
+                    [query],
+                    user_app_config,
+                    model_id_override,
+                    **call_kwargs,
+                ),
+                on_success=(
+                    partial(
+                        _mark_runtime_used_for_embeddings,
+                        credential_runtime=credential_runtime,
+                        handle=handle,
+                    )
+                    if handle is not None
+                    else None
+                ),
+            )
+
+        if credential_runtime is not None:
+            return await embed()
+        effective_model_id = _effective_query_embedding_model(user_app_config, model_id_override)
+        cached_vector = get_cached_query_embedding(query, effective_model_id)
+        if cached_vector is not None:
+            return [cached_vector]
+        embeddings = await embed()
+        if embeddings and embeddings[0]:
+            put_cached_query_embedding(query, effective_model_id, embeddings[0])
+        return embeddings
+
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
         """
         Retrieve documents using vector search.
@@ -2242,23 +2379,14 @@ class MediaDBRetriever(BaseRetriever):
                                 provider,
                                 model_id_override,
                             )
-                    embeddings = await _run_sync_embedding_call(
-                        partial(
-                            create_embeddings_batch,
-                            [query],
-                            user_app_config,
-                            model_id_override,
-                            **call_kwargs,
-                        ),
-                        on_success=(
-                            partial(
-                                _mark_runtime_used_for_embeddings,
-                                credential_runtime=credential_runtime,
-                                handle=handle,
-                            )
-                            if handle is not None
-                            else None
-                        ),
+                    embeddings = await self._memoized_query_embedding(
+                        query,
+                        create_embeddings_batch=create_embeddings_batch,
+                        user_app_config=user_app_config,
+                        model_id_override=model_id_override,
+                        call_kwargs=call_kwargs,
+                        credential_runtime=credential_runtime,
+                        handle=handle,
                     )
 
                     if not embeddings or not embeddings[0]:

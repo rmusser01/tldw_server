@@ -4204,9 +4204,19 @@ async def create_chat_completion(
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                         rate_limiter = None
 
+            # Single heuristic token estimate for this request body, shared by
+            # RG admission, the legacy rate limiter, billing pre-check, usage
+            # quotas, and queue admission (threaded into the executors below).
+            try:
+                _estimated_request_tokens = (
+                    estimate_tokens_from_json(request_json) if request_json else 1000
+                )
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                _estimated_request_tokens = 1000
+
             if rg_ready:
                 # Estimate tokens for rate limiting (heuristic).
-                estimated_tokens = estimate_tokens_from_json(request_json)
+                estimated_tokens = _estimated_request_tokens
                 try:
                     # Derive policy_id from middleware route_map when present.
                     policy_id = str(
@@ -4321,7 +4331,7 @@ async def create_chat_completion(
                 active_count = await _increment_active_request(user_id)
                 try:
                     # Estimate tokens for rate limiting (heuristic).
-                    estimated_tokens = estimate_tokens_from_json(request_json)
+                    estimated_tokens = _estimated_request_tokens
 
                     # In TEST_MODE, avoid cross-test flakiness by scoping limiter to this request
                     # when no explicit conversation_id is provided. This prevents cumulative
@@ -4427,15 +4437,6 @@ async def create_chat_completion(
                             )
                 finally:
                     await _decrement_active_request(user_id)
-
-            # Token estimate shared by the billing pre-check and the usage-quota
-            # check below: both need the same estimate for this request body.
-            try:
-                _estimated_request_tokens = (
-                    estimate_tokens_from_json(request_json) if request_json else 1000
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _estimated_request_tokens = 1000
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
@@ -4604,6 +4605,8 @@ async def create_chat_completion(
                     self_monitoring_service=_self_mon_service,
                     dependent_user_id=_dep_user_id,
                     chat_type=input_moderation_chat_type,
+                    chat_db=chat_db,
+                    loop=current_loop,
                 )
                 if request_data.tldw_history_server_existing_input_v1 is not None and (
                     len(validation_request_data.messages) != 1
@@ -5718,6 +5721,7 @@ async def create_chat_completion(
                                 _provider_stream_prime_remaining(error_state),
                             ),
                             forward_usage_chunk=_client_asked_for_stream_usage(request_data),
+                            estimated_request_tokens=_estimated_request_tokens,
                         ), records_itself=True)
 
                     attempted_providers: list[str] = []
@@ -5993,6 +5997,7 @@ async def create_chat_completion(
                             self_monitoring_service=_self_mon_service,
                             assistant_parent_message_id=assistant_parent_message_id,
                             continuation_metadata=continuation_meta,
+                            estimated_request_tokens=_estimated_request_tokens,
                         ), records_itself=True)
 
                     while True:
@@ -8244,27 +8249,27 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        rows = db.search_conversations(
-            None,
+        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
+        # materializes every conversation row in the range; bucketing keys
+        # mirror the previous Python implementation exactly.
+        grouped_rows = db.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
-            date_field="last_modified",
+            group_expr=bucket_granularity,
         )
 
         buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in rows:
-            dt = _coerce_datetime(row.get("last_modified")) or _coerce_datetime(row.get("created_at"))
-            if not dt:
-                continue
-            if dt < start_dt or dt > end_dt:
-                continue
-            bucket_date = (dt - timedelta(days=dt.weekday())).date() if bucket_granularity == "week" else dt.date()
-            bucket_start = datetime.combine(bucket_date, datetime.min.time(), tzinfo=timezone.utc)
+        for row in grouped_rows:
+            bucket_start = datetime.combine(
+                date.fromisoformat(str(row.get("bucket_date"))),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
             state_val = row.get("state") or "in-progress"
             topic_val = row.get("topic_label")
             key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + 1
+            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
 
         sorted_keys = sorted(
             buckets.keys(),

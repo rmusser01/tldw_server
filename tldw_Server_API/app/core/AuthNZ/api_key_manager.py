@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Union
@@ -54,6 +55,79 @@ if TYPE_CHECKING:
 
 _DEFAULT_API_KEY_USAGE_TOUCH_INTERVAL_SECONDS = 1.0
 _MAX_API_KEY_USAGE_TOUCH_CACHE_SIZE = 4096
+
+# Successful-verification cache for new-format (KDF-hashed) API keys.
+#
+# Each PBKDF2 verify costs tens of milliseconds of pure CPU, and the
+# benchmark bench_api_key_verify measured it running synchronously on the
+# event loop for every authenticated API-key request. This cache lets the
+# second and subsequent validations of the same key within the TTL skip the
+# KDF entirely (TASK-13513).
+#
+# SECURITY RULES (binding):
+# - Only insert after verify_kdf_hash(...) returned True for this exact
+#   (key_identifier, stored_hash, presented-secret) triple. Never cache a
+#   failed compare.
+# - The cache key includes a SHA-256 digest of the presented api_key so a
+#   hit can only ever authorize the exact secret that previously passed the
+#   KDF compare. Without it, any secret sharing the key id would ride a
+#   cached success within the TTL window.
+# - The hit path still re-reads the active repo row; if the row's
+#   stored_hash differs from the cache key, it is treated as a miss (and
+#   revocation/rotation/expiry flip the row out of "active" so the fetch
+#   returns no row at all).
+_API_KEY_VERIFY_CACHE_TTL_SECONDS = 30.0
+_API_KEY_VERIFY_CACHE_MAX_ENTRIES = 256
+
+# (key_identifier, stored_hash, presented_key_digest) -> (cached_at, key_info)
+_api_key_verify_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_api_key_verify_cache_order: deque[tuple[str, str, str]] = deque()
+_api_key_verify_cache_guard = threading.Lock()
+
+
+def _api_key_verify_cache_get(
+    cache_key: tuple[str, str, str],
+) -> Optional[dict[str, Any]]:
+    """Return the cached key_info for a fresh cache hit, else None.
+
+    Expired entries are dropped on read.
+    """
+    now_mono = time.monotonic()
+    with _api_key_verify_cache_guard:
+        entry = _api_key_verify_cache.get(cache_key)
+        if entry is None:
+            return None
+        if (now_mono - entry[0]) > _API_KEY_VERIFY_CACHE_TTL_SECONDS:
+            _api_key_verify_cache.pop(cache_key, None)
+            return None
+        return entry[1]
+
+
+def _api_key_verify_cache_put(
+    cache_key: tuple[str, str, str],
+    key_info: dict[str, Any],
+) -> None:
+    """Insert a successful-verification entry, evicting oldest past the cap."""
+    now_mono = time.monotonic()
+    with _api_key_verify_cache_guard:
+        if cache_key not in _api_key_verify_cache:
+            _api_key_verify_cache_order.append(cache_key)
+        _api_key_verify_cache[cache_key] = (now_mono, key_info)
+        while (
+            len(_api_key_verify_cache) > _API_KEY_VERIFY_CACHE_MAX_ENTRIES
+            and _api_key_verify_cache_order
+        ):
+            # FIFO eviction; deque may hold stale (already-expired) keys whose
+            # dict pop is a no-op, so keep popping until the cap is met.
+            _api_key_verify_cache.pop(_api_key_verify_cache_order.popleft(), None)
+
+
+def invalidate_api_key_verify_cache() -> None:
+    """Drop every cached successful verification (called on key write paths)."""
+    with _api_key_verify_cache_guard:
+        _api_key_verify_cache.clear()
+        _api_key_verify_cache_order.clear()
+
 
 
 def _read_usage_touch_interval_seconds() -> float:
@@ -514,6 +588,9 @@ class APIKeyManager:
         repo: "AuthnzApiKeysRepo",
     ) -> Optional[tuple[dict[str, Any], Optional[str]]]:
         """Verify new-format key with embedded key_id."""
+        # The row is always re-read (cheap indexed SELECT) so scope, status,
+        # expiry and the stored hash are always fresh; only the expensive
+        # PBKDF2 compare may be skipped via the verification cache.
         result = await repo.fetch_active_by_key_id(key_identifier)
         if not result:
             return None
@@ -524,8 +601,19 @@ class APIKeyManager:
             return None
 
         if is_kdf_hash(stored_hash):
-            if not verify_kdf_hash(api_key, stored_hash):
-                return None
+            # Binding the presented-secret digest into the cache key means a
+            # hit can only authorize the exact secret that previously passed
+            # the KDF compare for this exact stored hash.
+            cache_key = (
+                key_identifier,
+                stored_hash,
+                hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+            )
+            if _api_key_verify_cache_get(cache_key) is None:
+                # Pure CPU work: run off the event loop.
+                if not await asyncio.to_thread(verify_kdf_hash, api_key, stored_hash):
+                    return None
+                _api_key_verify_cache_put(cache_key, key_info)
             return key_info, None
 
         hash_candidates = self.hash_candidates(api_key)
@@ -633,6 +721,9 @@ class APIKeyManager:
                     actor_kind=actor_kind,
                     actor_roles=actor_roles,
                 )
+
+            # A new key hash was committed: drop any cached verifications.
+            invalidate_api_key_verify_cache()
 
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "created", user_id)
@@ -750,6 +841,9 @@ class APIKeyManager:
                     actor_kind=actor_kind,
                     actor_roles=actor_roles,
                 )
+
+            # A new key hash was committed: drop any cached verifications.
+            invalidate_api_key_verify_cache()
 
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "created_virtual", user_id, {
@@ -915,6 +1009,8 @@ class APIKeyManager:
                     try:
                         await repo.update_key_hash(key_info["id"], primary_hash)
                         key_info["key_hash"] = primary_hash
+                        # The stored hash changed: drop any cached verifications.
+                        invalidate_api_key_verify_cache()
                     except Exception as normalize_exc:
                         if self.settings.PII_REDACT_LOGS:
                             logger.warning("Failed to normalize API key hash (details redacted)")
@@ -1040,6 +1136,9 @@ class APIKeyManager:
                     actor_roles=actor_roles,
                 )
 
+            # Rotation rewrote key rows: drop any cached verifications.
+            invalidate_api_key_verify_cache()
+
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "rotated", user_id)
             await self._log_action(new_key_id, "created_from_rotation", user_id)
@@ -1125,6 +1224,8 @@ class APIKeyManager:
                     )
 
             if success:
+                # Revocation changed key state: drop any cached verifications.
+                invalidate_api_key_verify_cache()
                 # Keep legacy API-key audit mirror as best-effort compatibility.
                 await self._log_action(key_id, "revoked", user_id, {"reason": reason_text})
                 logger.info(f"Revoked API key {key_id}")
@@ -1188,6 +1289,9 @@ class APIKeyManager:
                 expired_status=APIKeyStatus.EXPIRED.value,
                 active_status=APIKeyStatus.ACTIVE.value,
             )
+            if updated:
+                # Key state changed: drop any cached verifications.
+                invalidate_api_key_verify_cache()
             logger.debug(f"Cleaned up expired API keys (updated={updated})")
         except Exception:  # noqa: BLE001 - best-effort cleanup must not break requests
             logger.opt(exception=True).error("Failed to cleanup expired keys")
@@ -1243,6 +1347,8 @@ class APIKeyManager:
         try:
             repo = self._get_repo()
             await repo.mark_key_expired(key_id=key_id, expired_status=APIKeyStatus.EXPIRED.value)
+            # Key state changed: drop any cached verifications.
+            invalidate_api_key_verify_cache()
         except Exception:  # noqa: BLE001 - expiration updates must not break requests
             logger.opt(exception=True).warning(
                 "Failed to mark API key as expired (key_id={})",

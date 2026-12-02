@@ -788,6 +788,9 @@ class WorldBookService:
         # These caches use BoundedDict to limit memory usage if the service
         # instance is accidentally reused across requests
         self._entry_cache: dict[int, list[WorldBookEntry]] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+        # Maps book_id -> str(last_modified) observed when entry rows were
+        # cached, so external book edits invalidate the entry cache naturally.
+        self._entry_cache_stamps: dict[int, str] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
         self._book_cache: dict[int, dict[str, Any]] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._activation_counts: dict[int, int] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._last_activated_at: dict[int, datetime] = BoundedDict(MAX_BOOK_CACHE_SIZE)
@@ -2180,6 +2183,51 @@ class WorldBookService:
 
     # --- Content Processing ---
 
+    def _fresh_book_last_modified_stamps(self, book_ids: list[int]) -> dict[int, str]:
+        """Read current ``last_modified`` values for ``book_ids`` straight from the DB.
+
+        Deliberately bypasses ``self._book_cache`` so entry-cache stamp validation
+        observes external book edits (writes made through other service
+        instances). One batched single-column query; returns {} on failure, which
+        callers treat as an unknown stamp.
+        """
+        normalized_ids: list[int] = []
+        for raw_id in book_ids:
+            try:
+                book_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if book_id > 0:
+                normalized_ids.append(book_id)
+        if not normalized_ids:
+            return {}
+        try:
+            owner_filter, owner_params = self._owner_filter()
+            placeholders = ", ".join("?" for _ in normalized_ids)
+            last_modified_expr = (
+                "last_modified AT TIME ZONE current_setting('TimeZone')"
+                if self.db.backend_type == BackendType.POSTGRESQL
+                else "last_modified"
+            )
+            query = (
+                f"SELECT id, {last_modified_expr} AS last_modified FROM world_books "  # nosec B608 - fixed internal schema columns
+                f"WHERE id IN ({placeholders}) AND deleted = ? AND " + owner_filter
+            )
+            params: tuple[Any, ...] = (*normalized_ids, False, *owner_params)
+            cursor = self.db.execute_query(query, params, read_only=True)
+            stamps: dict[int, str] = {}
+            for row in cursor.fetchall():
+                record = dict(row)
+                try:
+                    row_id = int(record["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                stamps[row_id] = str(record.get("last_modified") or "")
+            return stamps
+        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
+            logger.warning(f"Could not read fresh world book stamps: {e}")
+            return {}
+
     def process_context(
         self,
         text: str,
@@ -2243,11 +2291,30 @@ class WorldBookService:
                 unique_books[book_id] = book
             books_to_use = list(unique_books.values())
 
+        # Gather entries per book. Entry-cache stamps are validated against
+        # FRESH last_modified values read straight from the DB (not this
+        # service's _book_cache) so external book edits — writes through other
+        # service instances or direct SQL — invalidate the long-lived entry
+        # cache of a shared service.
+        fresh_stamps = self._fresh_book_last_modified_stamps(
+            [book.get('id') for book in books_to_use]
+        )
         entries_by_book: dict[int, list[WorldBookEntry]] = {}
         for book in books_to_use:
-            if book["id"] not in self._entry_cache:
-                self.get_entries(book["id"], enabled_only=False)
-            entries_by_book[book["id"]] = list(self._entry_cache.get(book["id"], ()))
+            book_id = book.get('id')
+            if book_id is None:
+                continue
+            if (
+                book_id not in self._entry_cache
+                or self._entry_cache_stamps.get(book_id) != fresh_stamps.get(book_id)
+            ):
+                self._entry_cache.pop(book_id, None)
+                self._book_cache.pop(book_id, None)
+                # Populate full per-book cache via DB. `enabled_only=True` reads
+                # are intentionally not cached to avoid partial-cache poisoning.
+                _ = self.get_entries(book_id, enabled_only=False)
+                self._entry_cache_stamps[book_id] = fresh_stamps.get(book_id)
+            entries_by_book[book_id] = list(self._entry_cache.get(book_id, ()))
         response, matched_entries = process_loaded_world_book_context(
             text,
             books_to_use,
@@ -2390,6 +2457,7 @@ class WorldBookService:
     def _invalidate_cache(self):
         """Invalidate the request-scoped cache."""
         self._entry_cache = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+        self._entry_cache_stamps = BoundedDict(MAX_ENTRY_CACHE_SIZE)
         self._book_cache = BoundedDict(MAX_BOOK_CACHE_SIZE)
 
     def get_statistics(self, world_book_id: Optional[int] = None) -> dict[str, Any]:

@@ -243,6 +243,44 @@ async def _handle_audio_transcribe_stage(payload: dict[str, Any]) -> tuple[dict[
     return updated_payload, stage_after_transcription(payload)
 
 
+def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, int]:
+    """How many processing jobs each owner has, read in one aggregate query.
+
+    A failed count reads as zero for every owner, as the per-owner count did.
+    """
+    processing_counts: dict[str, int] = {}
+    if not owners:
+        return processing_counts
+    conn_pc = jm._connect()
+    try:
+        ph = ",".join(["?"] * len(owners))
+        if jm.backend == "postgres":
+            with jm._pg_cursor(conn_pc) as cur_pc:  # type: ignore[attr-defined]
+                ph = ",".join(["%s"] * len(owners))
+                cur_pc.execute(
+                    f"SELECT owner_user_id, COUNT(*) AS c FROM jobs WHERE domain=%s AND status='processing' AND owner_user_id IN ({ph}) GROUP BY owner_user_id",  # nosec B608 - placeholders only
+                    (DOMAIN, *[str(o) for o in owners]),
+                )
+                processing_counts = {
+                    str(r["owner_user_id"]): int(r["c"])
+                    for r in (cur_pc.fetchall() or [])
+                }
+        else:
+            rows_pc = conn_pc.execute(
+                f"SELECT owner_user_id, COUNT(*) FROM jobs WHERE domain=? AND status='processing' AND owner_user_id IN ({ph}) GROUP BY owner_user_id",  # nosec B608 - placeholders only
+                (DOMAIN, *[str(o) for o in owners]),
+            ).fetchall() or []
+            processing_counts = {
+                str(r[0]): int(r[1]) for r in rows_pc
+            }
+    except (OSError, RuntimeError, TypeError, ValueError) as e:
+        logger.warning(f"Failed to batch-count processing jobs for owners; assuming 0: {e}")
+    finally:
+        with contextlib.suppress(OSError, RuntimeError):
+            conn_pc.close()
+    return processing_counts
+
+
 async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     """MVP in-process worker handling audio pipeline stages.
 
@@ -295,6 +333,10 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                             owners = [r[0] for r in rows if r and r[0] is not None]
                     finally:
                         conn.close()
+                    # Per-owner processing counts in ONE aggregate query (was
+                    # one COUNT on a fresh connection per candidate).
+                    processing_counts = _processing_counts_by_owner(jm, owners)
+
                     # Choose first owner with headroom
                     for cand in owners:
                         try:
@@ -318,41 +360,19 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                         if max_jobs is None:
                             owner_candidate = cand
                             break
-                        # Count current processing for this owner
-                        try:
-                            conn2 = jm._connect()
-                            if jm.backend == "postgres":
-                                with jm._pg_cursor(conn2) as cur2:  # type: ignore[attr-defined]
-                                    cur2.execute(
-                                        "SELECT COUNT(*) AS c FROM jobs WHERE domain=%s AND status='processing' AND owner_user_id=%s",
-                                        (DOMAIN, str(cand)),
-                                    )
-                                    rowp = cur2.fetchone()
-                                    cur_count = int(rowp["c"]) if rowp else 0
-                            else:
-                                rowp = conn2.execute(
-                                    "SELECT COUNT(*) FROM jobs WHERE domain=? AND status='processing' AND owner_user_id=?",
-                                    (DOMAIN, str(cand)),
-                                ).fetchone()
-                                cur_count = int(rowp[0]) if rowp else 0
-                        except (OSError, RuntimeError, TypeError, ValueError) as e:
-                            logger.warning(
-                                f"Failed to count processing jobs for owner candidate {cand}; assuming 0: {e}"
-                            )
-                            cur_count = 0
-                        finally:
-                            with contextlib.suppress(OSError, RuntimeError):
-                                conn2.close()
+                        # Count from the pre-computed aggregate (single query
+                        # for all candidates; missing owner means zero).
+                        cur_count = processing_counts.get(str(cand), 0)
                         if cur_count < max_jobs:
                             owner_candidate = cand
                             break
                     if owner_candidate is not None:
-                        job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
+                        job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
             except (OSError, RuntimeError, TypeError, ValueError) as e:
                 logger.warning(f"Owner-aware acquisition failed; falling back to default acquisition: {e}")
                 job = None
             if not job:
-                job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+                job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue

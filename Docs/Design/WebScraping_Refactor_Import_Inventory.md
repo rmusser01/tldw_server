@@ -80,6 +80,8 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/tests/Web_Scraping/test_robots_enforcement.py` | 1 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib.is_allowed_by_robots` |
 | `tldw_Server_API/tests/Web_Scraping/test_router_backend_selection.py` | 9 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
 | `tldw_Server_API/tests/Web_Scraping/test_router_backend_selection.py` | 102 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
+| `tldw_Server_API/tests/test_b6_ingestion_builders.py` | 44 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib.convert_to_markdown` |
+| `tldw_Server_API/tests/test_b6_stage57.py` | 19 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
 
 ### WebSearch_APIs
 
@@ -94,9 +96,9 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/app/core/RAG/rag_service/research_agent.py` | 447 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
 | `tldw_Server_API/app/core/RAG/rag_service/research_agent.py` | 447 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.process_web_search_results` |
 | `tldw_Server_API/app/core/RAG/rag_service/research_agent.py` | 517 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.search_discussions` |
-| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3265 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.search_discussions` |
-| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3294 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
-| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3294 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.process_web_search_results` |
+| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3277 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.search_discussions` |
+| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3306 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
+| `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py` | 3306 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.process_web_search_results` |
 | `tldw_Server_API/app/core/RAG/rag_service/web_fallback.py` | 118 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.generate_and_search` |
 | `tldw_Server_API/app/core/Research/providers/web.py` | 10 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
 | `tldw_Server_API/app/core/Workflows/adapters/rag/search.py` | 376 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |

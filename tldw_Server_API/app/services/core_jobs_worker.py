@@ -158,6 +158,17 @@ async def _run_foreign_import(
                 await _renew_task
 
 
+async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
+    """Acquire the next chatbooks job off the event loop: the acquire is fully synchronous."""
+    return await asyncio.to_thread(
+        jm.acquire_next_job,
+        domain="chatbooks",
+        queue="default",
+        lease_seconds=lease_seconds,
+        worker_id=worker_id,
+    )
+
+
 async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     """Shared background worker for Chatbooks when using core Jobs backend.
 
@@ -167,6 +178,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     jm = JobManager()
     worker_id = "cb-core-worker"
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
+    max_backoff = max(poll_sleep, float(os.getenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5") or "5"))
+    backoff = poll_sleep
     import random
     while True:
         if stop_event and stop_event.is_set():
@@ -178,10 +191,12 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "60") or "60")
             renew_interval = int(os.getenv("JOBS_LEASE_RENEW_SECONDS", "30") or "30")
             renew_jitter = int(os.getenv("JOBS_LEASE_RENEW_JITTER_SECONDS", "5") or "5")
-            job = jm.acquire_next_job(domain="chatbooks", queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+            job = await _acquire_chatbooks_job(jm, lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
-                await asyncio.sleep(poll_sleep)
+                await asyncio.sleep(backoff)
+                backoff = min(max_backoff, backoff * 2)
                 continue
+            backoff = poll_sleep
 
             owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
             if not owner:

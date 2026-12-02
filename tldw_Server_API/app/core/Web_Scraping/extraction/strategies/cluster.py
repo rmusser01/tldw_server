@@ -4,6 +4,7 @@ import hashlib
 import math
 import os
 import re
+from collections import Counter
 from typing import Any, Callable, Optional
 
 from bs4 import BeautifulSoup
@@ -142,10 +143,17 @@ def _extract_cluster_blocks(
     min_block_chars: int,
     min_word_count: int,
     max_blocks: int,
+    soup: Optional[BeautifulSoup] = None,  # noqa: UP045
 ) -> list[str]:
+    """Extract text blocks from the article DOM.
+
+    ``soup`` allows sharing a single BeautifulSoup parse with the caller
+    (e.g. title extraction) so only one DOM is built per article.
+    """
     if not html_text:
         return []
-    soup = BeautifulSoup(html_text, "html.parser")
+    if soup is None:
+        soup = BeautifulSoup(html_text, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     blocks = [tag.get_text(" ", strip=True) for tag in soup.find_all(["p", "li"])]
@@ -165,10 +173,10 @@ def _extract_cluster_blocks(
     return filtered
 
 
-def _extract_cluster_title(html_text: str) -> Optional[str]:  # noqa: UP045
-    if not html_text:
+def _extract_cluster_title(soup: Optional[BeautifulSoup]) -> Optional[str]:  # noqa: UP045
+    """Return the article title from the (shared, already parsed) soup."""
+    if soup is None:
         return None
-    soup = BeautifulSoup(html_text, "html.parser")
     title_tag = soup.find("title")
     if not title_tag:
         return None
@@ -278,6 +286,13 @@ def _cluster_blocks_greedy(
     return clusters
 
 
+# Keywords made purely of word characters can be scored against tokenized
+# text (every occurrence lies within a single token), which lets keyword
+# scoring reuse one tokenization pass instead of rescanning the text per
+# keyword. Anything else (e.g. "$") falls back to an exact substring scan.
+_WORD_ONLY_KEYWORD = re.compile(r"^\w+$", re.UNICODE)
+
+
 def _tag_cluster_text(
     text: str,
     *,
@@ -286,12 +301,23 @@ def _tag_cluster_text(
 ) -> tuple[list[str], dict[str, int]]:
     if top_k <= 0 or not text:
         return [], {}
+    token_counts = Counter(_tokenize_cluster_text(text))
     text_lower = text.lower()
     scores: dict[str, int] = {}
     for tag, keywords in tag_keywords.items():
         if not keywords:
             continue
-        score = sum(text_lower.count(str(keyword).lower()) for keyword in keywords if keyword)
+        score = 0
+        for keyword in keywords:
+            if not keyword:
+                continue
+            normalized = str(keyword).lower()
+            if _WORD_ONLY_KEYWORD.fullmatch(normalized):
+                for token, occurrences in token_counts.items():
+                    if normalized in token:
+                        score += occurrences * token.count(normalized)
+            else:
+                score += text_lower.count(normalized)
         if score > 0:
             scores[tag] = score
     if not scores:
@@ -351,11 +377,14 @@ def _extract_cluster_entities_with_dependencies(
         tag_keywords = _DEFAULT_CLUSTER_TAG_KEYWORDS
 
     _increment_counter(dependencies, "extraction_cluster_total", labels={"status": "started"})
+    # Single DOM parse per article, shared by block extraction and title lookup
+    soup = BeautifulSoup(html_text, "html.parser")
     blocks = _extract_cluster_blocks(
         html_text,
         min_block_chars=min_block_chars,
         min_word_count=min_word_count,
         max_blocks=max_blocks,
+        soup=soup,
     )
     dependencies.cancellation_checkpoint()
     if not blocks:
@@ -424,7 +453,7 @@ def _extract_cluster_entities_with_dependencies(
         _increment_counter(dependencies, "extraction_cluster_total", labels={"status": "empty"})
         return result
 
-    title = _extract_cluster_title(html_text)
+    title = _extract_cluster_title(soup)
     if title:
         result["title"] = title
     result["content"] = content

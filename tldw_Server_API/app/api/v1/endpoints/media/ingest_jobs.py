@@ -502,8 +502,10 @@ def _collect_jobs_for_batch(
     if len(matched) >= limit:
         return matched[:limit]
 
+    # Jobs created before the indexed ``batch_group`` column carry their batch
+    # only in its payload. They are the only ones the index cannot find, so this
+    # scan reads just those rows: one indexed, empty page when there are none.
     page_limit = min(500, max(limit, 100))
-    seen_ids = {int(job.get("id")) for job in matched if job.get("id") is not None}
     cursor_created_at: datetime | None = None
     cursor_id: int | None = None
     last_cursor: tuple[datetime, int] | None = None
@@ -512,6 +514,7 @@ def _collect_jobs_for_batch(
         jobs = jm.list_jobs(
             domain="media_ingest",
             owner_user_id=owner_filter,
+            missing_batch_group=True,
             limit=page_limit,
             created_before=cursor_created_at,
             before_id=cursor_id,
@@ -521,14 +524,9 @@ def _collect_jobs_for_batch(
         if not jobs:
             break
         for job in jobs:
-            raw_job_id = job.get("id")
-            if raw_job_id is not None and int(raw_job_id) in seen_ids:
-                continue
             payload = _normalize_payload(job.get("payload"))
             if str(payload.get("batch_id") or "") == batch_id:
                 matched.append(job)
-                if raw_job_id is not None:
-                    seen_ids.add(int(raw_job_id))
                 if len(matched) >= limit:
                     return matched[:limit]
         if len(jobs) < page_limit:
