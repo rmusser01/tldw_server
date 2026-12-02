@@ -8,7 +8,7 @@ from contextlib import closing
 import pytest
 import pytest_asyncio
 
-from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType, UnifiedAuditService
+from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType, AuditShutdownError, UnifiedAuditService
 from tldw_Server_API.app.core.AuthNZ.audit_integrity import verify_audit_chain
 
 
@@ -69,6 +69,35 @@ async def test_burst_has_one_owned_flush_and_stop_waits_for_it(audit, monkeypatc
         finally:
             release.set()
             await asyncio.wait_for(stopping, 10)
+    assert_committed(audit, event_ids)
+
+
+@pytest.mark.asyncio
+async def test_stop_commits_events_accepted_during_its_final_flush(audit, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    update = audit._update_daily_stats
+
+    async def blocked(db, events):
+        entered.set()
+        await release.wait()
+        await update(db, events)
+
+    event_ids = await submit(audit, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "_update_daily_stats", blocked)
+        stopping = asyncio.create_task(audit.stop())
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            event_ids += await submit(audit, 1)
+        finally:
+            release.set()
+            await asyncio.wait_for(stopping, 10)
+    assert_committed(audit, event_ids)
+    with pytest.raises(AuditShutdownError):
+        await submit(audit, 1)
+    await audit.initialize(start_background_tasks=False)
+    event_ids += await submit(audit, 1)
+    await audit.stop()
     assert_committed(audit, event_ids)
 
 
