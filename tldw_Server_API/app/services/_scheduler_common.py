@@ -9,11 +9,8 @@ re-registration when a job's arguments are unchanged.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 from pathlib import Path
-from typing import Any
 
 _ENUMERATE_TTL_SECONDS = 60.0
 _enumeration_cache: dict[str, tuple[float, list[int]]] = {}
@@ -44,15 +41,6 @@ def enumerate_user_ids_cached(base_dir: Path, *, ttl: float = _ENUMERATE_TTL_SEC
     result = sorted(user_ids)
     _enumeration_cache[key] = (now, result)
     return result
-
-
-def job_signature(*args: Any, **kwargs: Any) -> str:
-    """Stable hash of a scheduled job's arguments for unchanged-job detection."""
-    try:
-        payload = json.dumps({"args": args, "kwargs": kwargs}, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        payload = repr((args, kwargs))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def reset_enumeration_cache() -> None:

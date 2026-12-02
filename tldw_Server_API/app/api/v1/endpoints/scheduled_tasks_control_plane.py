@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 
@@ -640,6 +640,7 @@ def list_scheduled_task_recurring_question_results(
     run_id: str | None = Query(default=None),
     review_state: ScheduledTaskReviewState | None = Query(default=None),
     kind: str | None = Query(default=None),
+    destination: Literal["home", "results"] | None = Query(default=None),
     current_user: User = Depends(get_request_user),
     _principal=Depends(RequirePermission(TASKS_READ)),  # noqa: B008
     service: ScheduledTaskRecurringQuestionService = Depends(get_scheduled_task_recurring_question_service),
@@ -651,6 +652,7 @@ def list_scheduled_task_recurring_question_results(
             run_id=run_id,
             review_state=review_state,
             kind=kind,
+            destination=destination,
             limit=limit,
             offset=offset,
         )

@@ -118,7 +118,7 @@ class _CountingModeration:
     def __init__(self):
         self.evaluations = 0
 
-    def get_effective_policy(self, _client_id: str):
+    def get_effective_policy(self, _client_id: str, surface: str | None = None):
         return _ModerationPolicy()
 
     def evaluate_action_with_match(self, text, _policy, _phase):

@@ -23,6 +23,7 @@ import {
 } from "zustand/middleware"
 import { createWithEqualityFn } from "zustand/traditional"
 import type { ConferenceRetryRequestItem } from "@/services/tldw/conference-collections"
+import { extractCompletedIngestJobPayload } from "@/services/tldw/ingest-job-results"
 
 const STORAGE_KEY = "tldw-quick-ingest-session"
 
@@ -40,6 +41,7 @@ export type PersistedQuickIngestTracking = {
   batchId?: string
   batchIds?: string[]
   collectionId?: string
+  planKey?: string
   plannedItemIds?: string[]
   retryItems?: ConferenceRetryRequestItem[]
   jobIds?: number[]
@@ -55,6 +57,7 @@ export type PersistedQuickIngestTracking = {
 export type PersistedWizardQueueItem = {
   id: string
   kind?: string
+  fileOrigin?: "upload" | "paste"
   fileName?: string
   name?: string
   key?: string
@@ -69,6 +72,7 @@ export type PersistedWizardQueueItem = {
   validation: QueueItemValidation
   playlist?: PlaylistQueueMetadata
   processAgain?: boolean
+  sourceUrlEdited?: boolean
   conferenceOverride?: ConferenceItemMetadataOverride
   fileStub?: {
     key?: string
@@ -305,6 +309,7 @@ const sanitizeTracking = (
       (batchIds.length > 0 ? batchIds[batchIds.length - 1] : undefined),
     batchIds: batchIds.length > 0 ? batchIds : undefined,
     collectionId: tracking.collectionId?.trim() || undefined,
+    planKey: typeof tracking.planKey === "string" ? tracking.planKey.trim() || undefined : undefined,
     plannedItemIds: plannedItemIds.length > 0 ? plannedItemIds : undefined,
     retryItems: Array.isArray(tracking.retryItems)
       ? tracking.retryItems.map((item) => ({
@@ -359,6 +364,7 @@ const mergeTracking = (
     batchId: next.batchId || base.batchId,
     batchIds: [...(base.batchIds || []), ...(next.batchIds || [])],
     collectionId: next.collectionId || base.collectionId,
+    planKey: next.planKey || base.planKey,
     retryItems: next.retryItems || base.retryItems,
     plannedItemIds: [
       ...(base.plannedItemIds || []),
@@ -391,6 +397,7 @@ const sanitizeQueueItems = (
     const next: PersistedWizardQueueItem = {
       id: String(item?.id || generateSessionId()),
       kind: typeof item?.kind === "string" ? item.kind : undefined,
+      fileOrigin: item?.fileOrigin === "upload" || item?.fileOrigin === "paste" ? item.fileOrigin : undefined,
       fileName:
         typeof item?.fileName === "string" ? item.fileName : undefined,
       name: typeof item?.name === "string" ? item.name : undefined,
@@ -422,6 +429,7 @@ const sanitizeQueueItems = (
             : undefined,
       validation: item?.validation || { valid: true },
       processAgain: item?.processAgain === true,
+      sourceUrlEdited: item?.sourceUrlEdited === true,
       playlist: item?.playlist,
       conferenceOverride: item?.conferenceOverride,
     }
@@ -687,10 +695,22 @@ const normalizeCountLike = (value: unknown): number | null => {
 const buildPersistedState = (
   session: QuickIngestSessionRecord | null,
   recentImports: RecentImport[]
-): QuickIngestSessionPersistedState => ({
-  session: sanitizeSession(session),
-  recentImports: sanitizeRecentImports(recentImports)
-})
+): QuickIngestSessionPersistedState => {
+  const storedSession = sanitizeSession(session)
+  if (storedSession) {
+    storedSession.results = storedSession.results.map(result => {
+      if (!result.omitDataOnReload) return result
+      const { data, ...receipt } = result
+      if (result.status === "error" || result.outcome === "skipped") {
+        const { code, extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
+        const accountLocked = result.status === "error" && result.httpStatus === 423 && code === "account_locked"
+        return { ...receipt, data: { extraction_failures, errors, db_message, code: accountLocked ? code : undefined } }
+      }
+      return receipt
+    })
+  }
+  return { session: storedSession, recentImports: sanitizeRecentImports(recentImports) }
+}
 
 export const createEmptyQuickIngestSession = (): QuickIngestSessionRecord => {
   const now = Date.now()

@@ -173,7 +173,7 @@ describe("Media search outage handling", () => {
       pagination: { total_items: 1 }
     })
     await act(async () => { await result.current.refetch() })
-    expect(result.current.results.map(item => item.title)).toEqual(["Preserved Rowan source"])
+    await waitFor(() => expect(result.current.results.map(item => item.title)).toEqual(["Preserved Rowan source"]))
   })
 
   it("keeps missing-endpoint guidance distinct from a transport outage", async () => {

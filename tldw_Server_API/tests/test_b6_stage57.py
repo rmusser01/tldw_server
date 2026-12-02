@@ -186,21 +186,14 @@ class TestContextualChunkingConcurrency:
 
 
 class TestSitemapBoundedConcurrency:
-    """Stage 7: sitemap scrapes run with bounded thread concurrency."""
+    """Stage 7: the filtered-sitemap scrape runs with bounded thread concurrency.
 
-    def _install_mocks(self, monkeypatch, urls, per_url_delay, tracker):
-        allowed = MagicMock()
-        allowed.allowed = True
-        allowed.reason = "test"
-        monkeypatch.setattr(
-            ael, "decide_web_outbound_policy_sync", lambda *a, **k: allowed
-        )
-        monkeypatch.setattr(
-            ael,
-            "http_fetch",
-            lambda *a, **k: {"status": 200, "text": _sitemap_xml(urls)},
-        )
+    ``scrape_from_sitemap`` itself now runs through the crawl pipeline, which
+    owns its own concurrency.
+    """
 
+    @staticmethod
+    def _install_fake_scrape(monkeypatch, per_url_delay, tracker):
         def fake_scrape(url, *args, **kwargs):
             tracker.enter()
             time.sleep(per_url_delay)
@@ -209,44 +202,10 @@ class TestSitemapBoundedConcurrency:
 
         monkeypatch.setattr(ael, "scrape_article_blocking", fake_scrape)
 
-    def test_scrape_from_sitemap_bounded_and_ordered(self, monkeypatch):
-        urls = [f"https://example.com/page/{i}" for i in range(12)]
-        tracker = _InFlightTracker()
-        self._install_mocks(monkeypatch, urls, 0.05, tracker)
-
-        start = time.monotonic()
-        results = ael.scrape_from_sitemap("https://example.com/sitemap.xml")
-        elapsed = time.monotonic() - start
-
-        # Results preserved in URL order.
-        assert [r["url"] for r in results] == urls
-        # 12 URLs at 50ms with concurrency 4 -> ~150ms; comfortably under 350ms.
-        assert elapsed < 0.35
-        # Bounded at the default of 4 workers.
-        assert tracker.max_in_flight <= 4
-
-    def test_scrape_from_sitemap_env_concurrency_cap(self, monkeypatch):
-        monkeypatch.setenv("SCRAPER_SITEMAP_CONCURRENCY", "2")
-        urls = [f"https://example.com/page/{i}" for i in range(6)]
-        tracker = _InFlightTracker()
-        self._install_mocks(monkeypatch, urls, 0.03, tracker)
-
-        results = ael.scrape_from_sitemap("https://example.com/sitemap.xml")
-
-        assert [r["url"] for r in results] == urls
-        assert tracker.max_in_flight <= 2
-
-    def test_scrape_from_filtered_sitemap_ordered(self, tmp_path, monkeypatch):
+    def test_scrape_from_filtered_sitemap_ordered_and_bounded(self, tmp_path, monkeypatch):
         urls = [f"https://example.com/post/{i}" for i in range(10)]
         tracker = _InFlightTracker()
-
-        def fake_scrape(url, *args, **kwargs):
-            tracker.enter()
-            time.sleep(0.04)
-            tracker.exit()
-            return {"url": url, "title": f"T-{url}"}
-
-        monkeypatch.setattr(ael, "scrape_article_blocking", fake_scrape)
+        self._install_fake_scrape(monkeypatch, 0.04, tracker)
 
         sitemap_file = tmp_path / "sitemap.xml"
         sitemap_file.write_text(_sitemap_xml(urls), encoding="utf-8")
@@ -259,6 +218,37 @@ class TestSitemapBoundedConcurrency:
         # 10 URLs at 40ms with concurrency 4 -> ~120ms; bound generously.
         assert elapsed < 0.35
         assert tracker.max_in_flight <= 4
+
+    def test_scrape_from_filtered_sitemap_respects_the_env_cap(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SCRAPER_SITEMAP_CONCURRENCY", "2")
+        urls = [f"https://example.com/post/{i}" for i in range(6)]
+        tracker = _InFlightTracker()
+        self._install_fake_scrape(monkeypatch, 0.03, tracker)
+
+        sitemap_file = tmp_path / "sitemap.xml"
+        sitemap_file.write_text(_sitemap_xml(urls), encoding="utf-8")
+
+        results = ael.scrape_from_filtered_sitemap(str(sitemap_file), lambda u: True)
+
+        assert [r["url"] for r in results] == urls
+        assert tracker.max_in_flight <= 2
+
+    def test_scrape_from_filtered_sitemap_applies_the_filter_and_skips_failures(self, tmp_path, monkeypatch):
+        """Only URLs passing the filter are scraped; a failed URL is dropped, order kept."""
+        urls = [f"https://example.com/post/{i}" for i in range(5)]
+
+        def fake_scrape(url, *args, **kwargs):
+            if url.endswith("/3"):
+                raise RuntimeError("simulated scrape failure")
+            return {"url": url, "title": f"T-{url}"}
+
+        monkeypatch.setattr(ael, "scrape_article_blocking", fake_scrape)
+        sitemap_file = tmp_path / "sitemap.xml"
+        sitemap_file.write_text(_sitemap_xml(urls), encoding="utf-8")
+
+        results = ael.scrape_from_filtered_sitemap(str(sitemap_file), lambda u: not u.endswith("/0"))
+
+        assert [r["url"] for r in results] == [urls[1], urls[2], urls[4]]
 
 
 class TestClusterSingleDomAndTagScores:

@@ -3,3 +3,12 @@ self-hosted-runner:
     - macOS
     - ARM64
     - vz-linux
+# The lanes of required-checks.yml (TASK-15788) report `jobs.<job_id>.result` as their `verdict`
+# output. GitHub documents `result` in the reusable-workflow `jobs` context, but actionlint 1.7.12
+# types that context with `outputs` only. Ignored for exactly that message in exactly those files.
+# If GitHub did not set it, the verdict would be empty and the aggregate would fail every selected
+# lane, never pass one.
+paths:
+  .github/workflows/{backend-required,frontend-required,security-lane,coverage-required,e2e-required,container-build-check,frontend-e2e-tiers,pre-commit}.yml:
+    ignore:
+      - 'property "result" is not defined in object type \{outputs: \{\}\}'

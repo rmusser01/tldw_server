@@ -97,22 +97,25 @@ def test_the_repository_has_no_duplicate_ids() -> None:
     assert duplicate_task_ids(Path(__file__).resolve().parents[3]) == {}
 
 
-def test_backend_required_runs_the_check_on_every_pr() -> None:
-    path = Path(__file__).resolve().parents[3] / ".github/workflows/backend-required.yml"
-    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+def test_the_required_check_runs_the_check_on_every_pr() -> None:
+    root = Path(__file__).resolve().parents[3] / ".github/workflows"
+    workflow = yaml.safe_load((root / "required-checks.yml").read_text(encoding="utf-8"))
     # Every PR triggers it: no paths filter on the trigger. (YAML 1.1 reads the `on:` key as True.)
     assert {"paths", "paths-ignore"}.isdisjoint(workflow[True]["pull_request"])
     jobs = workflow["jobs"]
-    checks = [step for step in jobs["changes"]["steps"]
+    # The orchestrator's detect job runs on every PR, backlog-only ones included, and its failure fails
+    # the required check (TASK-15788; it was backend-required's change detection, TASK-13960).
+    checks = [step for step in jobs["detect"]["steps"]
               if "Helper_Scripts/ci/check_backlog_task_ids.py" in step.get("run", "")]
-    # One step in the changes job, which every PR runs, with no condition of its own, and it blocks:
-    # no continue-on-error on the step or the job, and nothing appended to the command (no `|| true`).
+    # One step, conditioned only on the license wait before it having passed (TASK-15735), and it
+    # blocks: no continue-on-error on the step or the job, and nothing appended to the command.
     assert [(step.get("if"), step.get("continue-on-error"), step["run"].strip()) for step in checks] == [
-        (None, None, "python3 Helper_Scripts/ci/check_backlog_task_ids.py .")
+        ("steps.license.outputs.license_passed == 'true'", None, "python3 Helper_Scripts/ci/check_backlog_task_ids.py .")
     ]
-    assert jobs["changes"].get("continue-on-error") is None
+    assert jobs["detect"].get("continue-on-error") is None
     # These tests run in a required step too, so the lines above are enforced, not decoration.
-    contracts = next(step for step in jobs["backend-required"]["steps"]
+    backend = yaml.safe_load((root / "backend-required.yml").read_text(encoding="utf-8"))["jobs"]
+    contracts = next(step for step in backend["backend-required"]["steps"]
                      if step.get("name") == "Enforce CI contracts and code ratchets")
     assert "tldw_Server_API/tests/CI/test_check_backlog_task_ids.py" in contracts["run"]
     assert "tldw_Server_API/tests/Helper_Scripts/test_renumber_duplicate_task_ids.py" in contracts["run"]

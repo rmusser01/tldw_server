@@ -118,6 +118,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("allows only GET for the bounded context read %s", (path) => {
     expect(isServicePromptRequestPath(path, "GET")).toBe(true)
@@ -129,7 +130,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/projects/project-a",
     "/api/v1/writing/manuscripts/scenes/scene-a/annotations",
-    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships/relationship-a",
     "/api/v1/writing/manuscripts/projects/%2e%2e/characters",
     "/api/v1/writing/manuscripts/scenes/a%2fb",
     "/api/v1/writing/manuscripts/scenes/a%5cb",
@@ -254,6 +255,24 @@ describe("Service Prompt scope policy", () => {
   })
 
   it.each([
+    ["", "PUT", true],
+    ["", "POST", false],
+    ["/sources/url%3A1", "GET", true],
+    ["/sources/url%3A1", "POST", false],
+    ["/sources/url%3A1/claim", "POST", true],
+    ["/sources/url%3A1/dispatch/jobs?retry_count=1", "POST", true],
+    ["/sources/url%3A1/dispatch/web", "POST", true],
+    ["/sources/file-7/dispatch/add", "POST", true],
+    ["/sources/file-7/dispatch/add", "DELETE", false],
+    ["/sources/file-7/dispatch/jobs/extra", "POST", false],
+    ["/sources/file-7/dispatch/unknown", "POST", false],
+    ["/sources/a%252fb/claim", "POST", false],
+    ["/sources//claim", "POST", false],
+  ])("limits collection plan requests to the declared paths and methods (%s %s)", (suffix, method, allowed) => {
+    expect(isServicePromptRequestPath(`/api/v1/media/collections/quick-ingest-plans/draft-42${suffix}`, method)).toBe(allowed)
+  })
+
+  it.each([
     "/api/v1/chats/%2e%2e/messages",
     "/api/v1/chats/./messages",
     "/api/v1/chats/../messages",
@@ -371,11 +390,15 @@ it.each([
 })
 it.each([
   ["/api/v1/media/ingest/jobs?batch_id=known", "GET", true],
+  ["/api/v1/media/ingest/jobs/77?reason=user_cancelled", "DELETE", true],
+  ["/api/v1/media/ingest/jobs/77/extra", "DELETE", false],
+  ["/api/v1/media/ingest/jobs/77%2fextra", "DELETE", false],
+  ["/api/v1/media/ingest/jobs/77", "PATCH", false],
   ["/api/v1/media/ingest/jobs", "DELETE", false],
   ["/api/v1/media/ingest/jobs/", "GET", false],
   ["/api/v1/media/ingest/jobs/extra", "GET", false],
   ["/api/v1/media/ingest/jobs%2fextra", "GET", false]
-] as const)("bounds recent import reads %s %s", (path, method, allowed) => {
+] as const)("bounds ingest job status and cancellation %s %s", (path, method, allowed) => {
     expect(isServicePromptRequestPath(path, method)).toBe(allowed)
   })
 
@@ -519,6 +542,12 @@ it.each([
   expect(isServicePromptRequestPath(path, method)).toBe(allowed);
 });
 
+
+it("accepts captured document translation only on the translation POST", () => {
+  expect(isServicePromptRequestPath("/api/v1/translate", "POST")).toBe(true)
+  expect(isServicePromptRequestPath("/api/v1/translate", "GET")).toBe(false)
+  expect(isServicePromptRequestPath("/api/v1/translate/extra", "POST")).toBe(false)
+})
 
 describe('S03 captured Data Tables generation routes', () => {
   const id = '83569797-3613-42e0-b2a2-498794fc1cd0';

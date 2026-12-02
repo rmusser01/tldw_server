@@ -1,5 +1,14 @@
 {
-  "delegated_methods": {"count": 311, "reason": "TASK-13515: five batched reads added to the conversation, keyword, message and note stores and delegated like their neighbours: count_conversations_grouped, get_conversation_settings_for_ids, list_conversation_keyword_links_for_ids, count_conversation_keyword_links_for_ids and get_notes_by_ids"},
-  "methods": {"count": 865, "reason": "TASK-13515: get_workspaces_by_ids and get_writing_sessions_by_ids, the batched twins of list_workspaces and get_writing_session. Workspaces and writing sessions have no chacha/ store yet, so they sit beside their single-row versions in the class body"},
-  "private_member_reaches": {"count": 558, "reason": "#3157 data-loss fix: NoteStore.bump_note_version scopes its conditional version bump to the owner and stamps last_modified, through the same db helpers every NoteStore write uses; TASK-13515: the new batched store reads reuse the stores' existing owner-scope and metadata-table helpers on the db (_selected_keyword_link_filter, _selected_owner_filter, _ensure_message_metadata_table, _message_metadata_table_ready), none of which has a public equivalent"}
+  "delegated_methods": {
+    "count": 298,
+    "reason": "TASK-15186 / TASK-13514: batched ChaCha store helpers"
+  },
+  "methods": {
+    "count": 294,
+    "reason": "TASK-15186 / TASK-13514: batched ChaCha store helpers"
+  },
+  "private_member_reaches": {
+    "count": 294,
+    "reason": null
+  }
 }

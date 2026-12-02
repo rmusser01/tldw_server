@@ -859,6 +859,15 @@ describe("App layout routing", () => {
     expect(screen.getByTestId("page-content")).toBeInTheDocument()
   })
 
+  it.each(["/auth/magic-link", "/auth/reset-password"])(
+    "renders %s for a signed-out multi-user browser without sending it to /login", async (route) => {
+    currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+    renderApp(route)
+    expect(await screen.findByTestId("page-content")).toBeInTheDocument()
+    expect(screen.queryByTestId("option-layout")).toBeNull()
+    expect(mockRouter.push).not.toHaveBeenCalledWith("/login")
+  })
+
   it("hides header and sidebar while unauthenticated", async () => {
     renderApp("/media")
     const layout = await screen.findByTestId("option-layout")

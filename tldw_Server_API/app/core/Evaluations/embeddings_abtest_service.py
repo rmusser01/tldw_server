@@ -132,7 +132,7 @@ def _model_allowed(model: str, allowed_models: list[str]) -> bool:
 
 def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | None = None) -> None:
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.request_policy import (
             _get_allowed_models,
             _get_allowed_providers,
             _should_enforce_policy,
@@ -231,7 +231,7 @@ async def _embed_texts(
     texts: list[str],
     metadata: dict[str, Any] | None = None,
 ) -> list[list[float]]:
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
     vectors = await create_embeddings_batch_async(
@@ -679,8 +679,8 @@ async def run_vector_search_and_score(
             rerank_scores_out: list[float] | None = None
             if search_mode == 'hybrid':
                 try:
-                    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
-                    result = await unified_rag_pipeline(
+                    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+                    result = await run_rag_pipeline(RagRunConfig.from_kwargs(
                         query=texts[q_idx],
                         search_mode='hybrid',
                         hybrid_alpha=float(config.retrieval.hybrid_alpha or 0.7),
@@ -688,7 +688,7 @@ async def run_vector_search_and_score(
                         index_namespace=collection_name,
                         user_id=str(user_id),
                         include_media_ids=include_media_ids,
-                    )
+                    ))
                     docs = result.documents or []
                     for d in docs:
                         md = d.metadata if isinstance(getattr(d, "metadata", None), dict) else {}

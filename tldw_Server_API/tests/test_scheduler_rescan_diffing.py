@@ -1,11 +1,19 @@
-"""Tests for scheduler rescan diffing and shared enumeration (TASK-13517 S4)."""
+"""Tests for the schedulers' shared user enumeration (TASK-13517 S4).
+
+Every scheduler rescans the user directories on each tick. The listing is
+read through one shared TTL cache instead of once per scheduler per tick.
+Unchanged schedules are not re-registered either: the Workflows scheduler
+compares the live APScheduler job itself (see tests/Workflows).
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.services import _scheduler_common as common
 
 pytestmark = [pytest.mark.unit, pytest.mark.performance]
@@ -27,124 +35,52 @@ def test_user_enumeration_cached(tmp_path: Path) -> None:
     assert again == [1, 2, 42]
 
     # Expired cache picks it up.
-    stale = (common._enumeration_cache[str(tmp_path)][0],)
-    common._enumeration_cache[str(tmp_path)] = (stale[0] - 120.0, first)
+    stamped_at = common._enumeration_cache[str(tmp_path)][0]
+    common._enumeration_cache[str(tmp_path)] = (stamped_at - 120.0, first)
     refreshed = common.enumerate_user_ids_cached(tmp_path)
     assert refreshed == [1, 2, 42, 99]
     common.reset_enumeration_cache()
 
 
-def test_job_signature_stable_and_sensitive() -> None:
-    a = common.job_signature("s-1", cron="* * * * *", uid=1)
-    b = common.job_signature("s-1", cron="* * * * *", uid=1)
-    c = common.job_signature("s-1", cron="5 * * * *", uid=1)
-    d = common.job_signature("s-1", cron="* * * * *", uid=2)
-    assert a == b
-    assert a != c and a != d
-
-
-def test_workflows_rescan_skips_unchanged_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Second rescan with unchanged schedules registers nothing new."""
-    import asyncio
-    from types import SimpleNamespace
-
+@pytest.fixture
+def workflows_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A Workflows scheduler whose single-user id and user directory are under tmp_path."""
     from tldw_Server_API.app.services import workflows_scheduler as ws
 
     scheduler = ws._WFRecurringScheduler.__new__(ws._WFRecurringScheduler)
-    scheduler._job_signatures = {}
-    adds: list[str] = []
+    scheduler._db = SimpleNamespace(backend=SimpleNamespace(config=SimpleNamespace(backend_type=BackendType.SQLITE)))
+    monkeypatch.setattr(ws.DatabasePaths, "get_single_user_id", lambda: 7)
+    monkeypatch.setattr(ws.DatabasePaths, "get_user_db_base_dir", lambda: tmp_path)
+    for uid in (5, 9):
+        (tmp_path / str(uid)).mkdir()
+    return scheduler
 
-    class _APS:
-        def get_jobs(self):
-            return []
 
-        def remove_job(self, jid):
-            adds.append(f"rm:{jid}")
+def test_workflows_scan_reads_the_user_directory_through_the_cache(
+    workflows_scheduler: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Path] = []
+    real = common.enumerate_user_ids_cached
+    monkeypatch.setattr(common, "enumerate_user_ids_cached", lambda base: calls.append(base) or real(base))
+    common.reset_enumeration_cache()
+    try:
+        user_ids = workflows_scheduler._schedule_scan_user_ids()
+    finally:
+        common.reset_enumeration_cache()
 
-        def add_job(self, fn, **kwargs):
-            adds.append(f"add:{kwargs.get('id')}")
+    # The cached user directories plus the single-user id, as one pass through the shared cache.
+    assert user_ids == [5, 7, 9]
+    assert calls, "the scan must not list the user directory itself on every tick"
+    assert len(calls) == 1
 
-    scheduler._aps = _APS()
 
-    class _DB:
-        def update_schedule(self, *a, **k):
-            adds.append("write:update")
-
-        def set_history(self, *a, **k):
-            adds.append("write:history")
-
-    scheduler._get_db = lambda uid: _DB()
-
-    schedule = SimpleNamespace(
-        id="sched-1",
-        user_id="1",
-        cron="*/5 * * * *",
-        timezone="UTC",
-        concurrency_mode="skip",
-        coalesce=None,
-        misfire_grace_sec=None,
-        inputs_json="{}",
-        acp_config_json=None,
-        enabled=True,
+def test_workflows_scan_of_a_shared_backend_names_only_the_single_user(
+    workflows_scheduler: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On PostgreSQL every schedule lives in the one shared database; there are no user directories."""
+    workflows_scheduler._db.backend.config.backend_type = BackendType.POSTGRESQL
+    monkeypatch.setattr(
+        common, "enumerate_user_ids_cached", lambda base: pytest.fail("no directory to enumerate on a shared backend")
     )
 
-    scheduler._add_job(schedule, 1)
-    first = list(adds)
-    assert any(a.startswith("add:") for a in first), first
-    assert any(a.startswith("write:") for a in first), first
-
-    adds.clear()
-    scheduler._add_job(schedule, 1)
-    assert adds == [], f"unchanged schedule must skip re-registration (got {adds})"
-
-    schedule.cron = "*/7 * * * *"
-    scheduler._add_job(schedule, 1)
-    assert any(a.startswith("rm:") for a in adds), "changed cron must re-register"
-
-
-def test_workflows_start_clears_stale_signatures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stop->start cycle rebuilds APScheduler; stale signatures must not skip
-    re-registration of unchanged schedules (review finding)."""
-    from tldw_Server_API.app.services import workflows_scheduler as ws
-
-    scheduler = ws._WFRecurringScheduler.__new__(ws._WFRecurringScheduler)
-    scheduler._job_signatures = {"stale-sched": "abc123"}
-
-    import asyncio
-    from types import SimpleNamespace
-
-    async def fake_start_flow():
-        scheduler._started = False
-        scheduler._lock = asyncio.Lock()
-        scheduler._db_cache = {}
-        scheduler._job_signatures = {"stale-sched": "abc123"}
-        # Patch the start() internals: real _db/_core_scheduler/_aps replaced.
-        async def noop():
-            return None
-
-        monkeypatch.setattr(ws, "WorkflowsSchedulerDB", lambda: SimpleNamespace())
-        monkeypatch.setattr(ws, "get_global_scheduler", lambda: _fake_global())
-        monkeypatch.setattr(ws, "AsyncIOScheduler", _FakeAPS)
-        scheduler._aps = None
-        scheduler._rescan_task = None
-        scheduler._started = False
-        await scheduler.start()
-
-    class _FakeAPS:
-        def __init__(self, *a, **k):
-            pass
-
-        def start(self):
-            return None
-
-        def add_job(self, *a, **k):
-            return None
-
-        def get_jobs(self):
-            return []
-
-    async def _fake_global():
-        return None
-
-    asyncio.run(fake_start_flow())
-    assert scheduler._job_signatures == {}, "start() must clear stale signatures"
+    assert workflows_scheduler._schedule_scan_user_ids() == [7]

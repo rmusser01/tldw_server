@@ -935,6 +935,7 @@ export type ChatCompletionAssistantContent = string | null
 export type ChatCompletionToolCall = {
   id: string
   type: "function"
+  extra_content?: { google: { thought_signature: string } }
   function: {
     name: string
     arguments?: string | null
@@ -964,6 +965,7 @@ export type ChatMessage =
       content: ChatCompletionAssistantContent
       name?: string | null
       tool_calls?: ChatCompletionToolCall[] | null
+      moonshot_reasoning_content?: string
       function_call?: FunctionCall | null
     }
   | {
@@ -1110,6 +1112,18 @@ export interface ChatCompletionRequest {
   research_context?: ChatResearchContext
 }
 
+/**
+ * Paging and payload options for GET /notes/search/. `legacy_aliases: false`
+ * omits the deprecated `notes`/`results` copies of `items`.
+ */
+export type NoteSearchParams = {
+  limit?: number
+  offset?: number
+  legacy_aliases?: boolean
+  /** False skips the highlighted excerpts (Wave 6, NL-07). */
+  include_snippets?: boolean
+}
+
 export type ScopedRequestOptions = {
   idempotencyKey?: string
   signal?: AbortSignal
@@ -1131,6 +1145,7 @@ export type ChatCompletionStreamOptions = ChatCompletionRequestOptions & {
 
 export interface ServerChatSummary extends RoleplayResumeMetadata {
   id: string
+  document_chat_record?: string
   title: string
   created_at: string
   updated_at?: string | null
@@ -1296,6 +1311,8 @@ export interface ServerChatMessage {
   version?: number
   metadata_extra?: Record<string, unknown>
   pinned?: boolean
+  /** Present (true) when the server says the message has an image attached. */
+  has_image?: boolean
 }
 
 export type ChatSettingsResponse = {
@@ -1518,6 +1535,7 @@ export interface AdminUserSummary {
   role: string
   is_active: boolean
   is_verified: boolean
+  security_locked_at?: string | null
   created_at: string
   last_login?: string | null
   storage_quota_mb: number | null
@@ -1540,7 +1558,6 @@ export interface AdminUserUpdateRequest {
   role?: string
   is_active?: boolean
   is_verified?: boolean
-  is_locked?: boolean
   storage_quota_mb?: number | null
 }
 
@@ -3726,29 +3743,14 @@ export class TldwApiClientBase {
   async translate(
     text: string,
     targetLanguage: string = "English",
-    options?: { model?: string; provider?: string }
+    options?: Parameters<typeof mediaMethods.translate>[2]
   ): Promise<{
     translated_text: string
     target_language: string
     model_used: string
     detected_source_language?: string
   }> {
-    return await bgRequest<{
-      translated_text: string
-      target_language: string
-      model_used: string
-      detected_source_language?: string
-    }>({
-      path: "/api/v1/translate",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: {
-        text,
-        target_language: targetLanguage,
-        ...(options?.model && { model: options.model }),
-        ...(options?.provider && { provider: options.provider })
-      }
-    })
+    return await mediaMethods.translate(text, targetLanguage, options)
   }
 
   // Document Annotations Methods
@@ -4083,6 +4085,7 @@ export class TldwApiClientBase {
       limit?: number
       offset?: number
       include_keywords?: boolean
+      legacy_aliases?: boolean
     },
     options?: { signal?: AbortSignal }
   ): Promise<any> {
@@ -4095,7 +4098,8 @@ export class TldwApiClientBase {
     const query = this.buildQuery({
       limit,
       offset,
-      include_keywords: params?.include_keywords
+      include_keywords: params?.include_keywords,
+      legacy_aliases: params?.legacy_aliases
     } as Record<string, any>)
     return await bgRequest<any>({
       path: `/api/v1/notes/${query}`,
@@ -4106,7 +4110,7 @@ export class TldwApiClientBase {
 
   async searchNotes(
     query: string,
-    params?: { limit?: number; offset?: number },
+    params?: NoteSearchParams,
     options?: ScopedRequestOptions,
   ): Promise<any> {
     return collectionsMethods.searchNotes.call(this, query, params, options)
@@ -4407,6 +4411,7 @@ export class TldwApiClientBase {
       seedFirstMessage?: boolean
       greetingStrategy?: "default" | "alternate_random" | "alternate_index"
       alternateIndex?: number
+      documentTarget?: DocumentChatTarget
     }
   ): Promise<ServerChatSummary> {
     return chatRagMethods.createChat.call(this as unknown as TldwApiClientCore, payload, options)
@@ -4440,7 +4445,7 @@ export class TldwApiClientBase {
 
   async getChat(
     chat_id: string | number,
-    options?: { scope?: ChatScope; requiredMetadata?: readonly string[]; requireHistoryVersion?: boolean; requireRoleplayResume?: boolean } & ScopedRequestOptions
+    options?: { scope?: ChatScope; requiredMetadata?: readonly string[]; requireHistoryVersion?: boolean; requireRoleplayResume?: boolean; documentTarget?: DocumentChatTarget } & ScopedRequestOptions
   ): Promise<ServerChatSummary> {
     return chatRagMethods.getChat.call(this as unknown as TldwApiClientCore, chat_id, options)
   }
@@ -4855,10 +4860,11 @@ export class TldwApiClientBase {
       scope?: ChatScope
       signal?: AbortSignal
       requestScope?: ServicePromptRequestScope
+      documentTarget?: DocumentChatTarget
     }
   ): Promise<ServerChatMessage> {
     const cid = String(chat_id)
-    const query = this.buildQuery(toChatScopeParams(options?.scope))
+    const query = this.buildQuery({ ...toChatScopeParams(options?.scope), ...documentChatQuery(options?.documentTarget) })
     const scopeFields = requestScopeFields(options?.requestScope)
     const res = await bgRequest<ServerChatMessage>({
       path: appendPathQuery(`/api/v1/chats/${cid}/messages`, query),
@@ -5578,7 +5584,7 @@ export class TldwApiClientBase {
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { adminMethods } from "./domains/admin"
-import { mediaMethods } from "./domains/media"
+import { documentChatQuery, mediaMethods, type DocumentChatTarget } from "./domains/media"
 import { characterMethods } from "./domains/characters"
 import {
   chatRagMethods,

@@ -670,6 +670,12 @@ def test_create_job_command_snapshots_nested_payload() -> None:
     assert command.payload == {"items": [{"value": "before"}]}
 
 
+def test_create_job_command_stores_an_int_owner_as_text() -> None:
+    assert CreateJobCommand("test", "default", "noop", {}, 7).owner_user_id == "7"
+    assert CreateJobCommand("test", "default", "noop", {}, "7").owner_user_id == "7"
+    assert CreateJobCommand("test", "default", "noop", {}, None).owner_user_id is None
+
+
 def test_create_job_command_carries_public_job_facts() -> None:
     """Verify create commands carry public job facts without transformation."""
 

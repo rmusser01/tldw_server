@@ -241,10 +241,17 @@ Authorization: Bearer your-jwt-token
     "user_agent": "Mozilla/5.0...",
     "created_at": "2024-01-15T08:00:00Z",
     "last_activity": "2024-01-15T10:00:00Z",
-    "expires_at": "2024-01-15T12:00:00Z"
+    "expires_at": "2024-01-15T12:00:00Z",
+    "device_label": "Firefox on macOS",
+    "is_current": true,
+    "same_install": true
   }
 ]
 ```
+
+- `is_current` is true only for the session making the request. The server derives it from the verified credential (the `session_id` claim of the access token, or the validated single-user cookie) and checks that the session is one of the caller's live sessions. A client cannot claim it.
+- `device_label` is a short browser and OS label computed on read from the stored user agent. It is client-reported and not a proof of identity.
+- `same_install` is true when a session was signed in from the same browser install (the `X-TLDW-Device-Id` header) as the caller's. The install id itself is never returned.
 
 #### Revoke Session
 ```http
@@ -265,8 +272,10 @@ Authorization: Bearer your-jwt-token
 
 #### Revoke All Sessions
 ```http
-POST /api/v1/users/sessions/revoke-all
+POST /api/v1/users/sessions/revoke-all?keep_current=true
 ```
+
+`keep_current=true` keeps the caller's own session and ends the others. The count in the response covers live sessions only; sessions that were already revoked or expired are neither counted nor changed (their `revoke_reason`, for example `session_cap`, is kept).
 
 **Headers:**
 ```http
@@ -280,6 +289,48 @@ Authorization: Bearer your-jwt-token
   "details": {"sessions_revoked": 2}
 }
 ```
+
+#### Interactive session required
+
+Revoke one session, revoke all sessions, and `POST /auth/logout` with `all_devices: true` (or with a token that carries no `session_id`) need an interactive browser session. A browser session is an access token that carries `session_id`, or a single-user cookie session. API keys, service tokens and impersonation tokens are refused with:
+
+```json
+{"detail": {"code": "interactive_session_required", "message": "..."}}
+```
+(HTTP 403.) A virtual key is a scoped token and these routes declare no scope, so it is refused before the route runs, with 403 `{"detail": "Scoped token requires endpoint scope enforcement"}`. Before this change an API key sent as a Bearer token to `logout` could sign every session out; it can no longer. Listing sessions is not restricted. If the session store cannot be read, the endpoints answer 503 rather than treating the caller as a non-browser credential.
+
+#### New sign-in alert
+
+When a user signs in while another live session exists, or while the sign-in evicted a session through the session cap, the server writes a notification to that user's inbox, off the request path and best effort (a failure never fails the sign-in). It is not written when the same browser install signs in again, and a user's first sign-in with no other session gets none.
+
+| Field | Value |
+| --- | --- |
+| `kind` | `new_sign_in` |
+| `title` | `New sign-in to your account` |
+| `severity` | `warning` |
+| `link_url` | `/settings/sessions` |
+| `dedupe_key` | `new_sign_in:<hash>`, bucketed in 10-minute windows (a sign-in storm is one alert; the key is a hash so the install id never leaves the server) |
+| `source_job_id` | the id of the new session. The server uses it for ordering; clients also match it against the sessions list to hide the alert on the browser that signed in |
+
+The message names the device label "as the browser reported it", the IP the server saw and the time. It carries no token, cookie or install id. `new_sign_in` notifications are pruned after 30 days.
+
+Who may silence it (mark read, dismiss or snooze):
+
+- Only an interactive session older than the alert (a lower `sessions.id` than the alert's `source_job_id`). A newer session cannot hide the alert of its own sign-in.
+- After 24 hours any interactive browser session may, including the one the alert is about. An owner who is signed out by the intruder and does not sign in again for a day may never see the alert.
+- API keys and other non-browser credentials never may.
+
+Refusals: dismiss and snooze answer 403 `new_sign_in_protected`. `POST /notifications/mark-read` answers 200 with `refused_ids` listing the alerts it kept unread when other ids were allowed, and 403 `new_sign_in_protected` when every id was refused.
+
+`GET /notifications` accepts an optional `kind` filter (for example `?kind=new_sign_in`); the sign-in banner uses it so other notification kinds cannot bury the alert.
+
+#### Caveats
+
+- The IP in the alert and in the listing is the address the server saw. Behind the bundled Next.js proxy with no reverse proxy in front, that is the proxy's address, because Next's rewrite proxy cannot forward the browser's IP. A reverse proxy that sets `X-Forwarded-For` is honoured only when `AUTH_TRUST_X_FORWARDED_FOR=true` and the physical peer is listed in `AUTH_TRUSTED_PROXY_IPS`.
+- Single-user mode: the protection is the alert plus the session cap, not isolation from a holder of the API key. `POST /auth/single-user/session` mints a cookie session for anyone with the key, and that session counts as interactive. "Sign out all other sessions" ends other browsers, not a script that holds the key. The remedy is to rotate the API key.
+- Sign-ins without an install id (scripts, OIDC) are grouped for the 10-minute dedupe window by IP address and user agent. A repeat from the same address with the same user agent can therefore fold into an alert the owner already dismissed, and write no new one.
+- Cancelling a snooze ("remind me later") is not covered by the silence rule. Snoozing dismisses the alert, and only an allowed session can snooze, so the owner has already seen it. The snooze's reminder task can be changed or deleted with any credential through `PATCH` and `DELETE /api/v1/tasks/{task_id}`, and when it fires it is an ordinary `reminder_due` notification that anyone may dismiss. Gating cancel-snooze alone would close nothing; protecting "remind me later" would mean gating reminder tasks derived from an alert.
+- PostgreSQL session ids are not commit-ordered, so two sign-ins racing within milliseconds can invert by one id in the silence rule.
 
 ## Request Examples
 
@@ -597,6 +648,70 @@ curl -X POST \
 }
 ```
 
+#### Account lock
+
+A signed-in browser session can lock its own account when it suspects someone else is using it. See `Docs/ADR/104-account-security-lock.md` for the reasoning. Multi-user mode only.
+
+| Route | Who | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/auth/account/lock-availability` | interactive browser session | Whether the caller can lock, and the masked addresses the unlock link would go to |
+| `POST /api/v1/auth/account/lock` | interactive browser session | Lock the caller's own account |
+| `POST /api/v1/users/api-keys/{key_id}/unsuspend` | interactive browser session | Restore one API key the lock suspended |
+| `POST /api/v1/admin/users/{user_id}/security-unlock` | administrator, with the step-up check | Unlock an account its owner locked |
+
+Unlock itself is the existing `POST /api/v1/auth/magic-link/verify` with the token from the emailed link. The WebUI redeems the link at `/auth/magic-link` when the user presses Sign in, and lands an unlock on the Active sessions page. It reads the link token's `purpose` (`account_unlock`) and `restore_email` claims to word that page; renaming them changes the WebUI. API keys, service tokens and impersonation tokens cannot lock, check availability or unsuspend (403 `interactive_session_required`). A virtual key is a scoped token and these routes declare no scope, so it is refused before the route runs, with 403 `{"detail": "Scoped token requires endpoint scope enforcement"}`.
+
+**Availability.** `GET /auth/account/lock-availability` answers:
+
+```json
+{"available": false, "reason": "public_url_not_configured", "sent_to": ["o***@example.org"]}
+```
+
+`reason` is `null` when available, otherwise the first missing condition: `single_user_mode`, `mail_not_configured` (`EMAIL_PROVIDER` is not `smtp`), `public_url_not_configured` (`PUBLIC_WEB_BASE_URL` is empty) or `email_not_verified`. `sent_to` lists the masked addresses a link would be mailed to: the current address and, for 7 days after an email change, the previous one.
+
+**Lock.** `POST /auth/account/lock` takes no body and answers:
+
+```json
+{"locked": true, "email_sent": true, "sent_to": ["o***@example.org"]}
+```
+
+It answers 409 `{"code": "lock_unavailable", "reason": "..."}` when availability is false. On an account that is already locked the caller's session is refused with 423 `account_locked` before the route runs. The lock is set before any mail goes out, so `email_sent: false` means the account is locked and no link was delivered; the owner asks for a new link from the sign-in page: `magic-link/request` mails it again to the address typed, the account's current one or, for 7 days after an email change, its previous one; `forgot-password` mails it only to the current address.
+
+**What stops.** Every session and token of the account is refused with 423 and `{"detail": {"code": "account_locked", "message": "..."}}`: access, refresh and MFA sign-in tokens, sign-in by password, SSO sign-in, magic link (other than an unlock link) and password reset. A password change, password reset or email change that passed its sign-in check before the lock or a take-back is refused at its write when the lock or take-back got there first. When the write got there first it stands under a plain lock, and a take-back overwrites it. API keys of the account, including org and team keys it owns, are refused as an invalid key. The lock ends every session. Streams and WebSockets that are already open run until they next authenticate; public share links and prototype collaborator tokens of the account are refused while the lock lasts; what a recipient already attached to their library, and shares to a team or an organisation, keep serving.
+
+**What comes back.** The unlock link (valid for `MAGIC_LINK_EXPIRE_MINUTES`, 15 by default) unlocks the account and signs the redeemer in. Sessions and tokens issued before the unlock stay dead (a token issued before the unlock gets the ordinary 401, not the 423). Each unlock, by the link, by an administrator or by the console tool, finishes only once the next whole second has begun (up to a second later), because tokens issued before that second stay dead too. A password, MFA or SSO sign-in that read the account before an unlock or take-back committed, or while the unlock waits for that second, gets no session: password 401 `Incorrect username or password`, MFA 400 `MFA session expired or invalid`, SSO 401 `Sign-in expired. Please sign in again.` (423 instead while the account is still locked). It counts as no failed attempt, and signing in again with valid credentials works. API keys created in the 7 days before the lock stay suspended: `GET /users/api-keys` shows `suspended_at` on them, and `POST /users/api-keys/{key_id}/unsuspend` restores one (it answers the key's metadata, or 404 `api_key_not_suspended`). A suspended key cannot be rotated (409 `api_key_suspended`).
+
+**Previous address.** For 7 days after the account's email was changed, the lock mail also goes to the previous address, and that link takes the account back: it restores the previous address, voids the password, ends every session and every token issued before it, suspends the API keys and removes the SSO links created since a week before the email change or the lock (whichever is earlier), turns two-factor authentication off, and makes the link sent to the newer address useless. It also pauses every workflow schedule, scheduled task and agent trigger of the account, cancels its active workflow runs, drops its pending webhook retries, and removes or revokes the Telegram links, share links and prototype collaborators made in that time and the workspace shares made or changed in it; the owner finds the list in an inbox notification of kind `account_taken_back` and turns back on what is theirs. Share links to single chat conversations are not revoked by it; the notification says so. A plain unlock does none of this. While an account is locked or deactivated, its public share links and prototype collaborator tokens are refused. The take-back is refused, and the account stays locked, when another account holds the previous address. Changing your email to an address another account released in the last 7 days is refused with `email_recently_released`.
+
+After a take-back the owner signs in by emailed link and sets a new password through forgot-password (the reset link goes to the restored address).
+
+**Administrator unlock.** `POST /admin/users/{user_id}/security-unlock` takes the same body as the other privileged admin actions (`reason`, and `admin_password` or `admin_reauth_token`) and answers `{"unlocked": true}`, or `{"unlocked": false}` when the account was not locked. The unlock keeps recent API keys suspended and leaves old tokens dead. Admin user listings carry `security_locked_at`. Impersonating a locked user is refused. Changing an administrator's own email through `PUT /admin/users/{id}` needs the same step-up check. In multi-user mode `POST /admin/users/profile/bulk` never changes the calling administrator's own email: it skips that entry with `current_password_required`, also when the address is unchanged, and applies the others. `is_locked` is no longer accepted by `PUT /admin/users/{id}`. The console tool (`python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password`) also clears a lock when it sets a password and, when it cleared one, writes the unlock audit event with `via: "cli"`.
+
+Other routes: a locked account's `magic-link/request` and `forgot-password` keep their generic answer and mail the "account locked" message (`forgot-password` only for the current address). Slack and Discord job owners that are numeric user ids, ACP trigger webhooks, and Telegram asks and approvals of a locked owner are refused.
+
+Known limits are in the ADR. The token can also be pasted into the "Magic link token" field in Settings, in the WebUI or the extension; that signs in without the after-unlock notice. `magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` are exempt from the CSRF check, like login and refresh: a browser calls them before it has a session.
+
+
+#### Two-factor authentication (MFA)
+
+**Turning it on needs the password.** `POST /auth/mfa/setup` returns the secret, a QR code and the backup codes, as before. `POST /auth/mfa/verify` then takes the first code and the account's current password:
+
+```json
+{"token": "123456", "current_password": "..."}
+```
+
+Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
+
+**An emailed link needs the code.** For an account with two-factor authentication on, `POST /auth/magic-link/verify` also takes `mfa_token`, an authenticator code or a backup code:
+
+```json
+{"token": "<the link's token>", "mfa_token": "123456"}
+```
+
+Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The backup codes are also in the mail sent when two-factor authentication is turned on: whoever can read that mail can use one with an emailed link. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
+
+**A lost authenticator.** Use a backup code. Without one, an administrator unlocks the account if it is locked (`POST /admin/users/{user_id}/security-unlock`) and turns two-factor authentication off (`POST /admin/users/{user_id}/mfa/disable`), or an operator runs `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --username U --new-password P --disable-mfa` on the server.
+
 ## Error Handling
 
 ### HTTP Status Codes
@@ -611,6 +726,7 @@ curl -X POST \
 | 403 | Forbidden | Authenticated but not authorized |
 | 404 | Not Found | Resource not found |
 | 409 | Conflict | Resource conflict (e.g., duplicate username) |
+| 423 | Locked | The account is locked by its owner (`account_locked`) |
 | 422 | Unprocessable Entity | Validation error |
 | 429 | Too Many Requests | Rate limit exceeded |
 | 500 | Internal Server Error | Server error |
@@ -628,6 +744,14 @@ curl -X POST \
 | `REGISTRATION_DISABLED` | Registration is not enabled | Contact admin |
 | `PASSWORD_TOO_WEAK` | Password doesn't meet requirements | Use stronger password |
 | `SESSION_EXPIRED` | Session has expired | Login again |
+| `account_locked` | The account's owner locked it (HTTP 423) | Use the link mailed to the account's address, or ask an administrator |
+| `lock_unavailable` | The account cannot be locked now (409); `reason` says why | See `GET /auth/account/lock-availability` |
+| `mfa_required` | The emailed link's account has two-factor authentication on (401); the link is unused | Send the same token again with `mfa_token` |
+| `mfa_invalid` | The code sent with an emailed link is wrong (401); the link is unused | Send a new authenticator code or a backup code |
+| `current_password_required` | Turning two-factor authentication on, or changing your email, needs the password (403) | Send `current_password` |
+| `current_password_invalid` | The password sent is wrong, or the account has none (403) | Check it, or set one through forgot-password |
+| `api_key_suspended` | The API key is suspended by an account lock (409 on rotate) | Restore it with `POST /users/api-keys/{key_id}/unsuspend` |
+| `email_recently_released` | The address left another account in the last 7 days | Try again later |
 
 ### Error Handling Best Practices
 

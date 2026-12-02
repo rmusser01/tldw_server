@@ -411,6 +411,9 @@ vi.mock('@web/components/layout/BackendUnavailableModalGate', () => ({
   },
 }));
 
+// The banner has its own tests and needs a mounted Next router.
+vi.mock('@web/components/notifications/NewSignInBanner', () => ({ NewSignInBanner: () => null }));
+
 vi.mock('@web/lib/api/notifications', () => ({
   getUnreadCount: (...args: unknown[]) => getUnreadCountMock(...args),
   listNotifications: vi.fn(async () => ({ items: [], total: 0 })),
@@ -619,6 +622,19 @@ describe('WebLayout /chat scroll contract', () => {
     expect(within(dialog).queryByRole('button', { name: 'Close', exact: true })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Collapse sidebar' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull());
+  });
+
+  // XP-11 (#3101): off /chat the drawer holds the app menu, not the chat
+  // list, so it is not announced as "Chats".
+  it('names the mobile sidebar frame Menu off the chat route', async () => {
+    capabilityProbe.actualDrawer = true;
+    featureFlagState.showChatSidebar = true;
+    mediaQueryState.isMobile = true;
+    routerState.location.pathname = '/notes';
+    render(<OptionLayout><div>Notes content</div></OptionLayout>);
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    expect(await screen.findByRole('dialog', { name: 'Menu' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull();
   });
 
   it('demand-mounts the helper in a cold real mobile Drawer without opening the sidebar', async () => {

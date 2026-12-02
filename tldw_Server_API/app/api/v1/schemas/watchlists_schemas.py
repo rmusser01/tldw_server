@@ -96,6 +96,15 @@ class WatchlistUpdateRequest(BaseModel):
     tags: list[str] | None = None
 
 
+class WatchlistSummary(BaseModel):
+    unread: int = Field(description="Items not marked read.")
+    feeds: int
+    feed_problems: int = Field(description="Feeds that are failing, paused or only partly readable.")
+    monitors: int
+    failing_monitors: int = Field(description="Active monitors whose latest run failed.")
+    next_run_at: str | None = None
+
+
 class WatchlistContainer(BaseModel):
     id: int
     name: str
@@ -110,6 +119,9 @@ class WatchlistContainer(BaseModel):
     archived_at: str | None = None
     deleted_at: str | None = None
     restore_expires_at: str | None = None
+    summary: WatchlistSummary | None = Field(
+        default=None, description="Present when the list was requested with include_summary."
+    )
 
 
 class WatchlistsListResponse(BaseModel):
@@ -274,7 +286,14 @@ class Source(BaseModel):
     watchlist_ids: list[int] = Field(default_factory=list)
     settings: dict[str, Any] | None = None
     last_scraped_at: str | None = None
-    status: str | None = None
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    consec_not_modified: int = Field(default=0, description="Checks in a row that found nothing new.")
+    defer_until: str | None = Field(default=None, description="The feed is not checked before this time.")
+    status: str | None = Field(
+        default=None,
+        description="Result of the last check. `paused` or `paused:<code>` marks a feed switched off after repeated failures.",
+    )
     created_at: str
     updated_at: str
 
@@ -662,6 +681,10 @@ class SourcePreviewDiagnostics(BaseModel):
     non_unique_warnings: list[str] = Field(default_factory=list)
     fragile_selector_warnings: list[str] = Field(default_factory=list)
     dedupe_preview_key: str | None = None
+    suggested_feed_urls: list[str] = Field(
+        default_factory=list,
+        description="Feeds the tested web page advertises, when the URL is a page rather than a feed",
+    )
 
 
 class PreviewResponse(BaseModel):
@@ -736,6 +759,12 @@ class ScrapedItemsListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class ScrapedItemStoriesResponse(BaseModel):
+    stories: list[list[int]] = Field(
+        description="Item ids of each story, in the order asked for. Items in no story are left out."
+    )
 
 
 class ScrapedItemSmartCountsResponse(BaseModel):

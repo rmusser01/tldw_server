@@ -1,7 +1,8 @@
-import { useState, useCallback, useEffect, useRef } from "react"
+import { useState, useCallback, useEffect, useReducer, useRef } from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import type { DocumentProps } from "react-pdf"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
+import { clearPdfHighlights, highlightPdfPage } from "./pdfSearchHighlights"
 
 export interface SearchResult {
   page: number
@@ -18,6 +19,14 @@ interface TextItem {
 export type PdfDocumentProxy = Parameters<
   NonNullable<DocumentProps["onLoadSuccess"]>
 >[0]
+
+type PdfDoc = NonNullable<PdfDocumentProxy>
+
+interface IndexEntry {
+  doc: PdfDoc
+  status: "building" | "ready" | "failed"
+  index?: SearchIndex
+}
 
 interface SearchIndex {
   pageTexts: Map<number, string>
@@ -81,8 +90,30 @@ function findMatches(
 export function usePdfSearch(
   pdfDocumentRef: React.RefObject<PdfDocumentProxy | null>
 ) {
-  const [searchIndex, setSearchIndex] = useState<SearchIndex | null>(null)
-  const [isIndexing, setIsIndexing] = useState(false)
+  // Index state is keyed to the document proxy it was built from, so a new
+  // document never sees (or is overwritten by) another document's index.
+  const [entry, setEntry] = useState<IndexEntry | null>(null)
+  const entryRef = useRef<IndexEntry | null>(null)
+  // The ref is assigned by react-pdf without a re-render, so a changed proxy is
+  // also noticed from the text-layer event below (forceRender).
+  const [, forceRender] = useReducer((n: number) => n + 1, 0)
+  const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
+  const seenActiveIdRef = useRef(activeDocumentId)
+  const staleDocRef = useRef<PdfDocumentProxy | null>(null)
+  if (seenActiveIdRef.current !== activeDocumentId) {
+    // Tab switch: the proxy still in the ref belongs to the previous document
+    // until react-pdf assigns the new one.
+    seenActiveIdRef.current = activeDocumentId
+    staleDocRef.current = pdfDocumentRef.current
+  }
+  const rawDoc = pdfDocumentRef.current
+  const pdfDocument = rawDoc && rawDoc !== staleDocRef.current ? rawDoc : null
+  const renderedDocRef = useRef<PdfDocumentProxy | null>(null)
+  renderedDocRef.current = rawDoc
+  const current = entry && entry.doc === pdfDocument ? entry : null
+  const searchIndex = current?.index ?? null
+  const isIndexing = current?.status === "building"
+  const indexFailed = current?.status === "failed"
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const highlightedElementsRef = useRef<HTMLElement[]>([])
   const pendingScrollPageRef = useRef<number | null>(null)
@@ -104,11 +135,16 @@ export function usePdfSearch(
    * Build search index from PDF document.
    * Extracts text content from all pages.
    */
-  const buildSearchIndex = useCallback(async () => {
-    const pdfDocument = pdfDocumentRef.current
-    if (!pdfDocument) return
-
-    setIsIndexing(true)
+  const buildSearchIndex = useCallback(async (pdfDocument: PdfDoc) => {
+    const publish = (next: IndexEntry) => {
+      // A build for a document that is no longer the one being indexed is dropped.
+      if (entryRef.current?.doc !== pdfDocument) return
+      entryRef.current = next
+      setEntry(next)
+    }
+    const building: IndexEntry = { doc: pdfDocument, status: "building" }
+    entryRef.current = building
+    setEntry(building)
 
     try {
       const pageTexts = new Map<number, string>()
@@ -136,13 +172,12 @@ export function usePdfSearch(
         pageTexts.set(pageNum, items.map((item) => item.str).join(" "))
       }
 
-      setSearchIndex({ pageTexts, pageItems })
+      publish({ doc: pdfDocument, status: "ready", index: { pageTexts, pageItems } })
     } catch (error) {
       console.error("Error building search index:", error)
-    } finally {
-      setIsIndexing(false)
+      publish({ doc: pdfDocument, status: "failed" })
     }
-  }, [pdfDocumentRef])
+  }, [])
 
   /**
    * Search for query across all pages.
@@ -150,6 +185,7 @@ export function usePdfSearch(
   const search = useCallback(
     (query: string) => {
       if (!searchIndex || !query.trim()) {
+        pendingScrollPageRef.current = null
         setSearchResults([])
         return
       }
@@ -191,63 +227,36 @@ export function usePdfSearch(
     [searchIndex, setSearchResults, searchMatchCase, searchWordBoundary]
   )
 
-  /**
-   * Highlight matching text spans in the PDF text layer.
-   */
+  const clearHighlights = useCallback(() => {
+    clearPdfHighlights(highlightedElementsRef.current)
+    highlightedElementsRef.current = []
+  }, [])
+
   const highlightMatches = useCallback(
     (query: string, activeIndex: number = -1, scrollToActive = true) => {
-      // Clear previous highlights
-      highlightedElementsRef.current.forEach((el) => {
-        el.classList.remove("pdf-search-match", "pdf-search-match-active")
-      })
-      highlightedElementsRef.current = []
-
-      if (!query.trim()) return
-
-      const regex = buildSearchRegex(query, searchMatchCase, searchWordBoundary)
-
-      // Find all text spans in the PDF text layer
-      const textLayers = document.querySelectorAll(".react-pdf__Page__textContent")
-
-      textLayers.forEach((layer) => {
-        const spans = layer.querySelectorAll("span")
-
-        spans.forEach((span) => {
-          const text = span.textContent || ""
-          // Reset lastIndex for each span since we reuse the regex
-          regex.lastIndex = 0
-          if (regex.test(text)) {
-            span.classList.add("pdf-search-match")
-            highlightedElementsRef.current.push(span as HTMLElement)
-          }
-        })
-      })
-
-      // Highlight active result
-      if (activeIndex >= 0 && activeIndex < searchResults.length) {
-        const activeResult = searchResults[activeIndex]
-        // Find the specific element for the active result on its page
-        const pageContainer = document.querySelector(
-          `[data-page-number="${activeResult.page}"]`
+      clearHighlights()
+      if (!query.trim() || !searchIndex) return
+      const active = searchResults[activeIndex]
+      for (const layer of document.querySelectorAll(".react-pdf__Page__textContent")) {
+        const page = Number(layer.closest<HTMLElement>("[data-page-number]")?.dataset.pageNumber)
+        const pageText = searchIndex.pageTexts.get(page)
+        const items = searchIndex.pageItems.get(page)
+        if (!items || !pageText) continue
+        const activeElement = highlightPdfPage(
+          layer,
+          items,
+          findMatches(pageText, query, searchMatchCase, searchWordBoundary),
+          query.length,
+          active?.page === page ? active.matchIndex : -1,
+          highlightedElementsRef.current
         )
-        if (pageContainer) {
-          const textLayer = pageContainer.querySelector(".react-pdf__Page__textContent")
-          if (textLayer) {
-            const spans = textLayer.querySelectorAll("span.pdf-search-match")
-            // Mark the first match on this page as active (simplified logic)
-            const activeSpan = spans[0]
-            if (activeSpan) {
-              activeSpan.classList.add("pdf-search-match-active")
-              if (scrollToActive) {
-                pendingScrollPageRef.current = null
-                activeSpan.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
-              }
-            }
-          }
+        if (activeElement && scrollToActive) {
+          pendingScrollPageRef.current = null
+          activeElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
         }
       }
     },
-    [searchResults, searchMatchCase, searchWordBoundary]
+    [clearHighlights, searchIndex, searchResults, searchMatchCase, searchWordBoundary]
   )
 
   /** Navigate immediately if the layer is ready, otherwise on its render event. */
@@ -273,19 +282,12 @@ export function usePdfSearch(
     navigateToResult(activeSearchIndex === 0 ? searchResults.length - 1 : activeSearchIndex - 1)
   }, [activeSearchIndex, searchResults.length, navigateToResult])
 
-  /** Clear all highlights. */
-  const clearHighlights = useCallback(() => {
-    highlightedElementsRef.current.forEach((el) => {
-      el.classList.remove("pdf-search-match", "pdf-search-match-active")
-    })
-    highlightedElementsRef.current = []
-  }, [])
-
   // Virtual pages create their text layers after navigation/search effects.
   // Reapply highlights when rendering finishes, without jumping on user scroll.
   useEffect(() => {
     if (!searchOpen) return
     const onTextLayerReady = (event: Event) => {
+      if (pdfDocumentRef.current !== renderedDocRef.current) forceRender()
       const page = Number((event.target as HTMLElement).dataset.pageNumber)
       highlightMatches(searchQuery, activeSearchIndex, pendingScrollPageRef.current === page)
     }
@@ -294,18 +296,14 @@ export function usePdfSearch(
       document.removeEventListener("pdf-text-layer-rendered", onTextLayerReady)
       clearHighlights()
     }
-  }, [searchOpen, searchQuery, activeSearchIndex, highlightMatches, clearHighlights])
+  }, [pdfDocumentRef, searchOpen, searchQuery, activeSearchIndex, highlightMatches, clearHighlights])
 
   /**
    * Open search overlay.
    */
   const openSearch = useCallback(() => {
     setSearchOpen(true)
-    // Build index if not already built
-    if (!searchIndex && !isIndexing) {
-      buildSearchIndex()
-    }
-  }, [setSearchOpen, searchIndex, isIndexing, buildSearchIndex])
+  }, [setSearchOpen])
 
   /**
    * Close search overlay and clear results.
@@ -316,12 +314,22 @@ export function usePdfSearch(
     clearHighlights()
   }, [setSearchOpen, clearSearch, clearHighlights])
 
-  // Build search index when PDF document changes
+  // Drop a closed document's index (and orphan its in-flight build) when the proxy changes.
   useEffect(() => {
-    if (pdfDocumentRef.current && !searchIndex && !isIndexing) {
-      buildSearchIndex()
+    if (entryRef.current && entryRef.current.doc !== pdfDocument) {
+      entryRef.current = null
+      setEntry(null)
     }
-  }, [pdfDocumentRef.current, searchIndex, isIndexing, buildSearchIndex])
+  }, [pdfDocument])
+
+  // Build lazily when search is open. Deps deliberately exclude build state: a
+  // failed build is retried only when search is reopened or the document changes.
+  useEffect(() => {
+    if (!searchOpen || !pdfDocument) return
+    const e = entryRef.current
+    if (e?.doc === pdfDocument && e.status !== "failed") return
+    void buildSearchIndex(pdfDocument)
+  }, [searchOpen, pdfDocument, buildSearchIndex])
 
   // Debounce search query to prevent jank on large PDFs
   useEffect(() => {
@@ -333,10 +341,10 @@ export function usePdfSearch(
 
   // Perform search when debounced query changes
   useEffect(() => {
-    if (searchOpen && debouncedQuery) {
-      search(debouncedQuery)
+    if (searchOpen && (!searchQuery.trim() || searchQuery === debouncedQuery)) {
+      search(searchQuery)
     }
-  }, [searchOpen, debouncedQuery, search])
+  }, [searchOpen, searchQuery, debouncedQuery, search])
 
   // Update highlights when results change
   useEffect(() => {
@@ -359,6 +367,7 @@ export function usePdfSearch(
     searchResults,
     activeSearchIndex,
     isIndexing,
+    indexFailed,
 
     // Actions
     setSearchQuery,

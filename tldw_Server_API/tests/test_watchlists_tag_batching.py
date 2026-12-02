@@ -251,9 +251,11 @@ class TestCheckNowBatchedFetch:
         async def _fake_run(*args: Any, **kwargs: Any) -> dict[str, int]:
             return {"run_id": 7}
 
-        # The endpoint imports the pipeline run directly and dev's own tests
-        # stub it on the endpoint module, so this test does the same.
-        monkeypatch.setattr(watchlists_endpoints, "run_watchlist_job", _fake_run)
+        # The endpoint reaches the pipeline through its module, so the run is
+        # stubbed where it lives rather than on the endpoint module.
+        import tldw_Server_API.app.core.Watchlists.pipeline as watchlists_pipeline
+
+        monkeypatch.setattr(watchlists_pipeline, "run_watchlist_job", _fake_run)
 
         calls = {"get_source": 0, "batch": 0}
         orig_get_source = db.get_source

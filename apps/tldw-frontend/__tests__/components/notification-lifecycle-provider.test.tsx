@@ -733,7 +733,7 @@ describe("NotificationLifecycleProvider", () => {
       streamOptions = options
       return vi.fn()
     })
-    const { getEffectiveStoredTldwConfig } = await import("@web/lib/authStorage")
+    const getEffectiveStoredTldwConfig = vi.mocked((await import("@web/lib/authStorage")).getEffectiveStoredTldwConfig)
     const view = renderProvider("notifications:server-a:user-a")
     await act(async () => vi.advanceTimersByTimeAsync(0))
     act(() => (streamOptions?.onOpen as (() => void) | undefined)?.())
@@ -841,6 +841,214 @@ describe("NotificationLifecycleProvider", () => {
     vi.useRealTimers()
   })
 
+  describe("unread snapshot reconciliation", () => {
+    const notification = (id: number) => ({
+      event: "notification", id, payload: { event_id: id, notification_id: id }
+    })
+    const unreadResponse = () => {
+      let resolve!: (result: { unread_count: number }) => void
+      const promise = new Promise<{ unread_count: number }>((done) => { resolve = done })
+      return { promise, respond: (unread_count: number) => resolve({ unread_count }) }
+    }
+    const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const mountInbox = async () => {
+      const view = renderProvider()
+      await settle()
+      const stream = mocks.subscribeNotificationsStream.mock.calls[0][0]
+      act(() => stream.onOpen())
+      return { view, stream }
+    }
+    beforeEach(() => {
+      vi.useFakeTimers()
+      mocks.getUnreadCount.mockReset().mockResolvedValue({ unread_count: 2 })
+      mocks.listNotifications.mockResolvedValue({ items: [{ id: 101 }], total: 2 })
+    })
+    afterEach(() => {
+      mocks.getUnreadCount.mockReset()
+      vi.useRealTimers()
+    })
+
+    it("delivers each new row once across snapshot and reconnect replays", async () => {
+      const { view, stream } = await mountInbox()
+      expect(stream.after).toBe(101)
+      act(() => {
+        stream.onEvent(notification(101))
+        stream.onEvent(notification(101))
+      })
+      expect(view.latest().unreadCount).toBe(2)
+      expect(view.latest().events).toEqual([])
+
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
+      act(() => {
+        stream.onEvent(notification(102))
+        stream.onEvent(notification(102))
+      })
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+      act(() => {
+        stream.onError(new TypeError("Lost connection"))
+        stream.onOpen()
+        stream.onEvent(notification(101))
+        stream.onEvent(notification(102))
+      })
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 4 })
+      act(() => stream.onEvent(notification(104)))
+      await settle()
+      expect(view.latest().unreadCount).toBe(4)
+      expect(view.latest().events.map(({ event }) => event.id)).toEqual([102, 104])
+      expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1)
+    })
+
+    it("uses the unread endpoint for overlapping coalesced ranges and reset catch-up", async () => {
+      const { view, stream } = await mountInbox()
+      const range = {
+        event: "notifications_coalesced", id: 108,
+        payload: { count: 5, from_event_id: 99, to_event_id: 108 }
+      }
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 4 })
+      act(() => stream.onEvent(range))
+      await settle()
+      expect(view.latest().unreadCount).toBe(4)
+      act(() => {
+        stream.onEvent(range)
+        stream.onEvent(notification(107))
+      })
+      expect(view.latest().events.map(({ event }) => event.id)).toEqual([108])
+
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 1 })
+      act(() => {
+        stream.onEvent({ event: "reset_required", id: 120,
+          payload: { reason: "cursor_too_old", min_event_id: 113, latest_event_id: 120 } })
+        stream.onEvent(notification(114))
+        stream.onEvent(notification(120))
+      })
+      await settle()
+      expect(view.latest().unreadCount).toBe(1)
+      expect(view.latest().events.map(({ event }) => event.event)).toEqual([
+        "notifications_coalesced", "reset_required"
+      ])
+    })
+
+    it("confirms the separate bootstrap reads at the opening heartbeat and stays quiet on keepalives", async () => {
+      const { view, stream } = await mountInbox()
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
+      act(() => stream.onEvent({ event: "heartbeat", payload: {} }))
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+      act(() => {
+        stream.onEvent({ event: "message", payload: { heartbeat: true } })
+        stream.onEvent({ event: "message", payload: { heartbeat: true } })
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(view.latest().events).toEqual([])
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+
+      // The SSE feed also contains already-read rows. Only the count endpoint knows.
+      act(() => stream.onEvent(notification(102)))
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+    })
+
+    it("retains a fresh delivery while reconciling an older in-flight fallback count", async () => {
+      const { view, stream } = await mountInbox()
+      const stale = unreadResponse()
+      const fresh = unreadResponse()
+      mocks.getUnreadCount.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise)
+      act(() => stream.onError(new TypeError("Lost connection")))
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+      act(() => {
+        stream.onOpen()
+        stream.onEvent(notification(102))
+      })
+      expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+      await act(async () => stale.respond(2))
+      expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(3)
+      await act(async () => fresh.respond(3))
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(3)
+    })
+
+    it("reconciles confirmed read and snooze changes with one current count", async () => {
+      const { view, stream } = await mountInbox()
+      const refresh = view.latest().refreshUnreadCount
+      const beforeSnooze = unreadResponse()
+      const afterSnooze = unreadResponse()
+      mocks.getUnreadCount.mockReturnValueOnce(beforeSnooze.promise).mockReturnValueOnce(afterSnooze.promise)
+      act(() => { void refresh(true) })
+      await settle()
+      expect(view.latest().unreadCount).toBe(1)
+      act(() => {
+        void refresh(true)
+        stream.onEvent(notification(101))
+      })
+      expect(view.latest().unreadCount).toBe(0)
+      await act(async () => beforeSnooze.respond(1))
+      expect(view.latest().unreadCount).toBe(0)
+      await act(async () => afterSnooze.respond(2))
+      expect(view.latest().unreadCount).toBe(2)
+      expect(view.latest().refreshUnreadCount).toBe(refresh)
+      expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1)
+    })
+
+    it("starts at the next account's cursor and discards retired events and reads", async () => {
+      const { view, stream } = await mountInbox()
+      const oldRead = unreadResponse()
+      mocks.getUnreadCount.mockReturnValueOnce(oldRead.promise)
+      act(() => { void view.latest().refreshUnreadCount() })
+      await settle()
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 1 })
+      mocks.listNotifications.mockResolvedValue({ items: [{ id: 2 }], total: 1 })
+      view.rerenderScope("notifications:server-a:user-b")
+      await settle()
+      const nextStream = mocks.subscribeNotificationsStream.mock.calls[1][0]
+      expect(nextStream.after).toBe(2)
+      act(() => {
+        nextStream.onOpen()
+        stream.onEvent(notification(200))
+        nextStream.onEvent(notification(2))
+      })
+      await act(async () => oldRead.respond(99))
+      expect(view.latest().unreadCount).toBe(1)
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 2 })
+      act(() => nextStream.onEvent(notification(3)))
+      await settle()
+      expect(view.latest().unreadCount).toBe(2)
+      expect(view.latest().events.map(({ event }) => event.id)).toEqual([3])
+    })
+
+    it("recovers a failed manual count from the fallback poll and stops reading when healthy", async () => {
+      const { view } = await mountInbox()
+      mocks.getUnreadCount.mockRejectedValueOnce(new TypeError("Lost connection"))
+      await act(async () => { await view.latest().refreshUnreadCount(true) })
+      expect(view.latest()).toMatchObject({ state: "degraded", unreadCount: 1 })
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 2 })
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(view.latest()).toMatchObject({ state: "active", unreadCount: 2 })
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(3)
+    })
+
+    it("retires a denied count even when another delivery has requested a fresher count", async () => {
+      const { view, stream } = await mountInbox()
+      let deny!: (error: Error) => void
+      mocks.getUnreadCount.mockImplementationOnce(() => new Promise((_resolve, reject) => { deny = reject }))
+      act(() => { void view.latest().refreshUnreadCount() })
+      await settle()
+      act(() => stream.onEvent(notification(102)))
+      await act(async () => deny(Object.assign(new Error("Forbidden"), { status: 403 })))
+      expect(view.latest().state).toBe("unavailable")
+      act(() => stream.onEvent(notification(103)))
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(view.latest().events.map(({ event }) => event.id)).toEqual([102])
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it("publishes provider-owned events and updates unread count", async () => {
     let streamOptions: Record<string, unknown> | undefined
     mocks.subscribeNotificationsStream.mockImplementation((options: Record<string, unknown>) => {
@@ -863,7 +1071,33 @@ describe("NotificationLifecycleProvider", () => {
     expect(view.latest().unreadCount).toBe(6)
   })
 
-  it("adds a validated coalesced count to the lifecycle unread total", async () => {
+  it.each([
+    ["the initial heartbeat event", { event: "heartbeat", payload: {} }],
+    ["a heartbeat data frame", { event: "message", payload: { heartbeat: true } }]
+  ])("ignores %s without changing the context value", async (_label, heartbeat) => {
+    let streamOptions: Record<string, unknown> | undefined
+    mocks.subscribeNotificationsStream.mockImplementation((options: Record<string, unknown>) => {
+      streamOptions = options
+      return vi.fn()
+    })
+    const view = renderProvider()
+    await waitFor(() => expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(view.latest().unreadCount).toBe(5))
+    const onEvent = streamOptions?.onEvent as ((event: unknown) => void) | undefined
+    const before = view.latest()
+
+    act(() => onEvent?.(heartbeat))
+
+    expect(view.latest()).toBe(before)
+    expect(view.latest().events).toEqual([])
+
+    act(() => onEvent?.({ event: "notification", id: 11, payload: { notification_id: 11 } }))
+
+    expect(view.latest()).not.toBe(before)
+    expect(view.latest().events.map(({ event }) => event.id)).toEqual([11])
+  })
+
+  it("keeps a notification event whose payload carries a heartbeat key", async () => {
     let streamOptions: Record<string, unknown> | undefined
     mocks.subscribeNotificationsStream.mockImplementation((options: Record<string, unknown>) => {
       streamOptions = options
@@ -874,13 +1108,34 @@ describe("NotificationLifecycleProvider", () => {
 
     act(() =>
       (streamOptions?.onEvent as ((event: unknown) => void) | undefined)?.({
+        event: "notification",
+        id: 12,
+        payload: { notification_id: 12, heartbeat: true }
+      })
+    )
+
+    expect(view.latest().events.map(({ event }) => event.id)).toEqual([12])
+  })
+
+  it("refreshes the unread total for a coalesced delivery with no range metadata", async () => {
+    let streamOptions: Record<string, unknown> | undefined
+    mocks.subscribeNotificationsStream.mockImplementation((options: Record<string, unknown>) => {
+      streamOptions = options
+      return vi.fn()
+    })
+    const view = renderProvider()
+    await waitFor(() => expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1))
+    mocks.getUnreadCount.mockResolvedValue({ unread_count: 6 })
+
+    act(() =>
+      (streamOptions?.onEvent as ((event: unknown) => void) | undefined)?.({
         event: "notifications_coalesced",
         id: 14,
         payload: { count: 3 }
       })
     )
 
-    expect(view.latest().unreadCount).toBe(8)
+    await waitFor(() => expect(view.latest().unreadCount).toBe(6))
   })
 
   it.each([0, -1, Number.POSITIVE_INFINITY, Number.NaN])(

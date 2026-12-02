@@ -17,13 +17,15 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 | File / Folder | Purpose |
 | --- | --- |
 | `chat_orchestrator.py` | Orchestrates chat flows: canonical async `achat`, sync wrapper `chat`, plus provider helpers (`chat_api_call`, `chat_api_call_async`). |
-| `chat_service.py` | Compatibility facade and endpoint-facing coordinator for `/api/v1/chat/completions`. |
-| `completion_pipeline.py` | `ChatCompletionPipeline` coordinator for non-streaming and streaming execution paths. |
+| `chat_service.py` | Compatibility facade and endpoint-facing coordinator for `/api/v1/chat/completions`. Holds the kwargs shims `execute_streaming_call` and `_execute_non_stream_call_impl` and re-exports `build_context_and_messages`. |
+| `call_state.py` | `NonStreamCall` and `StreamCall`, the per-call state the pipeline stages share. |
+| `completion_pipeline.py` | `run_non_stream_call`, the non-streaming stage orchestrator, and its provider-call, failover and usage stages (the forwarding-only `ChatCompletionPipeline` was deleted, TASK-13950.25). |
 | `response_processor.py` | Non-streaming choice extraction, response content mutation, structured validation, usage estimates, and assistant-name injection. |
 | `moderation_pipeline.py` | Output self-monitoring, moderation, topic-monitoring scheduling, and moderation audit/review records. |
 | `persistence_service.py` | Assistant and tool-message persistence helpers. |
 | `tool_execution_service.py` | Local tool auto-execution eligibility checks and execution orchestration. |
-| `streaming_pipeline.py` | Streaming response assembly wrapper around the existing SSE handler. |
+| `streaming_pipeline.py` | `run_streaming_call`, the streaming stage orchestrator: queue bridge, save and usage callbacks, and the tracked SSE generator. |
+| `history_context.py` | `build_context_and_messages` and the history-projection helpers. |
 | `command_authorization.py` | Slash-command authorization decisions shared by dispatch and command listing. |
 | `chat_logging.py` | Safe summaries for prompt, content, tool, and exception logs. |
 | `chat_helpers.py` | Validation, character + conversation loading/creation, history assembly, ensuring default persona, etc. |
@@ -39,21 +41,29 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 ---
 
 ## Completion Pipeline Ownership
-`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. New behavior should be added behind `ChatCompletionPipeline` or one of its focused services:
+`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. New behavior should be added behind `completion_pipeline.run_non_stream_call`, `streaming_pipeline.run_streaming_call` or one of the focused services:
 
 - `response_processor.py`: non-streaming choice extraction, response content mutation, structured validation, response usage estimates, and assistant-name injection.
 - `moderation_pipeline.py`: output self-monitoring, moderation, topic-monitoring scheduling, and moderation audit/review records.
 - `persistence_service.py`: assistant and tool-message persistence helpers.
 - `tool_execution_service.py`: local tool auto-execution eligibility checks and execution orchestration.
-- `streaming_pipeline.py`: streaming response assembly without changing SSE event shapes.
+- `streaming_pipeline.py`: `run_streaming_call` and its stages, without changing SSE event shapes.
+- `history_context.py`: `build_context_and_messages`.
+- `call_state.py`: the `NonStreamCall` / `StreamCall` state objects.
 - `command_authorization.py`: slash-command authorization decisions for dispatch and command listing.
 - `chat_logging.py`: safe summaries for prompt, content, tool, and exception logs.
+- `call_state.py` also holds `ChatCompletionCall`, the state `create_chat_completion` threads through the use cases below. The endpoint passes them its deps proxy (`_CHAT_COMPLETION_DEPS`), which reads the endpoint module's names at call time so test patches land.
+- `completion_admission.py`: request validation, target resolution, moderation and admission for `POST /chat/completions`; called by `create_chat_completion`.
+- `completion_preparation.py`: builds the context, messages and call arguments for an admitted request; called by `create_chat_completion`.
+- `completion_execution.py`: provider selection, queue admission, the LLM call (streaming and not) and persistence; called by `create_chat_completion`.
+- `api/v1/utils/chat_http_errors.py`: maps exceptions from those use cases to HTTP responses (`chat_completion_error_response`) and the credential-error helpers; called by `create_chat_completion`.
 
 ---
 
 ## Request Lifecycle
 ```
-FastAPI endpoint (app/api/v1/endpoints/chat.py)
+FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases in
+ core/Chat/completion_admission.py, completion_preparation.py and completion_execution.py)
       │
       ├─► `chat_helpers.validate_request_payload`
       │       (size, multimedia, schema)

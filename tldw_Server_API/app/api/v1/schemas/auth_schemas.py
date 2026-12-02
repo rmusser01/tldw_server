@@ -8,7 +8,7 @@ from uuid import UUID
 
 #
 # 3rd-party imports
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
 
 #
 # Local imports
@@ -94,6 +94,10 @@ class RefreshTokenRequest(BaseModel):
 class UpdateProfileRequest(BaseModel):
     """Request model for updating user profile."""
     email: Optional[EmailStr] = Field(None, description="New email address")
+    current_password: Optional[SecretStr] = Field(
+        None,
+        description="Your current password. Required when the request changes your own email address (multi-user mode).",
+    )
 
     @field_validator('email')
     @classmethod
@@ -106,7 +110,8 @@ class UpdateProfileRequest(BaseModel):
     model_config = {
         "json_schema_extra": {
             "example": {
-                "email": "newemail@example.com"
+                "email": "newemail@example.com",
+                "current_password": "SecurePass123!"
             }
         }
     }
@@ -199,6 +204,11 @@ class MagicLinkRequest(BaseModel):
 class MagicLinkVerifyRequest(BaseModel):
     """Verify a magic link token."""
     token: str = Field(..., description="Magic link token")
+    mfa_token: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="An authenticator (TOTP) code or a backup code; required when the account has MFA on",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -339,6 +349,9 @@ class SessionResponse(BaseModel):
     created_at: datetime = Field(..., description="Session creation time")
     last_activity: datetime = Field(..., description="Last activity time")
     expires_at: datetime = Field(..., description="Session expiration time")
+    is_current: bool = Field(False, description="True only for the session making this request, derived from the verified credential.")
+    device_label: str = Field("Unknown browser", description="Browser and OS family from the user agent.")
+    same_install: bool = Field(False, description="True when this session was signed in from the same browser install as the session making this request. The install id itself is never returned.")
 
     model_config = {
         "from_attributes": True,
@@ -432,6 +445,22 @@ class StorageQuotaResponse(BaseModel):
             }
         }
     }
+
+
+class AccountLockResponse(BaseModel):
+    """Result of locking one's own account."""
+
+    locked: bool
+    email_sent: bool
+    sent_to: list[str]  # masked addresses the unlock link was mailed to
+
+
+class LockAvailabilityResponse(BaseModel):
+    """Whether the account can be locked, and where the unlock link would go."""
+
+    available: bool
+    reason: str | None = None
+    sent_to: list[str]
 
 
 #

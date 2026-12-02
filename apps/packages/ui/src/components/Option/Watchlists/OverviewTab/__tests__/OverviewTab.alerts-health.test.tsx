@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { OverviewTab } from "../OverviewTab"
 
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   deleteWatchlistJobMock: vi.fn(),
   deleteWatchlistSourceMock: vi.fn(),
   triggerWatchlistRunMock: vi.fn(),
+  getWatchlistJobMock: vi.fn(),
   retryWatchlistBriefingStageMock: vi.fn(),
   createWatchlistOutputMock: vi.fn(),
   getWatchlistTemplateMock: vi.fn(),
@@ -76,6 +78,7 @@ vi.mock("@/services/watchlists", () => ({
   deleteWatchlistJob: (...args: unknown[]) => mocks.deleteWatchlistJobMock(...args),
   deleteWatchlistSource: (...args: unknown[]) => mocks.deleteWatchlistSourceMock(...args),
   triggerWatchlistRun: (...args: unknown[]) => mocks.triggerWatchlistRunMock(...args),
+  getWatchlistJob: (...args: unknown[]) => mocks.getWatchlistJobMock(...args),
   retryWatchlistBriefingStage: (...args: unknown[]) =>
     mocks.retryWatchlistBriefingStageMock(...args),
   createWatchlistOutput: (...args: unknown[]) => mocks.createWatchlistOutputMock(...args),
@@ -175,6 +178,8 @@ const createOverviewPayload = (overrides?: Partial<Record<string, unknown>>) => 
 
 describe("OverviewTab alert and health summary", () => {
   beforeEach(() => {
+    mocks.triggerWatchlistRunMock.mockReset()
+    mocks.getWatchlistJobMock.mockReset().mockResolvedValue({ id: 1, name: "Monitor", output_prefs: {} })
     vi.clearAllMocks()
     mocks.fetchOverviewMock.mockReset()
     mocks.selectedWatchlistId = 42
@@ -183,69 +188,82 @@ describe("OverviewTab alert and health summary", () => {
     mocks.fetchWatchlistRunsMock.mockResolvedValue({ items: [], total: 0 })
   })
 
-  it("shows unread content alerts separately from pipeline health issues", async () => {
+  it("lists what needs attention once, with content alerts kept apart from health", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
       alerts: { unread: 4 },
-      runs: { failed: 2, recentFailed: [] },
+      runs: {
+        failed: 2,
+        recentFailed: [
+          { id: 91, job_id: 1, job_name: "Morning sweep", status: "failed", error_msg: "Timed out", finished_at: "2026-05-15T11:00:00Z" }
+        ]
+      },
       health: {
-        attention: {
-          total: 2,
-          sources: 0,
-          jobs: 0,
-          runs: 2,
-          outputs: 0
-        },
-        tabBadges: {
-          sources: 0,
-          runs: 2,
-          outputs: 0
-        }
+        attention: { total: 7, sources: 5, jobs: 0, runs: 2, outputs: 0 },
+        tabBadges: { sources: 5, runs: 2, outputs: 0 }
       },
       systemHealth: "degraded"
     }))
 
     render(<OverviewTab />)
 
-    const summary = await screen.findByTestId("watchlists-overview-alert-health-summary")
-    const contentAlerts = within(summary).getByTestId("watchlists-overview-content-alerts")
-    const healthIssues = within(summary).getByTestId("watchlists-overview-health-issues")
+    const attention = await screen.findByTestId("watchlists-overview-attention")
+    expect(within(attention).getByRole("heading", { name: "Needs attention" })).toBeInTheDocument()
+    // Runs fail because feeds fail; adding the two counts together overstates the problem.
+    expect(attention).not.toHaveTextContent("7")
+    expect(within(attention).getByTestId("watchlists-overview-attention-sources")).toHaveTextContent("5")
+    expect(within(attention).getByTestId("watchlists-overview-attention-runs")).toHaveTextContent("2")
+    expect(attention).toHaveTextContent("Morning sweep")
+    expect(attention).toHaveTextContent("Timed out")
+    expect(screen.queryByText("Recent Failed Runs")).not.toBeInTheDocument()
+    expect(screen.queryByText("System requires attention")).not.toBeInTheDocument()
 
-    expect(contentAlerts).toHaveTextContent("Unread content alerts")
-    expect(contentAlerts).toHaveTextContent("4")
-    expect(contentAlerts).toHaveTextContent("New updates matching your Watchlist alert rules.")
-    expect(healthIssues).toHaveTextContent("Health issues")
-    expect(healthIssues).toHaveTextContent("2")
-    expect(healthIssues).toHaveTextContent("Run failures and source problems are health issues, not content alerts.")
+    fireEvent.click(within(attention).getByRole("button", { name: "View run: Morning sweep" }))
+    expect(mocks.openRunDetailMock).toHaveBeenCalledWith(91)
 
-    fireEvent.click(within(contentAlerts).getByRole("button", { name: "Review alerts" }))
+    const alerts = screen.getByTestId("watchlists-overview-content-alerts")
+    expect(alerts).toHaveTextContent("4")
+    fireEvent.click(alerts)
     expect(mocks.setActiveTabMock).toHaveBeenCalledWith("alerts")
-
-    fireEvent.click(within(healthIssues).getByRole("button", { name: "Open Activity" }))
-    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("runs")
   })
 
-  it("offers alert rule creation from the selected Watchlist empty state", async () => {
+  it("says in one line when everything works", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload())
 
     render(<OverviewTab />)
 
-    const contentAlerts = await screen.findByTestId("watchlists-overview-content-alerts")
-    expect(contentAlerts).toHaveTextContent("No unread content alerts")
-
-    fireEvent.click(within(contentAlerts).getByRole("button", { name: "Create content alert rule" }))
-    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("alerts")
+    expect(await screen.findByTestId("watchlists-overview-all-clear")).toHaveTextContent("No problems found")
+    expect(screen.queryByTestId("watchlists-overview-attention")).not.toBeInTheDocument()
+    expect(screen.queryByText("Setup complete")).not.toBeInTheDocument()
   })
 
-  it("renders Overview health and setup callouts with the design-system Alert", async () => {
-    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload())
+  it("does not call an overdue run a clean bill of health", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: { nextRunAt: "2020-01-01T00:00:00Z" }
+    }))
 
     render(<OverviewTab />)
 
-    const healthTitle = await screen.findByText("System healthy")
-    expect(healthTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    const attention = await screen.findByTestId("watchlists-overview-attention")
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
+    fireEvent.click(within(attention).getByRole("button", { name: /^Overdue, was due/ }))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("jobs")
+  })
 
-    const setupTitle = screen.getByText("Setup complete")
-    expect(setupTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+  it("leads a new Watchlist to setup instead of reporting on nothing", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 0, healthy: 0 },
+      jobs: { total: 0, active: 0 }
+    }))
+
+    render(<OverviewTab />)
+
+    const start = await screen.findByTestId("watchlists-overview-first-run")
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-stats")).not.toBeInTheDocument()
+
+    fireEvent.click(within(start).getByRole("button", { name: "Add a feed" }))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("sources")
+    expect(mocks.openSourceFormMock).toHaveBeenCalled()
   })
 
   it("renders Overview load failures with the design-system Alert", async () => {
@@ -301,17 +319,17 @@ describe("OverviewTab alert and health summary", () => {
     vi.useFakeTimers()
     try {
       render(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
       expect(screen.getAllByTestId("watchlists-overview-live-polite")).toHaveLength(1)
       expect(screen.getAllByTestId("watchlists-overview-live-assertive")).toHaveLength(1)
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent(
         "Signal Check is ready. Audio and show notes are available."
       )
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(mocks.fetchOverviewMock).toHaveBeenCalledTimes(3)
       expect(screen.getByTestId("watchlists-overview-live-assertive")).toHaveTextContent("")
     } finally {
@@ -342,12 +360,12 @@ describe("OverviewTab alert and health summary", () => {
     vi.useFakeTimers()
     try {
       render(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       fireEvent.click(screen.getByRole("button", { name: "Open report for Signal Check" }))
       expect(mocks.setActiveTabMock).toHaveBeenCalledWith("outputs")
       expect(mocks.openOutputPreviewMock).toHaveBeenCalledWith(71)
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(mocks.fetchOverviewMock).toHaveBeenCalledTimes(2)
       expect(screen.queryByText("Failed to load overview")).not.toBeInTheDocument()
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent("")
@@ -376,16 +394,72 @@ describe("OverviewTab alert and health summary", () => {
     const { container } = render(<OverviewTab />)
     const heading = await screen.findByRole("heading", { name: "Latest briefing" })
     const latest = heading.closest("section") as HTMLElement
-    const alertHealthSummary = screen.getByTestId("watchlists-overview-alert-health-summary")
+    const alertHealthSummary = screen.getByTestId("watchlists-overview-stats")
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 
-    fireEvent.click(within(latest).getByRole("button", { name: "Test now" }))
+    fireEvent.click(within(latest).getByRole("button", { name: "Run now" }))
     await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
     expect(container).toBeInTheDocument()
   })
 
-  it("preserves the queued Test announcement through an unchanged poll until a real transition", async () => {
+  it("confirms before a run that delivers outside Reports", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: {
+        total: 1,
+        active: 1,
+        nextRunAt: null,
+        nextActiveJob: { id: 19, nextRunAt: null, timezone: "UTC" },
+        attention: 0
+      }
+    }))
+    mocks.getWatchlistJobMock.mockResolvedValue({
+      id: 19,
+      name: "Morning sweep",
+      output_prefs: {
+        briefing_pipeline: {
+          version: 1,
+          delivery: {
+            email: { enabled: true, recipients: ["a@example.com", "b@example.com"] },
+            chatbook: { enabled: true }
+          }
+        }
+      }
+    })
+    mocks.triggerWatchlistRunMock.mockResolvedValue({ id: 99 })
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Email: a@example.com, b@example.com")
+    expect(dialog).toHaveTextContent("Chatbook")
+    expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run and deliver" }))
+    await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
+  })
+
+  it("does not run when delivery settings cannot be checked", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: {
+        total: 1,
+        active: 1,
+        nextRunAt: null,
+        nextActiveJob: { id: 19, nextRunAt: null, timezone: "UTC" },
+        attention: 0
+      }
+    }))
+    mocks.getWatchlistJobMock.mockRejectedValue(new Error("offline"))
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+
+    await waitFor(() => expect(mocks.getWatchlistJobMock).toHaveBeenCalledWith(19))
+    expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+  })
+
+  it("preserves the queued run announcement through an unchanged poll until a real transition", async () => {
     const running = {
       occurrence_id: 31,
       run_id: 123,
@@ -415,15 +489,15 @@ describe("OverviewTab alert and health summary", () => {
     vi.useFakeTimers()
     try {
       render(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-      fireEvent.click(screen.getByRole("button", { name: "Test now: Signal Check" }))
+      fireEvent.click(screen.getByRole("button", { name: "Run now: Signal Check" }))
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent(
-        "Test run queued. Progress will appear in the latest briefing."
+        "Run queued. Progress will appear in the latest briefing."
       )
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent(
         "Signal Check is ready. The report is available."
       )
@@ -501,14 +575,14 @@ describe("OverviewTab alert and health summary", () => {
     vi.useFakeTimers()
     try {
       render(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       fireEvent.click(screen.getByRole("button", { name: "Retry saving report for Old occurrence" }))
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
       const retryOptions = mocks.retryWatchlistBriefingStageMock.mock.calls[0][2]
       expect(retryOptions.signal).toBeInstanceOf(AbortSignal)
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(screen.getByText("New occurrence")).toBeVisible()
       expect(retryOptions.signal.aborted).toBe(true)
 
@@ -558,15 +632,15 @@ describe("OverviewTab alert and health summary", () => {
     vi.useFakeTimers()
     try {
       const { rerender } = render(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByText("First Watchlist")).toBeVisible()
-      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(screen.getByTestId("watchlists-overview-live-polite"))
         .toHaveTextContent("First Watchlist is ready")
 
       mocks.selectedWatchlistId = 99
       rerender(<OverviewTab />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByText("Second Watchlist")).toBeVisible()
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent("")
       expect(screen.getByTestId("watchlists-overview-live-assertive")).toHaveTextContent("")

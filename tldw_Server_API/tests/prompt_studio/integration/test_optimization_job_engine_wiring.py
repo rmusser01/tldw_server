@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engin
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import jobs_worker
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 pytestmark = pytest.mark.integration
 
@@ -111,12 +112,8 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         lambda: _Registry(),
         raising=True,
     )
-    monkeypatch.setattr(
-        test_runner_mod,
-        "get_adapter_or_raise",
-        lambda _provider: _Adapter(),
-        raising=True,
-    )
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
+    route_gateway_adapters(monkeypatch, lambda _provider: _Adapter())
     for module in (prompt_executor_mod, test_runner_mod):
         monkeypatch.setattr(
             module,
@@ -281,8 +278,7 @@ async def test_admin_cross_owner_create_then_cancel_targets_exact_core_job(
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )
@@ -551,8 +547,7 @@ async def test_endpoint_created_mcts_job_executes_via_worker_path_and_persists_t
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )
@@ -673,14 +668,12 @@ async def test_history_endpoint_returns_progress_and_timeline_after_worker_run(
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_access",
         allow_project_access,
         raising=True,
     )
@@ -805,18 +798,14 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
             lambda *_args, **_kwargs: None,
             raising=True,
         )
-    monkeypatch.setattr(
-        test_runner_mod,
-        "get_adapter_or_raise",
-        lambda _provider: _Adapter("runner"),
-        raising=True,
-    )
+    route_gateway_adapters(monkeypatch, lambda _provider: _Adapter("runner"))
     monkeypatch.setattr(
         prompt_executor_mod,
         "get_registry",
         lambda: _Registry(),
         raising=True,
     )
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db), raising=True)
 
     response = await ps_opt_endpoints.create_optimization_simple(
@@ -883,8 +872,7 @@ async def test_worker_path_respects_cancelled_optimization_for_queued_and_runnin
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )
@@ -1046,8 +1034,7 @@ async def test_generic_jobs_cancellation_stops_running_optimization_at_adapter_b
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )
@@ -1074,12 +1061,7 @@ async def test_generic_jobs_cancellation_stops_running_optimization_at_adapter_b
                 "usage": {"total_tokens": 2},
             }
 
-    monkeypatch.setattr(
-        test_runner_mod,
-        "get_adapter_or_raise",
-        lambda _provider: _BlockingAdapter(),
-        raising=True,
-    )
+    route_gateway_adapters(monkeypatch, lambda _provider: _BlockingAdapter())
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db), raising=True)
 
     optimization_id, job_id, _body = await _create_optimization_via_endpoint(
@@ -1159,8 +1141,7 @@ async def test_cancelled_queued_job_reconciles_prompt_optimization_without_provi
         return None
 
     monkeypatch.setattr(
-        ps_opt_endpoints,
-        "require_project_write_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
         allow_project_write_access,
         raising=True,
     )

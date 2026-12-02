@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import Mapping
 from math import ceil
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -17,12 +17,12 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
     try_get_media_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.media_request_models import SearchRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     MediaListItem,
@@ -31,17 +31,13 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
     fetch_keywords_for_media_batch,
-    get_paginated_files,
-    get_paginated_trash_files,
     list_trashed_media_ids,
-    permanently_delete_items,
-    search_keywords,
-    search_media,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
@@ -238,7 +234,7 @@ async def list_media_keywords(
         # Bounded SQL autocomplete (TASK-13516): prefix matches first, then
         # infix matches, always LIMITed — never a full-table Python filter.
         try:
-            keywords = search_keywords(db, query=normalized_query, limit=limit)
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
         except (DatabaseError, InputError) as exc:
             logger.error("Failed to search media keywords")
             raise map_db_error_to_http(
@@ -322,6 +318,9 @@ async def list_media_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    include_media_types: Annotated[
+        bool, Query(description="Include up to 500 distinct types from the current user's active library.")
+    ] = False,
 ) -> dict[str, Any]:
     """
     Return paginated list of active media items (basic fields only).
@@ -346,7 +345,7 @@ async def list_media_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        rows, total_pages, current_page, total_items = get_paginated_files(
+        rows, total_pages, current_page, total_items = _api.get_paginated_files(
             db,
             page=page,
             results_per_page=results_per_page,
@@ -473,6 +472,12 @@ async def list_media_endpoint(
         if include_keywords and keywords_available is not None:
             payload["keywords_available"] = keywords_available
 
+        if include_media_types:
+            try:
+                payload["media_types"] = _api.get_distinct_media_types(db, limit=500)
+            except (DatabaseError, InputError, TypeError) as exc:
+                logger.warning("Media type lookup unavailable for listing: {}", type(exc).__name__)
+
         if skipped_count > 0:
             payload["skipped_count"] = skipped_count
 
@@ -510,6 +515,9 @@ async def list_media_trash_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    search: Annotated[
+        str | None, Query(description="Case-insensitive substring of title, type, ID, or source URL.")
+    ] = None,
 ) -> dict[str, Any]:
     """
     Return paginated list of trashed media items (basic fields only).
@@ -530,10 +538,11 @@ async def list_media_trash_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        rows, total_pages, current_page, total_items = get_paginated_trash_files(
+        rows, total_pages, current_page, total_items = _api.get_paginated_trash_files(
             db,
             page=page,
             results_per_page=results_per_page,
+            **({"search": search} if search else {}),
         )
 
         try:
@@ -687,7 +696,7 @@ async def empty_media_trash_endpoint(
         # cleanup + RAG invalidation per item, synchronously on the loop).
         try:
             deleted_count = await asyncio.to_thread(
-                permanently_delete_items, db, [int(mid) for mid in media_ids]
+                _api.permanently_delete_items, db, [int(mid) for mid in media_ids]
             )
             failed_ids = []
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
@@ -1134,7 +1143,7 @@ async def search_media_items(
                     }
                 )
         else:
-            items_data, total_items = search_media(
+            items_data, total_items = _api.search_media(
                 db,
                 search_query=query_text_for_match,
                 search_fields=search_params.fields,

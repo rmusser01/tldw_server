@@ -487,6 +487,87 @@ describe("background proxy web token refresh", () => {
     expect(mocks.store.tldwConfig).toEqual(config)
   })
 
+  it("records session_replaced when the web refresh returns it", async () => {
+    localStorage.removeItem("tldw:session-replaced")
+    mocks.store.tldwConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "replaced-refresh"
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/api/v1/auth/refresh")
+        ? Response.json({ detail: { code: "session_replaced", message: "x" } }, { status: 401 })
+        : new Response("unauthorized", { status: 401 })))
+    const { bgRequest } = await importProxy()
+    await expect(bgRequest({ path: "/api/v1/notes/private-note", method: "GET" }))
+      .rejects.toMatchObject({ status: 401 })
+    const { hasSessionReplacedNotice, clearSessionReplacedNotice } = await import("@/services/tldw/session-identity")
+    expect(hasSessionReplacedNotice()).toBe(true)
+    clearSessionReplacedNotice()
+  })
+
+  describe("account_locked", () => {
+    const lockedBody = { detail: { code: "account_locked", message: "m" } }
+    const lockedConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "locked-refresh"
+    }
+    let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
+    beforeEach(() => {
+      localStorage.removeItem("tldw:account-locked")
+      mocks.store.tldwConfig = lockedConfig
+      fetchMock = vi.fn<typeof fetch>(async () => Response.json(lockedBody, { status: 423 }))
+      vi.stubGlobal("fetch", fetchMock)
+    })
+    afterEach(() => localStorage.removeItem("tldw:account-locked"))
+    const currentConfig = async () => {
+      const { resolveDirectBrowserConfig } = await import("@/services/tldw/direct-browser-config")
+      const { createSafeStorage } = await import("@/utils/safe-storage")
+      return await resolveDirectBrowserConfig(createSafeStorage({ area: "local" }))
+    }
+
+    it("signs a locked session out without refreshing or retrying when two requests answer 423", async () => {
+      const { bgRequest } = await importProxy()
+      await Promise.all(["/api/v1/notes/a", "/api/v1/notes/b"].map((path) =>
+        expect(bgRequest({ path: path as `/${string}`, method: "GET" })).rejects.toMatchObject({ status: 423 })))
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/auth/refresh"))).toEqual([])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("sends nothing for a request after the sign-out", async () => {
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" }))
+        .rejects.toMatchObject({ status: 423 })
+      const events: Event[] = []
+      const listener = (event: Event) => { events.push(event) }
+      window.addEventListener("tldw:config-updated", listener)
+      try {
+        await expect(bgRequest({ path: "/api/v1/notes/c", method: "GET" }))
+          .rejects.toMatchObject({ status: 401 })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(events).toEqual([])
+      } finally {
+        window.removeEventListener("tldw:config-updated", listener)
+      }
+    })
+
+    it("records account_locked when the web refresh answers 423", async () => {
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/api/v1/auth/refresh")
+          ? Response.json(lockedBody, { status: 423 })
+          : new Response("unauthorized", { status: 401 }))
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({
+        status: 423, details: { detail: { code: "account_locked" } }
+      })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+  })
+
   it("keeps cancellation during refresh out of the backend-unreachable modal", async () => {
     let started!: () => void
     let release!: () => void
@@ -687,6 +768,7 @@ describe("background proxy web token refresh", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("dispatches the scoped manuscript read %s through the real transport", async (path) => {
     mocks.store.tldwConfig = {

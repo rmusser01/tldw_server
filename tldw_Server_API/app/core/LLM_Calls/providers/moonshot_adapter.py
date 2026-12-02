@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError, raise_detached_error
@@ -30,6 +31,29 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 from .base import ChatProvider, apply_tool_choice, raise_if_in_band_provider_error
 
 
+def _moonshot_api_config(app_config: Any, credentials_resolved: bool) -> dict[str, Any]:
+    config = app_config if credentials_resolved else app_config or load_and_log_configs()
+    section = config.get("moonshot_api") if isinstance(config, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def _moonshot_base_url(config: dict[str, Any], base_url: str | None) -> str:
+    return base_url or config.get("api_base_url", "https://api.moonshot.cn/v1")
+
+
+def is_official_moonshot_endpoint(base_url: str) -> bool:
+    from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import _safe_base_url
+
+    if not _safe_base_url(base_url):
+        return False
+    parsed = urlsplit(base_url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in {"api.moonshot.cn", "api.moonshot.ai"}
+        and parsed.port in (None, 443)
+    )
+
+
 def _moonshot_request(
     input_data: list[dict[str, Any]],
     model: str | None = None,
@@ -54,15 +78,10 @@ def _moonshot_request(
     extra_body: dict[str, Any] | None = None,
     base_url: str | None = None,
     timeout: float | None = None,
+    max_completion_tokens: int | None = None,
     credentials_resolved: bool = False,
 ):
-    if credentials_resolved:
-        loaded_config_data = app_config if isinstance(app_config, dict) else {}
-    else:
-        loaded_config_data = app_config or load_and_log_configs() or {}
-    if not isinstance(loaded_config_data, dict):
-        loaded_config_data = {}
-    moonshot_config = loaded_config_data.get("moonshot_api", {})
+    moonshot_config = _moonshot_api_config(app_config, credentials_resolved)
 
     final_api_key = api_key or moonshot_config.get("api_key")
     if not final_api_key:
@@ -71,7 +90,7 @@ def _moonshot_request(
 
     logging.debug("Moonshot: Using configured API key")
 
-    final_model = model if model is not None else moonshot_config.get("model", "moonshot-v1-8k")
+    final_model = model if model is not None else moonshot_config.get("model", "kimi-k3.1-pro")
     final_temp = temp if temp is not None else _safe_cast(moonshot_config.get("temperature"), float, 0.7)
     final_top_p = maxp if maxp is not None else _safe_cast(moonshot_config.get("top_p"), float, 0.95)
 
@@ -128,7 +147,7 @@ def _moonshot_request(
                                 )
                     elif isinstance(part, str):
                         moonshot_content.append({"type": "text", "text": part})
-                api_messages.append({"role": role, "content": moonshot_content})
+                content = moonshot_content
             else:
                 text_parts = []
                 has_images = False
@@ -146,28 +165,39 @@ def _moonshot_request(
                         "doesn't support vision. Images will be ignored."
                     )
 
-                combined_text = "\n".join(text_parts)
-                api_messages.append({"role": role, "content": combined_text})
-        else:
-            api_messages.append({"role": role, "content": content})
+                content = "\n".join(text_parts)
+        message = {"role": role, "content": content}
+        if role == "assistant":
+            for field in ("reasoning_content", "tool_calls"):
+                if msg.get(field) is not None:
+                    message[field] = msg[field]
+        elif role == "tool" and msg.get("tool_call_id") is not None:
+            message["tool_call_id"] = msg["tool_call_id"]
+        api_messages.append(message)
 
+    from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
+    api_base_url = _moonshot_base_url(moonshot_config, base_url)
+    fixed_sampling = is_bundled_model_endpoint("moonshot", final_model, api_base_url)
     payload: dict[str, Any] = {
         "model": final_model,
         "messages": api_messages,
         "stream": final_streaming,
     }
 
-    if final_temp is not None:
+    if not fixed_sampling and final_temp is not None:
         payload["temperature"] = final_temp
-    if final_top_p is not None:
+    if not fixed_sampling and final_top_p is not None:
         payload["top_p"] = final_top_p
-    if final_max_tokens is not None:
-        payload["max_tokens"] = final_max_tokens
-    if frequency_penalty is not None:
+    if max_completion_tokens is not None:
+        payload["max_completion_tokens"] = max_completion_tokens
+    elif final_max_tokens is not None:
+        payload["max_completion_tokens" if fixed_sampling else "max_tokens"] = final_max_tokens
+    if not fixed_sampling and frequency_penalty is not None:
         payload["frequency_penalty"] = frequency_penalty
-    if final_n is not None:
+    if not fixed_sampling and final_n is not None:
         payload["n"] = final_n
-    if presence_penalty is not None:
+    if not fixed_sampling and presence_penalty is not None:
         payload["presence_penalty"] = presence_penalty
     if response_format is not None:
         payload["response_format"] = response_format
@@ -187,7 +217,6 @@ def _moonshot_request(
     }
     headers = merge_extra_headers(headers, {"extra_headers": extra_headers})
 
-    api_base_url = base_url or moonshot_config.get("api_base_url", "https://api.moonshot.cn/v1")
     api_url = api_base_url.rstrip("/") + "/chat/completions"
 
     payload = merge_extra_body(payload, {"extra_body": extra_body})
@@ -232,7 +261,14 @@ def _moonshot_request(
             total=_safe_cast(moonshot_config.get("api_retries"), int, 1)
         )
         try:
-            response = session.post(api_url, headers=headers, json=payload, timeout=effective_timeout)
+            redirect_options = (
+                {"allow_redirects": False}
+                if is_official_moonshot_endpoint(api_base_url) or any("reasoning_content" in message for message in api_messages)
+                else {}
+            )
+            response = session.post(
+                api_url, headers=headers, json=payload, timeout=effective_timeout, **redirect_options
+            )
             logging.debug(f"Moonshot: Full API response status: {response.status_code}")
             response.raise_for_status()
             try:
@@ -288,6 +324,7 @@ class MoonshotAdapter(ChatProvider):
             "streaming": stream_flag,
             "frequency_penalty": request.get("frequency_penalty"),
             "max_tokens": request.get("max_tokens"),
+            "max_completion_tokens": request.get("max_completion_tokens"),
             "n": request.get("n"),
             "presence_penalty": request.get("presence_penalty"),
             "response_format": request.get("response_format"),

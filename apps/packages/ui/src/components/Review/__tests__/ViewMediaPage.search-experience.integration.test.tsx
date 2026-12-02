@@ -138,7 +138,10 @@ vi.mock('@/hooks/useMediaNavigation', () => ({
 
 vi.mock('@/services/tldw/TldwApiClient', () => ({
   tldwClient: {
-    getConfig: vi.fn().mockResolvedValue({})
+    getConfig: vi.fn().mockResolvedValue({}),
+    getDomainCacheRevision: async () => 1,
+    getDomainCacheConfigSnapshot: () => ({ serverUrl: 'http://localhost:8000', authMode: 'multi-user' }),
+    assertDomainCacheRevision: () => {}
   }
 }))
 
@@ -171,6 +174,7 @@ vi.mock('@/components/Media/SearchBar', () => ({
 
 vi.mock('@/components/Media/FilterPanel', () => ({
   FilterPanel: ({
+    mediaTypes,
     onSearchModeChange,
     onMetadataFiltersChange,
     onMediaTypesChange,
@@ -181,6 +185,7 @@ vi.mock('@/components/Media/FilterPanel', () => ({
     onDateRangeChange,
   }: any) => (
     <div data-testid="filter-panel">
+      <output data-testid="available-types">{mediaTypes?.join(', ')}</output>
       <input
         data-testid="keyword-search"
         aria-label="Search keywords"
@@ -343,9 +348,9 @@ vi.mock('@/components/Media/MediaLibraryStatsPanel', () => ({
   MediaLibraryStatsPanel: () => <div data-testid="media-library-stats-panel" />
 }))
 
-const renderMediaPage = (initialEntry: string) => {
+const renderMediaPage = (initialEntry: string, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) => {
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/" element={<div data-testid="root-route" />} />
@@ -430,6 +435,24 @@ describe('ViewMediaPage metadata search integration', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the signed-in library filters accessible while a returning listing is unavailable', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let unavailable = false
+    mocks.bgRequest.mockImplementation(async ({ path }) => {
+      if (!String(path).startsWith('/api/v1/media/?page=')) return {}
+      if (unavailable) throw new TypeError('Failed to fetch')
+      return { items: [{ id: 1, title: 'PDF', type: 'pdf' }], media_types: ['audio', 'pdf'], pagination: { total_items: 2 } }
+    })
+    const initial = renderMediaPage('/media', client)
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+    initial.unmount()
+
+    unavailable = true
+    renderMediaPage('/media', client)
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith('Failed to search media'))
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+  })
+
   it('dispatches the latest keyword input once after the shared 300ms delay', async () => {
     renderMediaPage('/media')
     fireEvent.change(screen.getByTestId('search-bar'), {
@@ -440,7 +463,7 @@ describe('ViewMediaPage metadata search integration', () => {
       // is the settle signal.
       expect(mocks.bgRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true'
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
         })
       )
     })
@@ -479,7 +502,7 @@ describe('ViewMediaPage metadata search integration', () => {
       // is the settle signal.
       expect(mocks.bgRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true'
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
         })
       )
     })

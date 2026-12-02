@@ -554,12 +554,36 @@
     "agoShort": "il y a",
     "minutesAgoShort": "il y a {{count}} min",
     "hoursAgoShort": "il y a {{count}} h",
-    "daysAgoShort": "il y a {{count}} j"
+    "daysAgoShort": "il y a {{count}} j",
+    "inMinutesShort": "dans {{count}} min",
+    "inHoursShort": "dans {{count}} h",
+    "inDaysShort": "dans {{count}} j",
+    "minutesAgo_one": "il y a {{count}} minute",
+    "minutesAgo_other": "il y a {{count}} minutes",
+    "inMinutes_one": "dans {{count}} minute",
+    "inMinutes_other": "dans {{count}} minutes",
+    "hoursAgo_one": "il y a {{count}} heure",
+    "hoursAgo_other": "il y a {{count}} heures",
+    "inHours_one": "dans {{count}} heure",
+    "inHours_other": "dans {{count}} heures",
+    "daysAgo_one": "il y a {{count}} jour",
+    "daysAgo_other": "il y a {{count}} jours",
+    "inDays_one": "dans {{count}} jour",
+    "inDays_other": "dans {{count}} jours"
   },
   "help": {
     "loadFailed": "Impossible de charger l’aide. Reconnectez-vous, enregistrez vos modifications, puis rechargez la page.",
     "loading": "Chargement de l’aide…",
     "confirmReload": "Recharger cette page ? Les modifications non enregistrées risquent d’être perdues.",
     "reload": "Recharger la page"
+  },
+  "back": "Retour",
+  "clear": "Effacer",
+  "disabled": "Désactivé",
+  "enabled": "Activé",
+  "no": "Non",
+  "yes": "Oui",
+  "pagination": {
+    "itemsPerPage": "{{count}} / page"
   }
 }

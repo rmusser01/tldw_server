@@ -12,6 +12,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -23,6 +24,9 @@ from urllib.parse import urlencode
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from loguru import logger
+
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.config_sections.auth import single_user_fixed_id_env
 
 _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -291,7 +295,7 @@ def _iter_user_ids_with_websub() -> list[int]:
     except _WEBSUB_NONCRITICAL_EXCEPTIONS:
         pass
     # Fallback: single-user
-    return [int(os.getenv("SINGLE_USER_FIXED_ID", "1") or "1")]
+    return [int(single_user_fixed_id_env() or "1")]
 
 
 async def renew_expiring_subscriptions(renew_before_seconds: int | None = None) -> int:
@@ -307,7 +311,13 @@ async def renew_expiring_subscriptions(renew_before_seconds: int | None = None) 
     try:
         from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
+        # A locked or deactivated owner's subscriptions are not renewed (TASK-15852). They stay as they are, so the
+        # first pass after the unlock renews them, also once they have expired: the query has no lower bound.
+        blocked = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
         for user_id in _iter_user_ids_with_websub():
+            if blocked_owners.is_blocked(blocked, user_id):
+                logger.debug("WebSub: renewal skipped for user {}: {}", user_id, blocked_owners.OWNER_BLOCKED_REASON)
+                continue
             try:
                 db = WatchlistsDatabase.for_user(user_id)
                 expiring = db.list_expiring_websub_subscriptions(cutoff)
@@ -343,8 +353,6 @@ async def websub_renewal_loop() -> None:
 
     Designed to be launched via ``asyncio.create_task()`` and cancelled on shutdown.
     """
-    import asyncio
-
     interval = _RENEWAL_CHECK_INTERVAL
     logger.info(f"WebSub renewal loop started (interval={interval}s, renew_before={_RENEWAL_BEFORE_SECONDS}s)")
     while True:

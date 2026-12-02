@@ -344,6 +344,26 @@ def _offline_provider_model_inventory(request, monkeypatch):
             monkeypatch.setattr(module, "_validate_provider_model_selection", lambda _provider, _request, **_kw: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_live_network(request):
+    """Fail a test that reaches a non-loopback host (TASK-15486).
+
+    Opt out with the ``live_network`` marker (``external_api``, ``local_llm_service``,
+    ``provider_inventory``, ``requires_model`` and ``stt_golden`` count too), by a line in
+    tests/live_network_baseline.txt, or by living under tests/e2e, server_e2e_tests or
+    frontend_e2e; see tests/README.md. Function-scoped: session- and module-scoped
+    fixture setup runs outside it.
+    """
+    from tldw_Server_API.tests.helpers.offline_network import block_live_network, live_network_allowed
+
+    if live_network_allowed(request.node):
+        yield
+        return
+    with block_live_network() as attempts:
+        yield
+    assert attempts == [], "live network attempted: " + repr(list(attempts)) + "\n" + "\n".join(attempts.details)
+
+
 @pytest.fixture()
 def auth_headers():
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
@@ -371,6 +391,16 @@ def _reset_usage_quota_resolver_cache():
         quota_checks.reset_ledger_cache()
     except Exception:
         _ = None
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_blocked_owner_cache():
+    """Each test starts with no blocked-owner snapshot, and no refresh an earlier test left running can store one
+    (TASK-15851). Imported here, not at module level, so collection does not import the AuthNZ settings."""
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+    blocked_owners.reset()
     yield
 
 
@@ -699,6 +729,20 @@ def pytest_collection_modifyitems(config, items):  # pragma: no cover - collecti
         except Exception:
             # Never break collection on marker inspection
             _ = None
+
+
+@pytest.fixture(autouse=True)
+def _sign_in_alerts_silent_by_default(request, monkeypatch) -> None:
+    """Stub the new-sign-in alert unless the test is marked ``sign_in_alerts``.
+
+    Every production sign-in requests the alert, so any test that signs one user in twice would
+    otherwise write into the real ``Databases/user_databases/`` (git-ignored, so invisible).
+    """
+    if request.node.get_closest_marker("sign_in_alerts"):
+        return
+    from tldw_Server_API.app.core.AuthNZ import session_manager as session_manager_module
+
+    monkeypatch.setattr(session_manager_module, "schedule_new_sign_in_alert", lambda **_: None)
 
 
 @pytest.fixture(autouse=True)

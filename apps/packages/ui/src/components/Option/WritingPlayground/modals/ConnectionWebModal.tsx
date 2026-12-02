@@ -1,6 +1,11 @@
 import { useEffect, useRef } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Button, Modal } from "antd"
+import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { useChatDraftOwner } from "@/hooks/useChatDraftOwner"
+import { readHttpStatus } from "@/services/notification-lifecycle"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { ZoomIn, ZoomOut, Maximize2 } from "lucide-react"
 import cytoscape, {
   type Core,
@@ -37,38 +42,118 @@ const NODE_COLORS: Record<string, string> = {
 
 export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
   const { activeProjectId } = useWritingPlaygroundStore()
+  const { t } = useTranslation(["option", "common"])
+  return (
+    <Modal
+      title={t("option:writingPlayground.analysisConnectionWeb", "Connection Web")}
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={900}
+    >
+      {open &&
+        (activeProjectId ? (
+          <OwnedConnectionWeb projectId={activeProjectId} />
+        ) : (
+          <EmptyState
+            variant="inline"
+            size="md"
+            title={t(
+              "option:writingPlayground.connectionWeb.selectProject",
+              "Select a project first",
+            )}
+            className="py-10"
+          />
+        ))}
+    </Modal>
+  )
+}
+
+function GraphLoading({ inline = false }: { inline?: boolean }) {
+  const { t } = useTranslation("common")
+  return (
+    <div role="status" className={inline ? "py-2" : "h-[520px] flex items-center justify-center"}>
+      <LoadingState
+        mode={inline ? "inline" : "spinner"}
+        size="md"
+        label={t("common:loading.content", "Loading content…")}
+      />
+    </div>
+  )
+}
+
+function OwnedConnectionWeb({ projectId }: { projectId: string }) {
+  const { ownerKey, requestScope, verificationState, retryVerification } = useChatDraftOwner(
+    () => {},
+  )
+  const { t } = useTranslation(["option", "common"])
+  if (verificationState === "error") {
+    return (
+      <Alert
+        variant="error"
+        role="alert"
+        action={{ label: t("common:retry", "Retry"), onClick: retryVerification }}
+      >
+        {t(
+          "option:writingPlayground.connectionWeb.accountError",
+          "Could not verify the manuscript account. Check your connection and retry.",
+        )}
+      </Alert>
+    )
+  }
+  if (!ownerKey || !requestScope) return <GraphLoading />
+  return (
+    <ProjectGraph
+      key={JSON.stringify([ownerKey, projectId])}
+      projectId={projectId}
+      ownerKey={ownerKey}
+      requestScope={requestScope}
+    />
+  )
+}
+
+function ProjectGraph({
+  projectId,
+  ownerKey,
+  requestScope,
+}: {
+  projectId: string
+  ownerKey: string
+  requestScope: ServicePromptRequestScope
+}) {
+  const { t } = useTranslation(["option", "common"])
   const containerRef = useRef<HTMLDivElement | null>(null)
   const cyRef = useRef<Core | null>(null)
 
-  const { data: charsData, isLoading: charsLoading } = useQuery<ManuscriptCharacterListResponse>({
-    queryKey: ["manuscript-characters", activeProjectId],
-    queryFn: () => listManuscriptCharacters(activeProjectId!),
-    enabled: open && !!activeProjectId,
+  const chars = useQuery<ManuscriptCharacterListResponse>({
+    queryKey: ["manuscript-characters", projectId, ownerKey],
+    queryFn: ({ signal }) =>
+      listManuscriptCharacters(projectId, undefined, { signal, requestScope }),
+    retry: false,
+  })
+  const rels = useQuery<ManuscriptRelationshipListResponse>({
+    queryKey: ["manuscript-relationships", projectId, ownerKey],
+    queryFn: ({ signal }) => listManuscriptRelationships(projectId, { signal, requestScope }),
+    retry: false,
+  })
+  const world = useQuery<ManuscriptWorldInfoListResponse>({
+    queryKey: ["manuscript-world-info", projectId, ownerKey],
+    queryFn: ({ signal }) =>
+      listManuscriptWorldInfo(projectId, undefined, { signal, requestScope }),
+    retry: false,
   })
 
-  const { data: relsData, isLoading: relsLoading } = useQuery<ManuscriptRelationshipListResponse>({
-    queryKey: ["manuscript-relationships", activeProjectId],
-    queryFn: () => listManuscriptRelationships(activeProjectId!),
-    enabled: open && !!activeProjectId,
-  })
-
-  const { data: worldData, isLoading: worldLoading } = useQuery<ManuscriptWorldInfoListResponse>({
-    queryKey: ["manuscript-world-info", activeProjectId],
-    queryFn: () => listManuscriptWorldInfo(activeProjectId!),
-    enabled: open && !!activeProjectId,
-  })
-
-  const isLoading = charsLoading || relsLoading || worldLoading
-
-  const characters = charsData?.characters || []
-  const relationships = relsData?.relationships || []
-  const worldItems = worldData?.items || []
+  const charsData = chars.isError ? undefined : chars.data
+  const relsData = rels.isError ? undefined : rels.data
+  const worldData = world.isError ? undefined : world.data
+  const hasData = Boolean(charsData?.characters.length || worldData?.items.length)
+  const isLoading = [chars, rels, world].some((query) => query.isFetching || query.isPaused)
 
   useEffect(() => {
-    if (!open || !containerRef.current || isLoading) return
-    if (characters.length === 0 && worldItems.length === 0) return
-
-    cyRef.current?.destroy()
+    if (!containerRef.current || !hasData) return
+    const characters = charsData?.characters || []
+    const relationships = relsData?.relationships || []
+    const worldItems = worldData?.items || []
 
     const nodes: ElementDefinition[] = []
     const edges: ElementDefinition[] = []
@@ -93,10 +178,11 @@ export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
       })
     }
 
+    const characterIds = new Set(characters.map((character) => character.id))
     for (const rel of relationships) {
       const sourceCharacterId = rel.from_character_id || rel.character_a_id
       const targetCharacterId = rel.to_character_id || rel.character_b_id
-      if (!sourceCharacterId || !targetCharacterId) {
+      if (!characterIds.has(sourceCharacterId) || !characterIds.has(targetCharacterId)) {
         continue
       }
       edges.push({
@@ -194,7 +280,7 @@ export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
       cy.destroy()
       cyRef.current = null
     }
-  }, [open, isLoading, characters, relationships, worldItems])
+  }, [hasData, charsData, relsData, worldData])
 
   const handleZoomIn = () => {
     const cy = cyRef.current
@@ -212,29 +298,90 @@ export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
     cyRef.current?.fit(undefined, 40)
   }
 
-  const hasData = characters.length > 0 || worldItems.length > 0
+  const failed = [
+    { label: t("option:writingPlayground.connectionWeb.characters", "Characters"), query: chars },
+    {
+      label: t("option:writingPlayground.connectionWeb.relationships", "Relationships"),
+      query: rels,
+    },
+    { label: t("option:writingPlayground.connectionWeb.worldInfo", "World info"), query: world },
+  ]
+    .filter(({ query }) => query.isError)
+    .map((source) => ({ ...source, status: readHttpStatus(source.query.error) }))
+  const statuses = failed.map(({ status }) => status)
+  const retryable = failed.filter(
+    ({ status }) => status === null || status >= 500 || [408, 425, 429].includes(status),
+  )
 
   return (
-    <Modal title="Connection Web" open={open} onCancel={onClose} footer={null} width={900}>
-      {!activeProjectId ? (
+    <>
+      {failed.length > 0 && (
+        <Alert
+          variant={hasData ? "warning" : "error"}
+          role="alert"
+          className="mb-2"
+          title={
+            hasData
+              ? t(
+                  "option:writingPlayground.connectionWeb.partial",
+                  "Some manuscript connections are unavailable.",
+                )
+              : t(
+                  "option:writingPlayground.connectionWeb.failed",
+                  "Could not load the manuscript connections.",
+                )
+          }
+          action={
+            retryable.length
+              ? {
+                  label: t("common:retry", "Retry"),
+                  disabled: retryable.every(({ query }) => query.isFetching),
+                  onClick: () =>
+                    retryable.forEach(({ query }) => void query.refetch({ cancelRefetch: false })),
+                }
+              : undefined
+          }
+        >
+          <p>{failed.map(({ label }) => label).join(", ")}</p>
+          {statuses.includes(401) && (
+            <p>
+              {t(
+                "option:writingPlayground.connectionWeb.signedOut",
+                "Sign in to view this manuscript data.",
+              )}
+            </p>
+          )}
+          {statuses.includes(403) && (
+            <p>
+              {t(
+                "option:writingPlayground.connectionWeb.denied",
+                "Request access to view this manuscript data.",
+              )}
+            </p>
+          )}
+          {statuses.includes(404) && (
+            <p>
+              {t(
+                "option:writingPlayground.connectionWeb.missing",
+                "This manuscript data is no longer available.",
+              )}
+            </p>
+          )}
+        </Alert>
+      )}
+      {isLoading && <GraphLoading inline={hasData || failed.length > 0} />}
+      {!isLoading && !hasData && failed.length === 0 && (
         <EmptyState
           variant="inline"
           size="md"
-          title="Select a project first"
+          title={t(
+            "option:writingPlayground.connectionWeb.empty",
+            "Add characters or world info to visualize connections",
+          )}
           className="py-10"
         />
-      ) : isLoading ? (
-        <div className="h-[520px] flex items-center justify-center">
-          <LoadingState mode="spinner" size="md" />
-        </div>
-      ) : !hasData ? (
-        <EmptyState
-          variant="inline"
-          size="md"
-          title="Add characters or world info to visualize connections"
-          className="py-10"
-        />
-      ) : (
+      )}
+      {hasData && (
         <>
           <div className="flex items-center gap-2 mb-2">
             <Button
@@ -255,17 +402,17 @@ export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
               onClick={handleFit}
               aria-label="Fit to view"
             />
-            <span className="text-xs text-text-muted ml-2">
-              Drag to pan. Scroll to zoom.
-            </span>
+            <span className="text-xs text-text-muted ml-2">Drag to pan. Scroll to zoom.</span>
           </div>
           <div
+            role="img"
+            aria-label={t("option:writingPlayground.connectionWeb.graph", "Manuscript connections")}
             className="h-[520px] rounded border border-border bg-surface2"
             ref={containerRef}
           />
         </>
       )}
-    </Modal>
+    </>
   )
 }
 

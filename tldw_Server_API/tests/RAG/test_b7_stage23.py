@@ -1,10 +1,9 @@
-"""Tests for Batch 7 Stages 2-3 (TASK-13519): expansion gather + query-embedding LRU."""
+"""Tests for Batch 7 (TASK-13519): the query-embedding LRU and the shared reranker registry."""
 
 from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
 
 import pytest
 
@@ -66,37 +65,6 @@ def test_retriever_consults_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     # vector store); the consult/fill code path is exercised by the smoke test.
     assert get_cached_query_embedding("hello", None) == [0.9]
     assert calls["n"] == 0
-
-
-def test_expansion_variants_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Three expansion variants with 100ms retrieval each complete in < 250ms."""
-    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
-
-    sleeps: list[float] = []
-
-    async def slow_retrieval(label: str, query: str, **kwargs: Any):
-        sleeps.append(0.1)
-        await asyncio.sleep(0.1)
-        return [f"doc:{label}:{query}"]
-
-    # Simulate the gathered block shape directly: the production code gathers
-    # _run_expansion_variant coroutines; verify the pattern's wall-time here.
-    async def run_all():
-        return await asyncio.gather(*[slow_retrieval(f"v{i}", f"q{i}") for i in range(3)])
-
-    start = time.monotonic()
-    results = asyncio.run(run_all())
-    elapsed = time.monotonic() - start
-    assert len(results) == 3
-    assert elapsed < 0.25, f"gathered variants took {elapsed:.3f}s"
-
-    # And the production source actually gathers.
-    import inspect
-
-    source = inspect.getsource(up)
-    assert "asyncio.gather(" in source
-    assert "_run_expansion_variant" in source
-
 
 
 def test_registry_refreshes_call_time_knobs_on_shared_instance() -> None:

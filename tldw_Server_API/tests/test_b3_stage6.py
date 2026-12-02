@@ -113,20 +113,29 @@ def test_writing_sessions_batched_lookup(tmp_path: Path) -> None:
 
 
 def test_workspaces_batched_lookup(tmp_path: Path) -> None:
-    """get_workspaces_by_ids returns visible workspaces in one query."""
+    """WorkspaceStore.get_workspaces_by_ids returns visible workspaces in one query.
+
+    ``sharing.py`` decides whether a linked share is still live from these rows,
+    so they must match ``get_workspace``: a soft-deleted workspace is absent,
+    not merely flagged.
+    """
     db = CharactersRAGDB(db_path=str(tmp_path / "ws.db"), client_id="1", owner_user_id="1")
     try:
         import uuid
 
+        store = db.workspace_store
         ws_ids = []
         for index in range(3):
             workspace_id = str(uuid.uuid4())
-            db.upsert_workspace(workspace_id, f"WS {index}")
+            store.upsert_workspace(workspace_id, f"WS {index}")
             ws_ids.append(workspace_id)
+        store.delete_workspace(ws_ids[1], expected_version=1)
 
-        fetched = db.get_workspaces_by_ids([ws_ids[0], "missing", ws_ids[2]])
+        fetched = store.get_workspaces_by_ids([ws_ids[0], "missing", ws_ids[1], ws_ids[2]])
         assert sorted(str(row["id"]) for row in fetched) == sorted([ws_ids[0], ws_ids[2]])
         assert all(row.get("name").startswith("WS") for row in fetched)
-        assert db.get_workspaces_by_ids([]) == []
+        # Same visibility as the per-workspace read.
+        assert store.get_workspace(ws_ids[1]) is None
+        assert store.get_workspaces_by_ids([]) == []
     finally:
         db.close_all_connections()

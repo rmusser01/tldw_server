@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
@@ -386,6 +386,22 @@ function mockList(items = [openingScript, secondScript]) {
   });
 }
 
+function catalogPage<T>(items: T[], limit: number, offset: number, total: number) {
+  const has_more = offset + limit < total;
+  const pagination = { limit, offset, total, has_more, next_offset: has_more ? offset + limit : null };
+  return { items, ...pagination, pagination };
+}
+
+function publishedVersions(scriptId: number, count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...versionResponse,
+    id: scriptId * 1000 + count - index,
+    script_id: scriptId,
+    version_number: count - index,
+    label: `Script ${scriptId} release ${count - index}`,
+  }));
+}
+
 function mockTemplates(items = [linearTemplate, choiceTemplate]) {
   mocks.listVNScriptTemplates.mockResolvedValue({ items });
 }
@@ -522,6 +538,7 @@ describe('VNScriptsWorkbench', () => {
     await waitFor(() => expect(mocks.getVNScriptDraft).toHaveBeenCalledWith(1));
     await waitFor(() => expect(mocks.listVNScriptVersions).toHaveBeenCalledWith(1));
 
+    expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
     expect(screen.getByText('Second Route')).toBeInTheDocument();
     expect(screen.getByText('Script #1')).toBeInTheDocument();
     expect(screen.getByDisplayValue(/Wake up/)).toBeInTheDocument();
@@ -531,6 +548,125 @@ describe('VNScriptsWorkbench', () => {
     expect(screen.getByText('Policy 202')).toBeInTheDocument();
     expect(screen.getByText('Generation 303')).toBeInTheDocument();
     expect(screen.getByText(/2026-05-12T10:15:00Z/)).toBeInTheDocument();
+  });
+
+  it('pages scripts without replacing the open draft, then opens script 26', async () => {
+    const rows = Array.from({ length: 26 }, (_, index) => ({ ...openingScript, id: index + 1, title: `Route ${index + 1}` }));
+    mocks.listVNScripts.mockImplementation(async ({ limit, offset }) =>
+      catalogPage(rows.slice(offset, offset + limit), limit, offset, rows.length));
+    mocks.getVNScriptDraft.mockImplementation(async (id: number) => ({
+      ...draftResponse, script_id: id, draft: { scene: `Draft for route ${id}` },
+    }));
+    const user = userEvent.setup();
+    render(<VNScriptsWorkbench />);
+    await screen.findByDisplayValue(/Draft for route 1/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Draft JSON' }), { target: { value: '{"local":true}' } });
+    expect(mocks.listVNScripts.mock.calls).toEqual([[{ limit: 25, offset: 0 }]]);
+    const more = screen.getByRole('button', { name: 'Load more scripts' });
+    more.focus();
+    await user.keyboard('{Enter}');
+    const last = await screen.findByRole('button', { name: /Route 26/ });
+    expect(mocks.listVNScripts.mock.calls).toEqual([[{ limit: 25, offset: 0 }], [{ limit: 25, offset: 25 }]]);
+    expect(screen.getByRole('textbox', { name: 'Draft JSON' })).toHaveValue('{"local":true}');
+    expect(mocks.getVNScriptDraft.mock.calls).toEqual([[1]]);
+    expect(screen.queryByRole('button', { name: 'Load more scripts' })).toBeNull();
+    await user.click(last);
+    expect(await screen.findByDisplayValue(/Draft for route 26/)).toBeInTheDocument();
+  });
+
+  it('retries a version page without losing draft text or duplicating versions when the catalog shifts', async () => {
+    const rows = publishedVersions(1, 51);
+    mocks.listVNScriptVersions
+      .mockResolvedValueOnce(catalogPage(rows.slice(0, 50), 50, 0, 51))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(catalogPage([rows[49], rows[50]], 50, 50, 52));
+    const user = userEvent.setup();
+    render(<VNScriptsWorkbench />);
+    await screen.findByText('Script 1 release 51');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Draft JSON' }), { target: { value: '{"local":true}' } });
+    await user.click(screen.getByRole('button', { name: 'Load more versions' }));
+    const retry = await screen.findByRole('button', { name: 'Retry loading versions' });
+    expect(screen.getByText('Script 1 release 51')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Draft JSON' })).toHaveValue('{"local":true}');
+    await user.click(retry);
+    const last = await screen.findByTestId('version-1001');
+    expect(screen.getAllByTestId('version-1002')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Load more versions' })).toBeNull();
+    expect(mocks.listVNScriptVersions.mock.calls).toEqual([[1], [1, { limit: 50, offset: 50 }], [1, { limit: 50, offset: 50 }]]);
+    await user.click(within(last).getByRole('button', { name: 'Load manifest for version 1' }));
+    expect(mocks.getVNScriptManifestSnapshot).toHaveBeenCalledWith(1, 1001);
+    expect(mocks.getVNScriptDraft.mock.calls).toEqual([[1]]);
+  });
+
+  it.each(['success', 'failure'])('ignores old version-page %s after returning to the same script', async (result) => {
+    const old = createDeferred<ReturnType<typeof catalogPage<typeof versionResponse>>>();
+    const first = catalogPage([versionResponse], 50, 0, 51);
+    const second = catalogPage([secondVersionResponse], 50, 0, 1);
+    mocks.listVNScriptVersions.mockImplementation((id: number, query?: { offset: number }) =>
+      query?.offset === 50 ? old.promise : Promise.resolve(id === 2 ? second : first));
+    const user = userEvent.setup();
+    render(<VNScriptsWorkbench />);
+    const more = await screen.findByRole('button', { name: 'Load more versions' });
+    fireEvent.click(more);
+    fireEvent.click(more);
+    expect(mocks.listVNScriptVersions.mock.calls.filter(([, params]) => params?.offset === 50)).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: /Second Route/ }));
+    await screen.findByText('Second launch');
+    expect(screen.queryByRole('button', { name: /more versions/i })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Opening Route/ }));
+    await screen.findByText('Launch candidate');
+    await act(async () => {
+      if (result === 'success') old.resolve(catalogPage([{ ...versionResponse, id: 999, label: 'Obsolete release' }], 50, 50, 51));
+      else old.reject(new Error('late failure'));
+    });
+    expect(screen.queryByText('Obsolete release')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry loading versions' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Load more versions' })).toBeEnabled();
+  });
+
+  it('keeps a newly published first page when an earlier version continuation finishes afterward', async () => {
+    const old = createDeferred<ReturnType<typeof catalogPage<typeof versionResponse>>>();
+    mocks.listVNScriptVersions.mockResolvedValueOnce(catalogPage([versionResponse], 50, 0, 51))
+      .mockImplementationOnce(() => old.promise)
+      .mockResolvedValueOnce(catalogPage([{ ...versionResponse, id: 13, label: 'Latest release' }], 50, 0, 1));
+    const user = userEvent.setup();
+    render(<VNScriptsWorkbench />);
+    await user.click(await screen.findByRole('button', { name: 'Load more versions' }));
+    await user.click(screen.getByRole('button', { name: 'Publish' }));
+    await screen.findByText('Latest release');
+    await act(async () => old.resolve(catalogPage([{ ...versionResponse, id: 99, label: 'Old continuation' }], 50, 50, 51)));
+    expect(screen.queryByText('Old continuation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load more versions' })).toBeNull();
+    expect(screen.getByText('Latest release')).toBeInTheDocument();
+  });
+
+  it('preserves the template publication when its earlier first-page read fails', async () => {
+    const old = createDeferred<ReturnType<typeof catalogPage<typeof versionResponse>>>();
+    const published = { ...versionResponse, script_id: templateScript.id, label: 'Template publication' };
+    mocks.listVNScriptVersions
+      .mockResolvedValueOnce(catalogPage([], 50, 0, 0))
+      .mockImplementationOnce(() => old.promise)
+      .mockResolvedValueOnce(catalogPage([published], 50, 0, 1));
+    const user = userEvent.setup();
+    render(<VNScriptsWorkbench />);
+    await screen.findByDisplayValue(/Wake up/);
+    await user.selectOptions(screen.getByLabelText('Starter template'), 'linear_scene');
+    await user.click(screen.getByRole('button', { name: 'Create script' }));
+    await screen.findByText(`Script #${templateScript.id}`);
+    await user.click(screen.getByRole('button', { name: 'Publish' }));
+    await screen.findByText('Template publication');
+    await act(async () => old.reject(new Error('stale first page')));
+    expect(screen.getByText('Template publication')).toBeInTheDocument();
+  });
+
+  it('keeps an empty script catalog terminal without requesting a draft or versions', async () => {
+    mockList([]);
+    render(<VNScriptsWorkbench />);
+    expect(await screen.findByText('No VN scripts yet.')).toBeInTheDocument();
+    expect(screen.getByText('No published versions yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Load more/ })).toBeNull();
+    expect(mocks.getVNScriptDraft).not.toHaveBeenCalled();
+    expect(mocks.listVNScriptVersions).not.toHaveBeenCalled();
   });
 
   it('loads and renders the saved draft graph outline with graph diagnostics separated from validation diagnostics', async () => {

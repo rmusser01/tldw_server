@@ -87,19 +87,12 @@ def test_diversity_reranker_shared_without_construction_cost() -> None:
 def test_rerank_input_cap_widened_for_composite() -> None:
     """Cap rule is max(rerank_top_k*2, top_k) so composite rerankers (TwoTier
     widens internally to max(50, top_k*5)) keep a real selection pool."""
-    source = __import__("pathlib").Path(
-        "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py"
-    ).read_text()
-    assert "rerank_input_cap = max(int(rerank_top_k or 0) * 2, int(top_k or 0))" in source
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.rerank import _rerank_input_cap
 
-    # Arithmetic: rerank_top_k=None -> top_k governs; rerank_top_k doubles.
-    def cap(rerank_top_k, top_k, total):
-        return max(int(rerank_top_k or 0) * 2, int(top_k or 0)) or total
-
-    assert cap(None, 10, 100) == 10  # 0*2 vs 10 -> 10 (top_k floor)
-    assert cap(10, 50, 100) == 50
-    assert cap(15, 10, 100) == 30  # doubled rerank_top_k wins
-    assert cap(None, None, 100) == 100  # degenerate -> all
+    assert _rerank_input_cap(None, 10, 100) == 10  # 0*2 vs 10 -> 10 (top_k floor)
+    assert _rerank_input_cap(10, 50, 100) == 50
+    assert _rerank_input_cap(15, 10, 100) == 30  # doubled rerank_top_k wins
+    assert _rerank_input_cap(None, None, 100) == 100  # degenerate -> all
 
 
 def test_rerank_input_capped_against_reranker() -> None:

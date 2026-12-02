@@ -1130,6 +1130,22 @@ _CREATE_AUTHNZ_CORE_TABLES = [
         "ON password_history(user_id, created_at DESC, id DESC)",
         (),
     ),
+    # password_reset_tokens (TASK-15678)
+    (
+        """
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT UNIQUE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at TIMESTAMPTZ,
+            ip_address TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)", ()),
     # registration_codes
     (
         """
@@ -1494,6 +1510,7 @@ _CREATE_API_KEYS_TABLES = [
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_by INTEGER", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoke_reason TEXT", ()),
+    ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ", ()),
     # Virtual key fields
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN DEFAULT FALSE", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS parent_key_id INTEGER REFERENCES api_keys(id)", ()),
@@ -1885,6 +1902,7 @@ _CREATE_LLM_PROVIDER_OVERRIDES = [
     ),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS is_enabled BOOLEAN", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS allowed_models TEXT", ()),
+    ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS denied_models TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS config_json TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS secret_blob TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS api_key_hint TEXT", ()),
@@ -3670,6 +3688,43 @@ async def ensure_user_profile_version_pg(pool: DatabasePool | None = None) -> bo
     return True
 
 
+_USERS_EMAIL_CHANGE_COLUMNS = (
+    ("previous_email", "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS previous_email VARCHAR(255)"),
+    ("email_changed_at", "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email_changed_at TIMESTAMPTZ"),
+)
+
+
+async def _ensure_users_email_change_columns(conn: Any) -> None:
+    """Add the email-change columns only when missing, so a normal start never locks ``users`` (TASK-15640)."""
+    for column, alter_statement in _USERS_EMAIL_CHANGE_COLUMNS:
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users' AND column_name = $1)",
+            column,
+        )
+        if present is not True:
+            await conn.execute(alter_statement)
+
+
+_ACCOUNT_LOCK_COLUMNS = (
+    ("users", "security_locked_at"),
+    ("users", "credentials_valid_after"),
+)
+
+
+async def _ensure_account_lock_columns(conn: Any) -> None:
+    """Add the users lock columns only when missing, so a normal start never locks ``users`` (TASK-15679)."""
+    for table, column in _ACCOUNT_LOCK_COLUMNS:
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2)",
+            table,
+            column,
+        )
+        if present is not True:
+            await conn.execute(f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {column} TIMESTAMPTZ")
+
+
 async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure core AuthNZ tables exist for PostgreSQL backends.
 
@@ -3691,6 +3746,8 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
             await ensure_postgres_session_last_activity(conn)
+            await _ensure_users_email_change_columns(conn)
+            await _ensure_account_lock_columns(conn)
             has_legacy_uses = await conn.fetchval(
                 "SELECT EXISTS ("
                 "SELECT 1 FROM information_schema.columns "
