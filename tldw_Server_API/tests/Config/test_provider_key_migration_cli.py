@@ -430,3 +430,20 @@ def test_general_migrator_retains_public_inspection_results(tmp_path):
     assert migrator.migrate(dry_run=True)
     assert migrator.extracted_keys == {"OPENAI_API_KEY": "synthetic-source"}
     assert migrator.existing_env_keys == {"OTHER": "synthetic-existing"}
+
+
+@pytest.mark.parametrize("command", ["api_keys", "config"])
+def test_terminal_backslashes_survive_following_quoted_assignments(tmp_path, command):
+    src = tmp_path / "config.txt"
+    src.write_text("[API]\nopenai_api_key = short\\\ngroq_api_key = long # literal\\\n")
+    env = tmp_path / ".env"
+    env.write_text("OPENAI_API_KEY=\nGROQ_API_KEY=\nSINGLE='one'\nDOUBLE=\"two\"\n")
+    result = cli(tmp_path, command)
+    assert result.returncode == 0, result.stdout
+    assert dotenv_values(env) == {
+        "OPENAI_API_KEY": "short\\",
+        "GROQ_API_KEY": "long # literal\\",
+        "SINGLE": "one",
+        "DOUBLE": "two",
+    }
+    assert_runtime(tmp_path, {"openai": "short\\", "groq": "long # literal\\"})
