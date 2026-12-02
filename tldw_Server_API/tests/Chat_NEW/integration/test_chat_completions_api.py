@@ -1129,3 +1129,54 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
     else:
         assert response.json()["detail"]["code"] == error_code
         assert dispatched == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("store_unavailable", [False, True])
+def test_saved_media_analysis_resolves_the_default_model_once(
+    monkeypatch, test_client, auth_headers, store_unavailable
+):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    lookups = []
+    checked_models = []
+
+    async def media_db(_request, _user):
+        yield object()
+
+    def default_model(provider):
+        lookups.append(provider)
+        if store_unavailable:
+            raise chat_endpoint.ByokResolutionError("credential_store_unavailable", provider)
+        return "gpt-4o-mini"
+
+    def context_window(provider, model):
+        checked_models.append((provider, model))
+        return 1_000_000
+
+    def call_provider(**kwargs):
+        assert kwargs["model"] == "gpt-4o-mini"
+        return {"choices": [{"message": {"role": "assistant", "content": "analysis"}}]}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
+    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda *_args, **_kwargs: "saved text")
+    monkeypatch.setattr(chat_endpoint, "_get_default_model_for_provider_name", default_model)
+    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", context_window)
+    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+
+    response = test_client.post(
+        "/api/v1/chat/completions/media/42",
+        headers=auth_headers,
+        json={"api_provider": "openai", "messages": [{"role": "user", "content": "Summarize"}]},
+    )
+    if store_unavailable:
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "credential_store_unavailable"
+        assert checked_models == []
+    else:
+        assert response.status_code == 200, response.text
+        assert checked_models == [("openai", "gpt-4o-mini")]
+    assert lookups == ["openai"]

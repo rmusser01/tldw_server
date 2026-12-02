@@ -2830,6 +2830,14 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message = state.request_data.messages[-1]
     if message.role != "user" or not isinstance(message.content, str):
         raise HTTPException(400, "Media analysis requires a plain-text user message.")
+    if not state.request_model_was_explicit:
+        try:
+            default_model = _get_default_model_for_provider_name(state.selected_provider)
+        except ByokResolutionError as exc:
+            raise_detached_error(_provider_credential_http_exception(exc))
+        if default_model:
+            state.selected_model = default_model
+            state.request_data.model = default_model
     async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
             read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
@@ -2837,10 +2845,7 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
-    model = state.selected_model
-    if not state.request_model_was_explicit:
-        model = _get_default_model_for_provider_name(state.selected_provider) or model
-    context_window = resolve_model_context_window(state.selected_provider, model)
+    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         estimate_tokens_from_json(state.request_json) + completion_cap > context_window
@@ -3108,7 +3113,7 @@ async def create_chat_completion(
             state.model = state.selected_model
 
             try:
-                if not state.request_model_was_explicit:
+                if not state.request_model_was_explicit and state.media_analysis_id is None:
                     default_model_for_provider = _get_default_model_for_provider_name(state.provider)
                     if default_model_for_provider:
                         state.model = default_model_for_provider
