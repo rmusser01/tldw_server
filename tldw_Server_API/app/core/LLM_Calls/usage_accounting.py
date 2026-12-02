@@ -23,6 +23,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import PROVIDER_STREAM_ERROR_MESSAGES
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read
 from tldw_Server_API.app.core.Usage.llm_accounting import submit_accounting
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
@@ -467,7 +468,9 @@ def _wrap_stream(fn: Callable[..., Any]) -> Callable[..., Any]:
         if not hasattr(inner, "__iter__"):
             return inner  # a broken provider's result reaches the caller's own check unchanged
         outer = _accounted_sync_stream(self, plan, request, inner, started)
-        return _checked_at_first_item(user_id, outer, inner) if unchecked else outer
+        if unchecked:
+            outer = _checked_at_first_item(user_id, outer, inner)
+        return close_before_first_read(outer, inner)
 
     return stream
 
