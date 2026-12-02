@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by applying the shared type scale to the Compare re
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No ADR is required because the Compare result controls reuse the existing type scale.
 Based on remote dev at 890c7a59aa. The integration test failed on the fixed Filter models size before the migration. All 34 focused tests across six suites passed. Chromium verified 48 cases covering both client styles, widths from 224 to 608 px, default and enlarged type, and active, filtered, and chosen states. Long model chips truncate inside their controls and the heading row wraps the alternatives action at narrow widths. WebUI typechecking, extension compilation, and diff checks passed. Scoped lint, shared UI typechecking, and the product-state guard matched dev diagnostics. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4091
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
