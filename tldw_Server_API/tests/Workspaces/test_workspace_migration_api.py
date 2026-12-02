@@ -122,6 +122,109 @@ def test_workspace_migration_session_create_read_and_route_order(workspace_clien
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("session_count", [0, 1, 100])
+def test_workspace_migration_list_bounds_hydration_reads(workspace_client, db, monkeypatch, session_count):
+    for number in range(session_count):
+        db.workspace_store.upsert_workspace_migration_session(
+            _session_payload(id=f"mig-{number}", idempotency_key=f"key-{number}")
+        )
+
+    projections = []
+    execute = db.execute_query
+
+    def record_query(query, *args, **kwargs):
+        cursor = execute(query, *args, **kwargs)
+        if cursor.description:
+            projections.append({column[0] for column in cursor.description})
+        return cursor
+
+    monkeypatch.setattr(db, "execute_query", record_query)
+    response = workspace_client.get("/api/v1/workspaces/migrations")
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == session_count
+    assert len(projections) <= (2 if session_count else 1)
+    assert all(columns.isdisjoint({"manifest_json", "diagnostics_json"}) for columns in projections)
+
+
+@pytest.mark.integration
+def test_workspace_migration_list_matches_details_and_orders_receipts(workspace_client, db):
+    route = "/api/v1/workspaces/migrations"
+    receipt = {"sha256": _CHUNK_HASH, "byte_count": 0}
+    declared = [dict(receipt, id=chunk_id) for chunk_id in ("c", "b", "a", "missing")]
+    for migration_id, chunk_ids in [("first", ["c", "b", "a"]), ("second", ["b"]), ("empty", [])]:
+        _create_session(workspace_client, id=migration_id, idempotency_key=migration_id, declared_chunks=declared)
+        for chunk_id in chunk_ids:
+            db.workspace_store.add_workspace_migration_chunk(
+                migration_id, chunk_id, dict(receipt, metadata={"session": migration_id})
+            )
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE workspace_migration_chunks SET accepted_at = CASE id WHEN 'c' THEN '2025-01-01' ELSE '2025-01-02' END"
+        )
+
+    response = workspace_client.get(route)
+    assert response.status_code == 200, response.text
+    sessions = {item["id"]: item for item in response.json()}
+    assert set(sessions) == {"first", "second", "empty"}
+    for migration_id, session in sessions.items():
+        detail = workspace_client.get(f"{route}/{migration_id}")
+        assert detail.status_code == 200, detail.text
+        assert session == detail.json()
+    assert [chunk["id"] for chunk in sessions["first"]["chunks"]] == ["c", "a", "b"]
+    assert sessions["first"]["missing_chunk_ids"] == ["missing"]
+    assert sessions["second"]["chunks"][0]["metadata"] == {"session": "second"}
+    assert sessions["empty"]["chunks"] == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("chunk_count", [1, 512])
+def test_workspace_migration_upload_reads_no_unrelated_receipts(db, monkeypatch, chunk_count):
+    receipt = {"sha256": _CHUNK_HASH, "byte_count": 0}
+    declared = [dict(receipt, id=f"chunk-{number}") for number in range(chunk_count)]
+    db.workspace_store.upsert_workspace_migration_session(_session_payload(declared_chunks=declared))
+
+    conn = db.get_connection()
+    make_row = conn.row_factory
+    unrelated_rows = 0
+    session_columns = set()
+
+    def count_receipt(cursor, values):
+        nonlocal unrelated_rows
+        row = make_row(cursor, values)
+        columns = row.keys()
+        if "declared_chunks_json" in columns:
+            session_columns.update(columns)
+        if "migration_id" in columns and row["id"] != chunk_id:
+            unrelated_rows += 1
+        return row
+
+    monkeypatch.setattr(conn, "row_factory", count_receipt)
+    for declaration in declared:
+        chunk_id = declaration["id"]
+        accepted = db.workspace_store.add_workspace_migration_chunk("mig-1", chunk_id, receipt)
+        assert accepted["id"] == chunk_id
+    assert unrelated_rows == 0
+    assert session_columns.isdisjoint({"manifest_json", "diagnostics_json", "recovery_manifest_json"})
+
+
+@pytest.mark.integration
+def test_workspace_migration_chunk_rejects_missing_undeclared_and_finalized(workspace_client):
+    route = "/api/v1/workspaces/migrations/mig-1"
+    receipt = {"sha256": _CHUNK_HASH, "byte_count": 64}
+    missing = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
+    assert missing.status_code == 409, missing.text
+    _create_session(workspace_client)
+    undeclared = workspace_client.put(f"{route}/chunks/unknown", json=receipt)
+    assert undeclared.status_code == 409, undeclared.text
+    accepted = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
+    assert accepted.status_code == 200, accepted.text
+    finalized = workspace_client.post(f"{route}/finalize", json={"manifest_hash": _MANIFEST_HASH})
+    assert finalized.status_code == 200, finalized.text
+    replay = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
+    assert replay.status_code == 409, replay.text
+
+
+@pytest.mark.integration
 def test_workspace_migration_create_is_idempotent_for_same_manifest(workspace_client):
     first = _create_session(workspace_client)
     second = workspace_client.post("/api/v1/workspaces/migrations", json=_session_payload())
@@ -166,11 +269,11 @@ def test_workspace_migration_chunk_receipt_is_idempotent_and_conflict_checked(wo
             "sha256": _CHUNK_HASH,
             "byte_count": 64,
             "chunk_kind": "workspace_bundle",
-            "metadata": {"source_count": 1},
+            "metadata": {"source_count": 2},
         },
     )
     assert duplicate.status_code == 200, duplicate.text
-    assert duplicate.json()["sha256"] == _CHUNK_HASH
+    assert duplicate.json() == accepted.json()
 
     conflicting = workspace_client.put(
         "/api/v1/workspaces/migrations/mig-1/chunks/chunk-1",

@@ -3246,13 +3246,25 @@ class WorkspaceStore:
         """Return recent Research Workspace migration sessions with accepted chunk receipts."""
         bounded_limit = max(1, min(int(limit), 500))
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_migration_sessions ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+            "SELECT id, idempotency_key, target_workspace_id, target_workspace_name, source_product, "
+            "manifest_hash, status, declared_chunks_json, recovery_manifest_json, created_at, updated_at, finalized_at "
+            "FROM workspace_migration_sessions ORDER BY updated_at DESC, created_at DESC LIMIT ?",
             (bounded_limit,),
         )
-        sessions: list[dict[str, Any]] = []
-        for row in cursor.fetchall():
-            sessions.append(workspace_migration_session_from_row(row, chunks=self._list_workspace_migration_chunks(str(row["id"]))))
-        return sessions
+        rows = cursor.fetchall()
+        if not rows:
+            return []
+        chunks_by_session: dict[str, list[dict[str, Any]]] = {row["id"]: [] for row in rows}
+        placeholders = ", ".join("?" for _ in rows)
+        chunk_cursor = self._ctx.execute_query(
+            "SELECT id, migration_id, sha256, byte_count, chunk_kind, metadata_json, accepted_at "  # nosec B608
+            f"FROM workspace_migration_chunks WHERE migration_id IN ({placeholders}) "
+            "ORDER BY migration_id, accepted_at, id",
+            tuple(chunks_by_session),
+        )
+        for chunk in chunk_cursor.fetchall():
+            chunks_by_session[chunk["migration_id"]].append(dict(chunk))
+        return [workspace_migration_session_from_row(row, chunks=chunks_by_session[row["id"]]) for row in rows]
 
     def _get_workspace_migration_chunk(self, migration_id: str, chunk_id: str) -> dict[str, Any] | None:
         cursor = self._ctx.execute_query(
@@ -3451,21 +3463,24 @@ class WorkspaceStore:
         if not all((normalized_migration_id, normalized_chunk_id, sha256, chunk_kind)):
             raise InputError("migration_id, chunk_id, sha256, and chunk_kind are required.")  # noqa: TRY003
 
-        session = self.get_workspace_migration_session(normalized_migration_id)
+        session = self._ctx.execute_query(
+            "SELECT status, declared_chunks_json FROM workspace_migration_sessions WHERE id = ?",
+            (normalized_migration_id,),
+        ).fetchone()
         if session is None:
             raise ConflictError(  # noqa: TRY003
                 "Workspace migration not found.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
             )
-        if session.get("status") == "finalized":
+        if session["status"] == "finalized":
             raise ConflictError(  # noqa: TRY003
                 "Workspace migration is already finalized.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
             )
 
-        declared = self._declared_workspace_migration_chunks(session)
+        declared = self._declared_workspace_migration_chunks(dict(session))
         declared_by_id = {str(chunk.get("id")): chunk for chunk in declared}
         if declared_by_id:
             expected = declared_by_id.get(normalized_chunk_id)
