@@ -96,6 +96,7 @@ from tldw_Server_API.app.core.Chat.moderation_pipeline import (
 from tldw_Server_API.app.core.Chat.persistence_service import (
     NativeStreamPersistence,
     build_assistant_message_payload,
+    is_saved_call_placeholder,
     save_assistant_message,
     save_tool_messages,
 )
@@ -3355,7 +3356,9 @@ def _format_selected_history_messages(
                 {"type": "image_url", "image_url": {"url": image, "detail": detail}}
                 for image, detail in zip(item["images"], image_details)
             ]
-        if extra.get("content_placeholder_reason") in ("tool_calls", "function_call"):
+        if role == "assistant" and is_saved_call_placeholder(
+            item["message"], placeholder, item.get("tool_calls"), extra.get("function_call")
+        ):
             entry["content"] = None
         _attach_saved_moonshot_reasoning(entry, extra)
         if item.get("tool_calls") is not None:
