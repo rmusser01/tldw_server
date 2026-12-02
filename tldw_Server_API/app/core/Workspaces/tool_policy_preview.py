@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from anyio.lowlevel import checkpoint
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -28,6 +32,7 @@ if TYPE_CHECKING:
 
 _TOOL_MODULES = {name: module for module, name in WORKSPACE_PREVIEW_TOOLS}
 _ReadPermission = Callable[[str | None, Resource, Action, str | None], Awaitable[bool]]
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +102,25 @@ def _available_ceiling(policy: object) -> bool:
     )
 
 
+async def read_workspace_preview_revision(db: CharactersRAGDB, read: Callable[[], _T | None]) -> _T | None:
+    """Offload bounded committed reads without hiding the caller's own transaction."""
+    backend = db.ctx.idle_revision_backend(for_worker=True)
+    if backend is None:
+        return None
+
+    def read_if_current() -> _T | None:
+        return read() if db.ctx.idle_revision_backend(for_worker=True) is backend else None
+
+    try:
+        observed = await run_in_threadpool(read_if_current)
+    except Exception:
+        # Do not translate a cancelled request into a storage-unavailable result.
+        await checkpoint()
+        raise
+    await checkpoint()
+    return observed if db.ctx.idle_revision_backend(for_worker=True) is backend else None
+
+
 async def resolve_workspace_tool_preview(
     *,
     db: CharactersRAGDB,
@@ -104,13 +128,13 @@ async def resolve_workspace_tool_preview(
     protocol: MCPProtocol,
     principal: AuthPrincipal,
     conversation_scope: ConversationScopeRevision,
-    rbac_check: _ReadPermission,
+    permission_snapshot: Callable[[], AbstractAsyncContextManager[_ReadPermission]],
     candidate_profile_id: int | None = None,
 ) -> tuple[WorkspaceToolPreviewEntry, ...] | None:
     """Compose verified personal scope and live policy; unavailable inputs yield no preview.
 
     This internal caller supplies an authenticated user, native admission's scope
-    evidence, initialized stores, and a read-only permission check. A candidate is
+    evidence, initialized stores, and a fresh read-only permission scope per pass. A candidate is
     a hypothetical restriction, not a binding. Separate reads detect observed
     drift, but neither form a transaction nor authorize a later invocation.
     """
@@ -119,7 +143,7 @@ async def resolve_workspace_tool_preview(
         or not conversation_scope._is_well_formed()
         or conversation_scope.scope_type != "workspace"
         or conversation_scope.workspace_id is None
-        or not callable(rbac_check)
+        or not callable(permission_snapshot)
         or (candidate_profile_id is not None and not _valid_id(candidate_profile_id))
         or _preview_metadata(principal, conversation_scope, None) is None
     ):
@@ -130,28 +154,30 @@ async def resolve_workspace_tool_preview(
     # Copy verified claims before any awaited permission or policy reads.
     user_id = int(owner_id)
 
-    def read_conversation():
-        return db.conversation_store.get_workspace_preview_conversation(conversation_id, owner_id=owner_id)
-
-    def read_workspace():
-        return db.workspace_store.get_tool_binding_revision(workspace_id, owner_id=owner_id)
-
-    def read_persona(persona_id: str):
-        if not feature_flags.is_persona_enabled():
-            return None
-        return db.persona_state_store.get_workspace_persona_policy_snapshot(persona_id=persona_id, owner_id=owner_id)
-
-    try:
-        conversation = read_conversation()
+    def read_state():
+        conversation = db.conversation_store.get_workspace_preview_conversation(conversation_id, owner_id=owner_id)
         if conversation is None or conversation.scope != conversation_scope:
             return None
-        workspace = read_workspace()
+        workspace = db.workspace_store.get_tool_binding_revision(workspace_id, owner_id=owner_id)
         if workspace is None:
             return None
-        persona_id = conversation.assistant_id if conversation.assistant_kind == "persona" else None
-        persona = read_persona(persona_id) if persona_id is not None else None
-        if conversation.assistant_kind == "persona" and persona is None:
+        persona = None
+        if conversation.assistant_kind == "persona":
+            if conversation.assistant_id is None or not feature_flags.is_persona_enabled():
+                return None
+            persona = db.persona_state_store.get_workspace_persona_policy_snapshot(
+                persona_id=conversation.assistant_id, owner_id=owner_id,
+            )
+            if persona is None:
+                return None
+        return conversation, workspace, persona
+
+    try:
+        observed = await read_workspace_preview_revision(db, read_state)
+        if observed is None:
             return None
+        conversation, _, persona = observed
+        persona_id = conversation.assistant_id if conversation.assistant_kind == "persona" else None
         metadata = _preview_metadata(principal, conversation_scope, persona_id)
         if metadata is None:
             return None
@@ -174,25 +200,24 @@ async def resolve_workspace_tool_preview(
         effective_policy = hub.effective_policy
 
         async def discover():
-            return await protocol.discover_workspace_tool_revisions_read_only(
-                RequestContext(request_id="workspace-tool-preview", user_id=owner_id, metadata=deepcopy(metadata)),
-                principal_kind="user", effective_policy=deepcopy(effective_policy), rbac_check=rbac_check,
-                require_stable=True,
-            )
+            async with permission_snapshot() as rbac_check:
+                return await protocol.discover_workspace_tool_revisions_read_only(
+                    RequestContext(request_id="workspace-tool-preview", user_id=owner_id, metadata=deepcopy(metadata)),
+                    principal_kind="user", effective_policy=deepcopy(effective_policy), rbac_check=rbac_check,
+                    require_stable=True,
+                )
 
         visible = await discover()
         if visible is None or await discover() != visible or await read_hub() != hub:
             return None
+        if await read_workspace_preview_revision(db, read_state) != observed:
+            return None
+        # The final database read yields to other tasks; verify publication again afterward.
         definitions = await protocol.module_registry.snapshot_workspace_tool_definition_revisions()
         if any(name not in _TOOL_MODULES or definitions.get((_TOOL_MODULES[name], name)) != revision
                for name, revision in visible.items()):
             return None
-        if (
-            (persona_id is not None and read_persona(persona_id) != persona)
-            or read_workspace() != workspace
-            or read_conversation() != conversation
-            or _preview_metadata(principal, conversation_scope, persona_id) != metadata
-        ):
+        if _preview_metadata(principal, conversation_scope, persona_id) != metadata:
             return None
         result = []
         for name in sorted(visible):

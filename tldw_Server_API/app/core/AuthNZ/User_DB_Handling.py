@@ -493,6 +493,10 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
     AUTH_MODE; callers decide whether JWTs are appropriate for their
     deployment via configuration and routing, not via this helper.
     """
+    try:
+        request.state._verified_unscoped_access_principal = None
+    except _USER_DB_NONCRITICAL_EXCEPTIONS:
+        pass
 
     # Resolve users via the AuthNZ repository to keep backend differences localized.
     try:
@@ -558,8 +562,10 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
             "schedule_id",
         )
         has_scoped_claim = any(payload.get(claim) is not None for claim in scoped_claims)
+        unscoped_access = type(payload) is dict and not has_scoped_claim
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
         has_scoped_claim = False
+        unscoped_access = False
 
     if has_scoped_claim:
         def _route_declares_scope_enforcement(req: Request) -> bool:
@@ -908,6 +914,9 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
             user_agent=user_agent,
             request_id=request_id,
         )
+        if unscoped_access and not principal.impersonation:
+            # Keep the verified authority detached from mutable downstream request claims.
+            request.state._verified_unscoped_access_principal = principal.model_copy(deep=True)
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
         logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")
 
