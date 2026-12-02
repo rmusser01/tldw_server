@@ -496,9 +496,11 @@ def test_note_attachment_upload_list_download_delete(client: TestClient, tmp_pat
         assert post_delete_list.json()["count"] == 0
 
 
-def _upload_from_worker(root, note_id, barrier, output, original, body, media_type):
+def _upload_from_worker(root, note_id, schema_lock, barrier, output, original, body, media_type):
     """Serve a multipart request from an independent worker against the same storage."""
-    db = CharactersRAGDB(root / "notes.db", client_id="attachment-worker")
+    # Schema initialization is fixture setup. Both HTTP requests still meet at the publication barrier.
+    with schema_lock:
+        db = CharactersRAGDB(root / "notes.db", client_id="attachment-worker")
     app = FastAPI()
     app.include_router(notes_router_module.router, prefix="/api/v1/notes")
     app.dependency_overrides[notes_router_module.get_request_user] = lambda: User(
@@ -558,10 +560,13 @@ def test_legacy_attachment_workers_publish_distinct_complete_pairs(client, attac
         ("field_note.tar.gz", b"independent second payload", "application/x-gzip"),
     ]
     route = f"/api/v1/notes/{note_id}/attachments"
+    schema_lock = context.Lock()
     barrier = context.Barrier(2)
     pipes = [context.Pipe(duplex=False) for _ in uploads]
     workers = [
-        context.Process(target=_upload_from_worker, args=(attachment_root, note_id, barrier, sender, *upload))
+        context.Process(
+            target=_upload_from_worker, args=(attachment_root, note_id, schema_lock, barrier, sender, *upload)
+        )
         for (_, sender), upload in zip(pipes, uploads, strict=True)
     ]
     try:
