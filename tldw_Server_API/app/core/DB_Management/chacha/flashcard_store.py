@@ -140,24 +140,11 @@ class FlashcardStore:
         columns = {"": "client_id", "f": "f.client_id", "d": "d.client_id", "fa": "fa.client_id", "fr": "fr.client_id", "kw": "kw.client_id"}
         return f" AND {columns[alias]} = ?", (self._ctx.client_id,)
 
-    def _validate_flashcard_deck_locked(
-        self, conn: Any, deck_id: Any, *, for_creation: bool = False, workspace_id: str | None = None,
-    ) -> None:
-        """Require a live destination in the selected owner's and workspace's scope."""
-        if not for_creation and self._ctx.backend_type != BackendType.POSTGRESQL:
+    def _validate_flashcard_deck_locked(self, conn: Any, deck_id: Any) -> None:
+        """Require a live owned deck when a PostgreSQL card references one."""
+        if self._ctx.backend_type != BackendType.POSTGRESQL or deck_id is None:
             return
-        if deck_id is None:
-            if workspace_id is not None:
-                raise InputError("A workspace deck_id is required")
-            return
-        owner, params = self._flashcard_owner_filter()
-        lock = " FOR SHARE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
-        query = "SELECT workspace_id FROM decks WHERE id = ? AND deleted = FALSE" + owner + lock  # nosec B608 -- Fixed backend clauses, bound values.
-        row = conn.execute(query, (deck_id, *params)).fetchone()
-        if not row:
-            raise InputError("Deck not found")  # noqa: TRY003
-        if workspace_id is not None and row["workspace_id"] != workspace_id:
-            raise InputError("Deck does not belong to the requested workspace")
+        self._require_live_card_deck(conn, deck_id, None)
 
     def _validate_flashcard_workspace_locked(self, conn: Any, workspace_id: str | None) -> None:
         """Validate the owner at the deck boundary without broadening workspace APIs."""
@@ -1192,6 +1179,21 @@ class FlashcardStore:
         row = conn.execute("SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner, (card_uuid, *params)).fetchone()  # nosec B608 -- Fixed owner clause, bound values.
         return int(row["id"]) if row else None
 
+    def _require_live_card_deck(self, conn: Any, deck_id: Any, workspace_id: str | None) -> None:
+        """Validate the optional card destination while the write transaction owns it."""
+        if deck_id is None:
+            if workspace_id is not None:
+                raise InputError("A workspace deck_id is required")
+            return
+        owner, params = self._flashcard_owner_filter()
+        lock = " FOR SHARE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        query = "SELECT workspace_id FROM decks WHERE id = ? AND deleted = FALSE" + owner + lock  # nosec B608 -- Fixed backend clauses, bound values.
+        row = conn.execute(query, (deck_id, *params)).fetchone()
+        if not row:
+            raise InputError("Deck not found")  # noqa: TRY003
+        if workspace_id is not None and row["workspace_id"] != workspace_id:
+            raise InputError("Deck does not belong to the requested workspace")
+
     @contextlib.contextmanager
     def _creation_transaction(self) -> Iterator[Any]:
         """Roll back this creation even if an enclosing transaction handles its error."""
@@ -1262,7 +1264,7 @@ class FlashcardStore:
             reverse_flag = 1 if model_type == 'basic_reverse' else 0
         try:
             with self._creation_transaction() as conn:
-                self._validate_flashcard_deck_locked(conn, deck_id, for_creation=True, workspace_id=card_data.get("workspace_id"))
+                self._require_live_card_deck(conn, deck_id, card_data.get("workspace_id"))
                 tags_json, keyword_ids = self._creation_tags(conn, card_data)
                 insert_sql = (
                     """
@@ -1349,7 +1351,7 @@ class FlashcardStore:
                     now = self._ctx.utc_now_iso()
 
                     deck_id = card_data.get('deck_id')
-                    self._validate_flashcard_deck_locked(conn, deck_id, for_creation=True, workspace_id=card_data.get("workspace_id"))
+                    self._require_live_card_deck(conn, deck_id, card_data.get("workspace_id"))
                     front = card_data['front']
                     back = card_data['back']
                     notes = card_data.get('notes')
