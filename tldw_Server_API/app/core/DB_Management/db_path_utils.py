@@ -702,6 +702,11 @@ class DatabasePaths:
         return user_dir / DatabasePaths.KANBAN_DB_NAME
 
     @staticmethod
+    def resolve_kanban_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the Kanban store without creating its owner directory."""
+        return DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.KANBAN_DB_NAME
+
+    @staticmethod
     def get_slides_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's Slides database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)

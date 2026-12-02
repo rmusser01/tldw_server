@@ -89,6 +89,8 @@ def _normalize_user_id_for_records(user_id: str) -> str:
 def _normalize_db_path(
     db_path: str,
     user_id: str,
+    *,
+    existing_only: bool = False,
 ) -> tuple[str, bool]:
     """Normalize db_path and always enforce user directory containment."""
     if not db_path or not str(db_path).strip():
@@ -107,7 +109,10 @@ def _normalize_db_path(
     # of unexpected locations.
     if user_id:
         try:
-            user_dir = DatabasePaths.get_user_base_directory(user_id).resolve()
+            if existing_only:
+                user_dir = DatabasePaths.resolve_user_base_directory(user_id).resolve()
+            else:
+                user_dir = DatabasePaths.get_user_base_directory(user_id).resolve()
         except StorageUnavailableError as exc:
             raise KanbanDBError("storage_unavailable") from exc
         except ValueError as exc:
@@ -279,11 +284,13 @@ class KanbanDB:
         user_id: str,
         *,
         vector_search_factory: KanbanVectorSearchFactory | None = None,
+        existing_only: bool = False,
     ) -> None:
         """
         Initialize the KanbanDB instance.
 
         Args:
+            existing_only: Use the existing disk schema and prohibit SQLite file creation.
             db_path: Path to the SQLite database file. Must resolve within the
                 user-scoped database directory.
             user_id: The user ID for this database instance. In test context,
@@ -299,7 +306,11 @@ class KanbanDB:
         self.db_path, self._is_memory_db = _normalize_db_path(
             db_path,
             raw_user_id,
+            existing_only=existing_only,
         )
+        if existing_only and self._is_memory_db:
+            raise InputError("Existing-only maintenance requires a disk store")
+        self._existing_only = existing_only
         self._memory_conn: _KanbanMemoryConnection | None = None
         self._vector_search_factory = vector_search_factory
         self._vector_search = None
@@ -309,13 +320,14 @@ class KanbanDB:
         self._apply_limit_overrides()
 
         # Ensure directory exists
-        if not self._is_memory_db:
+        if not existing_only and not self._is_memory_db:
             db_dir = os.path.dirname(self.db_path)
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
 
         # Initialize schema
-        self._ensure_schema()
+        if not existing_only:
+            self._ensure_schema()
         logger.debug(f"KanbanDB initialized for user {self.user_id} at {self.db_path}")
 
     def _apply_limit_overrides(self) -> None:
@@ -406,10 +418,18 @@ class KanbanDB:
                     self._memory_conn = conn
                 return self._memory_conn
 
-            conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+            if self._existing_only:
+                # The store may have been removed after discovery. mode=rw
+                # makes the no-create guarantee apply to the actual SQLite open.
+                conn = sqlite3.connect(Path(self.db_path).as_uri() + "?mode=rw", uri=True, timeout=30, isolation_level=None)
+            else:
+                conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
             try:
-                self._configure_connection(conn)
-            except _KANBAN_NONCRITICAL_EXCEPTIONS:
+                if self._existing_only:
+                    self._configure_connection(conn, enable_wal=False)
+                else:
+                    self._configure_connection(conn)
+            except (KanbanDBError, *_KANBAN_NONCRITICAL_EXCEPTIONS):
                 conn.close()
                 raise
             return conn

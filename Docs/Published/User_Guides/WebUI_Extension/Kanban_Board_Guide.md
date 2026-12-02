@@ -699,6 +699,12 @@ Developer note: when constructing `KanbanDB`, use
 `DatabasePaths.get_kanban_db_path(user_id)` (or `:memory:` in tests). Arbitrary
 filesystem paths are rejected.
 
+#### Optional retention workers
+
+Set `KANBAN_ACTIVITY_CLEANUP_ENABLED=true` to prune old activity according to each board's retention setting. Set `KANBAN_PURGE_ENABLED=true` to permanently remove soft-deleted items after `KANBAN_PURGE_GRACE_DAYS` (default 30 days). Both workers run daily by default. Configure their intervals in seconds with `KANBAN_ACTIVITY_CLEANUP_INTERVAL_SEC` and `KANBAN_PURGE_INTERVAL_SEC`.
+
+Each pass visits existing per-user Kanban databases in order. An unreadable store is retried on the next pass while other stores continue. Shutdown waits for an active SQLite operation to finish before releasing that worker.
+
 #### Backup
 
 SQLite databases can be backed up using standard tools:
