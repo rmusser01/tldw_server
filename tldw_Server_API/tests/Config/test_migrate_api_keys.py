@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-
 MODULE_PATH = Path(__file__).resolve().parents[2] / "Config_Files" / "migrate_api_keys.py"
 _spec = importlib.util.spec_from_file_location("migrate_api_keys", MODULE_PATH)
 assert _spec and _spec.loader
@@ -104,3 +103,22 @@ def test_write_env_file_updates_and_appends(tmp_path: Path):
     assert "UNCHANGED=value" in contents
     assert "ANTHROPIC_API_KEY=anthro" in contents
     assert "Migrated from config.txt on " in contents
+
+
+def test_literal_punctuation_round_trips_in_multiline_duplicate_bindings():
+    from io import StringIO
+
+    from dotenv import dotenv_values
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    from tldw_Server_API.Config_Files.provider_key_migration import render_env
+
+    @given(st.text(alphabet="az09%$# =:+_'\"\\;雪\n\t", min_size=1, max_size=80))
+    def roundtrip(value):
+        before = "NAME=old\nPRIOR=$" + "{NAME}\nexport NAME='old\nbinding' # comment\nUNRELATED=yes\n"
+        updated = render_env(before, {"NAME": value})
+        assert dotenv_values(stream=StringIO(updated)) == {"NAME": value, "PRIOR": "old", "UNRELATED": "yes"}
+        assert "# comment\nUNRELATED=yes\n" in updated
+
+    roundtrip()
