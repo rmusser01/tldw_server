@@ -14,7 +14,13 @@ from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchSessionsDB,
 )
 
-from .jobs import RESEARCH_DOMAIN, RESEARCH_JOB_TYPE, RESEARCH_QUEUE, enqueue_research_phase_job
+from .jobs import (
+    RESEARCH_DOMAIN,
+    RESEARCH_JOB_TYPE,
+    RESEARCH_QUEUE,
+    enqueue_research_phase_job,
+    phase_job_idempotency_key,
+)
 from .phase_dispatch import new_phase_dispatch, read_phase_dispatch
 
 
@@ -241,6 +247,8 @@ def dispatch_pending_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSes
     # A stale dispatcher cannot revoke a candidate that may already have advanced the run.
     if current is None:
         raise KeyError(session.id)
+    if current.status == "cancelled":
+        retire_unbound_cancelled_job(jm, current, job)
     return current
 
 
@@ -295,6 +303,34 @@ def needs_phase_recovery(session: ResearchSessionRow) -> bool:
     return bool(session.phase_dispatch_json or (session.control_state == "cancel_requested" and session.active_job_id))
 
 
+def retire_unbound_cancelled_job(jm: Any, session: ResearchSessionRow, job: dict[str, Any] | None = None) -> None:
+    """Retire the exact queued admission if cancellation won before binding its UUID."""
+    dispatch = session.phase_dispatch_json
+    if (
+        session.status != "cancelled" or session.active_job_id or not dispatch
+        or dispatch["phase"] != session.phase or dispatch.get("job_uuid")
+    ):
+        return
+    if job is None:
+        lookup = getattr(jm, "get_job_or_archived_by_idempotency_key", None)
+        if lookup is None:
+            return
+        job = lookup(
+            idempotency_key=phase_job_idempotency_key(
+                session.id, session.phase, dispatch["checkpoint_id"], dispatch["policy_version"], dispatch["dispatch_id"]
+            ),
+            domain=RESEARCH_DOMAIN, queue=RESEARCH_QUEUE, job_type=RESEARCH_JOB_TYPE, owner_user_id=session.owner_user_id,
+        )
+    if (
+        job and job["status"] == "queued" and str(job.get("owner_user_id")) == session.owner_user_id
+        and dispatch_matches_job(dispatch, job) and job["payload"].get("session_id") == session.id
+    ):
+        jm.cancel_job(
+            int(job["id"]), reason="research_cancel_requested", expected_uuid=job["uuid"],
+            expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE, queued_only=True,
+        )
+
+
 def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
     """Replay durable intent against the bound job and settle an acknowledged queue cancellation."""
     lookup = getattr(jm, "get_job_or_archived", None)
@@ -327,11 +363,11 @@ def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSess
         or job["payload"].get("session_id") != session.id
     ):
         return session
-    if job["status"] in {"queued", "processing"} and job.get("cancel_requested_at") is None:
+    if job["status"] == "queued":
         try:
             jm.cancel_job(
                 job_id, reason="research_cancel_requested", expected_uuid=job["uuid"],
-                expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE,
+                expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE, queued_only=True,
             )
         except Exception:  # noqa: BLE001 - a lost queue acknowledgement must be checked against the stored job
             # The queue may have committed before losing the acknowledgement. Leave intent for retry.
@@ -351,6 +387,8 @@ def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSess
 def recover_owned_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
     """Repair owned durable dispatch/failure state on normal reload, without rerunning a phase."""
     if session.status in {"completed", "failed", "cancelled"}:
+        if session.status == "cancelled":
+            retire_unbound_cancelled_job(jm, session)
         return session
     if session.control_state == "cancel_requested" and session.active_job_id:
         return settle_cancel_request(jm, db, session)
