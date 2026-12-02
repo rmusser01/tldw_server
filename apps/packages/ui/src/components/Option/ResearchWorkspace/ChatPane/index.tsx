@@ -2745,7 +2745,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 messageApi.destroy(undoMessageKey)
               }}
             >
-              {t("common:undo", "Undo")}
+              {t("common:undo.action", "Undo")}
             </Button>
           )
         }
@@ -2824,7 +2824,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }

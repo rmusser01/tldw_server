@@ -5173,3 +5173,13 @@ published head and hosted checks before considering a merge.
   The remaining incoming paths are other-owner recovery evidence and tasks.
   No schema, migration, gate, or durable architecture rule changed.
   Dev's historical recovery evidence is not native acceptance of PR #3071.
+- The normal integration matched the preview and had no conflicts. All 471
+  owning Research Workspace tests and 205 affected WebUI tests passed.
+  Independent review verified all 13 label changes and unchanged Undo
+  callbacks. Production WebUI and Chrome extension builds, token checks,
+  WebUI bundle budgets, TypeScript, lint and import-cycle gates passed.
+  Neither artifact was served or loaded.
+- The seven live PostgreSQL migration inputs still match. The later
+  `4ccfc943` dev delta has four unrelated Items Workspace and task paths,
+  none overlapping this candidate, and governing policy is unchanged.
+  Do not restart qualification for that unrelated advance.
