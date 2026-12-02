@@ -1310,6 +1310,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   const workspaceStatusInFlightRef = React.useRef(false)
   const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
+  const workspaceServerWritesRef = React.useRef(new Map<string, Promise<void>>())
   const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
     React.useState<string | null>(null)
   const isMountedRef = React.useRef(false)
@@ -1407,7 +1408,8 @@ const ResearchWorkspaceBody: React.FC = () => {
       workspaceServerSourceSignature,
       workspaceServerSelectedSourceSignature
     ].join("::")
-    if (matchesHydratedWorkspaceBaseline({
+    const priorWrite = workspaceServerWritesRef.current.get(activeWorkspaceId)
+    if (!priorWrite && matchesHydratedWorkspaceBaseline({
       workspaceId: activeWorkspaceId, workspaceName, studyMaterialsPolicy,
       sourceSignature: workspaceServerSourceSignature,
       selectedSourceSignature: workspaceServerSelectedSourceSignature, baseline: serverWorkspace
@@ -1423,29 +1425,35 @@ const ResearchWorkspaceBody: React.FC = () => {
 
     let cancelled = false
     const requestSeq = ++workspaceServerReconcileRequestSeqRef.current
+    workspaceServerReconcileSignatureRef.current = null
     if (statusGuardrailsEnabled) {
       setWorkspaceStatusProjectionLoading(true)
       setWorkspaceStatusProjectionError(null)
     }
 
-    void reconcileResearchWorkspaceServerState({
-      client: tldwClient,
-      workspaceId: activeWorkspaceId,
-      workspaceName,
-      studyMaterialsPolicy,
-      sources: workspaceServerSourcesRef.current,
-      selectedSourceIds,
-      onWorkspaceReady: () => {
-        if (
-          !cancelled &&
-          requestSeq === workspaceServerReconcileRequestSeqRef.current
-        ) {
-          setServerWorkspaceIdentity(activeWorkspaceId)
+    const sourcesToReconcile = workspaceServerSourcesRef.current
+    const pending = (async () => {
+      // A server write invalidates the hydrated snapshot. A later intent must
+      // read the state left by that write, even if its effect was superseded.
+      if (priorWrite) await priorWrite
+      if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) return
+      return reconcileResearchWorkspaceServerState({
+        client: tldwClient,
+        workspaceId: activeWorkspaceId,
+        workspaceName,
+        studyMaterialsPolicy,
+        sources: sourcesToReconcile,
+        selectedSourceIds,
+        onWorkspaceReady: () => {
+          if (!cancelled && requestSeq === workspaceServerReconcileRequestSeqRef.current) {
+            setServerWorkspaceIdentity(activeWorkspaceId)
+          }
         }
-      }
-    })
+      })
+    })()
       .then((reconcileResult) => {
         if (
+          !reconcileResult ||
           cancelled ||
           requestSeq !== workspaceServerReconcileRequestSeqRef.current
         ) {
@@ -1472,6 +1480,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           setWorkspaceStatusProjectionLoading(false)
         }
       })
+    workspaceServerWritesRef.current.set(activeWorkspaceId, pending)
 
     return () => {
       cancelled = true

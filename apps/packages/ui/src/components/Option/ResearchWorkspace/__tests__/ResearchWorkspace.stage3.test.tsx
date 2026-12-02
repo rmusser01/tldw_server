@@ -2237,6 +2237,51 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
   })
 
+  it.each(["settled", "in-flight"])("persists a return to the hydrated selection after a %s edit", async (timing) => {
+    testState.studyMaterialsPolicy = "general"
+    testState.sources = [{
+      id: "local-source", mediaId: 77, title: "Paper", type: "pdf",
+      status: "ready", addedAt: new Date("2026-05-23T12:00:00Z")
+    }]
+    testState.serverWorkspace = {
+      scopeKey: "owner-a", notes: [],
+      metadata: { ...serverWorkspaceMetadata, id: testState.workspaceId, name: testState.workspaceName },
+      sourceSignature: buildResearchWorkspaceServerSourceSignature(testState.sources),
+      selectedSourceSignature: ""
+    }
+    const firstWrite = createDeferred<void>()
+    let persisted: string[] = []
+    mockGetWorkspaceSources.mockImplementation(async () => [{
+      id: "server-source", media_id: 77, selected: persisted.includes("server-source")
+    }])
+    mockUpdateWorkspaceSourceSelection.mockImplementation(async (_workspaceId: string, ids: string[]) => {
+      if (ids.length && timing === "in-flight") await firstWrite.promise
+      persisted = ids
+    })
+    const { rerender } = render(<ResearchWorkspace />)
+    await act(async () => {})
+    expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
+
+    testState.selectedSourceIds = ["local-source"]
+    rerender(<ResearchWorkspace />)
+    await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith("workspace-1", ["server-source"]))
+    if (timing === "settled") expect(persisted).toEqual(["server-source"])
+
+    try {
+      testState.selectedSourceIds = []
+      rerender(<ResearchWorkspace />)
+      if (timing === "in-flight") {
+        await act(async () => {})
+        expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledTimes(1)
+        await act(async () => firstWrite.resolve())
+      }
+      await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenLastCalledWith("workspace-1", []))
+      expect(persisted).toEqual([])
+    } finally {
+      firstWrite.resolve()
+    }
+  })
+
   it("saves the server source ID matched by media during workspace bootstrap", async () => {
     testState.sources = [{
       id: "local-11", mediaId: 77, title: "Selected paper", type: "pdf",

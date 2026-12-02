@@ -5108,3 +5108,14 @@ publication. Inspect actual checks and jobs on the new head.
   119 cases with six skips (three unrelated live-PostgreSQL cases and
   three ratchet applicability checks). The seven migration inputs are
   byte-identical to the dedicated successful 15-case live run.
+- Independent review found the hydrated snapshot could suppress a user's
+  return to the original selection after a successful server edit.
+  A settled write and a deferred write each reproduced the lost revert.
+  The existing workspace effect now treats the snapshot as initial-only
+  and orders writes for that mounted workspace, without changing the
+  canonical IDs, persistence schema or API contract. Both regressions
+  and the full 85-case owning suite passed. Both TypeScript gates,
+  production build and unchanged budgets, shared lint/import-cycle guards,
+  Backlog ID and curated-doc checks passed. The latest integrated
+  `11ec719d9f9ec3528ce0ba28117530a621ed7c23` delta is docs/Backlog only;
+  no backend, migration, governing policy or workflow inputs changed.
