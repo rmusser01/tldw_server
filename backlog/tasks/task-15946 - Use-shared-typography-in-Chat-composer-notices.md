@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by replacing fixed 10 and 11 px text sizes in the a
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This uses the existing caption and label tokens within the current Chat composer notice component.
 Verified against dev at 4ccfc943be. All 104 targeted composer notice and toolbar tests passed. Chromium at 360 px verified captions and section labels, including badges, actions and context updates, at the default 12 px and 11 px and at 14 px and 13 px in both clients. WebUI typechecking passed. Shared UI typechecking reported the same 12 existing diagnostics as the pristine baseline. Scoped ESLint reported the two existing warnings on line 214, matching dev. git diff --check passed. Bandit reported zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4041
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
