@@ -147,6 +147,22 @@ def test_new_document_uses_fallback_path_without_materializing_defaults(tmp_path
     assert yaml.safe_load((tmp_path / "evaluations_config.yaml").read_text(encoding="utf-8")) == {"limit": 4}  # nosec B101
 
 
+@pytest.mark.parametrize("operation", ["set", "import"])
+def test_editing_an_aliased_setting_preserves_other_profiles(configs, tmp_path, operation):
+    selected, _ = configs
+    selected.write_text("profiles:\n  base: &profile {runner: {limit: 5}}\n  batch: *profile\n", encoding="utf-8")
+    incoming = tmp_path / "profile.json"
+    incoming.write_text('{"profiles": {"batch": {"runner": {"limit": 8}}}}', encoding="utf-8")
+    if operation == "set":
+        args = ["config", "set", "profiles.batch.runner.limit", "8", "--type", "int"]
+    else:
+        args = ["export", "import", "--type", "config", str(incoming)]
+    result = CliRunner().invoke(main, ["--quiet", "--config", str(selected), *args])
+    assert result.exit_code == 0, result.exception  # nosec B101
+    profiles = yaml.safe_load(selected.read_text(encoding="utf-8"))["profiles"]
+    assert (profiles["base"]["runner"]["limit"], profiles["batch"]["runner"]["limit"]) == (5, 8)  # nosec B101
+
+
 @pytest.mark.parametrize("invalid", [False, True])
 def test_import_dry_run_or_invalid_document_preserves_config(configs, tmp_path, invalid):
     selected, other = configs
