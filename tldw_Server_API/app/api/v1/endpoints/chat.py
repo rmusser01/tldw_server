@@ -182,6 +182,7 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
+    call_display_placeholder,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -2397,30 +2398,6 @@ def _jsonify_metadata_payload(value: Any) -> Any:
         return str(encoded)
 
 
-def _summarize_tool_calls(tool_calls: Any) -> str:
-    """Produce a concise placeholder string describing tool call names."""
-    try:
-        iterable = tool_calls if isinstance(tool_calls, list) else [tool_calls]
-        names: list[str] = []
-        for entry in iterable:
-            if not isinstance(entry, dict):
-                continue
-            func_section = entry.get("function")
-            name = None
-            if isinstance(func_section, dict):
-                name = func_section.get("name")
-            if not name:
-                name = entry.get("name")
-            if name:
-                names.append(str(name))
-        if not names:
-            return "[tool_call]"
-        suffix = "…" if len(names) > 5 else ""
-        return "[tool_call: {}{}]".format(", ".join(names[:5]), suffix)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        return "[tool_call]"
-
-
 def _normalize_message_timestamp(value: Any) -> str | None:
     if value is None:
         return None
@@ -2561,20 +2538,14 @@ async def _save_message_turn_to_db(
 
     if not "\n".join(text_parts) and not images:
         if serialized_tool_calls is not None:
-            text_parts = [_summarize_tool_calls(serialized_tool_calls)]
+            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
             placeholder_reason = "tool_calls"
         elif role == "tool" and content == "" and tool_call_id_raw is not None:
             text_parts = ["[empty tool result]"]
             placeholder_reason = "empty_tool_result"
         elif function_call_raw is not None:
             placeholder_reason = "function_call"
-            function_name = None
-            try:
-                function_name = serialized_extra.get("function_call", {}).get("name")  # type: ignore[union-attr]
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                function_name = None
-            display = f"[function_call: {function_name}]" if function_name else "[function_call]"
-            text_parts = [display]
+            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
         else:
             logger.warning(
                 'Message with no valid content after processing for conv={}, saving placeholder',

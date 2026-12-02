@@ -787,7 +787,11 @@ async def build_context_and_messages(
                     hist_entry["tool_calls"] = tool_calls_meta
                 if function_call_meta and not hist_entry.get("tool_calls"):
                     hist_entry["function_call"] = function_call_meta
-                if content_placeholder_reason in {"tool_calls", "function_call"} or (
+                if role == "assistant" and cs.is_saved_call_placeholder(
+                    db_msg.get("content"), content_placeholder_reason, tool_calls_meta, function_call_meta
+                ):
+                    hist_entry["content"] = None
+                elif (
                     content_placeholder_reason == "empty_tool_result"
                     and role == "tool"
                     and db_msg.get("version") == 1
@@ -796,6 +800,9 @@ async def build_context_and_messages(
                     hist_entry["content"] = ""
                 if role == "tool" and tool_call_id_meta:
                     hist_entry["tool_call_id"] = tool_call_id_meta
+                    tool_name = extra_meta.get("tool_name")
+                    if isinstance(tool_name, str) and tool_name:
+                        hist_entry["name"] = cs.sanitize_sender_name(tool_name)
                 if role == "tool" and not tool_call_id_meta:
                     cs.logger.debug(
                         "Skipping tool message {} without tool_call_id metadata.",
