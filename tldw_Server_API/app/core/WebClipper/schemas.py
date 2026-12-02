@@ -377,9 +377,10 @@ class WebClipperStatusResponse(BaseModel):
     content_budget: dict[str, Any] = Field(
         default_factory=dict,
         description=(
-            "Inline note text and capture limits. When visible_body_truncated is true, "
-            "the complete note body is in visible_body_spillover if present, otherwise "
-            "in full_extract_spillover. Older clips may lack either copy."
+            "Inline note text and capture limits. For new saves with visible_body_truncated "
+            "set to true, the complete original body is in visible_body_spillover if present, "
+            "otherwise in full_extract_spillover. In older clips, full_extract_spillover may "
+            "contain a separate extraction, and the original body may be unavailable."
         ),
     )
 
