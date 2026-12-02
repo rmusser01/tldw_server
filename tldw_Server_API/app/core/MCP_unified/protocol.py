@@ -53,6 +53,7 @@ from .modules.implementations.prompts_catalog import (
     LIBRARY_PROMPT_PREFIX,
     decode_prompt_cursor,
 )
+from .modules.registry import WORKSPACE_PREVIEW_TOOLS, WorkspaceToolDefinitionRevision
 from .protocol_types import (
     _TRUSTED_COMPAT_AUTH_VIA as _TRUSTED_COMPAT_AUTH_VIA,
 )
@@ -142,12 +143,6 @@ _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
 
 _MCP_TOOL_EXECUTION_ERROR = "tool_execution_error"
 _TRUTHY_VALUES = {"1", "true", "yes", "y", "on"}
-_WORKSPACE_PREVIEW_TOOLS = frozenset({
-    ("media", "media.get"),
-    ("media", "media.search"),
-    ("notes", "notes.get"),
-    ("notes", "notes.search"),
-})
 
 
 def _is_truthy(value: Any) -> bool:
@@ -1970,7 +1965,21 @@ class MCPProtocol:
         effective_policy: dict[str, Any] | None,
         rbac_check: Callable[[str | None, Resource, Action, str | None], Awaitable[bool]],
     ) -> tuple[str, ...]:
-        """Return conditional native tool names, not definitions or permission to execute.
+        """Return conditional native tool names, not permission to execute."""
+        revisions = await self.discover_workspace_tool_revisions_read_only(
+            context, principal_kind=principal_kind, effective_policy=effective_policy, rbac_check=rbac_check,
+        )
+        return tuple(revisions)
+
+    async def discover_workspace_tool_revisions_read_only(
+        self,
+        context: RequestContext,
+        *,
+        principal_kind: Literal["user", "api_key"],
+        effective_policy: dict[str, Any] | None,
+        rbac_check: Callable[[str | None, Resource, Action, str | None], Awaitable[bool]],
+    ) -> dict[str, WorkspaceToolDefinitionRevision]:
+        """Return revision evidence only for conditionally visible native tools.
 
         An internal caller must supply the verified principal kind and scoped
         context, current Hub policy, and an initialized, read-only RBAC adapter.
@@ -1983,12 +1992,12 @@ class MCPProtocol:
             or not callable(rbac_check)
             or principal_kind not in ("user", "api_key")
         ):
-            return ()
+            return {}
         for rules in (context.metadata.get("permissions"), context.metadata.get("allowed_tools", [])):
             if not isinstance(rules, list) or any(
                 not isinstance(rule, str) or not rule or rule != rule.strip() for rule in rules
             ):
-                return ()
+                return {}
         enabled = effective_policy["enabled"]
         for field in ("allowed_tools", "denied_tools"):
             if not enabled and field not in effective_policy:
@@ -1999,29 +2008,32 @@ class MCPProtocol:
                 or (not enabled and patterns)
                 or any(not isinstance(pattern, str) or not pattern.strip() for pattern in patterns)
             ):
-                return ()
+                return {}
 
         async def check_permission(user_id: str | None, resource: Resource, action: Action, name: str | None) -> bool:
             return (await rbac_check(user_id, resource, action, name)) is True
 
         try:
             if _has_trusted_compat_claims(context) or not self._tool_listing_allowed(context):
-                return ()
+                return {}
             has_key_scope_metadata = (
                 context.metadata.get("auth_via") in ("api_key", "single_user_api_key")
                 or "api_key_scopes" in context.metadata
             )
             if principal_kind == "api_key":
                 if self._api_key_scope_level(context) is None:
-                    return ()
+                    return {}
             elif has_key_scope_metadata:
-                return ()
+                return {}
             discovery_policy = self._tool_discovery_policy(effective_policy)
-            visible: dict[tuple[str, str], object] = {}
+            visible: dict[tuple[str, str], WorkspaceToolDefinitionRevision] = {}
             module_visibility: dict[str, bool] = {}
-            registered = await self.module_registry.snapshot_registered_tool_names()
-            for (module_id, name), module in registered.items():
-                if (module_id, name) not in _WORKSPACE_PREVIEW_TOOLS:
+            snapshot = getattr(self.module_registry, "snapshot_workspace_tool_definition_revisions", None)
+            if not callable(snapshot):
+                return {}
+            registered = await snapshot()
+            for (module_id, name), revision in registered.items():
+                if (module_id, name) not in WORKSPACE_PREVIEW_TOOLS or type(revision) is not WorkspaceToolDefinitionRevision:
                     continue
                 if module_id not in module_visibility:
                     module_visibility[module_id] = await self._tool_execution_security.has_module_permission(
@@ -2041,16 +2053,18 @@ class MCPProtocol:
                         tool_authorization_names=self._tool_authorization_names,
                     )
                 ):
-                    visible[(module_id, name)] = module
+                    visible[(module_id, name)] = revision
             if not visible:
-                return ()
-            # Permission I/O can race removal or replacement under the same name.
-            current = await self.module_registry.snapshot_registered_tool_names()
-            return tuple(
-                sorted(name for (module_id, name), module in visible.items() if current.get((module_id, name)) is module)
-            )
+                return {}
+            # Permission I/O can race a new publication even when the name is unchanged.
+            current = await snapshot()
+            return {
+                name: revision
+                for (module_id, name), revision in sorted(visible.items(), key=lambda item: item[0][1])
+                if current.get((module_id, name)) == revision
+            }
         except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-            return ()
+            return {}
 
     async def _handle_tools_list(
         self,

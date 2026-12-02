@@ -2440,6 +2440,27 @@ def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Issue private Workspace binding revisions without enabling storage of a binding."""
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        SQLITE_V88_TOOL_BINDING_GUARDS,
+    )
+
+    for ddl in (
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_eligibility_epoch TEXT "
+        "CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_binding_revision TEXT",
+        "UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))",
+        *SQLITE_V88_TOOL_BINDING_GUARDS.values(),
+    ):
+        conn.execute(ddl)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
+        (ctx.schema_name,),
+    )
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2528,4 +2549,5 @@ SQLITE_STEPS: dict[int, str] = {
     84: "migrate_sqlite_transcripts",
     85: "_migrate_from_v85_to_v86_sqlite",
     86: "_migrate_from_v86_to_v87_sqlite",
+    87: "_migrate_from_v87_to_v88_sqlite",
 }

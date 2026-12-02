@@ -2393,7 +2393,36 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
-# Source schema version -> step name for the v72 to v93 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+    """Issue private Workspace binding revisions without permitting non-null bindings."""
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        POSTGRES_V94_TOOL_BINDING_GUARD_BODY,
+    )
+
+    for statement in (
+        """ALTER TABLE workspaces
+           ADD COLUMN tool_policy_profile_id BIGINT CHECK (tool_policy_profile_id IS NULL),
+           ADD COLUMN tool_policy_profile_eligibility_epoch TEXT CHECK (tool_policy_profile_eligibility_epoch IS NULL),
+           ADD COLUMN tool_policy_binding_revision TEXT NOT NULL
+               DEFAULT replace(gen_random_uuid()::text, '-', '')""",
+        "CREATE FUNCTION advance_workspace_tool_binding_revision() RETURNS trigger LANGUAGE plpgsql "
+        f"AS $${POSTGRES_V94_TOOL_BINDING_GUARD_BODY}$$",
+        """CREATE TRIGGER workspaces_tool_binding_revision_guard
+           BEFORE INSERT OR UPDATE OF id, client_id, deleted, archived, native_chat_admission_closed,
+               system_operation_state, tool_policy_profile_id, tool_policy_profile_eligibility_epoch,
+               tool_policy_binding_revision ON workspaces
+           FOR EACH ROW EXECUTE FUNCTION advance_workspace_tool_binding_revision()""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 94:
+        raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+# Source schema version -> step name for the v72 to v94 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
 # `_POSTGRES_SCHEMA_VERSION` on CharactersRAGDB, and extend FROZEN_POSTGRES in the pins file.
@@ -2419,4 +2448,5 @@ POSTGRES_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
     92: "_migrate_from_v92_to_v93_postgres",
+    93: "_migrate_from_v93_to_v94_postgres",
 }
