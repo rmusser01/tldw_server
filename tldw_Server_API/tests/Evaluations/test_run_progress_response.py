@@ -587,6 +587,7 @@ async def test_webhook_failure_is_visible_without_rewriting_outcome(real_owned_r
 
     service, owner, foreign, evaluation, run = real_owned_run
     if status == "failed":
+        run = service.db.create_run(evaluation)
         service.db.update_run_status(run, "failed", error_message="Original grading failure")
     before = service.db.get_run(run, created_by=owner.id_str)
 

@@ -2200,7 +2200,7 @@ class EvaluationsDatabase:
         status: str,
         error_message: Optional[str] = None
     ) -> bool:
-        """Update run status"""
+        """Transition an active run and report whether this writer changed the row."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
@@ -2220,7 +2220,7 @@ class EvaluationsDatabase:
             update_run_sql_template = """
                 UPDATE evaluation_runs
                 SET {set_clause}
-                WHERE id = ?
+                WHERE id = ? AND status IN ('pending', 'running')
             """
             update_run_sql = update_run_sql_template.format_map(locals())  # nosec B608
             cursor.execute(update_run_sql, values)
@@ -2268,7 +2268,7 @@ class EvaluationsDatabase:
                 cursor.execute("""
                     UPDATE evaluation_runs
                     SET progress = ?
-                    WHERE id = ?
+                    WHERE id = ? AND status = 'running'
                 """, (json.dumps(progress), run_id))
             conn.commit()
             return cursor.rowcount > 0
@@ -2285,7 +2285,7 @@ class EvaluationsDatabase:
             cursor.execute("""
                 UPDATE evaluation_runs
                 SET results = ?, usage = ?, status = 'completed', completed_at = CURRENT_TIMESTAMP
-                WHERE id = ?
+                WHERE id = ? AND status IN ('pending', 'running')
             """, (
                 json.dumps(results),
                 json.dumps(usage) if usage else None,
