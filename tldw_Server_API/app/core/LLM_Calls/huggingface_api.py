@@ -6,6 +6,8 @@ HuggingFace API client for browsing and downloading GGUF models.
 import asyncio
 import contextlib
 import os
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -45,6 +47,12 @@ _HF_API_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     UnicodeDecodeError,
     ValueError,
 ) + _HF_HTTP_EXCEPTIONS
+
+
+def _content_length(headers: Mapping[str, str]) -> Optional[int]:
+    """Return a known HTTP representation length, including an explicit zero."""
+    value = headers.get("content-length")
+    return int(value) if value is not None and value.isascii() and value.isdecimal() else None
 
 
 def _validate_gguf_model_filename(model_file: str) -> str:
@@ -279,69 +287,67 @@ class HuggingFaceAPI:
 
         # Ensure destination directory exists
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temp_file = destination.with_suffix(".tmp")
-
         attempts = max(1, int(self.api_retries)) + 1
-        backoff_ms = int(self.api_retry_delay * 1000)
+        headers = {**self.headers, "Accept-Encoding": "identity"}
 
         try:
             async with create_async_client(timeout=self.api_timeout) as client:
-                # HEAD for size
-                total_size = 0
-                last_exc: Optional[Exception] = None
+                head_size = None
+                head_etag = None
                 for attempt in range(attempts):
                     try:
-                        head_resp = await client.head(url, headers=self.headers)
-                        total_size = int(head_resp.headers.get("content-length", 0))
+                        head = await client.head(url, headers=headers, follow_redirects=True)
+                        if (
+                            head.status_code == 200
+                            and "content-range" not in head.headers
+                            and head.headers.get("content-encoding", "identity").lower() == "identity"
+                        ):
+                            head_size = _content_length(head.headers)
+                            head_etag = head.headers.get("etag")
                         break
-                    except _HF_API_NONCRITICAL_EXCEPTIONS as e:
-                        last_exc = e
-                        if attempt + 1 >= attempts:
-                            logger.error(f"HEAD failed for {filename}: {last_exc}")
-                            return False
-                        await asyncio.sleep(max(0.001, (backoff_ms / 1000.0)))
+                    except _HF_API_NONCRITICAL_EXCEPTIONS as exc:
+                        if attempt + 1 == attempts:
+                            logger.debug(f"Model size unavailable for {filename}: {exc}")
+                        else:
+                            await asyncio.sleep(max(0.001, self.api_retry_delay))
 
-                if destination.exists() and total_size > 0 and destination.stat().st_size == total_size:
+                if head_size and destination.is_file() and destination.stat().st_size == head_size:
                     logger.info(f"File {filename} already exists with correct size, skipping download")
                     return True
 
-                # Stream download
-                try:
-                    async with client.stream("GET", url, headers=self.headers) as resp:
+                with tempfile.TemporaryDirectory(dir=destination.parent) as staging_dir:
+                    staging_path = Path(staging_dir) / "model"
+                    async with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
                         resp.raise_for_status()
-                        with open(temp_file, "wb") as f:
-                            downloaded = 0
+                        if resp.status_code != 200 or "content-range" in resp.headers:
+                            raise ValueError("Expected a complete model response")
+                        expected = _content_length(resp.headers)
+                        encoded = resp.headers.get("content-encoding", "identity").lower() != "identity"
+                        measure_wire = encoded and expected is not None
+                        if expected is None and (
+                            not head_etag or resp.headers.get("etag", head_etag) == head_etag
+                        ):
+                            expected = head_size
+
+                        downloaded = 0
+                        with staging_path.open("xb") as staged:
                             async for chunk in resp.aiter_bytes(chunk_size):
-                                if not chunk:
-                                    continue
-                                f.write(chunk)
-                                downloaded += len(chunk)
-                                if progress_callback and total_size:
+                                downloaded += staged.write(chunk)
+                                count = resp.num_bytes_downloaded if measure_wire else downloaded
+                                if progress_callback and expected and count < expected:
                                     with contextlib.suppress(_HF_API_NONCRITICAL_EXCEPTIONS):
-                                        progress_callback(min(downloaded, total_size), total_size)
-                        temp_file.replace(destination)
-                        # Final progress callback to ensure completion state
-                        if progress_callback and total_size and downloaded < total_size:
-                            with contextlib.suppress(_HF_API_NONCRITICAL_EXCEPTIONS):
-                                progress_callback(total_size, total_size)
-                        logger.info(f"Successfully downloaded {filename} to {destination}")
-                        return True
-                except _HF_API_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Error downloading {filename}: {e}")
-                    try:
-                        if temp_file.exists():
-                            temp_file.unlink()
-                    except _HF_API_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    return False
-        except _HF_API_NONCRITICAL_EXCEPTIONS as e:
-            # Catch any unexpected errors outside inner blocks
-            logger.error(f"Unexpected error downloading {filename} from {repo_id}: {e}")
-            try:
-                if temp_file.exists():
-                    temp_file.unlink()
-            except _HF_API_NONCRITICAL_EXCEPTIONS:
-                pass
+                                        progress_callback(count, expected)
+                        count = resp.num_bytes_downloaded if measure_wire else downloaded
+                        if expected is not None and count != expected:
+                            raise ValueError(f"Expected {expected} bytes, received {count}")
+                    staging_path.replace(destination)
+                if progress_callback and expected:
+                    with contextlib.suppress(_HF_API_NONCRITICAL_EXCEPTIONS):
+                        progress_callback(expected, expected)
+                logger.info(f"Successfully downloaded {filename} to {destination}")
+                return True
+        except _HF_API_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error(f"Error downloading {filename} from {repo_id}: {exc}")
             return False
 
     async def get_model_readme(self, repo_id: str) -> Optional[str]:
@@ -544,13 +550,13 @@ async def download_gguf_model(
 
     def progress_callback(downloaded: int, total: int):
         if show_progress and total > 0:
-            percent = (downloaded / total) * 100
+            percent = (downloaded * 100) // total
             if percent - last_pct["v"] >= 10.0 or downloaded >= total:
                 last_pct["v"] = percent
                 mb_downloaded = downloaded / (1024 * 1024)
                 mb_total = total / (1024 * 1024)
                 logger.info(
-                    f"Downloading {model_file}: {percent:.0f}% ({mb_downloaded:.1f}/{mb_total:.1f} MB)"
+                    f"Downloading {model_file}: {percent}% ({mb_downloaded:.1f}/{mb_total:.1f} MB)"
                 )
 
     success = await api.download_file(
