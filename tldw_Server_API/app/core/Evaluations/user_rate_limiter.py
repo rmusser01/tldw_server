@@ -339,7 +339,9 @@ class UserRateLimiter:
                 )
             """)
             if not self._has_settlement_column(conn):
-                conn.execute("BEGIN IMMEDIATE")
+                # Another provisioning step can already hold this transaction's writer lock.
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
                 if not self._has_settlement_column(conn):
                     conn.execute("ALTER TABLE rate_limit_tracking ADD COLUMN settled_actual_tokens INTEGER")
             conn.commit()
