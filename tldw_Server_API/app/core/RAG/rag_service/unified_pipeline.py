@@ -2555,9 +2555,11 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             TypeError,
             ValueError,
             asyncio.TimeoutError,
-        ):
-            if rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None:
-                raise
+        ) as exc:
+            if (rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None) and (
+                isinstance(exc, (TimeoutError, ConnectionError)) or getattr(exc, "retryable", False)
+            ):
+                raise ConnectionError("Retrieval index temporarily unavailable") from None
             state.result.errors.append("pipeline_failed")
             logger.error("Unified pipeline failed")
             if rcfg.resilience.fallback_on_error:
