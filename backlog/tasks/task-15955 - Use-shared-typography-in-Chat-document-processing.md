@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by applying shared type roles to document handling 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This uses the existing type scale in two Chat document-processing components.
 Based on remote dev at c67eebfaaf. Both typography regression assertions failed on the previous fixed text sizes. All 81 focused tests in eight suites passed. Chromium verified 40 combinations of WebUI and extension styles, default and enlarged type, collapsed and expanded controls, and panel widths from 288 to 608 px. The narrow desktop layout exposed overflow in the fixed three-column grid. The updated grid reflows to one, two, or three columns and text fits inside each choice. WebUI typechecking, extension compilation, scoped ESLint, and diff checks passed. Shared UI typecheck and product-state diagnostics matched dev. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4075
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
