@@ -1,6 +1,7 @@
 """Exercise collection expiry, reference lifetimes and the public experiment history."""
 
 import asyncio
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
@@ -228,6 +230,46 @@ def test_failed_physical_release_can_retry_after_reopen(db, vectors, monkeypatch
     assert db.get_abtest(test, created_by="17") is None  # nosec B101
 
 
+@pytest.mark.parametrize("operation", ["cleanup", "rebuild", "claim"])
+@pytest.mark.parametrize("ignore", [False, True])
+def test_refused_reference_write_preserves_searchable_vectors(db, vectors, monkeypatch, operation, ignore):
+    source, arm = ready(db, vectors, "previous")
+    cfg = config(reuse_existing=False)
+    if operation == "claim":
+        cfg = config(reuse_existing=True, media_ids=[1])
+        donor = db.create_abtest("donor", cfg.model_dump(), "17")
+        db.upsert_abtest_arm(test_id=donor, arm_index=0, provider="openai", model_id=cfg.arms[0].model,
+                             collection_hash=service._compute_collection_hash(cfg, 0), collection_name="live_donor", status="ready")
+        vectors.collections["live_donor"] = ("other document",)
+    with db.get_connection() as conn:
+        conn.execute("CREATE TABLE rejected_arm (arm_id TEXT)")
+        conn.execute("INSERT INTO rejected_arm VALUES (?)", (arm,))
+        trigger = """CREATE TRIGGER refuse_reference_change BEFORE UPDATE OF collection_name ON embedding_abtest_arms
+                     WHEN OLD.arm_id IN (SELECT arm_id FROM rejected_arm) BEGIN """
+        conn.execute(trigger + ("SELECT RAISE(IGNORE); END" if ignore else "SELECT RAISE(ABORT, 'unavailable'); END"))
+        conn.commit()
+    original_lock = db._abtest_collection_transaction
+    attempts = 0
+
+    def bounded_lock(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts > 3:
+            pytest.fail("cleanup retried a suppressed reference write without making progress")
+        return original_lock(*args)
+
+    monkeypatch.setattr(db, "_abtest_collection_transaction", bounded_lock)
+    with pytest.raises((sqlite3.IntegrityError, DatabaseError)):
+        if operation == "cleanup":
+            cleanup(db, source, explicit=True)
+        else:
+            media = SimpleNamespace(get_media_by_id=lambda _: {"content": "ordinary attached evidence"})
+            asyncio.run(service.build_collections_vector_only(db, cfg, source, "17", media))
+    assert vectors.collections["previous"] == ("ordinary text",)  # nosec B101
+    assert db.get_abtest_arms(source)[0]["collection_name"] == "previous"  # nosec B101
+    assert db.get_abtest(source)["status"] == "completed"  # nosec B101
+
+
 def test_retired_build_cannot_publish_after_cleanup(db, vectors, monkeypatch):
     cfg = config(media_ids=[1])
     test = db.create_abtest("in progress", cfg.model_dump(), "17")
@@ -262,24 +304,71 @@ def test_build_does_not_reuse_a_concurrently_released_collection(db, vectors, mo
     original, _ = ready(db, vectors, "shared_before_release")
     config_ = config(reuse_existing=True)
     borrower = db.create_abtest("borrower", config_.model_dump(), "17")
-    exists = service._collection_exists
+    claim = db.claim_reusable_abtest_arm
 
-    def competing_cleanup(manager, name):
-        seen = exists(manager, name)
-        if name == "shared_before_release" and seen:
-            cleanup(EvaluationsDatabase(db.db_path), original)
-        return seen
+    def competing_cleanup(**kwargs):
+        cleanup(EvaluationsDatabase(db.db_path), original)
+        return claim(**kwargs)
 
     async def embed(provider, model, texts, **kwargs):
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(service, "_collection_exists", competing_cleanup)
+    monkeypatch.setattr(db, "claim_reusable_abtest_arm", competing_cleanup)
     monkeypatch.setattr(service, "_embed_texts", embed)
     monkeypatch.setenv("TESTING", "true")
     (built,) = asyncio.run(service.build_collections_vector_only(db, config_, borrower, "17", None))
     assert built["collection_name"] != "shared_before_release"  # nosec B101
     assert vectors.collections[built["collection_name"]]  # nosec B101
     assert db.get_abtest_arms(original)[0]["collection_name"] is None  # nosec B101
+
+
+@pytest.mark.parametrize("partial_cleanup", [True, False])
+def test_borrower_checks_physical_donor_and_failed_cleanup_retains_progress(db, vectors, monkeypatch, partial_cleanup):
+    source, _ = ready(db, vectors, "source_first")
+    db.upsert_abtest_arm(
+        test_id=source, arm_index=1, provider="openai", model_id="other", collection_hash="different",
+        collection_name="source_second", status="ready",
+    )
+    vectors.collections["source_second"] = ("keep until retry",)
+    cfg = config(reuse_existing=True)
+    borrower = db.create_abtest("borrower", cfg.model_dump(), "17")
+    writer = EvaluationsDatabase(db.db_path)
+    remove = vectors.delete_collection
+
+    def fail_second(name):
+        if name == "source_second":
+            raise OSError("second collection temporarily unavailable")
+        remove(name)
+
+    claim = db.claim_reusable_abtest_arm
+
+    def race_with_claim(**kwargs):
+        if partial_cleanup:
+            with pytest.raises(OSError):
+                cleanup(writer, source, explicit=True)
+        else:
+            # Model a physical delete whose process exited before its database commit.
+            remove("source_first")
+        return claim(**kwargs)
+
+    async def embed(_provider, _model, texts, **kwargs):
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(vectors, "delete_collection", fail_second)
+    monkeypatch.setattr(db, "claim_reusable_abtest_arm", race_with_claim)
+    monkeypatch.setattr(service, "_embed_texts", embed)
+    monkeypatch.setenv("TESTING", "true")
+    (built,) = asyncio.run(service.build_collections_vector_only(db, cfg, borrower, "17", None))
+    assert vectors.collections[built["collection_name"]]  # nosec B101
+    assert db.get_abtest(source)["status"] == "completed"  # nosec B101
+    if partial_cleanup:
+        assert [arm["collection_name"] for arm in db.get_abtest_arms(source)] == [None, "source_second"]  # nosec B101
+        assert db.list_abtest_results(source)[1] == 1  # nosec B101
+    monkeypatch.setattr(vectors, "delete_collection", remove)
+    cleanup(writer, source, explicit=True)
+    assert vectors.deleted == ["source_first", "source_second"]  # nosec B101
+    assert db.get_abtest(source) is None  # nosec B101
+    assert built["collection_name"] in vectors.collections  # nosec B101
 
 
 def test_rebuilding_origin_preserves_borrowers_searchable_collection(db, vectors, monkeypatch):
