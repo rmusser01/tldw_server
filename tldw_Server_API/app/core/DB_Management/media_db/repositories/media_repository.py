@@ -25,6 +25,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.collections import 
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    version_write_savepoint,
+    write_version_identifiers,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.email_ingestion_metrics import (
     record_email_dedupe,
@@ -323,7 +327,7 @@ class MediaRepository:
                 )
 
         try:
-            with db.transaction() as conn:
+            with db.transaction() as conn, version_write_savepoint(db, conn):
                 def _exec(query: str, params: tuple | list | dict | None = None):
                     return db._execute_with_connection(conn, query, params)
 
@@ -528,6 +532,15 @@ class MediaRepository:
                                     raise ConflictError(  # noqa: TRY003, TRY301
                                         f"DocumentVersions (identical content metadata update for media id={media_id})",
                                         media_id,
+                                    )
+
+                                if safe_metadata is not None:
+                                    try:
+                                        metadata = json.loads(safe_metadata)
+                                    except (ValueError, RecursionError):
+                                        metadata = None
+                                    write_version_identifiers(
+                                        db, latest_version["id"], metadata if isinstance(metadata, dict) else {}, conn
                                     )
 
                                 db._log_sync_event(
