@@ -29,6 +29,7 @@ Continue issue #3132 N25 with the shared WebUI and extension Chat citation panel
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The change applies existing shared type tokens to the Chat citation panel. Docs/ADR/098-advisory-ui-design-drift-reporting.md describes advisory drift reporting.
 Based on remote dev at 5dddf221ab. Both regression cases failed on fixed pixel sizes before implementation. All 266 focused tests in 14 suites passed after implementation. Chromium checked rendered citation cards and toolbar controls with WebUI and extension styles at 288 and 608 px content widths using default and enlarged caption and label tokens. WebUI typechecking, extension compilation, and git diff --check passed. Scoped ESLint, shared UI typechecking, and the product-state guard matched the dev baseline. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4064
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
