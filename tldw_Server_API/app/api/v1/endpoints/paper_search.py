@@ -75,6 +75,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaWriterLike,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
+from tldw_Server_API.app.core.exceptions import DownloadError, EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy as _RetryPolicy,
 )
@@ -150,6 +151,7 @@ _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS = (
 
 _BATCH_ITEM_ERRORS = _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS + (
     StarletteHTTPException, MediaDatabaseError, BackendDatabaseError, sqlite3.Error,
+    DownloadError, EgressPolicyError, NetworkError, RetryExhaustedError,
 )
 
 

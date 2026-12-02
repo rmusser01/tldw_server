@@ -5,13 +5,16 @@ import json
 import sqlite3
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import paper_search
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.DB_Management.media_db.media_database import MediaDatabase
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, RetryExhaustedError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -38,10 +41,6 @@ def media_store(tmp_path, request, paper_search_app, monkeypatch):
     monkeypatch.setattr(paper_search.Unpaywall, "resolve_oa_pdf", lambda _: (PRIVATE_DETAIL, None))
     monkeypatch.setattr(paper_search.PMC_OA, "download_pmc_pdf", lambda _: (b"middle", "middle.pdf", None))
 
-    async def download(url, **kwargs):
-        return url.encode()
-
-    monkeypatch.setattr(paper_search, "_download_pdf_bytes", download)
     try:
         yield path
     finally:
@@ -50,9 +49,13 @@ def media_store(tmp_path, request, paper_search_app, monkeypatch):
 
 @pytest.fixture
 def mounted_store(media_store, monkeypatch):
+    async def download(url, **kwargs):
+        return url.encode()
+
     async def process(*, file_bytes, **kwargs):
         return {"status": "Warning", "text": file_bytes.decode()}
 
+    monkeypatch.setattr(paper_search, "_download_pdf_bytes", download)
     monkeypatch.setattr(pdf, "process_pdf_task", process)
     return media_store
 
@@ -170,6 +173,41 @@ async def test_native_pdf_parser_commits_only_readable_papers(paper_search_app, 
         bodies = [row[0] for row in conn.execute("SELECT content FROM Media ORDER BY id")]
     assert "PDF body for first.pdf" in bodies[0]  # nosec B101
     assert "PDF body for last.pdf" in bodies[1]  # nosec B101
+
+
+@pytest.mark.parametrize("failure", ["preflight-timeout", "download-404", "retry-exhausted", "policy-denied"])
+async def test_shared_transport_failures_are_local_to_the_paper(paper_search_app, media_store, monkeypatch, failure):
+    def read_range(request):
+        if request.url.path == "/middle.pdf" and failure == "preflight-timeout":
+            raise httpx.ReadTimeout("Synthetic preflight timeout", request=request)
+        return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=b"p")
+
+    def read_body(request):
+        if request.url.path == "/middle.pdf" and failure == "download-404":
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=request.url.path.encode())
+
+    async def process(*, file_bytes, **kwargs):
+        return {"status": "Success", "text": file_bytes.decode()}
+
+    monkeypatch.setattr(pdf, "process_pdf_task", process)
+    monkeypatch.setattr(paper_search, "_http_session", lambda: None)
+    async with AsyncClient(transport=httpx.MockTransport(read_range)) as probes:
+        async def preflight(**kwargs):
+            if "/middle.pdf" in kwargs["url"]:
+                if failure == "policy-denied":
+                    raise EgressPolicyError(PRIVATE_DETAIL)
+                if failure == "retry-exhausted":
+                    raise RetryExhaustedError(PRIVATE_DETAIL)
+            return await http_client.afetch(**kwargs, client=probes, retry=http_client.RetryPolicy(attempts=1))
+
+        monkeypatch.setattr(paper_search, "_http_afetch", preflight)
+        with httpx.Client(transport=httpx.MockTransport(read_body)) as downloads:
+            monkeypatch.setattr(http_client, "_get_httpx_client", lambda **kwargs: downloads)
+            # Both clients use local MockTransport. A numeric origin keeps DNS out of the test.
+            items = [{"pdf_url": f"https://93.184.216.34/{title}.pdf", "title": title} for title in ("first", "middle", "last")]
+            items[1]["pdf_url"] += "?token=private-query-value"
+            assert_mixed(await post(paper_search_app, items), media_store)
 
 
 async def test_empty_doi_extraction_omits_the_resolved_url(paper_search_app, mounted_store, monkeypatch):
