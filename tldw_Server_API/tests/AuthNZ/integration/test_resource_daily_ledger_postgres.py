@@ -45,3 +45,18 @@ async def test_resource_daily_ledger_postgres_peek_range(test_db_pool):
     days = {d["day_utc"]: d["units"] for d in peek.get("days", [])}
     assert days.get(start_day) == 5
     assert days.get(end_day) == 7
+
+
+@pytest.mark.asyncio
+async def test_postgres_evaluation_snapshot_preserves_newer_actuals_and_other_producers(test_db_pool):
+    ledger = ResourceDailyLedger(test_db_pool)
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    user = "eval-usage-test"
+    await ledger.add(LedgerEntry("user", user, "tokens", 7, "chat:sample", now))
+    await ledger.add(LedgerEntry("user", user, "tokens", 10, f"evals-legacy-tokens:{user}:{day}", now))
+    await ledger.publish_evaluation_totals(user, day, 2, 1, 15)
+    await ledger.publish_evaluation_totals(user, day, 1, 1, 100)
+    await ledger.publish_evaluation_totals(user, day, 2, 1, 15)
+    assert await ledger.total_for_day("user", user, "evaluations", day) == 1  # nosec B101
+    assert await ledger.total_for_day("user", user, "tokens", day) == 22  # nosec B101
