@@ -6,13 +6,15 @@ import json
 import math
 import os
 import re
+import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     import httpx
@@ -67,10 +69,12 @@ from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     SemanticScholarSearchRequestForm,
     SemanticScholarSearchResponse,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaDbSession,
     MediaWriterLike,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy as _RetryPolicy,
 )
@@ -143,6 +147,10 @@ _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS = (
     re.error,
     asyncio.TimeoutError,
 ) + _OPTIONAL_HTTP_EXCEPTIONS
+
+_BATCH_ITEM_ERRORS = _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS + (
+    StarletteHTTPException, MediaDatabaseError, BackendDatabaseError, sqlite3.Error,
+)
 
 
 def _raise_http_error_from_exception(
@@ -3080,12 +3088,28 @@ async def ingest_by_doi(
 )
 async def ingest_batch(
     payload: IngestBatchRequest,
+    request: Request,
     db: MediaDbSession = Depends(get_media_db_for_user),
 ):
     loop = asyncio.get_running_loop()
     results: list[IngestBatchResultItem] = []
     # Local import for processing
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDFProcessingCancelled
     from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
+
+    async def _check_connected() -> None:
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="Paper ingestion cancelled")
+
+    async def _parse_pdf(**kwargs: Any) -> dict:
+        await _check_connected()
+        result = await process_pdf_task(**kwargs)
+        await _check_connected()
+        if result.get("status") == "Cancelled":
+            raise PDFProcessingCancelled
+        if result.get("status") == "Error":
+            raise HTTPException(status_code=422, detail="PDF processing failed")
+        return result
 
     async def _process_one(it: dict) -> IngestBatchResultItem:
         doi = it.get("doi")
@@ -3099,7 +3123,7 @@ async def ingest_batch(
             # 1) Direct pdf_url path
             if pdf_url:
                 content = await _download_pdf_bytes(pdf_url)
-                result = await process_pdf_task(
+                result = await _parse_pdf(
                     file_bytes=content,
                     filename=(title or doi or arxiv_id or pmcid or "document").replace('/', '_') + ".pdf",
                     parser=payload.parser or "pymupdf4llm",
@@ -3196,7 +3220,7 @@ async def ingest_batch(
                     return IngestBatchResultItem(
                         pmcid=pmcid_norm,
                         success=False,
-                        error=f"PMC download error: {d_err}",
+                        error="PMC download failed",
                     )
                 if not content:
                     return IngestBatchResultItem(
@@ -3204,7 +3228,7 @@ async def ingest_batch(
                         success=False,
                         error="PMC download returned empty content",
                     )
-                result = await process_pdf_task(
+                result = await _parse_pdf(
                     file_bytes=content,
                     filename=filename or f"{pmcid_norm}.pdf",
                     parser=payload.parser or "pymupdf4llm",
@@ -3295,7 +3319,7 @@ async def ingest_batch(
             if arxiv_id and not pdf_url:
                 meta, pdf_guess = await _arxiv_ingest_metadata(arxiv_id)
                 content = await _download_pdf_bytes(pdf_guess)
-                result = await process_pdf_task(
+                result = await _parse_pdf(
                     file_bytes=content,
                     filename=f"{arxiv_id}.pdf",
                     parser=payload.parser or "pymupdf4llm",
@@ -3392,7 +3416,7 @@ async def ingest_batch(
                         pmcid=pmcid,
                         arxiv_id=arxiv_id,
                         success=False,
-                        error=f"DOI resolution error: {err}",
+                        error="DOI resolution failed",
                     )
             if not pdf_url:
                 return IngestBatchResultItem(
@@ -3406,7 +3430,7 @@ async def ingest_batch(
             # Download PDF
             content = await _download_pdf_bytes(pdf_url)
             # Process & persist
-            result = await process_pdf_task(
+            result = await _parse_pdf(
                 file_bytes=content,
                 filename=(title or doi or "document").replace('/', '_') + ".pdf",
                 parser=payload.parser or "pymupdf4llm",
@@ -3464,18 +3488,22 @@ async def ingest_batch(
                 )
             )
             return IngestBatchResultItem(doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Batch ingest error for doi={doi} pmcid={pmcid} arxiv={arxiv_id} pdf={pdf_url}: {e}", exc_info=True)
+        except PDFProcessingCancelled:
+            raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
+        except _BATCH_ITEM_ERRORS as exc:
+            if isinstance(exc, StarletteHTTPException) and exc.status_code == 499:
+                raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
+            logger.warning("Paper batch item failed ({})", type(exc).__name__)
             return IngestBatchResultItem(
                 doi=doi,
-                pdf_url=pdf_url,
                 pmcid=pmcid,
                 arxiv_id=arxiv_id,
                 success=False,
-                error=f"Batch ingest error: {e}",
+                error="Paper ingestion failed",
             )
 
     for it in payload.items:
+        await _check_connected()
         try:
             item_dict = model_dump_compat(it)
         except TypeError:
@@ -3483,7 +3511,14 @@ async def ingest_batch(
             if not isinstance(encoded_item, dict):
                 raise HTTPException(status_code=400, detail="Invalid batch ingest payload")  # noqa: B904
             item_dict = encoded_item
-        results.append(await _process_one(item_dict))
+        outcome = await _process_one(item_dict)
+        if not outcome.success or outcome.media_id is None or outcome.media_uuid is None:
+            # Resolved PDF URLs can include private provider query parameters.
+            outcome = IngestBatchResultItem(
+                doi=outcome.doi, pmcid=outcome.pmcid, arxiv_id=outcome.arxiv_id,
+                success=False, error=outcome.error or "Media storage returned no receipt",
+            )
+        results.append(outcome)
 
     succeeded = sum(1 for r in results if r.success)
     failed = len(results) - succeeded
