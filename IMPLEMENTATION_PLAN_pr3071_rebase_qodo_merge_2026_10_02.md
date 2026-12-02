@@ -5183,3 +5183,31 @@ published head and hosted checks before considering a merge.
   `4ccfc943` dev delta has four unrelated Items Workspace and task paths,
   none overlapping this candidate, and governing policy is unchanged.
   Do not restart qualification for that unrelated advance.
+
+## Stage 80: Restore the Critical Watchlists Browser Fixture
+**Goal**: Retain the complete monitor-to-notification journey against the
+first-class Watchlists directory.
+**Success Criteria**: Seed the current catalog and selected Watchlist
+responses without altering production, assertion behavior, or timeouts;
+verify the finite fixture, types, normal preflight and exact-head hosted
+diagnostic.
+**Status**: In Progress
+
+- Published `dcf73a4631` with normal history. Its normal Required Checks,
+  license audit and actionlint succeeded. The normal dev lane did not run
+  the full owning runtime suites, and no native acceptance was claimed.
+- The separate mocked Critical job `143606393740` ran 47 cases: 46 passed
+  and the Watchlists journey failed. Its DOM showed Create a Watchlist, and
+  the trace showed the real catalog request the old fixture did not handle.
+- Seed the first-class catalog with the monitor and its feed in the same
+  Watchlist, plus the real API shapes for its empty alerts and missing
+  briefing. Retain the briefing, Run Now, Activity, article and inbox
+  checks and add an assertion for the selected Watchlist. The same finite
+  handler test had three failures before and passed all four cases after;
+  the WebUI typecheck and scoped ESLint completed successfully.
+- Independent review identified one more saved-views read that would
+  otherwise fall through under the seeded Watchlist. The scoped empty
+  response matches the API. That separate regression failed before the
+  handler was added; the final finite fixture passed all five cases.
+- ADR assessment: no new decision. This is a test fixture correction for
+  the existing Watchlists domain and API. Native acceptance still applies.
