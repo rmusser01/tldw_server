@@ -1062,7 +1062,10 @@ async def evaluate_geval(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1283,7 +1286,10 @@ async def evaluate_rag(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1481,7 +1487,10 @@ async def evaluate_response_quality(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -2281,7 +2290,10 @@ async def evaluate_ocr_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         # Apply headers
@@ -2408,7 +2420,10 @@ async def evaluate_ocr_pdf_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         try:
