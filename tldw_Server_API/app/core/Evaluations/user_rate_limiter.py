@@ -338,6 +338,20 @@ class UserRateLimiter:
                     user_id TEXT PRIMARY KEY, through_day TEXT
                 )
             """)
+            # Old and current writers both insert their tracking row before updating
+            # daily_usage in the same transaction. Capture either writer at the source.
+            mark_daily_pending = """
+                ON daily_usage BEGIN
+                    INSERT INTO evaluation_ledger_pending (user_id, date, revision)
+                    VALUES (NEW.user_id, NEW.date, (SELECT COALESCE(MAX(id), 0) FROM rate_limit_tracking))
+                    ON CONFLICT (user_id, date) DO UPDATE SET revision = excluded.revision;
+                END
+            """
+            conn.execute("CREATE TRIGGER IF NOT EXISTS evaluation_ledger_daily_insert AFTER INSERT " + mark_daily_pending)
+            conn.execute(
+                "CREATE TRIGGER IF NOT EXISTS evaluation_ledger_daily_update AFTER UPDATE OF total_evaluations, total_tokens "
+                + mark_daily_pending
+            )
             if not self._has_settlement_column(conn):
                 # Another provisioning step can already hold this transaction's writer lock.
                 if not conn.in_transaction:
@@ -783,12 +797,7 @@ class UserRateLimiter:
                 total_tokens = MAX(0, total_tokens + ?)
         """, (user_id, str(today), evaluations_delta, tokens_used, evaluations_delta, tokens_used))
 
-        revision = int(cursor.lastrowid)
-        conn.execute("""
-            INSERT INTO evaluation_ledger_pending (user_id, date, revision) VALUES (?, ?, ?)
-            ON CONFLICT (user_id, date) DO UPDATE SET revision = excluded.revision
-        """, (user_id, str(today), revision))
-        return revision
+        return int(cursor.lastrowid)
 
     def _generate_rate_limit_headers(
         self,

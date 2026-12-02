@@ -8,6 +8,12 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+    PG_EVAL_GUARD_FUNCTION,
+    PG_EVAL_GUARD_READY,
+    PG_EVAL_GUARD_TRIGGER,
+    SQLITE_EVAL_GUARD,
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,7 @@ class ResourceDailyLedger:
     def __init__(self, db_pool: DatabasePool | None = None) -> None:
         self.db_pool = db_pool
         self._initialized = False
+        self._evaluation_guard_ready = False
 
     async def _using_postgres_backend(self) -> bool:
         """Return True when this ledger's DatabasePool is backed by PostgreSQL."""
@@ -116,6 +123,11 @@ class ResourceDailyLedger:
                     await conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_ledger_lookup ON resource_daily_ledger (entity_scope, entity_value, category, day_utc)"
                     )
+                    if not await conn.fetchval(PG_EVAL_GUARD_READY):
+                        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('resource_daily_ledger:eval_guard'))")
+                        if not await conn.fetchval(PG_EVAL_GUARD_READY):
+                            await conn.execute(PG_EVAL_GUARD_FUNCTION)
+                            await conn.execute(PG_EVAL_GUARD_TRIGGER)
                 else:
                     await conn.execute(
                         """
@@ -138,6 +150,8 @@ class ResourceDailyLedger:
                     await conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_ledger_lookup ON resource_daily_ledger (entity_scope, entity_value, category, day_utc)"
                     )
+                    await conn.execute(SQLITE_EVAL_GUARD)
+            self._evaluation_guard_ready = can_migrate
             self._initialized = True
             logger.info("ResourceDailyLedger initialized (table ensured)")
         except Exception as e:
@@ -535,6 +549,20 @@ class ResourceDailyLedger:
         op_id = f"evals-total:{revision:020d}"
         async with self.db_pool.transaction() as conn:
             if is_pg:
+                if not self._evaluation_guard_ready:
+                    # Restricted serving roles can use the rest of the ledger
+                    # before the migration owner provisions the evaluation guard.
+                    self._evaluation_guard_ready = await conn.fetchval(PG_EVAL_GUARD_READY)
+                    if not self._evaluation_guard_ready:
+                        from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+                        raise SchemaReadinessError("PostgreSQL evaluation snapshots require owner migration")
+                # Serialize an old worker's INSERT with this cutover. A legacy
+                # write committed first is replaced; one arriving later is ignored.
+                await conn.execute(
+                    """SELECT pg_advisory_xact_lock($1::date - DATE '1970-01-01', hashtext('evaluation:' || $2::text))""",
+                    day, user_id,
+                )
                 # SQLite's transaction already holds its writer lock.
                 for category in ("evaluations", "tokens"):
                     await conn.execute(
