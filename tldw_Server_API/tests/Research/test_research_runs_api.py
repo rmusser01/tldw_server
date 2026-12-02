@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import research_runs
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Research.jobs import enqueue_research_phase_job
+from tldw_Server_API.app.core.Research.phase_dispatch import new_phase_dispatch
 from tldw_Server_API.app.core.Research.service import ResearchService
 
 
@@ -21,17 +24,107 @@ class DummyJobs:
         return True
 
 
-def _research_client(tmp_path):
+def _research_client(tmp_path, manager=None):
     service = ResearchService(
         research_db_path=tmp_path / "research.db",
         outputs_dir=tmp_path / "outputs",
-        job_manager=DummyJobs(),
+        job_manager=manager if manager is not None else DummyJobs(),
     )
     app = FastAPI()
     app.include_router(research_runs.router, prefix="/api/v1")
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
     app.dependency_overrides[research_runs.get_research_service] = lambda: service
     return TestClient(app), service
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("recovery", ["request", "before_queue", "after_queue"])
+def test_queued_research_cancel_closes_queue_and_event_stream(tmp_path, legacy, recovery):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    db = service._db_for_user("1")
+    if legacy:
+        run = db.create_session(
+            owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual", limits_json={}
+        )
+        job = enqueue_research_phase_job(jm=manager, owner_user_id="1", session_id=run.id, phase=run.phase)
+        run = db.update_phase(run.id, phase=run.phase, status="queued", active_job_id=str(job["id"]))
+    else:
+        run = service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+    job_id = int(run.active_job_id)
+    path = f"/api/v1/research/runs/{run.id}"
+    if recovery != "request":
+        db.update_control_state(run.id, control_state="cancel_requested")
+        if recovery == "after_queue":
+            manager.cancel_job(job_id, reason="research_cancel_requested")
+        client, _ = _research_client(tmp_path, JobManager(tmp_path / "jobs.db", backend="sqlite"))
+    with client:
+        response = client.post(f"{path}/cancel") if recovery == "request" else client.get(path)
+        assert response.status_code == 200
+        assert response.json()["status"] == "cancelled"
+        observed = db.get_session(run.id)
+        assert (observed.control_state, observed.active_job_id) == ("cancelled", None)
+        assert manager.get_job(job_id)["status"] == "cancelled"
+        assert manager.acquire_next_job(domain="research", queue="default", worker_id="research-test", lease_seconds=5) is None
+        assert client.post(f"{path}/cancel").status_code == 400
+        stream = client.get(f"{path}/events/stream")
+        assert stream.text.count("event: terminal") == 1
+        assert stream.text.count("[DONE]") == 1
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert sum(event.event_type == "terminal" for event in events) == 1
+
+
+def test_cancel_cannot_overwrite_a_finished_run(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    run = service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+    db = service._db_for_user("1")
+    cancel = manager.cancel_job
+
+    def worker_finishes(job_id, **kwargs):
+        claimed = manager.acquire_next_job(domain="research", queue="default", worker_id="finishing", lease_seconds=5)
+        db.update_phase(run.id, phase="completed", status="completed", control_state="running", active_job_id=None)
+        manager.complete_job(job_id, expected_uuid=claimed["uuid"], worker_id="finishing", lease_id=claimed["lease_id"])
+        return cancel(job_id, **kwargs)
+
+    monkeypatch.setattr(manager, "cancel_job", worker_finishes)
+    with client:
+        response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
+    current = db.get_session(run.id)
+    assert (current.control_state, current.active_job_id) == ("running", None)
+    assert manager.get_job(int(run.active_job_id))["status"] == "completed"
+
+
+def test_late_cancel_acknowledgement_preserves_the_successor(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    run = service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+    db = service._db_for_user("1")
+    cancel = manager.cancel_job
+
+    def advance_phase(job_id, **kwargs):
+        acknowledgement = cancel(job_id, **kwargs)
+        dispatch = new_phase_dispatch("collecting")
+        successor = enqueue_research_phase_job(
+            jm=manager, owner_user_id="1", session_id=run.id, phase="collecting", phase_dispatch=dispatch
+        )
+        db.compare_and_set_phase(
+            db.get_session(run.id), phase="collecting", status="queued", control_state="running",
+            active_job_id=str(successor["id"]), phase_dispatch_json={**dispatch, "job_uuid": successor["uuid"]},
+        )
+        return acknowledgement
+
+    monkeypatch.setattr(manager, "cancel_job", advance_phase)
+    with client:
+        response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+    assert response.status_code == 200
+    current = db.get_session(run.id)
+    assert (current.phase, current.control_state) == ("collecting", "running")
+    assert manager.get_job(int(current.active_job_id))["status"] == "queued"
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert all(event.event_type != "terminal" for event in events)
 
 
 def test_research_runs_list_supports_status_offset_and_session_filter(tmp_path):
