@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-import anyio
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -3505,9 +3504,11 @@ async def add_media_orchestrate(
                                     mime_type=mime_type,
                                 )
                             except PublishedFileCancelled as cancelled:
+                                from anyio import CancelScope
+
                                 # This upload allocated a fresh key. A cancellation after
                                 # its rename owns only that unregistered blob.
-                                with anyio.CancelScope(shield=True):
+                                with CancelScope(shield=True):
                                     try:
                                         await storage.delete(cancelled.path)
                                     except Exception as exc:  # noqa: BLE001 - preserve cancellation on cleanup failure
