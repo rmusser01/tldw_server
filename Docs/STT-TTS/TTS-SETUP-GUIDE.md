@@ -342,6 +342,11 @@ Source checkout behavior:
 - If `../OmniVoice` exists relative to the repo root, the installer prefers that checkout.
 - Otherwise it uses `external/OmniVoice` and can clone the upstream repo there.
 
+The supervisor shares one authenticated startup across concurrent synthesis
+requests. After the last request finishes, it stops the child automatically
+when `idle_shutdown_seconds` expires (900 seconds by default). Set the value to
+`0` to keep the child resident until service shutdown.
+
 Runtime notes:
 
 - The sidecar supervisor reads the configured OmniVoice interpreter path from provider config, so the dedicated `.venv` created by the installer is the runtime that gets launched.
