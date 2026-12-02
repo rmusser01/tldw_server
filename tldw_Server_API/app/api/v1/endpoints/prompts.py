@@ -1129,7 +1129,7 @@ async def delete_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", enum=["csv", "markdown"]),
+    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),

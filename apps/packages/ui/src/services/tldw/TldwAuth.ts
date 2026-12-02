@@ -249,8 +249,16 @@ export class TldwAuthService {
     })
   }
 
-  /** Verify a magic link token and sign in. */
-  async verifyMagicLink(token: string, expected?: AuthConnectionAttempt): Promise<TokenResponse> {
+  /**
+   * Verify a magic link token and sign in. `mfaToken` is the authenticator
+   * or backup code the server asks for (401 `mfa_required`) when the account
+   * has two-factor authentication on.
+   */
+  async verifyMagicLink(
+    token: string,
+    expected?: AuthConnectionAttempt,
+    mfaToken?: string
+  ): Promise<TokenResponse> {
     return this.withConnectionAttempt(expected, async (assertCurrent, assertCommitted) => {
       const hostedMode = this.isHostedMode()
       const config = await this.readLoginConfig(expected)
@@ -260,7 +268,7 @@ export class TldwAuthService {
         path: this.authPath("/api/v1/auth/magic-link/verify", hostedMode, expected),
         method: "POST",
         headers: { "Content-Type": "application/json", ...getInstallIdHeaders() },
-        body: { token },
+        body: mfaToken ? { token, mfa_token: mfaToken } : { token },
         noAuth: true
       })
       assertCurrent?.(config)

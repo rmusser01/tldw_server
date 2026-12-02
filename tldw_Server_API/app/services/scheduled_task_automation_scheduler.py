@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -547,14 +548,6 @@ class _AutomationScheduler:
             return
         if not self._agent_execution_ready(definition, user_id):
             return
-        if await blocked_owners.owner_blocked_async(user_id):
-            logger.debug(
-                "Automation scheduler skipped definition {} for user_id={}: {}",
-                definition_id,
-                user_id,
-                blocked_owners.OWNER_BLOCKED_REASON,
-            )
-            return
 
         # The schedule may have become unusable between arming and this
         # fire (an edit raced the reconcile): a callback whose definition
@@ -583,6 +576,17 @@ class _AutomationScheduler:
             return
 
         scheduled_for = _normalize_slot_to_utc_iso(slot)
+        # A locked or deactivated owner: nothing is queued. Checked after the slot checks, so only a fire that
+        # would have run leaves a skipped run for the owner to see.
+        if await blocked_owners.owner_blocked_async(user_id):
+            logger.debug(
+                "Automation scheduler skipped definition {} for user_id={}: {}",
+                definition_id,
+                user_id,
+                blocked_owners.OWNER_BLOCKED_REASON,
+            )
+            self._record_owner_blocked_skip(db, definition, int(user_id), scheduled_for)
+            return
         payload = {
             "definition_id": definition.id,
             "user_id": int(user_id),
@@ -607,6 +611,45 @@ class _AutomationScheduler:
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(
                 "Automation definition enqueue failed for {}: {}", definition_id, exc
+            )
+
+    def _record_owner_blocked_skip(
+        self, db: ScheduledTasksDatabase, definition: DefinitionRow, user_id: int, scheduled_for: str
+    ) -> None:
+        """Leave one ``skipped`` run for a stretch of fires skipped because the owner is blocked.
+
+        The newest run decides: while it is already this kind of skip, nothing is written, so an account locked
+        for a week does not collect a row per minute. ``schedule_slot`` stays empty, so the Jobs consumer's
+        per-slot dedupe never meets the row. A failure here is logged; the fire is skipped either way.
+        """
+        try:
+            runs, _total = db.list_runs(user_id, definition_id=definition.id, limit=1)
+            newest = runs[0] if runs else None
+            if (
+                newest is not None
+                and newest.status == "skipped"
+                and (newest.failure_reason or {}).get("message") == blocked_owners.OWNER_BLOCKED_REASON
+            ):
+                return
+            db.create_run(
+                owner_id=user_id,
+                definition_id=definition.id,
+                definition_version=definition.version,
+                trigger_reason="scheduled",
+                status="skipped",
+                outcome="none",
+                scope_snapshot={},
+                finding_policy_snapshot={},
+                rag_request_snapshot={},
+                run_summary={"scheduled_for": scheduled_for},
+                failure_reason={"message": blocked_owners.OWNER_BLOCKED_REASON},
+                ended_at=datetime.now(timezone.utc).isoformat(),
+            )
+        except (*_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            logger.warning(
+                "Automation scheduler: the skipped fire of {} was not recorded ({})",
+                definition.id,
+                type(exc).__name__,
             )
 
     def _rearm_after(self, definition_id: str, user_id: int, slot_iso: str) -> None:

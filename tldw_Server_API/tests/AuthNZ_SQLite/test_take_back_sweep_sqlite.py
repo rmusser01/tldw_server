@@ -737,6 +737,16 @@ def test_notice_with_nothing_found_says_so_and_lists_cancelled_runs():
     assert unread.endswith("Could not check agent triggers; review them yourself.")
 
 
+def test_notice_says_two_factor_authentication_was_turned_off():
+    # Conditional wording: the notice is written for every take-back, also of an account that never had MFA.
+    text = take_back_notice_message(SweepReport(since=datetime(2026, 11, 20, tzinfo=timezone.utc)))
+    assert (
+        "SSO links added since then were removed. If two-factor authentication was on, it was turned off, because "
+        "the authenticator may not have been yours."
+    ) in text
+    assert "set it up again" not in text  # no screen offers it yet
+
+
 @pytest.mark.real_audit
 async def test_take_back_writes_one_inbox_notice_and_the_audit_lists_it(real_audit_service, two_user_client, lockable):
     ctx = two_user_client

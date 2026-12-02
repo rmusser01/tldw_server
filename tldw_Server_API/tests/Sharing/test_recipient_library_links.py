@@ -52,6 +52,15 @@ def test_upgrade_retains_workspace_handles_indexes_and_sequence_across_rerun():
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='local_share_name'").fetchone() == (1,)
 
 
+def test_a_database_without_sharing_tables_is_left_alone():
+    """Like the migrations before it, this one skips a database that never had the tables it extends."""
+    from tldw_Server_API.app.core.AuthNZ.migrations import migration_111_create_share_library_links
+
+    with sqlite3.connect(":memory:") as conn:
+        migration_111_create_share_library_links(conn)
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+
+
 @pytest.mark.asyncio
 async def test_workspace_redemption_uses_one_slot_and_keeps_explicit_share_independent(repo, sharing_db):
     sharing_db.execute(

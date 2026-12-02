@@ -1273,5 +1273,71 @@
   },
   "help_reload": {
     "message": "重新加载页面"
+  },
+  "back": {
+    "message": "返回"
+  },
+  "clear": {
+    "message": "清除"
+  },
+  "disabled": {
+    "message": "已禁用"
+  },
+  "enabled": {
+    "message": "已启用"
+  },
+  "no": {
+    "message": "否"
+  },
+  "yes": {
+    "message": "是"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} 条/页"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "{{count}}分钟后"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "{{count}}小时后"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "{{count}}天后"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}}分钟前"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}}分钟前"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}}小时前"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}}小时前"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}}天前"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}}天前"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "{{count}}分钟后"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "{{count}}分钟后"
+  },
+  "relativeTime_inHours_one": {
+    "message": "{{count}}小时后"
+  },
+  "relativeTime_inHours_other": {
+    "message": "{{count}}小时后"
+  },
+  "relativeTime_inDays_one": {
+    "message": "{{count}}天后"
+  },
+  "relativeTime_inDays_other": {
+    "message": "{{count}}天后"
   }
 }

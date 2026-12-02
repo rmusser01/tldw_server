@@ -288,6 +288,16 @@ The take-back sweep is built as `Docs/superpowers/plans/2026-11-28-account-lock-
 - **The owner is told in the inbox, not in the mail.** The unlock mail is sent before the link is redeemed and cannot list what the take-back did. The Active sessions page points to the notifications.
 - **Not swept:** share links to single chat conversations, per-user evaluation webhooks and claims-monitoring delivery settings (follow-up TASK-15893), and the outbound settings ADR 104 lists under Known limits.
 
+## Changes from the burn-down server plan (2026-11-29)
+
+Built by the burn-down server PR (TASK-15680, TASK-15852, TASK-15853); ADR 104 has the detail.
+
+- **MFA.** Turning MFA on needs the current password, checked on one transaction with the identity-write guard and the MFA write. An emailed sign-in or unlock link of an account with MFA on needs the authenticator code or a backup code, in the same request, before the link is spent; the code is read through a service built on the request's pool. A take-back asks for no code and turns MFA off (owner decision, 2026-11-29). The console reset gains `--disable-mfa` for a lost authenticator.
+- **Producers.** A blocked owner's WebSub push is answered 503 after its signature check, WebSub renewal and claims-alert evaluation and email skip the owner. The embeddings stream workers and the evaluation, research, sandbox and persona tasks are left: they start only from a signed-in request or a Jobs worker.
+- **Skip records.** A skipped audio briefing is mirrored onto its run as failed with the reason; a skipped automation leaves one `skipped` run for each stretch of skips.
+- **The refresh thread.** Every read of the blocked accounts runs in one daemon thread. An off-loop caller waits for what is left of the read's deadline and of its own, and once more for a second read when the first was invalidated while it ran. A hung read is replaced once per 30 seconds.
+- **Jobs owner.** `CreateJobCommand` turns any owner into text, so an int owner no longer breaks the quota and per-user limit checks on PostgreSQL.
+
 ## Left to the builder
 
 - Exact SQL, index choice for the live-session predicate, and migration numbering.

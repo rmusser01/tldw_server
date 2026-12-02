@@ -660,17 +660,16 @@ def test_media_db_api_get_paginated_trash_files_prefers_direct_db_method() -> No
 
 @pytest.mark.parametrize("method", ["get_paginated_trash_files", "get_paginated_trash_list"])
 def test_media_db_api_forwards_search_only_when_provided(method) -> None:
-    calls = []
-
     def paginated(self, **kwargs):
-        calls.append(kwargs)
-        return ([], 0, kwargs["page"], 0)
+        return ([kwargs], 0, kwargs["page"], 0)
 
     db = type("SearchAdapter", (), {method: paginated})()
-    for term in (None, "  ", "  Écho  "):
-        media_db_api.get_paginated_trash_files(db, page=2, results_per_page=5, search=term)
+    received = [
+        media_db_api.get_paginated_trash_files(db, page=2, results_per_page=5, search=term)[0][0]
+        for term in (None, "  ", "  Écho  ")
+    ]
     paging = {"page": 2, "results_per_page": 5}
-    assert calls == [paging, paging, {**paging, "search": "Écho"}]
+    assert received == [paging, paging, {**paging, "search": "Écho"}]
 
 
 def test_media_db_api_fetch_keywords_for_media_delegates_to_helper(monkeypatch) -> None:

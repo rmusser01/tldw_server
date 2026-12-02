@@ -554,12 +554,36 @@
     "agoShort": "fa",
     "minutesAgoShort": "{{count}}m fa",
     "hoursAgoShort": "{{count}}h fa",
-    "daysAgoShort": "{{count}}g fa"
+    "daysAgoShort": "{{count}}g fa",
+    "inMinutesShort": "tra {{count}}m",
+    "inHoursShort": "tra {{count}}h",
+    "inDaysShort": "tra {{count}}g",
+    "minutesAgo_one": "{{count}} minuto fa",
+    "minutesAgo_other": "{{count}} minuti fa",
+    "inMinutes_one": "tra {{count}} minuto",
+    "inMinutes_other": "tra {{count}} minuti",
+    "hoursAgo_one": "{{count}} ora fa",
+    "hoursAgo_other": "{{count}} ore fa",
+    "inHours_one": "tra {{count}} ora",
+    "inHours_other": "tra {{count}} ore",
+    "daysAgo_one": "{{count}} giorno fa",
+    "daysAgo_other": "{{count}} giorni fa",
+    "inDays_one": "tra {{count}} giorno",
+    "inDays_other": "tra {{count}} giorni"
   },
   "help": {
     "loadFailed": "Impossibile caricare la guida. Riconnettiti, salva le modifiche e ricarica la pagina.",
     "loading": "Caricamento della guida…",
     "confirmReload": "Ricaricare questa pagina? Le modifiche non salvate potrebbero andare perse.",
     "reload": "Ricarica pagina"
+  },
+  "back": "Indietro",
+  "clear": "Cancella",
+  "disabled": "Disabilitato",
+  "enabled": "Abilitato",
+  "no": "No",
+  "yes": "Sì",
+  "pagination": {
+    "itemsPerPage": "{{count}} / pagina"
   }
 }

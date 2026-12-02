@@ -1,4 +1,9 @@
 {
+  "catalogPage": "Page {{page}}",
+  "evaluationPages": "Evaluation pages",
+  "datasetPages": "Dataset pages",
+  "emptyEvaluationPage": "No evaluations on this page.",
+  "emptyDatasetPage": "No datasets on this page.",
   "title": "Evaluations playground",
   "recoveryPermissionMessage": "Use an account with access to Evaluations API.",
   "subtitle": "Define evaluations against your tldw server and inspect recent runs.",
@@ -124,6 +129,7 @@
   "webhooksEmpty": "No webhooks registered yet.",
   "webhookSecretTitle": "Secret",
   "idempotencyKeyLabel": "Idempotency key",
+  "copyRecordId": "Copy ID {{id}}",
   "runLabel": "Run {{id}}",
   "emptyConnectTitle": "Connect to use Evaluations",
   "emptyConnectDescription": "To create and run evaluations, first connect to your tldw server.",

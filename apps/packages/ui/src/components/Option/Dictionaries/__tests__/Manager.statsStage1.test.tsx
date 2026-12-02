@@ -1,7 +1,7 @@
 import { dictionaryOwnerFixture, dictionarySnapshotFixture, scopedDictionaryQueryFixture, scopedDictionaryQueryClientFixture, selectDictionaryChatFixture } from "./dictionary-owner.fixture"
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DictionariesManager } from "../Manager"
 
@@ -54,7 +54,7 @@ const {
     initialize: vi.fn(async () => undefined),
     listDictionaries: vi.fn(async () => ({ dictionaries: [] })),
     dictionaryStatistics: vi.fn(async () => ({})),
-    dictionaryActivity: vi.fn(async () => ({ events: [], total: 0 }))
+    dictionaryActivity: vi.fn(async (): Promise<{ events: { id: number; original_text_preview: string }[]; total: number }> => ({ events: [], total: 0 }))
   }
 }))
 
@@ -148,6 +148,7 @@ const makeUseMutationResult = () => ({
 describe("DictionariesManager statistics stage-1 coverage", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    tldwClientMock.dictionaryActivity.mockReset().mockResolvedValue({ events: [], total: 0 })
 
     useQueryClientMock.mockReturnValue({
       invalidateQueries: vi.fn(),
@@ -282,6 +283,77 @@ describe("DictionariesManager statistics stage-1 coverage", () => {
     expect(screen.getByText(/Regex pattern overlaps with a literal pattern/i)).toBeInTheDocument()
   }, 60000)
 
+  it("keeps successful stats and retries the first failed activity page by keyboard", async () => {
+    const user = userEvent.setup()
+    tldwClientMock.dictionaryStatistics.mockResolvedValueOnce({ dictionary_id: 88, total_entries: 4 })
+    tldwClientMock.dictionaryActivity
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ events: [{ id: 1, original_text_preview: "restored history" }], total: 1 })
+
+    render(<DictionariesManager />)
+    const opener = screen.getByRole("button", { name: "View statistics for Medical Terms" })
+    opener.focus()
+    await user.keyboard("{Enter}")
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load activity")
+    expect(screen.getByText("Total Entries")).toBeInTheDocument()
+    expect(screen.queryByText("No transformation activity recorded yet.")).not.toBeInTheDocument()
+    const retry = screen.getByRole("button", { name: "Retry" })
+    retry.focus()
+    await user.keyboard("{Enter}")
+
+    expect(await screen.findByText("restored history")).toBeInTheDocument()
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(tldwClientMock.dictionaryStatistics).toHaveBeenCalledTimes(1)
+    expect(tldwClientMock.dictionaryActivity.mock.calls).toEqual([
+      [88, { limit: 10, offset: 0 }], [88, { limit: 10, offset: 0 }],
+    ])
+  })
+
+  it("retains activity rows after a later page fails and retries that offset", async () => {
+    const user = userEvent.setup()
+    tldwClientMock.dictionaryStatistics.mockResolvedValueOnce({ dictionary_id: 88, total_entries: 4 })
+    tldwClientMock.dictionaryActivity
+      .mockResolvedValueOnce({ events: [{ id: 1, original_text_preview: "first event" }], total: 11 })
+      .mockRejectedValueOnce(new Error("later page unavailable"))
+      .mockResolvedValueOnce({ events: [{ id: 11, original_text_preview: "last event" }], total: 11 })
+
+    render(<DictionariesManager />)
+    await user.click(screen.getByRole("button", { name: "View statistics for Medical Terms" }))
+    const next = await screen.findByRole("button", { name: "Next" })
+    await user.click(next)
+    expect(await screen.findByRole("alert")).toHaveTextContent("later page unavailable")
+    expect(screen.getByText("first event")).toBeInTheDocument()
+    await user.click(next)
+    expect(await screen.findByText("last event")).toBeInTheDocument()
+    expect(screen.queryByText("first event")).not.toBeInTheDocument()
+    expect(tldwClientMock.dictionaryActivity.mock.calls).toEqual([
+      [88, { limit: 10, offset: 0 }], [88, { limit: 10, offset: 10 }], [88, { limit: 10, offset: 10 }],
+    ])
+  })
+
+  it("keeps the newer statistics selection when an earlier row request resolves last", async () => {
+    const user = userEvent.setup()
+    const first = { id: 88, name: "Earlier dictionary", entry_count: 1 }
+    const second = { id: 89, name: "Selected dictionary", entry_count: 4 }
+    useQueryMock.mockImplementation((options) => makeUseQueryResult({
+      data: options.queryKey?.[0] === "tldw:listDictionaries" ? [first, second] : undefined,
+    }))
+    let finishEarlier: (stats: object) => void
+    tldwClientMock.dictionaryStatistics
+      .mockImplementationOnce(() => new Promise((resolve) => { finishEarlier = resolve }))
+      .mockResolvedValueOnce({ dictionary_id: second.id, name: second.name, total_entries: 4 })
+
+    render(<DictionariesManager />)
+    await user.click(screen.getByRole("button", { name: "View statistics for Earlier dictionary" }))
+    await user.click(screen.getByRole("button", { name: "View statistics for Selected dictionary" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByText(second.name)).toBeInTheDocument()
+    await act(async () => { finishEarlier({ dictionary_id: first.id, name: first.name }) })
+    expect(dialog.getByText(second.name)).toBeInTheDocument()
+    expect(dialog.queryByText(first.name)).not.toBeInTheDocument()
+  })
+
   it("shows null-safe fallbacks for optional statistics fields", async () => {
     const user = userEvent.setup()
 
@@ -334,5 +406,7 @@ describe("DictionariesManager statistics stage-1 coverage", () => {
     expect(screen.getByText("0.00")).toBeInTheDocument()
 
     expect(screen.getByText("No potential conflicts detected.")).toBeInTheDocument()
+    expect(screen.getByText("No transformation activity recorded yet.")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
   }, 60000)
 })

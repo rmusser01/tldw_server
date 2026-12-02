@@ -118,11 +118,16 @@ describe("ActiveSessionsSettings", () => {
     expect(screen.queryByText("Your account is unlocked")).toBeNull()
   })
 
-  it("shows the take-back notice with the authenticator sentence", async () => {
+  it("shows the take-back notice saying two-factor authentication was turned off", async () => {
     sessionStorage.setItem("tldw:unlock-landing", landing("taken_back"))
     await renderPage()
     expect(await screen.findByText(/the password set before the take-back no longer works/)).toBeInTheDocument()
-    expect(screen.getByText(/an authenticator code you never set up/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /If two-factor authentication was on, it was turned off, because the authenticator may not have been yours\./
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/an authenticator code you never set up/)).toBeNull()
     expect(
       screen.getByText(/What the take-back paused or removed is listed in your notifications\./)
     ).toBeInTheDocument()

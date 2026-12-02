@@ -663,8 +663,26 @@ class TestGetRunAudioEndpoint:
         }
 
     @pytest.mark.asyncio
-    async def test_missing_workflows_db_returns_queued_scheduler_task(self):
-        """Missing Workflows DB should still report queued scheduler task status."""
+    @pytest.mark.parametrize(
+        ("stats", "task_status", "expected"),
+        [
+            ({"audio_briefing_task_id": "task_queued"}, "queued", {"status": "queued", "queue_name": "workflows"}),
+            # What a skipped audio briefing of a locked owner leaves on the run (TASK-15852): the Scheduler task
+            # completed as skipped, no Workflow run exists, and the endpoint answers from the run's own stats.
+            (
+                {
+                    "audio_briefing_task_id": "task_skipped",
+                    "audio_request_id": "wla_skip",
+                    "audio": {"status": "failed", "fallback_reason": "owner_blocked", "audio_request_id": "wla_skip"},
+                },
+                "completed",
+                {"status": "failed", "fallback_reason": "owner_blocked"},
+            ),
+        ],
+        ids=["queued-task", "skipped-owner-blocked"],
+    )
+    async def test_missing_workflows_db_returns_queued_scheduler_task(self, stats, task_status, expected):
+        """Missing Workflows DB should still report the scheduler task's status, or the run's mirrored audio."""
         from tldw_Server_API.app.api.v1.endpoints.watchlists import get_run_audio
 
         run = SimpleNamespace(
@@ -673,7 +691,7 @@ class TestGetRunAudioEndpoint:
             status="completed",
             started_at=None,
             finished_at=None,
-            stats_json=json.dumps({"audio_briefing_task_id": "task_queued"}),
+            stats_json=json.dumps(stats),
             error_msg=None,
         )
         db = MagicMock()
@@ -683,8 +701,8 @@ class TestGetRunAudioEndpoint:
         user.role = "admin"
 
         scheduler_task = SimpleNamespace(
-            id="task_queued",
-            status="queued",
+            id=stats["audio_briefing_task_id"],
+            status=task_status,
             queue_name="workflows",
             error=None,
         )
@@ -709,9 +727,8 @@ class TestGetRunAudioEndpoint:
             result = await get_run_audio(run_id=1, target_user_id=None, current_user=user, db=db)
 
         assert result["run_id"] == 1
-        assert result["task_id"] == "task_queued"
-        assert result["status"] == "queued"
-        assert result["queue_name"] == "workflows"
+        assert result["task_id"] == stats["audio_briefing_task_id"]
+        assert {key: result[key] for key in expected} == expected
         assert result["audio_uri"] is None
         assert result["download_url"] is None
 

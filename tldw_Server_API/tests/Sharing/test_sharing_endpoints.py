@@ -544,10 +544,20 @@ def mock_repo(repo, tmp_path):
 
     shared_audit_path = tmp_path / "audit_shared.db"
 
+    class _LiveWorkspaces:
+        @staticmethod
+        def get_workspace(workspace_id):
+            return {"id": workspace_id, "archived": False, "deleted": False}
+
+    _LiveWorkspaces.workspace_store = _LiveWorkspaces
+
+    async def _owner_db(_owner_user_id):
+        return _LiveWorkspaces
+
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
-         patch("tldw_Server_API.app.api.v1.endpoints.sharing._require_live_import_source", _noop_verify), \
+         patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._validate_user_has_share_access", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_token_service") as mock_ts, \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_prototype_repo", return_value=_PrototypeRepoStub()), \

@@ -75,4 +75,13 @@ describe("WatchlistSwitcher", () => {
     open({ watchlists: [lists[0]] })
     expect(screen.queryByText("All watchlists")).not.toBeInTheDocument()
   })
+
+  it("keeps All watchlists available on a one-row final page without reporting partial totals", () => {
+    const { onSelect } = open({ watchlists: [lists[0]], hasOtherPages: true })
+    const all = row("All watchlists")
+    expect(within(all).queryByText(/unread|problems/)).not.toBeInTheDocument()
+    expect(within(row("News")).getByText("12 unread")).toBeInTheDocument()
+    fireEvent.click(all)
+    expect(onSelect).toHaveBeenLastCalledWith("all")
+  })
 })

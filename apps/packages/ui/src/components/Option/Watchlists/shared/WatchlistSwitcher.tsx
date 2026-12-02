@@ -8,6 +8,7 @@ export type WatchlistChoice = number | "all"
 
 interface WatchlistSwitcherProps {
   watchlists: WatchlistContainer[]
+  hasOtherPages?: boolean
   value: WatchlistChoice | null
   onSelect: (choice: WatchlistChoice) => void
   /** Called when the list opens, so its counts can be refreshed. */
@@ -22,7 +23,7 @@ export const countProblems = (summary: WatchlistSummary): number =>
 const toCounts = (summary: WatchlistSummary | null | undefined): Counts | null =>
   summary ? { unread: summary.unread, problems: countProblems(summary) } : null
 
-export const WatchlistSwitcher: React.FC<WatchlistSwitcherProps> = ({ watchlists, value, onSelect, onOpen }) => {
+export const WatchlistSwitcher: React.FC<WatchlistSwitcherProps> = ({ watchlists, hasOtherPages = false, value, onSelect, onOpen }) => {
   const { t } = useTranslation(["watchlists"])
 
   const known = watchlists.map((watchlist) => toCounts(watchlist.summary)).filter((counts) => counts !== null)
@@ -31,11 +32,11 @@ export const WatchlistSwitcher: React.FC<WatchlistSwitcherProps> = ({ watchlists
     { unread: 0, problems: 0 }
   )
   const options = [
-    ...(watchlists.length > 1
+    ...(hasOtherPages || watchlists.length > 1
       ? [{
           value: "all" as WatchlistChoice,
           label: t("watchlists:containers.all", "All watchlists"),
-          counts: known.length > 0 ? total : null
+          counts: !hasOtherPages && known.length > 0 ? total : null
         }]
       : []),
     ...watchlists.map((watchlist) => ({

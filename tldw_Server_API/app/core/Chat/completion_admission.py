@@ -444,9 +444,12 @@ async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -
 
 
 async def admit_chat_completion_request(state: ChatCompletionCall, deps: Any) -> None:
-    """Admission A3: apply slash commands, revalidate the injected request, then take the rate-limit slot."""
-    await _apply_chat_slash_command(state, deps)
+    """Validate client text and account for the full prompt in the rate limiter."""
+    if state.media_analysis_id is None:
+        await _apply_chat_slash_command(state, deps)
     await _revalidate_injected_request(state, deps)
+    if state.media_analysis_id is not None:
+        await deps._prepare_saved_media_analysis(state)
     await _admit_chat_rate_limits(state, deps)
 
 
