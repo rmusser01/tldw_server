@@ -19,6 +19,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_sqlite_document_workspace_schema,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
+    EmailSearchIndexError,
+    sqlite_email_fts_current,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
     apply_sqlite_core_media_schema,
 )
@@ -176,7 +180,7 @@ def ensure_sqlite_post_core_structures(
 # declared current. The version check below is still performed on every
 # construction; only the redundant re-creation of known-present structures is
 # skipped once it has succeeded for a given database.
-_VERIFIED_SCHEMAS: dict[str, tuple[str, int, int, int, int]] = {}
+_VERIFIED_SCHEMAS: dict[str, tuple[str, int, int, int, int, int]] = {}
 _VERIFIED_SCHEMAS_LOCK = threading.Lock()
 
 
@@ -228,13 +232,15 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
         )
 
         if current_db_version == target_version:
-            verification_key = _schema_verification_key(db, target_version)
-            if (
-                verification_key is not None
-                and _VERIFIED_SCHEMAS.get(verification_key[0]) == verification_key
-            ):
-                # Structures already verified for this database in this process.
-                return
+            file_key = _schema_verification_key(db, target_version)
+            verification_key = None
+            if file_key is not None:
+                # A backup restored into WAL can change the schema without touching
+                # the main file's inode or ctime. SQLite advances its schema cookie.
+                schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                verification_key = (*file_key, schema_cookie)
+                if _VERIFIED_SCHEMAS.get(verification_key[0]) == verification_key:
+                    return
 
             logging.debug("Database schema is up to date.")
             try:
@@ -243,6 +249,9 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
                 conn.executescript(db._TTS_HISTORY_TABLE_SQL)
                 ensure_sqlite_post_core_structures(db, conn)
                 logging.debug("Verified FTS tables and visibility columns exist.")
+            except EmailSearchIndexError:
+                # Serving a historical index would return matches for removed text.
+                raise
             except (sqlite3.Error, DatabaseError) as bootstrap_err:
                 logging.warning(
                     "Could not verify/create FTS tables on already correct schema version: {}",
@@ -250,7 +259,12 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
                 )
             else:
                 # Only remember verifications that actually completed.
-                if verification_key is not None:
+                if file_key is not None and verification_key is not None:
+                    # Bootstrap itself can advance the cookie. Confirm the index
+                    # still exists before remembering the newer schema.
+                    final_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    if final_cookie != schema_cookie and sqlite_email_fts_current(conn):
+                        verification_key = (*file_key, final_cookie)
                     with _VERIFIED_SCHEMAS_LOCK:
                         # Retain only the latest verified state for each path.
                         _VERIFIED_SCHEMAS[verification_key[0]] = verification_key

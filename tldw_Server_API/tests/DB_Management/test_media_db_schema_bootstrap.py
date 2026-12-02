@@ -1,8 +1,10 @@
 import importlib
 import sqlite3
 import uuid
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -1818,69 +1820,37 @@ def test_fts_structures_ensure_postgres_fts_creates_core_tables_and_tolerates_ch
 
 
 @pytest.mark.unit
-def test_email_schema_structures_ensure_sqlite_email_schema_executes_scripts_in_order_and_rebuilds_only_for_new_fts() -> None:
-    module_name = "tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures"
+def test_two_sqlite_email_schema_openers_rebuild_a_missing_index_once(tmp_path) -> None:
+    path = tmp_path / "mail.db"
+    db = MediaDatabase(str(path), client_id="42")
     try:
-        email_schema_structures_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package email schema helper module: {exc}")
+        db.get_connection().execute("DROP TABLE email_fts")
+        db.get_connection().execute("DROP INDEX idx_email_message_count_cover")
+    finally:
+        db.close_connection()
+    contenders = Barrier(2)
 
-    class FakeCursor:
-        def __init__(self, exists: bool) -> None:
-            self._exists = exists
+    def repair():
+        statements = []
 
-        def fetchone(self):
-            return (1,) if self._exists else None
+        def trace(statement):
+            statements.append(statement)
+            if statement == "BEGIN IMMEDIATE":
+                contenders.wait(timeout=5)
 
-    class FakeConn:
-        def __init__(self, *, fts_exists: bool) -> None:
-            self.fts_exists = fts_exists
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
+        with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+            conn.set_trace_callback(trace)
+            db._ensure_sqlite_email_schema(conn)
+            conn.set_trace_callback(None)
+            conn.execute("INSERT INTO email_fts(email_fts,rank) VALUES ('integrity-check',1)")
+            assert conn.execute("PRAGMA index_info(idx_email_message_count_cover)").fetchall()  # nosec B101
+        return statements
 
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query.startswith("SELECT 1 FROM sqlite_master"):
-                return FakeCursor(self.fts_exists)
-            return None
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    db = SimpleNamespace(
-        _EMAIL_SCHEMA_SQL="email schema sql",
-        _EMAIL_INDICES_SQL="email indexes sql",
-        _EMAIL_SQLITE_FTS_SQL="email fts sql",
-    )
-    missing_fts_conn = FakeConn(fts_exists=False)
-    existing_fts_conn = FakeConn(fts_exists=True)
-
-    email_schema_structures_module.ensure_sqlite_email_schema(db, missing_fts_conn)
-    email_schema_structures_module.ensure_sqlite_email_schema(db, existing_fts_conn)
-
-    assert missing_fts_conn.scripts == [
-        "email schema sql",
-        "email indexes sql",
-        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
-        "email fts sql",
-    ]
-    assert existing_fts_conn.scripts == [
-        "email schema sql",
-        "email indexes sql",
-        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
-        "email fts sql",
-    ]
-    assert missing_fts_conn.queries == [
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
-        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
-        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
-        "INSERT INTO email_fts(email_fts) VALUES ('rebuild')",
-    ]
-    assert existing_fts_conn.queries == [
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
-        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
-        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
-    ]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        repairs = [executor.submit(repair) for _ in range(2)]
+        statements = [sql for repair_result in repairs for sql in repair_result.result(timeout=10)]
+    assert statements.count("BEGIN IMMEDIATE") == 2  # nosec B101
+    assert statements.count("INSERT INTO email_fts(email_fts) VALUES ('rebuild')") == 1  # nosec B101
 
 
 @pytest.mark.unit
