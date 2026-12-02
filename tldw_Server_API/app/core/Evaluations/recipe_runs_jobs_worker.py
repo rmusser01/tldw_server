@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import contextlib
 import json
 import os
@@ -400,6 +401,8 @@ async def _run_unified_rag_request(
         enable_post_verification=False,
         adaptive_hybrid_weights=False,
         track_cost=False,
+        enable_cache=False,
+        evaluation_fixed_base=payload.get("evaluation_corpus_index") is None,
     )
     return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
 
@@ -427,39 +430,35 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
 
 def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
     metadata = doc.get("metadata") or {}
-    source = str(
-        doc.get("source")
-        or metadata.get("source")
-        or doc.get("sql_target_id")
-        or metadata.get("sql_target_id")
-        or ""
-    ).strip()
-    media_id = doc.get("media_id")
-    if media_id is None:
-        media_id = metadata.get("media_id")
-    note_id = doc.get("note_id")
-    if note_id is None:
-        note_id = metadata.get("note_id")
-    record_id = doc.get("record_id")
-    if record_id is None:
-        record_id = metadata.get("record_id")
-    chunk_id = doc.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = metadata.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = doc.get("id")
+
+    def field(*aliases: str) -> Any:
+        for alias in aliases:
+            value = doc.get(alias)
+            if value is None:
+                value = metadata.get(alias)
+            if value is not None:
+                return value
+        return None
+
+    source = str(field("source", "sql_target_id") or "").strip()
+    if source == "notes_db":
+        source = "notes"
+    media_id, note_id = field("media_id"), field("note_id")
+    if not source:
+        if media_id is not None and note_id is None:
+            source = "media_db"
+        elif note_id is not None and media_id is None:
+            source = "notes"
+    record_id = field("record_id", "source_id")
+    if source == "media_db" and media_id is None:
+        media_id = record_id
+    if source == "notes" and note_id is None:
+        note_id = record_id
     if record_id is None:
         record_id = media_id if media_id is not None else note_id
-    start = doc.get("start")
-    if start is None:
-        start = metadata.get("start")
-    if start is None:
-        start = metadata.get("chunk_start")
-    end = doc.get("end")
-    if end is None:
-        end = metadata.get("end")
-    if end is None:
-        end = metadata.get("chunk_end")
+    chunk_id = field("chunk_id", "id")
+    start = field("start", "chunk_start", "start_char")
+    end = field("end", "chunk_end", "end_char")
     return {
         "source": source,
         "media_id": str(media_id).strip() if media_id is not None else None,
@@ -873,6 +872,20 @@ def _execute_rag_retrieval_tuning_recipe_run(
     user_id: str | None,
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
+    with ExitStack() as cleanup:
+        return _score_retrieval_tuning(
+            record=record, db=db, user_id=user_id, service=service, cleanup=cleanup,
+        )
+
+
+def _score_retrieval_tuning(
+    *,
+    record: Any,
+    db: EvaluationsDatabase,
+    user_id: str | None,
+    service: RecipeRunsService | Any,
+    cleanup: ExitStack,
+) -> dict[str, Any]:
     dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
     dataset, review_sample = _bind_retrieval_reviews(record, dataset)
     unlabeled = record.metadata.get("dataset_mode") == "unlabeled"
@@ -884,6 +897,8 @@ def _execute_rag_retrieval_tuning_recipe_run(
     if not candidates:
         raise ValueError("RAG retrieval tuning run_config.candidates must be populated before execution.")
 
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_indexes import CandidateIndexes
+
     dataset_content_hash = str(record.dataset_content_hash or record.metadata.get("dataset_content_hash") or "").strip()
     owner_user_id = str(user_id or record.metadata.get("owner_user_id") or "").strip()
     index_plans = recipe.plan_candidate_indexes(
@@ -894,6 +909,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
     )
 
     candidate_results: list[dict[str, Any]] = []
+    indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
         candidate_id: serialize_index_plan(plan)
         for candidate_id, plan in index_plans.items()
@@ -901,6 +917,17 @@ def _execute_rag_retrieval_tuning_recipe_run(
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
+        candidate_index = indexes.resolve(plan, candidate)
+        serialized_index_plans[candidate_id].update(
+            storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
+            source_modes={
+                source: "empty_selection" if source not in indexes.scope["sources"]
+                else "lexical" if candidate_index is None and source == "notes"
+                else candidate["retrieval_config"]["search_mode"]
+                for source in corpus_scope["sources"]
+            },
+            materialized_chunks=None if candidate_index is None else candidate_index.chunk_count,
+        )
         query_results: list[dict[str, Any]] = []
         candidate_latency_values: list[float] = []
         for index, sample in enumerate(dataset):
@@ -908,17 +935,22 @@ def _execute_rag_retrieval_tuning_recipe_run(
             sample_id = _extract_rag_sample_id(sample, index)
             request = recipe.build_unified_rag_request(
                 query=query,
-                corpus_scope=corpus_scope,
+                corpus_scope=indexes.scope if indexes.scope["sources"] else corpus_scope,
                 candidate=candidate,
-                index_key=plan.index_key,
+                index_key=plan.index_key if candidate_index is not None else None,
             )
             started = time.perf_counter()
             response_payload = asyncio.run(
                 _run_unified_rag_request(
-                    request=request,
+                    request=request if candidate_index is None else {
+                        **request.model_dump(exclude_none=True),
+                        "evaluation_corpus_index": candidate_index,
+                    },
                     user_id=owner_user_id or None,
                 )
             )
+            if response_payload.get("errors") or response_payload.get("error"):
+                raise ValueError("Retrieval tuning could not read the selected candidate index")
             latency_ms = (time.perf_counter() - started) * 1000.0
             candidate_latency_values.append(latency_ms)
             if unlabeled and index not in reviewed_indices:
