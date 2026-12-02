@@ -17,14 +17,14 @@ references:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Repair verified historical-to-current task references in the ADR work stream, using Git rename evidence rather than title guesses. Preserve accepted rationale and explicitly record unresolved historical identities.
+Record the ten verified historical task renames from PR #3021 and preserve the original reconciliation evidence under a fresh ID.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Record provenance-backed mappings and unresolved or ambiguous historical identities.
-- [x] #2 Repair active inventory pointers and add dated reference metadata to affected accepted ADRs without rewriting rationale.
-- [x] #3 Verify current task targets, Markdown links, and published mirrors.
+- [x] #1 Preserve the ten Git-verified mappings and the original unresolved or ambiguous observations.
+- [x] #2 Use one linked ledger with an identical published copy.
+- [x] #3 Record rename and target verification.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,6 +36,10 @@ Repair verified historical-to-current task references in the ADR work stream, us
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+### Original PR #3021 evidence
+
+The following history describes the original proposal. Its task and ADR numbers and reported patch size belong to that proposal.
+
 ADR check: no new ADR required; this corrects references under ADR-001/ADR-002 without changing a durable decision. Human approved bounded design in this task conversation.
 
 Implementation: recorded ten R099 Git renames, corrected current inventory pointers, and added dated metadata to 24 ADRs. A read-only verifier confirmed original ADR contents are unchanged after removing the new metadata note, current task frontmatter/title and rename provenance match, and 90 local Markdown links resolve. Unmapped early task identities and five duplicate current IDs remain explicit rather than guessed.
@@ -54,12 +58,18 @@ PR: https://github.com/rmusser01/tldw_server/pull/3021. Requested integration: p
 Recovered from PR #3021 under TASK-15913. The original ID was subsequently assigned to unrelated work; its original notes and evidence remain historical.
 The compact replacement preserves the task-identity reconciliation centrally and links the original PR, instead of editing each historical ADR body.
 Replacement carries all ten pinned Git rename mappings and the original unresolved/ambiguous observations in one ledger, along with matching published copies. ADR required: no for reference metadata.
+
+**Original final summary:** Reconciled ten verified task renames and corrected active inventory references. Added dated task identity metadata to 24 ADRs without changing their original content, documented unresolved/colliding identities, and synchronized published copies.
+
+### Verification of this replacement
+
+All ten pinned Git rename mappings and current task targets were checked. The canonical and published copies match. Representative SQLite persistence tests passed; the PostgreSQL representation and fallback claims were checked against source. Bandit has no Python scope. The maintainer waived the human Change summary.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Reconciled ten verified task renames and corrected active inventory references. Added dated task identity metadata to 24 ADRs without changing their original content, documented unresolved/colliding identities, and synchronized published copies.
+Preserved ten Git-verified task renames and the historical unresolved and ambiguous observations in one linked ledger, with an identical published copy.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

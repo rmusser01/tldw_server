@@ -17,14 +17,14 @@ references:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Backfill the approved current EvaluationsDatabase persistence boundary for INV-009 and INV-012: SQLite/PostgreSQL support with JSON TEXT/JSONB and normalized reads. No runtime changes or broad isolation/migration guarantees.
+Preserve the approved SQLite/PostgreSQL Evaluations persistence decision from PR #3021 under a free ADR number, with current source and historical provenance.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Add one accepted implementation-backed ADR with alternatives, evidence, path overrides, and fallback caveats.
-- [x] #2 Link covering ADR from the index, inventories, historical Evaluations design, and module README while keeping INV-014 separate.
-- [x] #3 Verify source/published consistency and focused tests; record applicable skips.
+- [x] #1 Preserve the approved persistence boundary and all limitations under ADR-120 with provenance.
+- [x] #2 Cross-link ADR-120 from the index and the relevant June and September inventories.
+- [x] #3 Verify the current SQLite/JSONB boundary and check the published mirrors.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,6 +36,10 @@ Backfill the approved current EvaluationsDatabase persistence boundary for INV-0
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+### Original PR #3021 evidence
+
+The following history describes the original proposal. Its task and ADR numbers and reported patch size belong to that proposal.
+
 ADR check: yes; ADR-048 covers EvaluationsDatabase backend-aware persistence and representation, complementing ADR-020 without extending its guarantees. Human approved the bounded decision and documentation scope in this task conversation.
 
 Implementation: ADR-048 records current EvaluationsDatabase SQLite/PostgreSQL storage and JSON TEXT/JSONB normalization, with path overrides, known resolver fallbacks, and non-lossless scalar caveats. Index, both inventories, historical confirmation audit/design, and module README now link the covering decision; INV-014 remains separate. Focused existing SQLite smoke, unified fallback, and migration/CRUD tests passed (3 tests); no runtime code changed.
@@ -54,12 +58,18 @@ PR: https://github.com/rmusser01/tldw_server/pull/3021. Requested integration: p
 Recovered from PR #3021 under TASK-15914. The original ID was subsequently assigned to unrelated work; its original notes and evidence remain historical.
 The compact replacement preserves the task-identity reconciliation centrally and links the original PR, instead of editing each historical ADR body.
 On current dev, verified the existing backend resolver, SQLite TEXT and PostgreSQL JSONB schemas, converted primary CRUD, and raw unified reads. Recovered the previously approved decision under ADR-120 after checking current dev and open PRs. The maintainer waived the human Change summary.
+
+**Original final summary:** Added ADR-048 for backend-aware Evaluations persistence and DB-owned JSON normalization. Updated index, inventories, historical design/audit, module README, and published mirrors. INV-009/INV-012 now have a covering accepted record; no runtime behavior changed.
+
+### Verification of this replacement
+
+All ten pinned Git rename mappings and current task targets were checked. The canonical and published copies match. Representative SQLite persistence tests passed; the PostgreSQL representation and fallback claims were checked against source. Bandit has no Python scope. The maintainer waived the human Change summary.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added ADR-048 for backend-aware Evaluations persistence and DB-owned JSON normalization. Updated index, inventories, historical design/audit, module README, and published mirrors. INV-009/INV-012 now have a covering accepted record; no runtime behavior changed.
+Recovered the original backend-aware Evaluations persistence decision as ADR-120. Reverified current boundaries and preserved all caveats, including raw unified reads.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
