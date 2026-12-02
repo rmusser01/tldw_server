@@ -7181,7 +7181,7 @@ async def create_output(
                 "id": getattr(it, "id", None),
                 "title": getattr(it, "title", None),
                 "summary": getattr(it, "summary", None),
-                "content": getattr(it, "summary", None) or getattr(it, "title", ""),
+                "content": getattr(it, "content", None),
             }
             for it in items
         ]
