@@ -674,6 +674,16 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_attempts",
 )
 
+# These indexes also mark the completed historical column upgrades on an in-place SQLite restore.
+_COLLECTIONS_MIGRATED_INDEXES = {
+    "idx_file_artifacts_export_status": ("file_artifacts", "export_status"),
+    "idx_file_artifacts_retention_until": ("file_artifacts", "retention_until"),
+    "idx_file_artifacts_deleted_at": ("file_artifacts", "deleted_at"),
+    "idx_file_artifacts_export_expires_at": ("file_artifacts", "export_expires_at"),
+    "idx_content_items_job": ("content_items", "job_id"),
+    "idx_content_items_run": ("content_items", "run_id"),
+}
+
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
@@ -953,8 +963,6 @@ POSTGRES_CONTENT_DDL = """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_content_items_user_hash ON content_items(user_id, content_hash) WHERE content_hash IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_content_items_user_updated ON content_items(user_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_content_items_user_domain ON content_items(user_id, domain);
-            CREATE INDEX IF NOT EXISTS idx_content_items_job ON content_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_content_items_run ON content_items(run_id);
 
             CREATE TABLE IF NOT EXISTS media_collections (
                 id BIGSERIAL PRIMARY KEY,
@@ -1106,8 +1114,6 @@ SQLITE_CONTENT_DDL = """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_content_items_user_hash ON content_items(user_id, content_hash) WHERE content_hash IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_content_items_user_updated ON content_items(user_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_content_items_user_domain ON content_items(user_id, domain);
-            CREATE INDEX IF NOT EXISTS idx_content_items_job ON content_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_content_items_run ON content_items(run_id);
 
             CREATE TABLE IF NOT EXISTS media_collections (
                 id INTEGER PRIMARY KEY,
@@ -1430,15 +1436,15 @@ class CollectionsDatabase:
         logs them and rebuilds.
         """
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
-            _COLLECTIONS_REQUIRED_TABLES,
+            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
+            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
+            (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1997,10 +2003,6 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_status ON file_artifacts(export_status);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id BIGSERIAL PRIMARY KEY,
@@ -2406,10 +2408,6 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_status ON file_artifacts(export_status);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id INTEGER PRIMARY KEY,
@@ -2955,13 +2953,14 @@ class CollectionsDatabase:
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Collections FTS unavailable: {e}")
                 fts_available = False
-        # Backfill columns for prior installs if table existed
+        # Use the same ID width as a newly created content table on each backend.
+        id_type = "BIGINT" if self.backend.backend_type == BackendType.POSTGRESQL else "INTEGER"
         _backfill_columns: dict[str, str] = {
             "origin_type": "TEXT",
-            "origin_id": "INTEGER",
-            "job_id": "INTEGER",
-            "run_id": "INTEGER",
-            "source_id": "INTEGER",
+            "origin_id": id_type,
+            "job_id": id_type,
+            "run_id": id_type,
+            "source_id": id_type,
             "read_at": "TEXT",
             "notes": "TEXT",
         }
@@ -2975,6 +2974,13 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: content_items.{} already exists or skipped", column)
                 else:
                     raise
+        # Older tables can predate these columns. Build the same indexes for fresh and upgraded installs.
+        self.backend.create_tables(
+            "\n".join(
+                f"CREATE INDEX IF NOT EXISTS {name} ON {table}({column});"
+                for name, (table, column) in _COLLECTIONS_MIGRATED_INDEXES.items()
+            )
+        )
         # Backfill user_notifications columns
         notif_columns: set[str] = set()
         if self.backend.table_exists("user_notifications"):
