@@ -99,6 +99,11 @@ Use a retained entry ID to restore or archive a revision, including entries olde
 than the history page you are viewing. Restoring a state document from a
 character’s memory list updates that Persona’s current revision as well.
 
+State revision timestamps use UTC. Creation timestamps can end in `+00:00`
+and archival timestamps can end in `Z`. Both denote the same offset. The
+Characters memory API also preserves timestamp strings from existing SQLite
+records. Parse timestamps before comparing them across stores.
+
 View state history:
 
 ```bash
