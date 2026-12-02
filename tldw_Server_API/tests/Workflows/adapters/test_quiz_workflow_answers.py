@@ -114,14 +114,33 @@ async def test_matching_questions_do_not_award_credit_for_empty_pairs(scoring):
 
 
 @pytest.mark.asyncio
-async def test_existing_scalar_question_values_remain_gradeable():
+@pytest.mark.parametrize("question_type", ["multi_select", "matching"])
+async def test_existing_scalar_question_values_remain_gradeable(question_type):
     result = await grade(
         {
-            "questions": [{"question_type": "multi_select", "correct_answer": "A,B"}],
+            "questions": [{"question_type": question_type, "correct_answer": "A,B"}],
             "answers": ["a,b"],
         }
     )
     assert result["score"] == 100  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoring", ["binary", "weighted", "partial"])
+@pytest.mark.parametrize(("question_type", "collection"), [("multi_select", ["A", "B"]), ("matching", {"a": "A"})])
+async def test_collection_answers_cannot_be_substituted_with_text(scoring, question_type, collection):
+    text = str(collection)
+    result = await grade(
+        {
+            "questions": [
+                {"question_type": question_type, "correct_answer": collection},
+                {"question_type": question_type, "correct_answer": text},
+            ],
+            "user_answers": [text, collection],
+            "scoring": scoring,
+        }
+    )
+    assert [row["points"] for row in result["results"]] == [0, 0]  # nosec B101
 
 
 @pytest.mark.asyncio
