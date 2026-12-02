@@ -104,6 +104,7 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
         max_results=state.retrieval_top_k,
         min_score=state.retrieval_min_score,
         require_existing_index=rcfg.runtime.evaluation_fixed_base,
+        hybrid_alpha=state.hybrid_alpha,
         use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
         use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
         include_metadata=True,

@@ -683,6 +683,7 @@ class RetrievalConfig:
     chunk_overlap: Optional[int] = None
     chunk_language: Optional[str] = None
     require_existing_index: bool = False
+    hybrid_alpha: float = 0.7
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -5218,6 +5219,7 @@ class MultiDatabaseRetriever:
                         retr,
                         retr.retrieve_hybrid,
                         query=query,
+                        **({"alpha": config.hybrid_alpha} if config.require_existing_index else {}),
                         index_namespace=index_namespace,
                         allowed_media_ids=allowed_media_ids,
                     )
