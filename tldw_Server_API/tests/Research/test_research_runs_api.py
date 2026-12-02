@@ -127,6 +127,82 @@ def test_late_cancel_acknowledgement_preserves_the_successor(tmp_path, monkeypat
     assert all(event.event_type != "terminal" for event in events)
 
 
+def test_cancellation_racing_the_initial_job_binding_settles_both_records(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    db = service._db_for_user("1")
+    run = db.create_session(
+        owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual", limits_json={}
+    )
+    db.compare_and_set_phase(
+        run, phase=run.phase, status=run.status, control_state=run.control_state,
+        active_job_id=None, phase_dispatch_json=new_phase_dispatch(run.phase),
+    )
+    get_owned = service._get_owned_session
+    claimed = []
+
+    def observe_then_bind(**kwargs):
+        observed = get_owned(**kwargs)
+        if not claimed:
+            other = ResearchService(research_db_path=tmp_path / "research.db", outputs_dir=tmp_path, job_manager=manager)
+            claimed.append(other.get_session(owner_user_id="1", session_id=run.id).active_job_id)
+        return observed
+
+    monkeypatch.setattr(service, "_get_owned_session", observe_then_bind)
+    with client:
+        response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+    assert response.json()["status"] == "cancelled"
+    assert manager.get_job(int(claimed[0]))["status"] == "cancelled"
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert sum(event.event_type == "terminal" for event in events) == 1
+
+
+@pytest.mark.parametrize("window", ["before_admission", "before_binding", "lost_ack"])
+def test_unbound_research_cancel_retires_only_its_admission(tmp_path, monkeypatch, window):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    create_job = manager.create_job
+    admitted = []
+
+    def admit(**kwargs):
+        run_id = kwargs["payload"]["session_id"]
+        if window == "before_admission":
+            service.cancel_run(owner_user_id="1", session_id=run_id)
+        job = create_job(**kwargs)
+        admitted.append((run_id, job["id"]))
+        if window == "lost_ack":
+            raise ConnectionError("Lost admission acknowledgement")
+        if window == "before_binding":
+            service.cancel_run(owner_user_id="1", session_id=run_id)
+        return job
+
+    monkeypatch.setattr(manager, "create_job", admit)
+    if window == "lost_ack":
+        with pytest.raises(ConnectionError):
+            service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+        service.cancel_run(owner_user_id="1", session_id=admitted[0][0])
+    else:
+        service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+    (run_id, job_id), = admitted
+    assert manager.get_job(job_id)["status"] == "cancelled"
+    with client:
+        assert client.get(f"/api/v1/research/runs/{run_id}").json()["status"] == "cancelled"
+    events = service._db_for_user("1").list_run_events_after(owner_user_id="1", session_id=run_id, after_id=0)
+    assert sum(event.event_type == "terminal" for event in events) == 1
+
+
+def test_claimed_research_job_keeps_its_lease_during_cooperative_cancel(tmp_path):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    run = service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+    job = manager.acquire_next_job(domain="research", queue="default", worker_id="working", lease_seconds=30)
+    with client:
+        cancelled = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+        assert cancelled.json()["control_state"] == "cancel_requested"
+    current = manager.get_job(job["id"])
+    assert (current["status"], current["lease_id"]) == ("processing", job["lease_id"])
+
+
 def test_research_runs_list_supports_status_offset_and_session_filter(tmp_path):
     client, service = _research_client(tmp_path)
     with client:
