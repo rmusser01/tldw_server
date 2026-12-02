@@ -34,6 +34,7 @@ Verified against remote dev at 1ad009d2569e55c710789e6ea85f9b8ec1c7d88b. The #16
 All 264 focused Notes, offline drafting, and guard tests passed. TypeScript and scoped ESLint passed. Bandit found zero Python files in the checked scope. Review confirmed the translated copy, polite atomic status markup, and separate permission-error handling.
 Captured the Notes outage banner before and after on the shared Notes route at 1440×900 and 390×844 in Chromium. The recovery card wraps on phone width with editor controls visible. The packaged Chrome extension showed the same notice during a local 503 response.
 Pull request https://github.com/rmusser01/tldw_server/pull/3685
+Independent review prompted a persistent polite status region for outage announcements. An integration regression checks the same node across a successful list load and a later network failure, with translated outage text and a separate quiet permission-error path. The offline drafting integration suite passed. No new ADR is needed for this existing accessibility pattern.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

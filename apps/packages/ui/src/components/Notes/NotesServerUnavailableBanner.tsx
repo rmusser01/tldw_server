@@ -1,4 +1,3 @@
-import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { RecoveryCallout } from '@/components/ui/state'
 
@@ -8,24 +7,37 @@ import { RecoveryCallout } from '@/components/ui/state'
  * The editor stays usable: saves that fail because the server is down keep
  * the draft on this device and send it once the server answers (NS-05).
  */
-const NotesServerUnavailableBanner: React.FC = () => {
+const NotesServerUnavailableBanner = ({ unavailable }: { unavailable: boolean }) => {
   const { t } = useTranslation(['option'])
+  const title = t('option:notesSearch.serverUnavailableTitle', {
+    defaultValue: 'Notes server unavailable'
+  })
+  const message = t('option:notesSearch.serverUnavailableDescription', {
+    defaultValue:
+      'You can keep writing. Your edits are kept on this device and saved when the server is back.'
+  })
+
   return (
-    <RecoveryCallout
-      state="degraded"
-      className="mb-3 border-border p-3"
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      data-testid="notes-server-unavailable-banner"
-      title={t('option:notesSearch.serverUnavailableTitle', {
-        defaultValue: 'Notes server unavailable'
-      })}
-      message={t('option:notesSearch.serverUnavailableDescription', {
-        defaultValue:
-          'You can keep writing. Your edits are kept on this device and saved when the server is back.'
-      })}
-    />
+    <>
+      <span
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="notes-server-unavailable-announcement"
+      >
+        {unavailable ? `${title}. ${message}` : ''}
+      </span>
+      {unavailable && (
+        <RecoveryCallout
+          state="degraded"
+          className="mb-3 border-border p-3"
+          data-testid="notes-server-unavailable-banner"
+          title={title}
+          message={message}
+        />
+      )}
+    </>
   )
 }
 
