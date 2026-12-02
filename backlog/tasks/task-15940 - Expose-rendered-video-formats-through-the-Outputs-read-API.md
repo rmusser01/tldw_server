@@ -1,5 +1,5 @@
 ---
-id: TASK-15887
+id: TASK-15940
 title: Expose rendered video formats through the Outputs read API
 status: In Progress
 labels:
@@ -49,6 +49,7 @@ Verified OpenAPI SHA-256 values in order of integration
 CI Python 3.12.12 exported each complete FastAPI app independently. Across 2,162 paths and 3,356 schemas, the only semantic changes from dev a86a71b0ad were adding mp4 and webm to the stored OutputArtifact response format and video/mp4 and video/webm to both existing download GET responses. Both canonical path unions matched the tracked dev declaration byte-for-byte. The project package generator refreshed the local rich TypeScript declarations with openapi-typescript 7.13.0, and the canonical fingerprint and path drift checks passed.
 
 All 15 mounted contract cases passed on both Python 3.12.12 and 3.14.3 with real SQLite and PostgreSQL 18.1. All 113 adjacent Collections, Outputs and Slides tests passed. A separate native FFmpeg/ffprobe rerun paired video merge `722cc4707a` with `89fa4edbd6`, a later snapshot of the same Slides PR #3959 and a descendant of the earlier tested `e3c351aecb`. All four combinations passed. They covered MP4 H.264/AAC and WebM VP9/Opus on both stores, compared byte-identical GET responses by ID and name, checked HEAD MIME and length, and replayed the Jobs receipt. No test was skipped. Three Python files compiled. Ruff retained its two dev diagnostics, Bandit found zero, the regression module passed Ruff format, all 15 backlog gates passed, and the normal source and fast pre-push hooks passed. The generated contract follows Docs/ADR/069-frontend-api-contract-package.md. In Progress pending merge.
+Renumbered from the historical TASK-15887 to TASK-15940 after dev assigned TASK-15887 to the separate November 29 test-repair record. The implementation, acceptance evidence, and original review stay with [video Outputs PR #3962](https://github.com/rmusser01/tldw_server/pull/3962).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
