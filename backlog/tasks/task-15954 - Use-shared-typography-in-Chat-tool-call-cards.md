@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by using the shared type scale in the expandable to
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This applies the existing typography roles to a shared Chat transcript component, with no new design-system policy.
 Based on remote dev at 059ac320c0. The regression test first failed on the missing caption role. All 270 focused tests in 12 suites passed. Chromium verified expanded and collapsed success and error cards under both client styles at 288 and 608 px content widths with default and enlarged type. Long arguments and results scrolled inside each card. WebUI typechecking, extension compilation, and diff checks passed. Scoped ESLint, the shared UI typecheck, and the product-state guard matched dev diagnostics. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4073
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
