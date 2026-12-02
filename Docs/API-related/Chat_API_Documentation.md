@@ -351,7 +351,9 @@ Image message example:
 - `503` Service/configuration issue (e.g., missing API key, busy queue)
 
 ### Streaming (`stream = true`)
+
 - HTTP status is usually `200` for successful connection establishment.
+- If the provider rate-limits the request before the stream opens, the endpoint returns HTTP `429` with `detail.error_code` set to `provider_rate_limited`. Once the stream is open, the same code appears in an SSE `error.code` before the final `[DONE]`. The code also covers an exhausted provider quota.
 - Provider or validation errors are surfaced as SSE frames:
   - `data: {"error": {"message": "...", "type": "<ErrorClass>"}}`
   - followed by `data: [DONE]`
