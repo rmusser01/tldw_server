@@ -3640,6 +3640,7 @@ async def _execute_non_stream_call_impl(
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
     selected_durable_text_only: bool = False,
+    normalize_string_response: bool = False,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
 

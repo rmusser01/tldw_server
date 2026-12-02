@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
@@ -38,6 +39,7 @@ from fastapi import (
 # ---------------------------------------------------------------------------
 # Imports
 # ---------------------------------------------------------------------------
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -53,6 +55,11 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryCaptureResultV1,
     LegacyHistoryProjectionV1,
     LegacyProjectionConfirmEnvelopeV1,
+)
+from tldw_Server_API.app.api.v1.utils.media_analysis import (
+    media_source_sha256,
+    prepare_analysis_text,
+    read_saved_media_text,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
@@ -122,6 +129,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ChatCompletionSystemMessageParam,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     ChatCompletionUserMessageParam,
     RagContext,
+    SavedMediaAnalysisResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_validators import (
     validate_character_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
@@ -160,6 +168,7 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
+    resolve_model_context_window,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -272,7 +281,7 @@ from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - 
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
-from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.command_authorization import (
@@ -2804,6 +2813,7 @@ class _ChatCompletionDeps:
             "validate_tool_definitions",
             "resolve_user_id_for_request",
             "_existing_input_validation_request",
+            "_prepare_saved_media_analysis",
             "_resolve_conversation_scope",
             "_scoped_conversation_fields",
             "_verify_conversation_ownership",
@@ -2858,6 +2868,63 @@ _verify_selected_durable_wire = _completion_admission.verify_selected_durable_wi
 _settle_selected_durable_result = _completion_preparation._settle_selected_durable_result
 
 
+async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
+    """Load the owner's saved text after validating the client-supplied payload."""
+    message = state.request_data.messages[-1]
+    if message.role != "user" or not isinstance(message.content, str):
+        raise HTTPException(400, "Media analysis requires a plain-text user message.")
+    if not state.request_model_was_explicit:
+        try:
+            default_model = _get_default_model_for_provider_name(state.selected_provider)
+        except ByokResolutionError as exc:
+            raise_detached_error(_provider_credential_http_exception(exc))
+        if default_model:
+            state.selected_model = default_model
+            state.request_data.model = default_model
+    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+        text = await asyncio.to_thread(
+            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+        )
+    message.content = prepare_analysis_text(message.content, text)
+    state.analyzed_source_sha256 = media_source_sha256(text)
+    state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
+    if isinstance(context_window, int) and context_window > 0 and (
+        estimate_tokens_from_json(state.request_json) + completion_cap > context_window
+    ):
+        raise HTTPException(413, detail={
+            "code": "media_analysis_context_too_large",
+            "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
+        })
+
+
+def _chat_completion_dependencies(endpoint_id: str) -> list:
+    """Share chat admission dependencies while scoping each endpoint separately."""
+    return [
+        Depends(require_expected_user),
+        Depends(rbac_rate_limit("chat.create")),
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id=endpoint_id, count_as="call")),
+        Depends(get_auth_principal),
+        Depends(enforce_llm_budget),
+        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
+    ]
+
+
+@router.post(
+    "/completions/media/{media_analysis_id:int}",
+    response_model=SavedMediaAnalysisResponse,
+    summary="Analyze a saved media item",
+    responses={200: {
+        "description": "Analysis and source digest as JSON, or an SSE stream starting with the source digest.",
+        "content": {"text/event-stream": {}},
+    }},
+    tags=["chat"],
+    dependencies=_chat_completion_dependencies("media.analysis"),
+    openapi_extra={"parameters": [
+        {"name": "media_analysis_id", "in": "path", "required": True, "schema": {"type": "integer", "minimum": 1}},
+    ]},
+)
 @router.post(
     "/completions",
     response_model=ChatCompletionResponse,
@@ -2908,14 +2975,7 @@ _settle_selected_durable_result = _completion_preparation._settle_selected_durab
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Service temporarily unavailable or misconfigured (e.g., provider API key issue)."},
         status.HTTP_504_GATEWAY_TIMEOUT: {"description": "Upstream LLM provider timed out."},
     },
-    dependencies=[
-        Depends(require_expected_user),
-        Depends(rbac_rate_limit("chat.create")),
-        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.completions", count_as="call")),
-        Depends(get_auth_principal),  # Establish AuthPrincipal/AuthContext early for guardrails
-        Depends(enforce_llm_budget),  # Hard budget stop before handler runs
-        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),  # Billing: daily API call limit
-    ]
+    dependencies=_chat_completion_dependencies("chat.completions"),
 )
 async def create_chat_completion(
     request: Request,  # Request object for audit logging, rate limiting, and provider state access
@@ -2945,6 +3005,37 @@ async def create_chat_completion(
         Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.
     """
     state = _call_state.ChatCompletionCall.from_call_locals(locals())
+    state.media_analysis_id = request.path_params.get("media_analysis_id")
+    state.analyzed_source_sha256 = None
+    if state.media_analysis_id is not None:
+        if not 1 <= state.media_analysis_id <= 2**63 - 1:
+            raise HTTPException(404, "Media item not found.")
+        await RequirePermission(MEDIA_READ)(await get_auth_principal(request))
+        if (
+            request_data.conversation_id
+            or request_data.character_id
+            or request_data.tldw_turn is not None
+            or request_data.tldw_continuation is not None
+            or request_data.tldw_history_selection_v1
+            or request_data.tldw_history_server_existing_input_v1
+            or scope_type == "workspace"
+            or workspace_id is not None
+        ):
+            raise HTTPException(400, "Media analysis requires a standalone completion.")
+        if (
+            str(request_data.model or "").strip().lower() == "auto"
+            or "models" in (request_data.extra_body or {})
+        ):
+            raise HTTPException(
+                400,
+                detail={
+                    "code": "media_analysis_explicit_model_required",
+                    "message": "Choose one model without fallbacks for saved-media analysis.",
+                },
+            )
+        request_data.save_to_db = False
+        if request_data.max_tokens is None and request_data.max_completion_tokens is None:
+            request_data.max_tokens = 4096
 
     state.current_loop = asyncio.get_running_loop()
 
@@ -2972,6 +3063,7 @@ async def create_chat_completion(
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
         ENABLE_PROVIDER_FALLBACK
+        and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )
     state.routing_decision = None
@@ -3089,7 +3181,7 @@ async def create_chat_completion(
             state.model = state.selected_model
 
             try:
-                if not state.request_model_was_explicit:
+                if not state.request_model_was_explicit and state.media_analysis_id is None:
                     default_model_for_provider = _get_default_model_for_provider_name(state.provider)
                     if default_model_for_provider:
                         state.model = default_model_for_provider

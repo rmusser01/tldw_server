@@ -353,6 +353,7 @@ async def test_admission_only_disconnect_closes_the_already_primed_source(monkey
         stream_error_state={},
         trusted_terminal_local_response=False,
         history_admission={"input_message_id": "selected-user"},
+        analyzed_source_sha256=None,
         selected_durable=selected,
         final_conversation_id="chat",
         continuation_runtime={},

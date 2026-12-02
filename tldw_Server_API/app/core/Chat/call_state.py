@@ -46,6 +46,7 @@ PARAMS: tuple[str, ...] = (
     "assistant_parent_message_id",
     "continuation_metadata",
     "selected_durable_text_only",
+    "normalize_string_response",
 )
 
 LOCALS: tuple[str, ...] = (
@@ -247,6 +248,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "_track_request_cm",
     "active_credential",
     "allow_provider_fallback_for_request",
+    "analyzed_source_sha256",
     "app_config_override",
     "assistant_context",
     "assistant_parent_message_id",
@@ -277,6 +279,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "input_moderation_chat_type",
     "llm_call_func",
     "max_image_bytes",
+    "media_analysis_id",
     "metrics",
     "model",
     "native_history_selection",

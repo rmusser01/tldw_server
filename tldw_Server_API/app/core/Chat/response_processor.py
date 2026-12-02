@@ -305,7 +305,7 @@ async def _apply_output_safety_to_current_choices(cst: "NonStreamCall") -> None:
 async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
     """Normalise the reply and collect its choices."""
     if isinstance(cst.llm_response, str) and (
-        cst.selected_durable_text_only or cs.should_force_normalize_string_responses()
+        cst.selected_durable_text_only or cst.normalize_string_response or cs.should_force_normalize_string_responses()
     ):
         cst.llm_response = cs._wrap_raw_string_response(cst.llm_response, cst.model)
 

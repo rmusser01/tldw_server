@@ -312,6 +312,7 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
     _autoswitch_enabled = deps.ALLOW_AUTOSWITCH_TO_OPENAI or state._test_mode_flag
     if (
         _autoswitch_enabled
+        and state.media_analysis_id is None
         and state.provider == "local-llm"
         and getattr(state.request_data, "api_provider", None) in (None, "")
     ):

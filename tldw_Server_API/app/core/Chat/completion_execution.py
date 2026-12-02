@@ -8,6 +8,7 @@ import json
 import os
 import time
 import uuid
+from contextlib import aclosing
 from datetime import date
 from functools import partial
 from typing import Any, Callable
@@ -55,6 +56,7 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
 )
 
 _PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
+_MEDIA_SOURCE_FIELD = "tldw_media_source_sha256"
 
 
 def _extract_text_from_message_content(content: Any) -> str:
@@ -952,6 +954,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             assistant_parent_message_id=state.assistant_parent_message_id,
             continuation_metadata=state.continuation_meta,
             selected_durable_text_only=state.selected_durable,
+            normalize_string_response=state.media_analysis_id is not None,
         ), records_itself=True)
 
     while True:
@@ -1088,7 +1091,11 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_err:
             logger.debug(f"Billing token recording failed: {_billing_err}")
     alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
-    if state.selected_durable:
+    if state.analyzed_source_sha256 is not None:
+        if not isinstance(encoded_payload, dict):
+            raise HTTPException(502, detail="Invalid media analysis response.")
+        encoded_payload[_MEDIA_SOURCE_FIELD] = state.analyzed_source_sha256
+    elif state.selected_durable:
         result = state.continuation_runtime.get("tldw_history_result_v1")
         if not result or not isinstance(encoded_payload, dict) or not state.history_admission:
             raise HTTPException(409, detail={"code": "unverified_history_result"})
@@ -1106,12 +1113,8 @@ async def _with_history_admission(body, *, admission: dict[str, Any]):
         yield chunk
 
 
-async def _with_selected_durable_receipts(body, *, cid: str, admission: dict[str, Any], runtime: dict[str, Any]):
-    """Replay sanitized output without borrowing a result from a later buffered frame."""
-    yield sse_data(_selected_durable_response_payload({}, cid, admission, {}))
+async def _chat_sse_frames(body):
     pending = ""
-    result_emitted = False
-    terminal_error = False
     async for chunk in body:
         pending += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
         pending = pending.replace("\r\n", "\n")
@@ -1119,6 +1122,33 @@ async def _with_selected_durable_receipts(body, *, cid: str, admission: dict[str
             frame, pending = pending.split("\n\n", 1)
             lines = frame.split("\n")
             data = "\n".join(line[5:].removeprefix(" ") for line in lines if line.startswith("data:"))
+            yield frame, lines, data
+    if pending.strip():
+        raise HTTPException(502, detail="Incomplete chat stream payload.")
+
+
+async def _with_media_source(body, *, source_sha256: str):
+    """Emit the saved source once and remove provider copies from replayed frames."""
+    yield sse_data({_MEDIA_SOURCE_FIELD: source_sha256})
+    async with aclosing(_chat_sse_frames(body)) as frames:
+        async for frame, lines, data in frames:
+            if data and not is_done_line("data: " + data):
+                payload = json.loads(data)
+                if isinstance(payload, dict) and _MEDIA_SOURCE_FIELD in payload:
+                    del payload[_MEDIA_SOURCE_FIELD]
+                    control = "\n".join(line for line in lines if not line.startswith("data:"))
+                    yield (control + "\n" if control else "") + sse_data(payload)
+                    continue
+            yield frame + "\n\n"
+
+
+async def _with_selected_durable_receipts(body, *, cid: str, admission: dict[str, Any], runtime: dict[str, Any]):
+    """Replay sanitized output without borrowing a result from a later buffered frame."""
+    yield sse_data(_selected_durable_response_payload({}, cid, admission, {}))
+    result_emitted = False
+    terminal_error = False
+    async with aclosing(_chat_sse_frames(body)) as frames:
+        async for frame, lines, data in frames:
             if not data:
                 yield frame + "\n\n"
                 continue
@@ -1143,8 +1173,6 @@ async def _with_selected_durable_receipts(body, *, cid: str, admission: dict[str
                         choice.pop("finish_reason", None)
             control = "\n".join(line for line in lines if not line.startswith("data:"))
             yield (control + "\n" if control else "") + sse_data(cleaned)
-    if pending.strip():
-        raise HTTPException(502, detail="Incomplete selected durable stream payload.")
 
 
 async def _refund_unused_selected_stream(state: ChatCompletionCall) -> None:
@@ -1173,7 +1201,9 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
     for header_key, header_value in alias_headers.items():
         state.stream_response.headers[header_key] = header_value
     decorate_body = None
-    if state.history_admission is not None:
+    if state.analyzed_source_sha256 is not None:
+        decorate_body = partial(_with_media_source, source_sha256=state.analyzed_source_sha256)
+    elif state.history_admission is not None:
         if state.selected_durable:
             decorate_body = partial(
                 _with_selected_durable_receipts, cid=state.final_conversation_id,
