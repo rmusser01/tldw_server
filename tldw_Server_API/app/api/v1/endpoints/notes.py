@@ -8,16 +8,19 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
 #
 # 3rd-party Libraries
+from anyio import CancelScope, to_thread
 from fastapi import (
     APIRouter,
     Body,
@@ -1315,31 +1318,78 @@ def _sanitize_attachment_file_name(raw_name: str) -> str:
         ) from exc
 
 
-def _resolve_unique_attachment_path(note_dir: Path, file_name: str) -> Path:
-    candidate = (note_dir / file_name).resolve()
-    try:
-        candidate.relative_to(note_dir)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment filename") from exc
-    if not candidate.exists():
-        return candidate
-
-    suffixes = Path(file_name).suffixes
-    extension = "".join(suffixes) if suffixes else ""
-    stem = file_name[:-len(extension)] if extension else file_name
-    for idx in range(1, 1000):
-        suffix = f"-{idx}"
-        max_stem_len = max(1, _NOTES_ATTACHMENT_MAX_FILENAME_LEN - len(extension) - len(suffix))
-        trimmed_stem = stem[:max_stem_len]
-        next_name = f"{trimmed_stem}{suffix}{extension}"
-        next_candidate = (note_dir / next_name).resolve()
+def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str) -> Path:
+    """Link a completed sidecar first, then expose its data without replacing any other upload."""
+    # Uploads whose names resemble internal sidecars must still get listable filenames.
+    reserved_name = file_name.casefold().endswith(_NOTES_ATTACHMENT_META_SUFFIX)
+    extension = Path(file_name).suffix if reserved_name else "".join(Path(file_name).suffixes)
+    stem = file_name[: -len(extension)] if extension else file_name
+    staged_metadata = _attachment_metadata_path(staged)
+    for index in range(1 if reserved_name else 0, 1000):
+        suffix = f"-{index}" if index else ""
+        stem_limit = max(1, _NOTES_ATTACHMENT_MAX_FILENAME_LEN - len(extension) - len(suffix))
+        target = note_dir / f"{stem[:stem_limit]}{suffix}{extension}"
+        if target.exists():
+            continue  # Historical files can have no metadata.
+        metadata = _attachment_metadata_path(target)
         try:
-            next_candidate.relative_to(note_dir)
-        except ValueError:
+            os.link(staged_metadata, metadata)
+        except FileExistsError:
             continue
-        if not next_candidate.exists():
-            return next_candidate
+        published = False
+        try:
+            os.link(staged, target)
+            published = True
+            return target
+        except FileExistsError:
+            continue
+        finally:
+            if not published:
+                metadata.unlink()
     raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Unable to allocate unique attachment filename")
+
+
+async def _store_legacy_attachment(
+    file: UploadFile,
+    note_dir: Path,
+    file_name: str,
+    original_name: str,
+    max_bytes: int,
+    dataset_id: str | None,
+) -> Path:
+    """Keep bounded writes private until both the data and its metadata are complete."""
+    with TemporaryDirectory(dir=note_dir, prefix=".upload-") as staging:
+        staged = Path(staging) / "payload"
+        size = 0
+        with staged.open("wb") as stream:
+            while chunk := await file.read(min(64 * 1024, max_bytes - size + 1)):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"Attachment exceeds maximum size of {max_bytes} bytes",
+                    )
+                if await to_thread.run_sync(stream.write, chunk) != len(chunk):
+                    raise OSError("Incomplete attachment write")
+        if not size:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment file is empty")
+        _reject_inactive_attachment_dataset(dataset_id)
+        _write_attachment_metadata(
+            staged,
+            original_file_name=original_name,
+            content_type=file.content_type or mimetypes.guess_type(file_name)[0],
+            size_bytes=size,
+            uploaded_at=datetime.now(timezone.utc),
+        )
+        return _publish_legacy_attachment(staged, note_dir, file_name)
+
+
+def _is_legacy_attachment(file_path: Path) -> bool:
+    # An older upload with a sidecar-like display name still has its own metadata.
+    return file_path.is_file() and (
+        not file_path.name.casefold().endswith(_NOTES_ATTACHMENT_META_SUFFIX)
+        or _attachment_metadata_path(file_path).is_file()
+    )
 
 
 def _attachment_metadata_path(file_path: Path) -> Path:
@@ -1394,7 +1444,9 @@ def _write_attachment_metadata(
         "uploaded_at": uploaded_at.astimezone(timezone.utc).isoformat(),
     }
     metadata_path = _attachment_metadata_path(file_path)
-    metadata_path.write_text(json.dumps(metadata_payload, ensure_ascii=False), encoding="utf-8")
+    serialized = json.dumps(metadata_payload, ensure_ascii=False)
+    if metadata_path.write_text(serialized, encoding="utf-8") != len(serialized):
+        raise OSError("Incomplete attachment metadata write")
 
 
 def _to_attachment_response(note_id: str, file_path: Path) -> dict[str, Any]:
@@ -5736,6 +5788,13 @@ async def upload_note_attachment(
                 attachment_max_bytes,
                 coordinator.service.settings.max_blob_bytes or coordinator.service.settings.max_attachment_bytes,
             )
+        else:
+            attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
+            target = await _store_legacy_attachment(
+                file, attachment_dir, safe_file_name, file_name, attachment_max_bytes, dataset_id,
+            )
+            logger.info("User {} uploaded attachment '{}' for note '{}'", current_user.id, target.name, note_id)
+            return _to_attachment_response(note_id, target)
         payload = await file.read(attachment_max_bytes + 1)
         if len(payload) == 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment file is empty")
@@ -5901,31 +5960,12 @@ async def upload_note_attachment(
                 raise _notes_attachment_http_error(exc) from exc
             return _canonical_to_legacy_attachment_response(result.attachment)
 
-        _reject_inactive_attachment_dataset(dataset_id)
-        attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
-        target_path = _resolve_unique_attachment_path(attachment_dir, safe_file_name)
-        await asyncio.to_thread(target_path.write_bytes, payload)
-        legacy_content_type = file.content_type or mimetypes.guess_type(target_path.name)[0]
-        uploaded_at = datetime.now(timezone.utc)
-        _write_attachment_metadata(
-            target_path,
-            original_file_name=file_name,
-            content_type=legacy_content_type,
-            size_bytes=len(payload),
-            uploaded_at=uploaded_at,
-        )
-        logger.info(
-            "User {} uploaded attachment '{}' for note '{}'",
-            current_user.id,
-            target_path.name,
-            note_id,
-        )
-        return _to_attachment_response(note_id, target_path)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note attachment")
     finally:
         try:
-            await file.close()
+            with CancelScope(shield=True):
+                await file.close()
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -6741,7 +6781,7 @@ async def download_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not file_path.exists() or not file_path.is_file():
+        if not _is_legacy_attachment(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata = _read_attachment_metadata(file_path)
@@ -6845,7 +6885,7 @@ async def delete_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not file_path.exists() or not file_path.is_file():
+        if not _is_legacy_attachment(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata_path = _attachment_metadata_path(file_path).resolve(strict=False)
