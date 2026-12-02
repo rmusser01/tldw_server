@@ -250,12 +250,14 @@ async def test_response_finalizes_stream_while_recordings_are_available(mounted,
     }
     if ending == "cancel_during_close":
         request = asyncio.create_task(app(scope, receive, send))
-        await asyncio.wait_for(closing.wait(), timeout=5)
-        request.cancel()
-        await asyncio.sleep(0)
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await request
+        try:
+            await asyncio.wait_for(closing.wait(), timeout=5)
+            request.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+            (result,) = await asyncio.gather(request, return_exceptions=True)
+        assert isinstance(result, asyncio.CancelledError)  # nosec B101
     elif ending in {"disconnect_at_start", "disconnect_sending"}:
         with pytest.raises(ClientDisconnect):
             await app(scope, receive, send)
