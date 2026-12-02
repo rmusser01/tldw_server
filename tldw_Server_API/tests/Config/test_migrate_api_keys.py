@@ -122,3 +122,12 @@ def test_literal_punctuation_round_trips_in_multiline_duplicate_bindings():
         assert "# comment\nUNRELATED=yes\n" in updated
 
     roundtrip()
+
+
+def test_empty_quoted_binding_preserves_adjacent_comment(tmp_path):
+    from dotenv import dotenv_values
+
+    env = tmp_path / ".env"
+    migrate_api_keys._write_env_file(env, ["OPENAI_API_KEY=''# retain this\n"], {"OPENAI_API_KEY": "synthetic"})
+    assert dotenv_values(env)["OPENAI_API_KEY"] == "synthetic"
+    assert "# retain this" in env.read_text()

@@ -131,9 +131,18 @@ def encode_value(name: str, value: str) -> str:
     """Encode a literal for python-dotenv, rejecting values that change at runtime."""
     if "\0" in value or any(isinstance(atom, Variable) for atom in parse_variables(value)):
         raise MigrationError(f"{name} cannot be represented literally in the runtime environment; source retained.")
-    if re.fullmatch(r"[A-Za-z0-9_./:@+=-]+", value):
-        return value
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    # Prefer an unquoted token whenever the runtime would read it verbatim.
+    if "\n" not in value and "\r" not in value:
+        reading = next(parse_stream(io.StringIO(f"{name}={value}\n")))
+        if not reading.error and reading.value == value:
+            return value
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    if value.endswith("\\"):
+        # A final backslash can consume the closing quote and the next binding.
+        # An empty-name default expands to empty (a process variable cannot have
+        # an empty name), keeping the literal slash away from the delimiter.
+        escaped += "${:-}"
+    return "'" + escaped + "'"
 
 
 def _replace_binding(original: str, value: str) -> str:
@@ -159,6 +168,8 @@ def _replace_binding(original: str, value: str) -> str:
         key_prefix = start.rstrip(" \t")
         suffix = start[len(key_prefix) :] + suffix
         start = key_prefix + "="
+    if suffix.startswith("#"):
+        suffix = " " + suffix
     return start + value + suffix
 
 
