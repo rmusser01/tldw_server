@@ -150,15 +150,13 @@ describe("scheduled task result helpers", () => {
     expect(resolveScheduledTaskResultsCapabilityMode({})).toBe("projected_signals")
     expect(
       resolveScheduledTaskResultsCapabilityMode({
-        "/api/v1/scheduled-tasks/results": {
-          get: {}
-        }
+        "/api/v1/scheduled-tasks/results": ["get"]
       })
     ).toBe("normalized_results_read")
     expect(
       resolveScheduledTaskResultsCapabilityMode({
-        "/api/v1/scheduled-tasks/results": { get: {} },
-        "/api/v1/scheduled-tasks/results/{result_id}/review": { post: {} }
+        "/api/v1/scheduled-tasks/results": ["get"],
+        "/api/v1/scheduled-tasks/results/{result_id}/review": ["post"]
       })
     ).toBe("normalized_results_mutation")
   })

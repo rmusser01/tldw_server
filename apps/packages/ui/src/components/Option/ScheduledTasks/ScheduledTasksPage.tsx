@@ -7,6 +7,7 @@ import { EmptyState, LoadingState as DesignSystemLoadingState } from "@/componen
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import { RecoveryCallout, buildCapabilityState } from "@/components/ui/state"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { getServerPathMethods, type ServerPathMethods } from "@/services/tldw/capability-probe"
 import {
   archiveScheduledTaskDefinition,
   createScheduledTaskDefinition,
@@ -221,7 +222,7 @@ export const ScheduledTasksPage: React.FC = () => {
     boolean | null
   >(null)
   const [scheduledTasksOpenApiPaths, setScheduledTasksOpenApiPaths] =
-    useState<Record<string, unknown> | null>(null)
+    useState<ServerPathMethods | null>(null)
   const routeState = React.useMemo(
     () =>
       parseScheduledTaskRouteState(searchParams, {
@@ -272,51 +273,20 @@ export const ScheduledTasksPage: React.FC = () => {
       return
     }
 
-    let cancelled = false
-    const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => {
-      controller.abort()
-    }, SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
-
-    const probeScheduledTasksSupport = async () => {
-      try {
-        const response = await fetch(`${serverUrl}/openapi.json`, {
-          signal: controller.signal
-        })
-        if (!response.ok) {
-          if (!cancelled) {
-            setScheduledTasksSupported(true)
-            setScheduledTasksOpenApiPaths(null)
-          }
-          return
-        }
-
-        const spec = await response.json()
-        const paths =
-          spec && typeof spec === "object" && spec.paths && typeof spec.paths === "object"
-            ? (spec.paths as Record<string, unknown>)
-            : null
-
-        if (!cancelled) {
-          setScheduledTasksSupported(Boolean(paths && SCHEDULED_TASKS_PATH in paths))
-          setScheduledTasksOpenApiPaths(paths)
-        }
-      } catch {
-        if (!cancelled) {
-          setScheduledTasksSupported(true)
-          setScheduledTasksOpenApiPaths(null)
-        }
-      } finally {
-        window.clearTimeout(timeoutId)
-      }
+    let active = true
+    const finish = (paths: ServerPathMethods | null) => {
+      if (!active) return
+      active = false
+      window.clearTimeout(timeoutId)
+      setScheduledTasksSupported(paths === null || Object.hasOwn(paths, SCHEDULED_TASKS_PATH))
+      setScheduledTasksOpenApiPaths(paths)
     }
-
-    void probeScheduledTasksSupport()
+    const timeoutId = window.setTimeout(() => finish(null), SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
+    void getServerPathMethods(serverUrl).then(finish)
 
     return () => {
-      cancelled = true
+      active = false
       window.clearTimeout(timeoutId)
-      controller.abort()
     }
   }, [connectionConfig?.serverUrl, connectionConfigLoading])
 
