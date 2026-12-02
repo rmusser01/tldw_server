@@ -17,6 +17,7 @@ from typing import BinaryIO
 
 import aiofiles
 import aiofiles.os
+import anyio
 from loguru import logger
 
 from tldw_Server_API.app.core.Storage.storage_interface import (
@@ -172,9 +173,11 @@ class FileSystemStorage(StorageBackend):
             )
             return relative_path
 
-        except Exception as e:
-            with contextlib.suppress(FileNotFoundError, OSError):
+        except (Exception, asyncio.CancelledError) as e:
+            with anyio.CancelScope(shield=True), contextlib.suppress(OSError):
                 await aiofiles.os.remove(temp_path)
+            if isinstance(e, asyncio.CancelledError):
+                raise
             logger.error(f"Failed to store file {file_path}: {e}")
             raise StorageError(f"Failed to store file: {e}", path=str(file_path)) from e
 
@@ -203,33 +206,30 @@ class FileSystemStorage(StorageBackend):
             logger.error(f"Failed to retrieve file {path}: {e}")
             raise StorageError(f"Failed to retrieve file: {e}", path=path) from e
 
-    async def retrieve_stream(
-        self, path: str, chunk_size: int = 65536
+    def retrieve_stream(self, path: str, chunk_size: int = 65536) -> AsyncIterator[bytes]:
+        """Read a file sequentially in bounded chunks."""
+        return self._stream_file(path, None, None, chunk_size)
+
+    def retrieve_range(
+        self, path: str, start: int, length: int, chunk_size: int = 65536
     ) -> AsyncIterator[bytes]:
-        """
-        Stream file content in chunks without loading the entire file into memory.
+        """Seek directly to the requested extent and read at most its length."""
+        return self._stream_file(path, start, length, chunk_size)
 
-        This is the preferred method for serving large files, as it uses
-        async file I/O and yields chunks to avoid memory pressure.
-
-        Args:
-            path: The storage path (relative to base_path)
-            chunk_size: Size of each chunk in bytes (default: 64KB)
-
-        Yields:
-            Chunks of file content as bytes
-        """
+    async def _stream_file(
+        self, path: str, start: int | None, remaining: int | None, chunk_size: int
+    ) -> AsyncIterator[bytes]:
         full_path = self._validate_path(self.base_path / path)
-
-        if not full_path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
-
         try:
-            async with aiofiles.open(full_path, 'rb') as f:
-                while True:
-                    chunk = await f.read(chunk_size)
+            async with aiofiles.open(full_path, "rb") as handle:
+                if start is not None:
+                    await handle.seek(start)
+                while remaining is None or remaining > 0:
+                    chunk = await handle.read(chunk_size if remaining is None else min(chunk_size, remaining))
                     if not chunk:
                         break
+                    if remaining is not None:
+                        remaining -= len(chunk)
                     yield chunk
         except FileNotFoundError:
             raise

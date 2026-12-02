@@ -105,6 +105,27 @@ class StorageBackend(ABC):
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(close)
 
+    async def retrieve_range(
+        self, path: str, start: int, length: int
+    ) -> AsyncIterator[bytes]:
+        """Yield a byte range from an existing stream when the backend cannot seek."""
+        stream = self.retrieve_stream(path)
+        try:
+            async for chunk in stream:
+                if start >= len(chunk):
+                    start -= len(chunk)
+                    continue
+                data = chunk[start:start + length]
+                yield data
+                length -= len(data)
+                if not length:
+                    break
+                start = 0
+        finally:
+            close = getattr(stream, "aclose", None)
+            if close is not None:
+                await close()
+
     @abstractmethod
     async def delete(self, path: str) -> bool:
         """
