@@ -29,6 +29,7 @@ Continue #3132 N26 by giving plain, compact, and GitHub Markdown previews native
 ADR required: no. The shared Markdown component gains native code markup within its existing plain, compact, and GitHub render variants. Each variant keeps its styling and theme behavior.
 All three code role tests reproduced the old markup gap. The 71 focused shared Markdown and CodeBlock tests, two WebUI font-size tests, WebUI typecheck and scoped ESLint passed. Chromium verified each variant with WebUI and extension styles at 360 px. Bandit found no Python in the changed scope. Three-way file checks passed against the checked heads of PRs #3994 and #3071.
 The shared UI typecheck matched all 12 test diagnostics on a clean checkout of the same dev revision.
+Combined Markdown PR: https://github.com/rmusser01/tldw_server/pull/4038
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
