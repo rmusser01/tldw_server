@@ -1,0 +1,178 @@
+"""Exercise request ownership through the public embedding batcher."""
+
+import asyncio
+
+import pytest
+
+from tldw_Server_API.app.core.Embeddings import request_batching
+from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+from tldw_Server_API.app.core.Embeddings.simplified_config import (
+    BatchingConfig,
+    EmbeddingsConfig,
+    ProviderConfig,
+    SecurityConfig,
+)
+from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+
+
+@pytest.fixture
+def batcher():
+    config = EmbeddingsConfig(
+        providers=[ProviderConfig(name="huggingface", models=["test-model"])],
+        batching=BatchingConfig(enabled=True, max_batch_size=2, batch_timeout_ms=5, adaptive_batching=False),
+        security=SecurityConfig(enable_rate_limiting=False),
+        default_provider="huggingface",
+        default_model="test-model",
+    )
+    return request_batching.RequestBatcher(config=config)
+
+
+def submit(batcher, text, **kwargs):
+    return asyncio.create_task(batcher.submit_request(text, "test-model", "huggingface", **kwargs))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_response",
+    [NetworkError("offline"), RetryExhaustedError("attempts exhausted"), [[1.0]], [[0.0], None], {"0": [1.0]}],
+    ids=["network", "retries", "short", "invalid-vector", "wrong-container"],
+)
+async def test_each_submitter_receives_provider_failure_and_next_batch_recovers(batcher, monkeypatch, bad_response):
+    responses = iter([bad_response, [[0.5]]])
+
+    async def provider(*args, **kwargs):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    try:
+        batch = asyncio.gather(submit(batcher, "one"), submit(batcher, "two"), return_exceptions=True)
+        results = await asyncio.wait_for(batch, timeout=1)
+        if isinstance(bad_response, Exception):
+            assert all(result is bad_response for result in results)
+        else:
+            assert all(isinstance(result, ValueError) for result in results)
+        assert await asyncio.wait_for(submit(batcher, "next"), timeout=1) == [0.5]
+    finally:
+        await batcher.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_active_and_queued_requests_in_bounded_batches(batcher, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    payloads = []
+
+    async def provider(texts, *args, **kwargs):
+        payloads.append(list(texts))
+        started.set()
+        await release.wait()
+        return [[float(text)] for text in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    callers = [submit(batcher, str(i)) for i in range(2)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        callers.extend(submit(batcher, str(i)) for i in range(2, 7))
+        closing = asyncio.create_task(batcher.shutdown())
+        await asyncio.sleep(0)
+        late = submit(batcher, "7")
+        try:
+            with pytest.raises(request_batching.BatcherClosedError, match="shut down"):
+                await asyncio.wait_for(late, timeout=1)
+        finally:
+            release.set()
+            await asyncio.wait_for(closing, timeout=2)
+        assert await asyncio.wait_for(asyncio.gather(*callers), timeout=1) == [[float(i)] for i in range(7)]
+        assert [text for batch in payloads for text in batch] == [str(i) for i in range(7)]
+        assert max(map(len, payloads)) == batcher.max_batch_size
+        assert not batcher.processing_tasks
+        assert not batcher.queues
+    finally:
+        release.set()
+        for caller in callers:
+            caller.cancel()
+        await asyncio.gather(*callers, return_exceptions=True)
+        await batcher.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_admission_closes_while_a_request_waits_for_its_rate_limit(batcher, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    batcher.config.security.enable_rate_limiting = True
+
+    async def limiter(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return True, None
+
+    monkeypatch.setattr(batcher.rate_limiter, "check_rate_limit_async", limiter)
+    caller = submit(batcher, "waiting", metadata={"user_id": "reader"})
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await batcher.shutdown()
+    release.set()
+    with pytest.raises(request_batching.BatcherClosedError, match="shut down"):
+        await asyncio.wait_for(caller, timeout=1)
+    assert not batcher.queues
+
+
+@pytest.mark.asyncio
+async def test_cancelled_provider_settles_its_batch_and_drain_processes_the_rest(batcher, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def provider(texts, *args, **kwargs):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+            raise asyncio.CancelledError
+        return [[0.5] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    first = [submit(batcher, text) for text in ("one", "two")]
+    await asyncio.wait_for(started.wait(), timeout=1)
+    next_request = submit(batcher, "next")
+    closing = asyncio.create_task(batcher.shutdown())
+    await asyncio.sleep(0)
+    release.set()
+    outcomes = await asyncio.wait_for(asyncio.gather(*first, next_request, return_exceptions=True), timeout=1)
+    await asyncio.wait_for(closing, timeout=1)
+    assert all(isinstance(outcome, asyncio.CancelledError) for outcome in outcomes[:2])
+    assert outcomes[2] == [0.5]
+    assert not batcher.processing_tasks
+
+
+@pytest.mark.asyncio
+async def test_shutdown_from_another_event_loop_drains_the_owner(batcher, monkeypatch):
+    async def provider(texts, *args, **kwargs):
+        return [[0.5] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    pending = submit(batcher, "accepted")
+    await asyncio.sleep(0)
+    await asyncio.wait_for(asyncio.to_thread(lambda: asyncio.run(batcher.shutdown())), timeout=2)
+    assert pending.result() == [0.5]
+    assert not batcher.processing_tasks
+
+
+@pytest.mark.asyncio
+async def test_explicit_flush_processes_partial_batches_before_collection_timeout(batcher, monkeypatch):
+    batcher.batch_timeout_ms = 60_000
+    payloads = []
+
+    async def provider(texts, *args, **kwargs):
+        payloads.append(list(texts))
+        return [[float(text)] for text in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    callers = [submit(batcher, str(i)) for i in range(5)]
+    await asyncio.sleep(0)
+    try:
+        await asyncio.wait_for(batcher.flush_all_queues(), timeout=1)
+        assert await asyncio.gather(*callers) == [[float(i)] for i in range(5)]
+        assert payloads == [["0", "1"], ["2", "3"], ["4"]]
+    finally:
+        await batcher.shutdown()
