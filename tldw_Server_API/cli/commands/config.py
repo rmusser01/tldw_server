@@ -125,10 +125,12 @@ def _set_nested_value(config: dict[str, Any], path: str, value: Any):
     keys = path.split('.')
     current = config
 
-    # Navigate to parent of target key
+    # Detach the edited path from YAML aliases that point to the same mappings.
     for key in keys[:-1]:
-        if key not in current:
-            current[key] = {}
+        child = current.get(key, {})
+        if not isinstance(child, dict):
+            raise ValueError(f"Cannot set {path!r}: {key!r} must be a mapping")
+        current[key] = child.copy()
         current = current[key]
 
     # Set the value
