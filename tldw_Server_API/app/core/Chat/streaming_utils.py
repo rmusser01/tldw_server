@@ -873,7 +873,7 @@ async def _async_iter_sync_stream(
     except DaemonCapacityError:
         if cleanup_claimed is not None:
             cleanup_claimed.set()
-        await close_unstarted_sync_stream_bounded(stream)
+        await _close_unstarted_sync_stream_bounded(stream)
         raise
     if admission_event is not None:
         admission_event.set()
@@ -903,7 +903,7 @@ async def _async_iter_sync_stream(
             await asyncio.sleep(0)
 
 
-async def close_unstarted_sync_stream_bounded(stream: Any) -> None:
+async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
     """Close an unstarted sync stream off-loop when bounded capacity is available."""
 
     close_fn = getattr(stream, "close", None)
@@ -933,6 +933,10 @@ async def close_unstarted_sync_stream_bounded(stream: Any) -> None:
                 type(close_error).__name__,
             )
             return
+
+
+# The provider gateway uses the same reserved cleanup path when its sync bridge has not started.
+close_unstarted_sync_stream_bounded = _close_unstarted_sync_stream_bounded
 
 
 # Settlement writes that may outlive the stream which started them. The set holds
@@ -2049,7 +2053,7 @@ class StreamingResponseHandler:
                         and not sync_bridge_cleanup_claimed.is_set()
                     ):
                         sync_bridge_cleanup_claimed.set()
-                        await close_unstarted_sync_stream_bounded(stream)
+                        await _close_unstarted_sync_stream_bounded(stream)
                 except asyncio.TimeoutError:
                     logger.debug(
                         "Stream cleanup exceeded bounded timeout for {}",
