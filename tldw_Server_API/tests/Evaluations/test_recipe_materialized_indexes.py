@@ -301,3 +301,63 @@ def test_private_query_timeout_remains_retryable_and_cleans_its_collection(tmp_p
         _run(tmp_path, owner, _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
     assert error.value.retryable  # nosec B101
     assert {c.name for c in client.list_collections()} == before  # nosec B101
+
+
+@pytest.mark.parametrize("preset", ["fixed_index", "compact"])
+def test_lexical_only_hybrid_completes_without_a_vector_provider(preset, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    def unavailable(*args):
+        raise TimeoutError("this lexical candidate must not use embeddings")
+
+    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", unavailable)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    mid = _insert("419", "Meadowlark schedule")
+    cfg = _config("hybrid", [mid], [preset])
+    cfg["candidates"][0]["retrieval_config"]["hybrid_alpha"] = 0
+    (row,) = _run(tmp_path, "419", cfg, "Meadowlark", {"relevant_media_ids": [mid]})
+    assert row["index_plan"]["source_modes"] == {"media_db": "fts"}  # nosec B101
+    assert row["query_results"][0]["first_pass_hits"][0]["media_id"] == str(mid)  # nosec B101
+
+
+def test_title_only_note_remains_searchable_without_manufactured_body_offsets(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_chacha_db_path
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    batches = _embedding_fixture(monkeypatch)
+    notes = CharactersRAGDB(get_user_chacha_db_path("420"), "420")
+    try:
+        notes.add_note("amber sketches", "", note_id="empty")
+        notes.add_note("unrelated", "cerulean", note_id="other")
+    finally:
+        notes.close_connection()
+    cfg = _config("fts", [], ["fixed_index", "compact", "compact"])
+    cfg["corpus_scope"] = {"sources": ["notes"]}
+    cfg["candidates"][2]["retrieval_config"].update(search_mode="vector", top_k=1)
+    rows = _run(tmp_path, "420", cfg, "amber", {"relevant_note_ids": [{"id": "empty", "grade": 3}]})
+    hits = [r["query_results"][0]["first_pass_hits"] for r in rows]
+    assert [h[0]["note_id"] for h in hits] == ["empty"] * 3  # nosec B101
+    assert all(h[0]["grade"] == 3 and h[0]["start"] is None and h[0]["end"] is None for h in hits[1:])  # nosec B101
+    assert [r["index_plan"]["materialized_chunks"] for r in rows[1:]] == [2, 2]  # nosec B101
+    assert any("amber sketches" in b for b in batches)  # nosec B101
+
+
+def test_serving_chunk_judgments_require_all_candidates_to_use_the_same_fixed_index(tmp_path):
+    db = EvaluationsDatabase(str(tmp_path / "eval.db"))
+    svc = RecipeRunsService(db=db, user_id="421")
+    cfg = _config("fts", [1], ["fixed_index", "compact"])
+    cfg["corpus_scope"]["indexing_fixed"] = True
+    labeled = [{"query": "amber", "targets": {"relevant_chunk_ids": ["serving-chunk"]}}]
+    with pytest.raises(ValueError, match="stable spans or fixed indexing"):
+        svc.create_run("rag_retrieval_tuning", dataset=labeled, run_config=cfg)
+    spans = [
+        {
+            "query": "amber",
+            "targets": {"relevant_spans": [{"source": "media_db", "record_id": 1, "start": 0, "end": 4}]},
+        }
+    ]
+    assert svc.create_run("rag_retrieval_tuning", dataset=spans, run_config=cfg).run_id  # nosec B101
+    del cfg["corpus_scope"]["indexing_fixed"]
+    cfg["candidates"] = cfg["candidates"][:1]
+    assert svc.create_run("rag_retrieval_tuning", dataset=labeled, run_config=cfg).run_id  # nosec B101

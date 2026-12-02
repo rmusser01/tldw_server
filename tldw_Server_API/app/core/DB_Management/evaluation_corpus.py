@@ -41,7 +41,7 @@ class PassageIndex:
     def close(self) -> None:
         self.conn.close()
 
-    def add(self, title: str, body: str, source: str, record_id: str, start: int, end: int) -> int:
+    def add(self, title: str, body: str, source: str, record_id: str, start: int | None, end: int | None) -> int:
         row = self.conn.execute(
             "INSERT INTO passages VALUES (?, ?, ?, ?, ?, ?)", (title, body, source, record_id, start, end)
         )
@@ -60,7 +60,7 @@ class PassageIndex:
             )
         ]
 
-    def read(self, row_id: int) -> tuple[str, str, str, str, int, int]:
+    def read(self, row_id: int) -> tuple[str, str, str, str, int | None, int | None]:
         return self.conn.execute(
             "SELECT title, body, source, record_id, start_char, end_char FROM passages WHERE rowid = ?",
             (row_id,),
