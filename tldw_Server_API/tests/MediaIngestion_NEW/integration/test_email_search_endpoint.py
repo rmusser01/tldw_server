@@ -219,6 +219,7 @@ def test_native_graph_replay_replaces_all_searchable_text_and_keeps_pagination(n
         assert _search_page(client, term) == (1, [first]), term  # nosec B101
     assert _search_page(client, "evergreen") == (2, [second])  # nosec B101
     assert _search_page(client, "evergreen", offset=1) == (2, [first])  # nosec B101
+    db.get_connection().execute("INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1)")
 
 
 def test_native_label_delta_and_hard_delete_remove_postings(native_mailbox):
@@ -242,6 +243,7 @@ def test_native_label_delta_and_hard_delete_remove_postings(native_mailbox):
     assert db.hard_delete_email_tenant_data()["deleted_media_count"] == 1  # nosec B101
     assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
     assert _postings(db.get_connection(), "aldersubject OR indigo OR evergreen") == []  # nosec B101
+    db.get_connection().execute("INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1)")
 
 
 def test_native_email_postings_follow_transaction_rollback(native_mailbox):
