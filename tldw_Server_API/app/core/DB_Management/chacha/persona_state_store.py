@@ -4254,6 +4254,61 @@ class PersonaStateStore:
         cursor = self.execute_query(query, tuple(params))
         return [self._persona_policy_rule_row_to_dict(row) for row in cursor.fetchall() if row]
 
+    def list_current_persona_policy_rules(
+        self,
+        *,
+        persona_id: str,
+        user_id: str,
+    ) -> list[dict[str, object]] | None:
+        """Read strict policy inputs for an active Persona and a verified owner.
+
+        ``[]`` means an active profile has no current rules. Missing, inactive,
+        or malformed data is unavailable. A read failure is not an empty policy.
+        """
+        if not all(isinstance(value, str) and value for value in (persona_id, user_id)):
+            return None
+        rows = self.execute_query(
+            """
+            SELECT r.persona_id AS rule_persona_id, r.rule_kind, r.rule_name, r.allowed,
+                   r.require_confirmation, r.max_calls_per_turn, r.deleted AS rule_deleted
+            FROM persona_profiles p
+            LEFT JOIN persona_policy_rules r ON r.persona_id = p.id AND r.user_id = p.user_id
+                AND (r.deleted <> TRUE OR r.deleted IS NULL)
+            WHERE p.id = ? AND p.user_id = ? AND p.is_active = TRUE AND p.deleted = FALSE
+            ORDER BY r.rule_kind, r.rule_name, r.id
+            """,
+            (persona_id, user_id),
+            read_only=True,
+        ).fetchall()
+        if not rows:
+            return None
+
+        # Exclude only definite tombstones in SQL; invalid flags must still fail closed.
+        flag_type = bool if self.backend_type == BackendType.POSTGRESQL else int
+        rules: list[dict[str, object]] = []
+        for raw in rows:
+            row = dict(raw)
+            if row["rule_persona_id"] is None:
+                continue
+            allowed, confirmation, deleted = row["allowed"], row["require_confirmation"], row["rule_deleted"]
+            if any(type(flag) is not flag_type or flag not in (0, 1) for flag in (allowed, confirmation, deleted)):
+                return None
+            kind, name, cap = row["rule_kind"], row["rule_name"], row["max_calls_per_turn"]
+            if deleted or kind not in ("mcp_tool", "skill") or not isinstance(name, str) or not name.strip():
+                return None
+            if cap is not None and (type(cap) is not int or cap < 1):
+                return None
+            rules.append(
+                {
+                    "rule_kind": kind,
+                    "rule_name": name,
+                    "allowed": bool(allowed),
+                    "require_confirmation": bool(confirmation),
+                    "max_calls_per_turn": cap,
+                }
+            )
+        return rules
+
     def list_persona_policy_rules_for_personas(
         self,
         *,
