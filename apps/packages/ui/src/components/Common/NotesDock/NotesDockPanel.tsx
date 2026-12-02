@@ -1133,12 +1133,12 @@ export const NotesDockPanel: React.FC = () => {
                             {note.keywords && note.keywords.length > 0 && (
                               <div className="mt-1 flex flex-wrap gap-1">
                                 {note.keywords.slice(0, 3).map((keyword, idx) => (
-                                  <Tag key={`${note.id}-${idx}`} className="text-[10px]">
+                                  <Tag key={`${note.id}-${idx}`} className="text-caption">
                                     {keyword}
                                   </Tag>
                                 ))}
                                 {note.keywords.length > 3 && (
-                                  <span className="text-[10px] text-text-muted">
+                                  <span className="text-caption text-text-muted">
                                     +{note.keywords.length - 3}
                                   </span>
                                 )}
@@ -1230,7 +1230,7 @@ export const NotesDockPanel: React.FC = () => {
                         [activeNote.localId]: nextKeywords.join(", ")
                       }))
                     }}
-                    className="text-[11px]"
+                    className="text-caption"
                   >
                     {keyword}
                   </Tag>
@@ -1238,7 +1238,7 @@ export const NotesDockPanel: React.FC = () => {
               </div>
             )}
             {activeNote?.isDirty && (
-              <div className="mt-2 text-[11px] text-warning">
+              <div className="mt-2 text-caption text-warning">
                 {t("option:notesDock.unsaved", "Unsaved changes")}
               </div>
             )}
@@ -1252,7 +1252,7 @@ export const NotesDockPanel: React.FC = () => {
               onDismiss={(eventId) => void dismissTaskActivity(eventId)}
             />
             {hasIncompleteTaskReconciliation && (
-              <div className="mt-2 text-[11px] text-warning" data-testid="notes-dock-task-reconciliation-warning">
+              <div className="mt-2 text-caption text-warning" data-testid="notes-dock-task-reconciliation-warning">
                 {t(
                   "option:notesSearch_taskIncompleteReconciliationWarning",
                   "Some task updates are still reconciling."
@@ -1260,7 +1260,7 @@ export const NotesDockPanel: React.FC = () => {
               </div>
             )}
             {syncingNotesList && (
-              <div className="mt-2 text-[11px] text-text-subtle" data-testid="notes-dock-sync-indicator">
+              <div className="mt-2 text-caption text-text-subtle" data-testid="notes-dock-sync-indicator">
                 {t("option:notesDock.syncingNotesList", "Syncing notes list...")}
               </div>
             )}
