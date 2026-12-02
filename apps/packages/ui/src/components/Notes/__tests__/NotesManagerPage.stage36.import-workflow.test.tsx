@@ -199,6 +199,7 @@ describe("NotesManagerPage stage 36 import workflow", () => {
     })
     expect(screen.getByTestId("notes-import-preview-summary")).toHaveTextContent("Files: 1")
     expect(screen.getByTestId("notes-import-preview-summary")).toHaveTextContent("Estimated notes: 1")
+    expect(screen.getByText("JSON · 1 note detected")).toHaveClass("text-caption")
     expect(importInput.accept).toContain(".txt")
     expect(
       screen.getByText(
@@ -307,7 +308,7 @@ describe("NotesManagerPage stage 36 import workflow", () => {
       target: { files: [invalidJsonFile] }
     })
 
-    expect(await screen.findByText("Could not parse notes from this JSON file.")).toBeInTheDocument()
+    expect(await screen.findByText("Could not parse notes from this JSON file.")).toHaveClass("text-caption")
 
     fireEvent.click(screen.getByRole("button", { name: "Import notes" }))
 
