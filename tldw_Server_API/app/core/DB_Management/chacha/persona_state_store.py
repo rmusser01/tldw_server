@@ -4307,7 +4307,7 @@ class PersonaStateStore:
         # Overlarge rule sets are unavailable; never silently truncate a deny.
         order = _PERSONA_POLICY_ORDER + " LIMIT 257"
         rows = self._db.ctx.read_committed_revision_row(
-            _CURRENT_PERSONA_POLICY, target_id=persona_id, owner_id=owner_id, all_rows=True,
+            _CURRENT_PERSONA_POLICY, params=(persona_id, owner_id), owner_id=owner_id, all_rows=True,
             postgres_guard=" AND pg_catalog.current_setting('app.current_user_id', true) = p.user_id" + order,
             sqlite_guard=order,
         )

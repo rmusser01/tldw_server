@@ -1,6 +1,7 @@
 """Tests for JWT membership and impersonation claim validation."""
 
 import secrets
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 
@@ -114,6 +115,7 @@ async def test_only_verified_unscoped_personal_access_sets_preview_authority(mon
     # A scoped access token may already have passed its own route guard. It is still not preview authority.
     request.state._token_scope_enforced = True
     request.state._verified_unscoped_access_principal = object()
+    request.state._verified_unscoped_access_bearer_digest = b"prior evidence"
 
     jwt_value = ".".join(("fake", "jwt", "token"))
     await user_handling.verify_jwt_and_fetch_user(request, token=jwt_value)
@@ -124,8 +126,10 @@ async def test_only_verified_unscoped_personal_access_sets_preview_authority(mon
         assert evidence == principal and evidence is not principal
         principal.permissions.append("mcp:*")
         assert "mcp:*" not in evidence.permissions
+        assert request.state._verified_unscoped_access_bearer_digest == sha256(jwt_value.encode()).digest()
     else:
         assert evidence is None
+        assert request.state._verified_unscoped_access_bearer_digest is None
 
 
 @pytest.mark.asyncio
@@ -315,10 +319,14 @@ async def test_verify_jwt_sanitizes_user_model_validation_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_verify_jwt_accepts_valid_membership_claims(monkeypatch):
-    from tldw_Server_API.app.api.v1.API_Deps.workspace_tool_preview import _request_principal
+    from tldw_Server_API.app.api.v1.API_Deps.workspace_tool_preview import (
+        _request_principal,
+        serve_workspace_tool_preview,
+    )
     from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
     from tldw_Server_API.app.core.AuthNZ.settings import Settings
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.services import admin_system_ops_service
 
     jwt = JWTService(Settings(
         _env_file=None, AUTH_MODE="multi_user", DATABASE_URL="sqlite:///:memory:",
@@ -380,14 +388,30 @@ async def test_verify_jwt_accepts_valid_membership_claims(monkeypatch):
     monkeypatch.setattr(user_handling, "get_session_manager", _fake_get_session_manager)
     monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
 
-    request = _build_request()
     jwt_value = jwt.create_access_token(1, "tester", "user", additional_claims=claims)
+    scope = {
+        **_build_request().scope,
+        "method": "POST",
+        "headers": [(b"authorization", f"Bearer {jwt_value}".encode()), (b"content-type", b"application/json")],
+    }
+    body_read = False
+
+    async def receive():
+        nonlocal body_read
+        body_read = True
+        return {"type": "http.request", "body": b'{"conversation_id":"saved-chat"}'}
+
+    request = Request(scope, receive)
+    monkeypatch.setattr(admin_system_ops_service, "get_maintenance_state", lambda **_: {"enabled": False})
     with scoped_context(user_id=None):
         user = await user_handling.verify_jwt_and_fetch_user(request, token=jwt_value)
         principal = _request_principal(request)
         assert principal is request.state.auth.principal
+        assert request.state._verified_unscoped_access_bearer_digest == sha256(jwt_value.encode()).digest()
         assert (principal.org_ids, principal.active_org_id) == ([1], 1)
         assert (principal.team_ids, principal.active_team_id) == ([10], 10)
+        response = await serve_workspace_tool_preview(request)
+        assert response.status_code == 503 and body_read  # Auth passed; this request has no published services.
 
     assert user.id == 1
     assert user.username == "tester"

@@ -419,6 +419,51 @@ class McpHubRepo:
                     pass
                 yield McpHubRepo(cast(DatabasePool, _WorkspaceHubReadPool(self, guarded)))
 
+    async def workspace_preview_storage_ready(self, *, require_candidate: bool) -> bool:
+        """Check the essential Hub and AuthNZ read surface, independently of any resource ID."""
+        try:
+            async with self.workspace_hub_read_snapshot() as reader:
+                if reader is None or await reader.db_pool.fetchone(
+                    """
+                    SELECT 1 WHERE NOT EXISTS (SELECT id, is_active FROM users WHERE FALSE)
+                        AND NOT EXISTS (SELECT id, name FROM permissions WHERE FALSE)
+                        AND NOT EXISTS (SELECT id, name FROM roles WHERE FALSE)
+                        AND NOT EXISTS (SELECT user_id, role_id FROM user_roles WHERE FALSE)
+                        AND NOT EXISTS (SELECT role_id, permission_id FROM role_permissions WHERE FALSE)
+                        AND NOT EXISTS (SELECT user_id, permission_id, granted, expires_at FROM user_permissions WHERE FALSE)
+                        AND NOT EXISTS (SELECT policy_document_json FROM mcp_permission_profiles WHERE FALSE)
+                        AND NOT EXISTS (SELECT profile_id FROM mcp_policy_assignments WHERE FALSE)
+                    """,
+                    (),
+                ) is None:
+                    return False
+                if not require_candidate:
+                    return True
+                if reader.db_pool.pool is not None:
+                    query = """
+                        SELECT 1 WHERE NOT EXISTS (
+                            SELECT eligibility_epoch, review_revision FROM public.mcp_permission_profiles WHERE FALSE
+                        ) AND EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_trigger
+                            WHERE tgrelid = 'public.mcp_permission_profiles'::pg_catalog.regclass
+                              AND tgname = 'mcp_permission_profiles_revision_guard'
+                              AND NOT tgisinternal AND tgenabled IN ('O', 'A')
+                        )
+                    """
+                else:
+                    query = """
+                        SELECT 1 WHERE NOT EXISTS (
+                            SELECT eligibility_epoch, review_revision FROM mcp_permission_profiles WHERE FALSE
+                        ) AND 2 = (
+                            SELECT count(*) FROM sqlite_master WHERE type = 'trigger'
+                              AND tbl_name = 'mcp_permission_profiles'
+                              AND name IN ('mcp_permission_profiles_revision_insert', 'mcp_permission_profiles_revision_update')
+                        )
+                    """
+                return await reader.db_pool.fetchone(query, ()) is not None
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, sqlite3.Error, OSError, RuntimeError, ValueError):
+            return False
+
     async def ensure_tables(self) -> None:
         """Ensure MCP Hub tables are available on the current backend."""
         try:

@@ -851,7 +851,7 @@ class ConversationStore:
             "FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE"
         )
         return self._ctx.read_committed_revision_row(
-            query, target_id=conversation_id, owner_id=owner_id,
+            query, params=(conversation_id, owner_id), owner_id=owner_id,
             postgres_guard="""
                 AND pg_catalog.current_setting('app.current_user_id', true) = conversations.client_id
                 AND EXISTS (
