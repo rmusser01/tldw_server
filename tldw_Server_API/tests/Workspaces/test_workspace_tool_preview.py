@@ -173,9 +173,9 @@ def chat_db(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
         db.close_all_connections()
 
 
-def _preview_sqlite_db(path: Path) -> CharactersRAGDB:
+def _preview_sqlite_db(path: Path, *, owner_id: str = OWNER) -> CharactersRAGDB:
     backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
-    return CharactersRAGDB(path, client_id=OWNER, backend=backend)
+    return CharactersRAGDB(path, client_id=owner_id, backend=backend)
 
 
 @contextmanager
@@ -736,43 +736,130 @@ async def test_unmounted_preview_returns_only_visible_posture_for_owned_chat(
     }]}
 
 
-async def _probe_worker_without_warmed_owner(auth_path: str, content_path: str) -> None:
+async def _probe_receiving_worker_readiness(auth_path: str, content_path: str) -> None:
     # This function runs in a fresh Python process; nothing is inherited from the warm fixture.
     from asyncio import Event as AsyncEvent
 
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
     from tldw_Server_API.app.core.AuthNZ.settings import Settings
-    from tldw_Server_API.app.core.DB_Management.chacha.runtime import get_chacha_runtime
+    from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+    from tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module import MediaModule
+    from tldw_Server_API.app.core.MCP_unified.server import MCPServer
     from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
-    assert Path(auth_path).is_file() and Path(content_path).is_file()
+    content_file = Path(content_path)
+    assert Path(auth_path).is_file() and content_file.is_file()
     services = app_services()
     assert services.db_pool is None and services.chacha_runtime is None and services.mcp_server is None
     pool = DatabasePool(Settings(_env_file=None, AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{auth_path}"))
-    runtime = get_chacha_runtime()
-    catalog = ModuleRegistry()
+    statuses = {}
+
+    async def probe(phase: str, *, ready: bool = False) -> None:
+        runtime, server = services.chacha_runtime, services.mcp_server
+        cached = runtime.cached_instances() if runtime is not None else ()
+        registry = server.protocol.module_registry if server is not None else None
+        evidence = await registry.snapshot_workspace_tool_definition_revisions() if registry is not None else {}
+
+        def unexpected(*_args, **_kwargs):
+            pytest.fail(f"Preview initiated readiness work or dispatch during {phase}")
+
+        with pytest.MonkeyPatch.context() as guard:
+            for target, methods in (
+                (ChaChaRuntimeManager, ("__init__", "get_db")),
+                (CharactersRAGDB, ("__init__",)),
+                (MCPServer, ("__init__", "initialize")),
+                (ModuleRegistry, ("__init__", "register_module", "refresh_module_registries")),
+                (MediaModule, ("get_tools", "execute_tool")),
+                (MCPProtocol, ("execute_prepared_tool_call",)),
+            ):
+                for method in methods:
+                    guard.setattr(target, method, unexpected)
+            if not ready:
+                guard.setattr(McpHubRepo, "workspace_preview_storage_ready", unexpected)
+                guard.setattr(tool_policy_preview, "run_revision_in_worker", unexpected)
+            response = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+
+        assert services.chacha_runtime is runtime and services.mcp_server is server
+        assert services.db_pool is pool
+        if runtime is not None:
+            assert runtime.cached_instances() == cached
+        if server is not None:
+            assert server.protocol.module_registry is registry
+            assert await registry.snapshot_workspace_tool_definition_revisions() == evidence
+        statuses[phase] = response.status_code
+        assert response.headers["cache-control"] == "no-store"
+        if ready:
+            assert response.status_code == 200
+            assert json.loads(response.body) == {"tools": [{
+                "name": "media.search", "disposition": "conditional", "max_calls_per_turn": 2,
+                "requires_confirmation": True,
+            }]}
+        else:
+            assert response.status_code == 503
+            assert json.loads(response.body) == {"error": "preview_service_unavailable"}
+
+    async def no_media_io(_module):
+        pass
+
+    async def healthy_fixture(_module):
+        return {"fixture": True}
+
     try:
         await pool.initialize()
-        assert pool.backend_type == "sqlite"
+        assert pool.backend_type == "sqlite" and pool._initialized
         services.db_pool = pool
-        services.mcp_server = SimpleNamespace(
-            initialized=True, shutdown_event=AsyncEvent(), protocol=_preview_protocol(catalog),
+        await probe("cold")
+
+        runtime = services.chacha_runtime = ChaChaRuntimeManager()
+        foreign = await runtime.get_db(
+            "other-owner", lambda: _preview_sqlite_db(content_file.with_name("other-owner.db"), owner_id="43"),
+            user_id=43,
         )
-        assert pool._initialized and catalog.workspace_publication_available
-        body = b'{"conversation_id":"saved-chat"}'
-        cold = await _serve_http(_http_request(body, services=services))
-        assert runtime.cached_instances() == ()
-        await runtime.get_db("isolated-owner", lambda: _preview_sqlite_db(Path(content_path)), user_id=42)
-        warm = await _serve_http(_http_request(body, services=services))
-        print(json.dumps({"pid": os.getpid(), "cold": cold.status_code, "warm": warm.status_code}))
+        assert runtime.cached_instances() == (foreign,) and foreign.owner_user_id == "43"
+        catalog = ModuleRegistry()
+        with pytest.MonkeyPatch.context() as hooks:
+            # Exercise native publication, not Media database bootstrap or health I/O.
+            hooks.setattr(MediaModule, "on_initialize", no_media_io)
+            hooks.setattr(MediaModule, "on_shutdown", no_media_io)
+            hooks.setattr(MediaModule, "check_health", healthy_fixture)
+            try:
+                await catalog.register_module("media", MediaModule, ModuleConfig(name="media"))
+                assert catalog.workspace_publication_available
+                assert MEDIA in await catalog.snapshot_workspace_tool_definition_revisions()
+                server = services.mcp_server = SimpleNamespace(
+                    initialized=True, shutdown_event=AsyncEvent(), protocol=_preview_protocol(catalog),
+                )
+                await probe("registry-and-other-owner")
+
+                services.mcp_server = None
+                owner_db = await runtime.get_db("isolated-owner", lambda: _preview_sqlite_db(content_file), user_id=42)
+                assert owner_db.owner_user_id == OWNER
+                await probe("owner-without-registry")
+
+                server.initialized = False
+                services.mcp_server = server
+                await probe("owner-with-unpublished-server")
+                server.initialized = True
+                await probe("both-ready", ready=True)
+
+                server.shutdown_event.set()
+                await probe("registry-withdrawn")
+            finally:
+                await catalog.shutdown_all()
+        print(json.dumps({"pid": os.getpid(), "statuses": statuses}))
     finally:
-        await runtime.aclose()
-        await pool.close()
+        try:
+            if services.chacha_runtime is not None:
+                await services.chacha_runtime.aclose()
+        finally:
+            await pool.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
-async def test_unmounted_preview_requires_the_owner_to_be_warm_on_this_worker(
+async def test_unmounted_preview_requires_local_owner_store_and_published_registry(
     initialized_preview_app_services, chat_db, preview_maintenance, tmp_path,
 ) -> None:
     services = initialized_preview_app_services
@@ -784,15 +871,22 @@ async def test_unmounted_preview_requires_the_owner_to_be_warm_on_this_worker(
             [sys.executable, "-B", "-c", """
 import asyncio
 import sys
-from tldw_Server_API.tests.Workspaces.test_workspace_tool_preview import _probe_worker_without_warmed_owner
-asyncio.run(_probe_worker_without_warmed_owner(*sys.argv[1:]))
+from tldw_Server_API.tests.Workspaces.test_workspace_tool_preview import _probe_receiving_worker_readiness
+asyncio.run(_probe_receiving_worker_readiness(*sys.argv[1:]))
 """, services.db_pool.db_path, chat_db.db_path_str],
             cwd=Path(__file__).resolve().parents[3],
             env={**os.environ, "SYSTEM_OPS_STORE_PATH": str(tmp_path / "isolated-system-ops.json")},
         )
     worker = json.loads(completed.stdout.splitlines()[-1])
     assert worker["pid"] != os.getpid()
-    assert (worker["cold"], worker["warm"]) == (503, 200)
+    assert worker["statuses"] == {
+        "cold": 503,
+        "registry-and-other-owner": 503,
+        "owner-without-registry": 503,
+        "owner-with-unpublished-server": 503,
+        "both-ready": 200,
+        "registry-withdrawn": 503,
+    }
     assert len(services.chacha_runtime.cached_instances()) == 1
 
 
