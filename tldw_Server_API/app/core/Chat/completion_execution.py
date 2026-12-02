@@ -1064,6 +1064,8 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_err:
             logger.debug(f"Billing token recording failed: {_billing_err}")
     alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
+    if state.analyzed_source_sha256 is not None:
+        encoded_payload["tldw_media_source_sha256"] = state.analyzed_source_sha256
     if state.history_admission is not None:
         encoded_payload["tldw_history_admission_v1"] = state.history_admission
     return JSONResponse(content=encoded_payload, headers=alias_headers or None)
@@ -1082,6 +1084,11 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
     alias_headers = _build_persona_alias_deprecation_headers(state.persona_alias_used)
     for header_key, header_value in alias_headers.items():
         state.stream_response.headers[header_key] = header_value
+    initial_metadata = None
+    if state.analyzed_source_sha256 is not None:
+        initial_metadata = {"tldw_media_source_sha256": state.analyzed_source_sha256}
+    elif state.history_admission is not None:
+        initial_metadata = {"tldw_history_admission_v1": state.history_admission}
     deps._attach_credential_runtime_cleanup(
         state.stream_response,
         state.credential_runtime,
@@ -1090,18 +1097,7 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
         sanitize_provider_errors=(
             not state.trusted_terminal_local_response
         ),
+        initial_metadata=initial_metadata,
     )
     state.credential_runtime_owned_by_stream = True
-    if state.history_admission is not None:
-        accepted_stream = state.stream_response.body_iterator
-        async def with_history_admission():
-            try:
-                yield "data: " + json.dumps({"tldw_history_admission_v1": state.history_admission}) + "\n\n"
-                async for chunk in accepted_stream:
-                    yield chunk
-            finally:
-                close = getattr(accepted_stream, "aclose", None)
-                if close is not None:
-                    await close()
-        state.stream_response.body_iterator = with_history_admission()
     return state.stream_response
