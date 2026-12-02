@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -32,6 +33,20 @@ _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
 _UNSET = object()
+
+
+def _unique_workspace_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("Duplicate stored policy field")
+    return document
+
+
+def _parse_workspace_policy_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite stored policy number")
+    return value
 
 
 def _normalize_scope_type(scope_type: str | None) -> str:
@@ -1833,6 +1848,42 @@ class McpHubRepo:
             else await self._conn_fetchone(conn, query, (int(profile_id),))
         )
         return self._normalize_permission_profile_row(self._row_to_dict(row) if row else None)
+
+    async def get_workspace_tool_profile_document(
+        self,
+        profile_id: int,
+        *,
+        owner_user_id: int,
+    ) -> dict[str, object] | None:
+        """Read current personal profile data for a caller with verified owner scope.
+
+        This lookup grants no authority and supplies no binding revision. The
+        Workspace evaluator validates the supported policy fields separately.
+        """
+        if any(type(key) is not int or not 1 <= key <= 2**31 - 1 for key in (profile_id, owner_user_id)):
+            return None
+        row = await self.db_pool.fetchone(
+            """
+            SELECT policy_document_json
+            FROM mcp_permission_profiles
+            WHERE id = ? AND owner_scope_type = 'user' AND owner_scope_id = ?
+              AND is_active = TRUE AND path_scope_object_id IS NULL
+            """,
+            (profile_id, owner_user_id),
+        )
+        raw = row["policy_document_json"] if row else None
+        if not isinstance(raw, str):
+            return None
+        try:
+            document = json.loads(
+                raw,
+                object_pairs_hook=_unique_workspace_policy_fields,
+                parse_constant=_parse_workspace_policy_float,
+                parse_float=_parse_workspace_policy_float,
+            )
+        except (ValueError, RecursionError):
+            return None
+        return document if isinstance(document, dict) else None
 
     async def list_permission_profiles(
         self,
