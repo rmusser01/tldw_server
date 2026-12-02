@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import shutil
 from collections.abc import AsyncGenerator
@@ -171,6 +172,7 @@ async def _process_mediawiki_dump(
     with TempDirManager(prefix=prefix, cleanup=False) as temp_dir:
         temp_dir_path = Path(temp_dir)
         temp_file_path = temp_dir_path / sanitize_filename(dump_file.filename)
+        dump_digest = hashlib.sha256() if store_to_db else None
         try:
             async with aiofiles.open(temp_file_path, "wb") as f:
                 bytes_written = 0
@@ -184,11 +186,15 @@ async def _process_mediawiki_dump(
                 bytes_written += len(first_chunk)
                 if bytes_written > MAX_MEDIAWIKI_FILE_SIZE_BYTES:
                     _raise_file_too_large()
+                if dump_digest is not None:
+                    dump_digest.update(first_chunk)
                 await f.write(first_chunk)
                 while chunk := await dump_file.read(8192):
                     bytes_written += len(chunk)
                     if bytes_written > MAX_MEDIAWIKI_FILE_SIZE_BYTES:
                         _raise_file_too_large()
+                    if dump_digest is not None:
+                        dump_digest.update(chunk)
                     await f.write(chunk)
         except HTTPException:
             shutil.rmtree(temp_dir_path, ignore_errors=True)
@@ -222,6 +228,7 @@ async def _process_mediawiki_dump(
                     media_writer=media_writer,
                     vector_user_id=vector_user_id,
                     checkpoint_identity_scope=checkpoint_identity_scope,
+                    staged_dump_sha256=dump_digest.hexdigest() if dump_digest is not None else None,
                 ):
                     if filter_item_results and result_event.get("type") == "item_result":
                         page_data = result_event.get("data", {})

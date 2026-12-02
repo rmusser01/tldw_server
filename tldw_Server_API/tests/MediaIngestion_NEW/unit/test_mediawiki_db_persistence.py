@@ -84,6 +84,7 @@ def test_process_single_item_uses_media_repository_for_media_db_sessions(monkeyp
             "url": "mediawiki:ExampleWiki:Test%20Page",
             "title": "Test Page",
             "media_type": "mediawiki_page",
+            "touch_existing": False,
             "content": "Wiki body",
             "keywords": ["mediawiki", "ExampleWiki", "page"],
             "prompt": "",
@@ -161,9 +162,9 @@ def test_import_mediawiki_dump_reuses_single_managed_media_database(
     monkeypatch.setattr(Media_Wiki, "count_pages", lambda *args, **kwargs: len(items))
     monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", lambda *args, **kwargs: iter(items))
     monkeypatch.setattr(Media_Wiki, "optimized_chunking", lambda content, options: [{"text": content, "metadata": {}}])
-    monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda path: 0)
-    monkeypatch.setattr(Media_Wiki, "save_checkpoint", lambda path, page_id: checkpoint_saves.append(page_id))
-    monkeypatch.setattr(Media_Wiki, "get_safe_checkpoint_path", lambda wiki_name: tmp_path / f"{wiki_name}.json")
+    monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda path, **kwargs: 0)
+    monkeypatch.setattr(Media_Wiki, "save_checkpoint", lambda path, position, **kwargs: checkpoint_saves.append(position))
+    monkeypatch.setattr(Media_Wiki, "get_safe_checkpoint_path", lambda wiki_name, **kwargs: tmp_path / f"{wiki_name}.json")
     monkeypatch.setattr(Media_Wiki, "managed_media_database", _fake_managed_media_database, raising=False)
     monkeypatch.setattr(
         Media_Wiki,
@@ -191,14 +192,14 @@ def test_import_mediawiki_dump_reuses_single_managed_media_database(
         "kwargs": {},
     }
     assert len(fake_repo.calls) == 2
-    assert checkpoint_saves == [123, 124]
+    assert checkpoint_saves == [0, 1, 2]  # nosec B101
     assert media_db.closed is True
 
 
 @pytest.mark.parametrize(
     ("checkpoint_identity_scope", "expected_checkpoint_scope"),
     [
-        pytest.param(None, "request-user-42", id="legacy-user-fallback"),
+        pytest.param(None, None, id="opaque-writer-with-vector-identity"),
         pytest.param(
             '{"org_id":7,"team_id":9,"user_id":"request-user-42"}',
             '{"org_id":7,"team_id":9,"user_id":"request-user-42"}',
@@ -210,7 +211,7 @@ def test_import_mediawiki_dump_uses_injected_writer_without_managed_database(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     checkpoint_identity_scope: str | None,
-    expected_checkpoint_scope: str,
+    expected_checkpoint_scope: str | None,
 ) -> None:
     """Use request persistence and prefer tenant scope for checkpoint state."""
     class _FakeRepo:
@@ -250,17 +251,18 @@ def test_import_mediawiki_dump_uses_injected_writer_without_managed_database(
         "optimized_chunking",
         lambda content, options: [{"text": content, "metadata": {}}],
     )
-    monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda path: 0)
+    monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda path, **kwargs: 0)
     monkeypatch.setattr(
         Media_Wiki,
         "save_checkpoint",
-        lambda path, page_id: checkpoint_saves.append(page_id),
+        lambda path, position, **kwargs: checkpoint_saves.append(position),
     )
     def _checkpoint_path(
         wiki_name: str,
         checkpoint_dir: Path | None = None,
         *,
         identity_scope: str | None = None,
+        import_key: dict | None = None,
     ) -> Path:
         checkpoint_scopes.append((wiki_name, identity_scope))
         return tmp_path / f"{wiki_name}.json"
@@ -290,8 +292,9 @@ def test_import_mediawiki_dump_uses_injected_writer_without_managed_database(
 
     assert results[-1]["type"] == "summary"
     assert fake_repo.calls[0]["title"] == "Request Page"
-    assert checkpoint_saves == [125]
-    assert checkpoint_scopes == [("ExampleWiki", expected_checkpoint_scope)]
+    expected_scopes = [("ExampleWiki", expected_checkpoint_scope)] if expected_checkpoint_scope else []
+    assert checkpoint_saves == ([0, 1] if expected_checkpoint_scope else [])  # nosec B101
+    assert checkpoint_scopes == expected_scopes  # nosec B101
 
 
 def test_checkpoint_paths_are_isolated_by_request_identity(tmp_path: Path) -> None:
