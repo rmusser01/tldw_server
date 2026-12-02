@@ -374,7 +374,14 @@ class WebClipperStatusResponse(BaseModel):
     workspace_placements: list[WebClipperWorkspacePlacement] = Field(default_factory=list)
     attachments: list[WebClipperAttachmentRecord] = Field(default_factory=list)
     analysis: dict[str, Any] = Field(default_factory=dict)
-    content_budget: dict[str, Any] = Field(default_factory=dict)
+    content_budget: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Inline note text and capture limits. When visible_body_truncated is true, "
+            "the complete note body is in visible_body_spillover if present, otherwise "
+            "in full_extract_spillover. Older clips may lack either copy."
+        ),
+    )
 
     model_config = ConfigDict(extra="forbid")
 
