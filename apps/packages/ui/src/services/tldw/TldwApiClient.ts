@@ -47,6 +47,7 @@ import { tldwRequest } from "@/services/tldw/request-core"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError, servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { getAuthConnectionRevision } from "./auth-connection-target"
 import { appendPathQuery } from "@/services/tldw/path-utils"
 import { inferUploadMediaTypeFromUrl } from "@/services/tldw/media-routing"
 import {
@@ -1746,15 +1747,6 @@ export interface SandboxWorkspaceDiagnosticsResponse {
   links: SandboxWorkspaceDiagnosticsLinks
 }
 
-// Cookie-session owners can change without changing the connection config.
-// One watcher fences all client instances without retaining each instance.
-let domainCacheAccountRevision = 0
-const stopWatchingDomainCacheAccount = watchChatAccountChanges(invalidated => {
-  if (invalidated) domainCacheAccountRevision += 1
-})
-const domainCacheHot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
-domainCacheHot?.dispose(stopWatchingDomainCacheAccount)
-
 type TldwProvidersStatus = {
   providers: Array<{
     name: string
@@ -1774,7 +1766,7 @@ let providersStatusCache: { at: number; revision: number; value: TldwProvidersSt
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
-  const revision = domainCacheAccountRevision
+  const revision = getAuthConnectionRevision()
   const now = Date.now()
   if (
     providersStatusCache &&
@@ -1792,7 +1784,7 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
     // This domain owns singleflight; generic GET sharing does not distinguish single-user credentials.
     abortSignal: new AbortController().signal
   }).then(value => {
-    if (revision !== domainCacheAccountRevision) {
+    if (revision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
     }
     providersStatusCache = { at: Date.now(), revision, value }
@@ -1827,9 +1819,11 @@ export class TldwApiClientBase {
   private domainCacheConfig: TldwConfig | null = null
   private domainCacheAccountRevision = -1
   private domainCacheRevision = 0
-  private openApiPathSet: Set<string> | null = null
-  private openApiPathSetPromise: Promise<Set<string> | null> | null = null
-  private resolvedPathCache = new Map<string, string>()
+  private openApiCache: {
+    revision: number
+    paths?: Promise<Set<string> | null>
+    resolvedPaths: Map<string, string>
+  } = { revision: -1, resolvedPaths: new Map() }
 
   constructor() {
     this.storage = createSafeStorage({
@@ -1853,9 +1847,8 @@ export class TldwApiClientBase {
           : config?.serverUrl || DEFAULT_SERVER_URL
         ).replace(/\/$/, "")
     if (this.baseUrl && this.baseUrl !== nextBaseUrl) {
-      this.openApiPathSet = null
-      this.openApiPathSetPromise = null
-      this.resolvedPathCache.clear()
+      // Retire in-flight path lookups for the previous server.
+      this.openApiCache = { revision: -1, resolvedPaths: new Map() }
     }
     this.baseUrl = nextBaseUrl
 
@@ -1890,7 +1883,12 @@ export class TldwApiClientBase {
     }
   }
 
-  private publishConfigUpdated(previousConfig: TldwConfig | null, onlyIfAuthorityChanged = false, initialSetupToken?: object): void {
+  private publishConfigUpdated(
+    previousConfig: TldwConfig | null,
+    onlyIfAuthorityChanged = false,
+    initialSetupToken?: object,
+    firstConnection = false
+  ): void {
     const authorityChanged = !connectionAuthoritiesMatch(this.config, previousConfig)
     if (onlyIfAuthorityChanged && !authorityChanged) return
     if (authorityChanged) {
@@ -1906,7 +1904,11 @@ export class TldwApiClientBase {
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("tldw:config-updated", {
-        detail: { authorityChanged, ...(initialSetupToken ? { initialSetupToken } : {}) }
+        detail: {
+          authorityChanged,
+          ...(initialSetupToken ? { initialSetupToken } : {}),
+          ...(firstConnection ? { firstConnection } : {})
+        }
       }))
     }
   }
@@ -1977,14 +1979,14 @@ export class TldwApiClientBase {
   }
 
   async getDomainCacheRevision(): Promise<number> {
-    const accountRevision = domainCacheAccountRevision
+    const accountRevision = getAuthConnectionRevision()
     const startedRevision = this.domainCacheRevision
     try {
       // getConfig alone may retain a previous server or API-key connection.
       await this.initialize()
       const initializedConfig = this.config
       const config = await this.ensureConfigForRequest(true, initializedConfig)
-      if (accountRevision !== domainCacheAccountRevision ||
+      if (accountRevision !== getAuthConnectionRevision() ||
           !connectionAuthoritiesMatch(initializedConfig, this.config)) {
         throw createServicePromptScopeChangedError()
       }
@@ -2007,7 +2009,7 @@ export class TldwApiClientBase {
   assertDomainCacheRevision(revision: number): void {
     // Keep the final check synchronous with cache reads and publication.
     if (revision !== this.domainCacheRevision ||
-        this.domainCacheAccountRevision !== domainCacheAccountRevision) {
+        this.domainCacheAccountRevision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
     }
   }
@@ -2408,10 +2410,15 @@ export class TldwApiClientBase {
     this.applyConfigState()
   }
 
-  private async activateManualConfig(config: TldwConfig, previousConfig: TldwConfig | null, initialSetup?: InitialChatSetupAttempt): Promise<void> {
+  private async activateManualConfig(
+    config: TldwConfig,
+    previousConfig: TldwConfig | null,
+    firstConnection: boolean,
+    initialSetup?: InitialChatSetupAttempt
+  ): Promise<void> {
     this.config = config
     this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true, initialSetup?.token)
+    this.publishConfigUpdated(previousConfig, true, initialSetup?.token, firstConnection)
     initialSetup?.afterBoundary(config)
     await this.syncConnectionServerUrl(config.serverUrl)
     this.publishConfigUpdated(config, false, initialSetup?.token)
@@ -2489,12 +2496,15 @@ export class TldwApiClientBase {
     const previousConfig = await this.getConfig()
     input.assertCurrent?.(previousConfig)
     let qualifiedInitialSetup = initialSetup
+    let firstConnection = false
     const saved = await withManualSessionCredentialLock(async () => {
       if (initialSetup) {
         initialSetup.assertCurrent()
         if (!(await this.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
         initialSetup.assertCurrent()
       }
+      firstConnection = previousConfig === null &&
+        (Boolean(initialSetup) || await this.hasNoWebUiConnectionConfiguration())
       if (input.assertCurrent) {
         // Initialization can acquire this same credential lock for session cleanup.
         const current = await resolveEffectiveTldwConfig({ persistent: this.storage, session: this.sessionStorage },
@@ -2544,12 +2554,12 @@ export class TldwApiClientBase {
           qualifiedInitialSetup.assertCurrent()
           if (!(await this.verifyInitialWebUiConfiguration(saved.config))) throw createServicePromptScopeChangedError()
           qualifiedInitialSetup.assertCurrent()
-          await this.activateManualConfig(saved.config, previousConfig, qualifiedInitialSetup)
+          await this.activateManualConfig(saved.config, previousConfig, firstConnection, qualifiedInitialSetup)
         }
       }
       return saved
     })
-    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig)
+    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig, firstConnection)
     return saved.persistence
   }
 
@@ -2744,7 +2754,16 @@ export class TldwApiClientBase {
 
     // The auth attempt may have expired while configuration reads were pending.
     assertCurrent?.(currentConfig)
-    const newConfig = { ...currentConfig, ...config } as TldwConfig
+    const newConfig = { ...currentConfig }
+    if (originChanged || authModeChanged) {
+      // Only an explicit login for the destination can supply its session.
+      delete newConfig.accessToken
+      delete newConfig.refreshToken
+      delete newConfig.apiBearer
+      delete newConfig.authSource
+      delete newConfig.orgId
+    }
+    Object.assign(newConfig, config)
     const persisted = toPersistedTldwConfig(newConfig)
     if (assertCurrent) {
       // Observe the write as well as its verification: either await can cross
@@ -3082,40 +3101,43 @@ export class TldwApiClientBase {
     return path.replace(/\{[^}]+\}/g, "{}")
   }
 
-  async getOpenApiPathSet(): Promise<Set<string> | null> {
-    if (this.openApiPathSet) return this.openApiPathSet
-    if (!this.openApiPathSetPromise) {
-      this.openApiPathSetPromise = (async () => {
-        const spec = await this.getOpenAPISpec()
-        if (!spec?.paths || typeof spec.paths !== "object") {
-          this.openApiPathSet = null
-          this.openApiPathSetPromise = null
-          return null
-        }
-        const paths = new Set(Object.keys(spec.paths))
-        this.openApiPathSet = paths
-        this.resolvedPathCache.clear()
-        return paths
-      })()
+  private getCurrentOpenApiCache() {
+    const revision = getAuthConnectionRevision()
+    if (this.openApiCache.revision !== revision) {
+      this.openApiCache = { revision, resolvedPaths: new Map() }
     }
-    return this.openApiPathSetPromise
+    return this.openApiCache
+  }
+
+  async getOpenApiPathSet(): Promise<Set<string> | null> {
+    const cache = this.getCurrentOpenApiCache()
+    cache.paths ??= this.getOpenAPISpec().then(spec => {
+      if (!spec?.paths || typeof spec.paths !== "object") {
+        delete cache.paths
+        return null
+      }
+      return new Set(Object.keys(spec.paths))
+    })
+    return cache.paths
   }
 
   async resolveApiPath(
     key: string,
     candidates: string[]
   ): Promise<AllowedPath> {
-    const cached = this.resolvedPathCache.get(key)
+    const cache = this.getCurrentOpenApiCache()
+    const { resolvedPaths } = cache
+    const cached = resolvedPaths.get(key)
     if (cached) return cached as AllowedPath
     const fallback = candidates[0] as AllowedPath
     if (!fallback) {
       throw new Error(`No path candidates provided for ${key}`)
     }
     const specPaths = await this.getOpenApiPathSet().catch(() => null)
-    if (!specPaths || specPaths.size === 0) {
-      this.resolvedPathCache.set(key, fallback)
-      return fallback
+    if (cache !== this.openApiCache || cache.revision !== getAuthConnectionRevision()) {
+      throw createServicePromptScopeChangedError()
     }
+    if (!specPaths) return fallback
 
     const specShapes = new Set(
       Array.from(specPaths, (path) => this.normalizePathShape(String(path)))
@@ -3127,7 +3149,7 @@ export class TldwApiClientBase {
         return specShapes.has(this.normalizePathShape(candidate))
       }) || fallback
 
-    this.resolvedPathCache.set(key, resolved)
+    resolvedPaths.set(key, resolved)
     return resolved as AllowedPath
   }
 
@@ -3175,9 +3197,9 @@ export class TldwApiClientBase {
     }>
     any_configured: boolean
   }> {
-    const revision = domainCacheAccountRevision
+    const revision = getAuthConnectionRevision()
     const value = await getProvidersStatusCached()
-    if (revision !== domainCacheAccountRevision) {
+    if (revision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
     }
     return value

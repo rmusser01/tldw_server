@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import type {
 import { WORKSPACE_STORAGE_KEY } from "@/store/research-workspace-legacy-storage-inventory"
 
 const apiMocks = vi.hoisted(() => ({
+  resolveScope: vi.fn(),
   listWorkspaces: vi.fn(),
   getWorkspaceContext: vi.fn(),
   upsertWorkspace: vi.fn(),
@@ -24,6 +25,10 @@ vi.mock("@/hooks/useTldwApiClient", () => ({
   useTldwApiClient: () => apiMocks
 }))
 
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: apiMocks.resolveScope
+}))
+
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual<typeof import("react-router-dom")>(
     "react-router-dom"
@@ -35,6 +40,11 @@ vi.mock("react-router-dom", async () => {
 })
 
 import { WorkspacesManagerPage } from "../WorkspacesManagerPage"
+
+const requestScope = {
+  config: { serverUrl: "https://workspace.invalid", authMode: "multi-user" },
+  userId: "directory-owner"
+} as const
 
 const workspace = (
   overrides: Partial<WorkspaceApiResponse> = {}
@@ -127,6 +137,7 @@ describe("WorkspacesManagerPage", () => {
     vi.stubGlobal("crypto", {
       randomUUID: () => "test-workspace-id"
     })
+    apiMocks.resolveScope.mockResolvedValue(requestScope)
     apiMocks.listWorkspaces.mockResolvedValue({ items: [], total: 0 })
     apiMocks.getWorkspaceContext.mockResolvedValue(
       contextFor(workspace({ id: "fallback" }))
@@ -149,6 +160,7 @@ describe("WorkspacesManagerPage", () => {
     apiMocks.listWorkspaces.mockReturnValueOnce(new Promise(() => undefined))
     const { unmount } = renderManager()
     expect(screen.getByText("Loading Workspaces")).toBeInTheDocument()
+    await waitFor(() => expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(1))
     unmount()
 
     apiMocks.listWorkspaces.mockRejectedValueOnce(new Error("offline"))
@@ -229,13 +241,13 @@ describe("WorkspacesManagerPage", () => {
     expect(await screen.findByText("Climate Review")).toBeVisible()
     expect(screen.getByText("Policy Website")).toBeVisible()
     expect(screen.queryByText("Archived Notes")).not.toBeInTheDocument()
-    expect(screen.getByText("Sources 3")).toBeVisible()
-    expect(screen.getByText("needs attention")).toBeVisible()
-    expect(apiMocks.getWorkspaceContext).toHaveBeenCalledWith("ws-project")
+    expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["ws-research"])
 
     await user.type(screen.getByRole("searchbox", { name: "Search Workspaces" }), "policy")
     expect(screen.queryByText("Climate Review")).not.toBeInTheDocument()
     expect(screen.getByText("Policy Website")).toBeVisible()
+    expect(await screen.findByText("Sources 3")).toBeVisible()
+    expect(screen.getByText("needs attention")).toBeVisible()
 
     await user.clear(screen.getByRole("searchbox", { name: "Search Workspaces" }))
     await user.click(screen.getByRole("button", { name: "Project" }))
@@ -249,6 +261,184 @@ describe("WorkspacesManagerPage", () => {
     await user.click(screen.getByRole("button", { name: "Needs attention" }))
     await user.click(screen.getByRole("checkbox", { name: "Show archived" }))
     expect(screen.getByText("Archived Notes")).toBeVisible()
+  })
+
+  it("opens any of 39 visible summaries while details are pending and leaves the archived row idle", async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => workspace({
+      id: `ws-${i}`,
+      name: `Directory row ${i}`,
+      archived: i === 0,
+      workspace_profile: i === 38 ? "project" : "research"
+    }))
+    apiMocks.listWorkspaces.mockResolvedValue({ items: rows, total: rows.length })
+    apiMocks.getWorkspaceContext.mockReturnValue(new Promise(() => {}))
+    const user = userEvent.setup()
+    renderManager()
+    expect(await screen.findByText("Showing 39 of 40 Workspaces")).toBeVisible()
+    expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["ws-1"])
+    await user.click(screen.getByRole("button", { name: "Open Directory row 39" }))
+    expect(routerMocks.navigate).toHaveBeenLastCalledWith("/research-workspace?workspace=ws-39")
+    await user.click(screen.getByRole("button", { name: "Open Directory row 38" }))
+    expect(routerMocks.navigate).toHaveBeenLastCalledWith("/research-workspace?source_workspace_id=ws-38")
+    await user.click(screen.getByRole("button", { name: "Manage Directory row 20" }))
+    expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["ws-1", "ws-20"])
+    expect(apiMocks.getWorkspaceContext.mock.calls[0][1].signal.aborted).toBe(true)
+  })
+
+  it("passes one connection scope and separate cancellation signals to directory and detail reads", async () => {
+    const row = workspace()
+    apiMocks.listWorkspaces.mockResolvedValue({ items: [row], total: 1 })
+    apiMocks.getWorkspaceContext.mockReturnValue(new Promise(() => undefined))
+    const user = userEvent.setup()
+    renderManager()
+
+    await screen.findByRole("button", { name: "Open Climate Review" })
+    const listRead = apiMocks.listWorkspaces.mock.calls[0][0]
+    const detailRead = apiMocks.getWorkspaceContext.mock.calls[0][1]
+    expect(apiMocks.resolveScope).toHaveBeenCalledWith({
+      signal: listRead.signal,
+      verifyBrowserPrincipal: true
+    })
+    expect(listRead.requestScope).toEqual(requestScope)
+    expect(detailRead.requestScope).toBe(listRead.requestScope)
+    expect(detailRead.signal).not.toBe(listRead.signal)
+
+    await user.click(screen.getByRole("button", { name: "Refresh Workspace directory" }))
+    await screen.findByRole("button", { name: "Open Climate Review" })
+    expect(detailRead.signal.aborted).toBe(true)
+    expect(apiMocks.resolveScope).toHaveBeenCalledTimes(2)
+    expect(apiMocks.getWorkspaceContext.mock.calls[1][1].signal.aborted).toBe(false)
+  })
+
+  it("retries an individual detail failure while keeping its authoritative list row actionable", async () => {
+    const project = workspace({ id: "pr", name: "Project Mercury", workspace_profile: "project" })
+    apiMocks.listWorkspaces.mockResolvedValue({ items: [project], total: 1 })
+    apiMocks.getWorkspaceContext.mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValueOnce(contextFor({ ...project, version: 1, name: "Old Name", archived: true }, {
+        attention_state: "blocked"
+      }))
+    const user = userEvent.setup()
+    renderManager()
+    const retry = await screen.findByRole("button", { name: "Retry details" })
+    expect(screen.getByRole("button", { name: "Open Project Mercury" })).toBeEnabled()
+    expect(screen.queryByText("Root not configured")).not.toBeInTheDocument()
+    await user.click(retry)
+    expect(await screen.findByText("blocked")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Archive Project Mercury" }))
+    expect(apiMocks.patchWorkspace).toHaveBeenCalledWith("pr", { archived: true, version: 4 })
+  })
+
+  it("limits attention lookups to visible candidates and keeps unresolved matches distinct from an empty result", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => workspace({ id: `ws-${i}`, name: `Project ${i}`, archived: i === 7 }))
+    const resolves = new Map<string, (value: WorkspaceContextResponse) => void>()
+    apiMocks.listWorkspaces.mockResolvedValue({ items: rows, total: rows.length })
+    apiMocks.getWorkspaceContext.mockImplementation((id: string) => new Promise(resolve => resolves.set(id, resolve)))
+    const user = userEvent.setup()
+    renderManager()
+    await screen.findByText("Showing 7 of 8 Workspaces")
+    await user.click(screen.getByRole("button", { name: "Needs attention" }))
+    expect(resolves.size).toBeGreaterThan(1)
+    expect(resolves.size).toBeLessThanOrEqual(4)
+    expect(screen.queryByText("No Workspaces match the current filters.")).not.toBeInTheDocument()
+    await act(async () => resolves.get("ws-1")!(contextFor(rows[1], { attention_state: "blocked" })))
+    expect(await screen.findByRole("button", { name: "Open Project 1" })).toBeEnabled()
+    expect(resolves.has("ws-7")).toBe(false)
+  })
+
+  it("keeps denied details out of attention results, retries them, and refreshes the selected context", async () => {
+    const first = workspace({ id: "first", name: "First workspace" })
+    const restricted = workspace({ id: "second", name: "Restricted workspace", workspace_profile: "project" })
+    apiMocks.listWorkspaces.mockResolvedValue({ items: [first, restricted], total: 2 })
+    apiMocks.getWorkspaceContext.mockResolvedValueOnce(contextFor(first))
+      .mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+      .mockResolvedValueOnce(contextFor(restricted, { attention_state: "blocked" }))
+    const user = userEvent.setup()
+    renderManager()
+    await screen.findByText("Showing 2 of 2 Workspaces")
+    await user.click(screen.getByRole("button", { name: "Needs attention" }))
+    expect(await screen.findByText("Could not check attention for Restricted workspace")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Manage Restricted workspace" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Retry details" }))
+    expect(await screen.findByRole("button", { name: "Manage Restricted workspace" })).toBeVisible()
+    apiMocks.listWorkspaces.mockResolvedValue({ items: [restricted], total: 1 })
+    apiMocks.getWorkspaceContext.mockResolvedValue(contextFor(restricted, { attention_state: "ready" }))
+    await user.click(screen.getByRole("button", { name: "Refresh Workspace directory" }))
+    expect(await screen.findByText("No Workspaces match the current filters.")).toBeVisible()
+    expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["first", "second", "second", "second"])
+  })
+
+  it("drops old account details and aborts their request when the principal changes", async () => {
+    const old = workspace({ name: "Old account" })
+    const current = workspace({ name: "Current account" })
+    let finishOld!: (value: WorkspaceContextResponse) => void
+    apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [old], total: 1 })
+      .mockResolvedValueOnce({ items: [current], total: 1 })
+    apiMocks.getWorkspaceContext.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve }))
+      .mockResolvedValueOnce(contextFor(current))
+    renderManager()
+    expect(await screen.findByText("Old account")).toBeVisible()
+    act(() => window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")))
+    expect(await screen.findByText("Current account")).toBeVisible()
+    expect(apiMocks.getWorkspaceContext.mock.calls[0][1].signal.aborted).toBe(true)
+    await act(async () => finishOld(contextFor(old, { attention_state: "blocked" })))
+    expect(screen.queryByText("blocked")).not.toBeInTheDocument()
+    expect(screen.queryByText("Old account")).not.toBeInTheDocument()
+  })
+
+  it.each(["before", "after"])(
+    "keeps a successful archive when a same-account refresh returns %s the mutation",
+    async (order) => {
+      const row = workspace()
+      const archived = { ...row, archived: true, version: row.version + 1 }
+      const staleList = { items: [row], total: 1 }
+      let finishRefresh!: (value: typeof staleList) => void
+      let finishArchive!: (value: WorkspaceApiResponse) => void
+      apiMocks.listWorkspaces
+        .mockResolvedValueOnce(staleList)
+        .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+        .mockResolvedValue({ items: [archived], total: 1 })
+      apiMocks.patchWorkspace.mockImplementationOnce(
+        () => new Promise(resolve => { finishArchive = resolve })
+      )
+
+      const user = userEvent.setup()
+      renderManager()
+      await user.click(await screen.findByRole("button", { name: "Archive Climate Review" }))
+      expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(row.id, { archived: true, version: row.version })
+      await user.click(screen.getByRole("button", { name: "Refresh Workspace directory" }))
+      expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(2)
+
+      if (order === "before") await act(async () => finishRefresh(staleList))
+      await act(async () => finishArchive(archived))
+      if (order === "after") await act(async () => finishRefresh(staleList))
+
+      expect(await screen.findByText("No Workspaces match the current filters.")).toBeVisible()
+      await user.click(screen.getByRole("checkbox", { name: "Show archived" }))
+      expect(await screen.findByRole("button", { name: "Unarchive Climate Review" })).toBeEnabled()
+    }
+  )
+
+  it("does not refresh or apply an old account's archive after switching accounts", async () => {
+    const old = workspace({ name: "Old account" })
+    const current = workspace({ name: "Current account" })
+    let finishArchive!: (value: WorkspaceApiResponse) => void
+    apiMocks.listWorkspaces
+      .mockResolvedValueOnce({ items: [old], total: 1 })
+      .mockResolvedValueOnce({ items: [current], total: 1 })
+    apiMocks.patchWorkspace.mockImplementationOnce(
+      () => new Promise(resolve => { finishArchive = resolve })
+    )
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "Archive Old account" }))
+    act(() => window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")))
+    expect(await screen.findByRole("button", { name: "Archive Current account" })).toBeEnabled()
+
+    await act(async () => finishArchive({ ...old, archived: true, version: old.version + 1 }))
+
+    expect(screen.getByRole("button", { name: "Archive Current account" })).toBeEnabled()
+    expect(screen.queryByText("Old account")).not.toBeInTheDocument()
+    expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(2)
   })
 
   it("creates Research Workspaces and Project Workspace shells through the server upsert contract", async () => {

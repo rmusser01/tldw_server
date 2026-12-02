@@ -217,7 +217,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/documentation/*': [
       '../../Docs/Published/**/*.{md,mdx}',
-      '../../Docs/User_Documentation/**/*.{md,mdx}',
+      '../extension/docs/User_Documentation/**/*.{md,mdx}',
     ],
   },
   transpilePackages: ['@tldw/ui'],

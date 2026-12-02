@@ -216,6 +216,9 @@ export class MemoryCollection {
     const index = this.state.index
     return this.window().map((row) => clone(index ? readPath(row, index) : this.table.keyOf(row)))
   }
+  async lastKey() {
+    return (await this.reverse().limit(1).keys())[0]
+  }
   async uniqueKeys() {
     const keys = await this.keys()
     const seen = new Map<string, unknown>()

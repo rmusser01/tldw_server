@@ -25,7 +25,8 @@ import { formatAdminDateTime } from "./admin-format"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
 import { serverSupportsPath } from "@/services/tldw/capability-probe"
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { userBillingActionPath } from "@/services/tldw/domains/admin"
+import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
 
 const BILLING_OVERVIEW_PATH = "/api/v1/admin/billing/overview"
 
@@ -181,11 +182,53 @@ const OverviewTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardEr
 
 // ── Subscriptions Tab ──
 
-const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }) => {
+type Subscriber = { kind: "organization" | "user"; id: number | null; name?: string | null }
+type SubscriptionRow = { subscriber: Subscriber; plan_id?: string | number; _rowKey?: string }
+
+function subscriptionSubscriber(row: {
+  org_id?: number | null
+  org_name?: string | null
+  user_id?: number | string | null
+  username?: string | null
+}): Subscriber {
+  if (row.org_id != null || row.org_name) {
+    return { kind: "organization", id: row.org_id ?? null, name: row.org_name }
+  }
+  const userId = typeof row.user_id === "string" && /^\d+$/.test(row.user_id)
+    ? Number(row.user_id) : row.user_id
+  const id = typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0 ? userId : null
+  return { kind: "user", id, name: row.username }
+}
+
+const SubscriptionsTab: React.FC<{
+  onGuardError: (err: any) => void
+  connection: TldwConfig | null
+}> = ({ onGuardError, connection }) => {
   const { t } = useTranslation(["settings", "common"])
-  const [subscriptions, setSubscriptions] = useState<any[]>([])
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRow[]>([])
   const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string>("all")
+  const [userActions, setUserActions] = useState<{
+    connection: TldwConfig; override: boolean; credits: boolean
+  } | null>(null)
+  const hasUserTargets = subscriptions.some(
+    ({ subscriber }) => subscriber.kind === "user" && subscriber.id !== null
+  )
+  const supported = userActions?.connection === connection ? userActions : null
+
+  useEffect(() => {
+    if (!hasUserTargets || !connection) return
+    const controller = new AbortController()
+    void tldwClient.getOpenAPISpec({ configSnapshot: connection, signal: controller.signal }).then((spec) => {
+      if (controller.signal.aborted) return
+      setUserActions({
+        connection,
+        override: Boolean(spec?.paths?.[userBillingActionPath("{user_id}", "override")]?.post),
+        credits: Boolean(spec?.paths?.[userBillingActionPath("{user_id}", "credits")]?.post)
+      })
+    })
+    return () => controller.abort()
+  }, [connection, hasUserTargets])
 
   // Override modal
   const [overrideModal, setOverrideModal] = useState<{ visible: boolean; userId: number | null }>({ visible: false, userId: null })
@@ -205,11 +248,11 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
       const result = await tldwClient.listAllSubscriptions(params)
       // The server returns the {items, total} envelope; legacy shapes
       // (data/subscriptions arrays) stay as fallbacks for older builds.
-      setSubscriptions(
-        tagDuplicateBillingRowKeys(
-          Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.subscriptions ?? []
-        )
-      )
+      const rows = Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.subscriptions ?? []
+      setSubscriptions(tagDuplicateBillingRowKeys(rows).map((row) => ({
+        ...row,
+        subscriber: subscriptionSubscriber(row)
+      })))
     } catch (err) {
       onGuardError(err)
     } finally {
@@ -278,15 +321,21 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
 
   const columns = [
     {
-      title: t("settings:adminBilling.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
+      title: t("settings:adminBilling.colSubscriberId", "Subscriber ID"),
+      dataIndex: "subscriber",
+      key: "subscriberId",
+      render: ({ kind, id }: Subscriber) => {
+        if (id === null) return "—"
+        return kind === "organization"
+          ? t("settings:adminBilling.organizationId", { defaultValue: "Organization {{id}}", id })
+          : t("settings:adminBilling.userId", { defaultValue: "User {{id}}", id })
+      }
     },
     {
-      title: t("settings:adminBilling.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username"
+      title: t("settings:adminBilling.colSubscriber", "Subscriber"),
+      dataIndex: "subscriber",
+      key: "subscriberName",
+      render: ({ name }: Subscriber) => name || "—"
     },
     {
       title: t("settings:adminBilling.colPlan", "Plan"),
@@ -308,25 +357,29 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
     {
       title: t("settings:adminBilling.colActions", "Actions"),
       key: "actions",
-      render: (_: any, record: any) => (
-        <Space>
-          <Button
-            size="small"
-            onClick={() => {
-              setOverrideModal({ visible: true, userId: record.user_id })
-              overrideForm.setFieldsValue({ plan_id: record.plan_id })
-            }}
-          >
-            {t("settings:adminBilling.overridePlan", "Override Plan")}
-          </Button>
-          <Button
-            size="small"
-            onClick={() => setCreditsModal({ visible: true, userId: record.user_id })}
-          >
-            {t("settings:adminBilling.grantCredits", "Grant Credits")}
-          </Button>
-        </Space>
-      )
+      render: (_: unknown, record: SubscriptionRow) => {
+        const { kind, id } = record.subscriber
+        if (kind !== "user" || id === null || !(supported?.override || supported?.credits)) {
+          return t("settings:adminBilling.readOnly", "Read only")
+        }
+        return (
+          <Space>
+            {supported.override && (
+              <Button size="small" onClick={() => {
+                setOverrideModal({ visible: true, userId: id })
+                overrideForm.setFieldsValue({ plan_id: record.plan_id })
+              }}>
+                {t("settings:adminBilling.overridePlan", "Override Plan")}
+              </Button>
+            )}
+            {supported.credits && (
+              <Button size="small" onClick={() => setCreditsModal({ visible: true, userId: id })}>
+                {t("settings:adminBilling.grantCredits", "Grant Credits")}
+              </Button>
+            )}
+          </Space>
+        )
+      }
     }
   ]
 
@@ -498,12 +551,13 @@ const BillingDashboardPage: React.FC = () => {
   return (
     <BillingDashboard
       key={deriveConnectionAuthorityId(connection)}
-      serverUrl={connection?.serverUrl?.trim()}
+      connection={connection}
     />
   )
 }
 
-const BillingDashboard = ({ serverUrl }: { serverUrl?: string }) => {
+const BillingDashboard = ({ connection }: { connection: TldwConfig | null }) => {
+  const serverUrl = connection?.serverUrl?.trim()
   const { t } = useTranslation(["settings", "common"])
   const [adminGuard, setAdminGuard] = useState<"forbidden" | "notFound" | null>(null)
   // null = probe pending/unknown; false = the server lacks the billing routes.
@@ -606,7 +660,9 @@ const BillingDashboard = ({ serverUrl }: { serverUrl?: string }) => {
     {
       key: "subscriptions",
       label: t("settings:adminBilling.tabSubscriptions", "Subscriptions"),
-      children: tabNotice ?? <SubscriptionsTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? (
+        <SubscriptionsTab onGuardError={markAdminGuardFromError} connection={connection} />
+      )
     },
     {
       key: "events",

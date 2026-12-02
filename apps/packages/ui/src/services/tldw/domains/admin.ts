@@ -26,6 +26,9 @@ export type BundleImportResult = {
 };
 type BundleRequestScope = { configSnapshot: TldwConfig; abortSignal: AbortSignal };
 
+export const userBillingActionPath = (userId: number | "{user_id}", action: "override" | "credits") =>
+  `/api/v1/admin/billing/subscriptions/${userId}/${action}` as const;
+
 export const adminMethods = {
   // ── Admin Users & Roles ──
 
@@ -960,7 +963,7 @@ export const adminMethods = {
     payload: { plan_id: string; reason?: string },
   ): Promise<any> {
     return await bgRequest<any>({
-      path: `/api/v1/admin/billing/subscriptions/${userId}/override`,
+      path: userBillingActionPath(userId, "override"),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
@@ -972,7 +975,7 @@ export const adminMethods = {
     payload: { amount: number; reason?: string },
   ): Promise<any> {
     return await bgRequest<any>({
-      path: `/api/v1/admin/billing/subscriptions/${userId}/credits`,
+      path: userBillingActionPath(userId, "credits"),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,

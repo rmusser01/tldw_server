@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useCallback } from "react"
+import React, { useId, useRef, useEffect } from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { useTranslation } from "react-i18next"
 import { Tooltip } from "antd"
@@ -10,33 +10,26 @@ interface DocumentTabProps {
   document: OpenDocument
   isActive: boolean
   onSelect: () => void
-  onClose: (e: React.MouseEvent) => void
+  onClose: () => void
+  onKeyDown: React.KeyboardEventHandler<HTMLButtonElement>
 }
 
 const DocumentTab: React.FC<DocumentTabProps> = ({
   document,
   isActive,
   onSelect,
-  onClose
+  onClose,
+  onKeyDown
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const id = useId()
   const Icon = document.type === "epub" ? BookOpen : FileText
 
   return (
     <div
-      role="tab"
-      aria-selected={isActive}
-      tabIndex={isActive ? 0 : -1}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault()
-          onSelect()
-        }
-      }}
       className={`
-        group relative flex items-center gap-2 px-3 py-2 min-w-0 max-w-[200px]
-        border-r border-border cursor-pointer select-none
+        group relative flex items-center pr-2 min-w-0 max-w-[200px]
+        border-r border-border select-none
         transition-colors duration-150
         ${isActive
           ? "bg-surface text-text border-b-2 border-b-primary"
@@ -44,12 +37,24 @@ const DocumentTab: React.FC<DocumentTabProps> = ({
         }
       `}
     >
-      <Icon className="h-4 w-4 shrink-0" />
-      <Tooltip title={document.title} mouseEnterDelay={0.5}>
-        <span className="truncate text-sm">{document.title}</span>
-      </Tooltip>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={isActive}
+        aria-labelledby={`${id}-title`}
+        tabIndex={isActive ? 0 : -1}
+        onClick={onSelect}
+        onKeyDown={onKeyDown}
+        className="flex min-w-0 items-center gap-2 self-stretch py-2 pl-3 pr-1 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-primary"
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        <Tooltip title={document.title} mouseEnterDelay={0.5}>
+          <span id={`${id}-title`} className="truncate text-sm">{document.title}</span>
+        </Tooltip>
+      </button>
       <Tooltip title={t("option:documentWorkspace.closeDocument", "Close document")}>
         <button
+          type="button"
           onClick={onClose}
           className={`
             ml-1 p-0.5 rounded shrink-0
@@ -57,15 +62,16 @@ const DocumentTab: React.FC<DocumentTabProps> = ({
             hover:bg-hover-strong focus:outline-none focus:ring-1 focus:ring-primary
             transition-opacity duration-150
           `}
-          aria-label={t("common:close", "Close")}
+          aria-labelledby={`${id}-close ${id}-title`}
         >
+          <span id={`${id}-close`} className="sr-only">{t("common:close", "Close")}</span>
           <X className="h-3.5 w-3.5" />
         </button>
       </Tooltip>
       {/* Reading progress bar */}
       {document.viewerState && (
         <div
-          className="absolute bottom-0 left-0 h-0.5 bg-primary/40 transition-all duration-300"
+          className="pointer-events-none absolute bottom-0 left-0 h-0.5 bg-primary/40 transition-all duration-300"
           style={{
             width: `${
               document.type === "epub"
@@ -95,12 +101,15 @@ const DocumentTab: React.FC<DocumentTabProps> = ({
 export const DocumentTabBar: React.FC<{
   onOpenPicker?: () => void
   onCloseDocument?: (id: number) => void
+  openButtonRef?: React.RefObject<HTMLButtonElement | null>
 }> = ({
   onOpenPicker,
-  onCloseDocument
+  onCloseDocument,
+  openButtonRef
 }) => {
   const { t } = useTranslation(["option", "common"])
   const tabsContainerRef = useRef<HTMLDivElement>(null)
+  const requestedClose = useRef<number | null>(null)
 
   const openDocuments = useDocumentWorkspaceStore((s) => s.openDocuments)
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
@@ -119,44 +128,41 @@ export const DocumentTabBar: React.FC<{
     }
   }, [activeDocumentId])
 
-  const handleSelectDocument = useCallback((id: number) => {
-    setActiveDocument(id)
-  }, [setActiveDocument])
+  // A close can wait for unsaved highlights. Move focus only once the document is gone.
+  useEffect(() => {
+    if (requestedClose.current === null || openDocuments.some(doc => doc.id === requestedClose.current)) return
+    requestedClose.current = null
+    const activeTab = tabsContainerRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+    const focusTarget = activeTab ?? openButtonRef?.current
+    focusTarget?.focus()
+  }, [openDocuments, openButtonRef])
 
-  const handleCloseDocument = useCallback((e: React.MouseEvent, id: number) => {
-    e.stopPropagation()
-    if (onCloseDocument) {
-      onCloseDocument(id)
-    } else {
-      closeDocument(id)
-    }
-  }, [closeDocument, onCloseDocument])
+  const handleCloseDocument = (id: number) => {
+    requestedClose.current = id
+    const close = onCloseDocument ?? closeDocument
+    close(id)
+  }
 
-  // Keyboard navigation between tabs
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (openDocuments.length === 0) return
-
-    const currentIndex = openDocuments.findIndex((d) => d.id === activeDocumentId)
-    let newIndex = currentIndex
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const count = openDocuments.length
+    let nextIndex: number
 
     if (e.key === "ArrowLeft") {
-      e.preventDefault()
-      newIndex = currentIndex > 0 ? currentIndex - 1 : openDocuments.length - 1
+      nextIndex = (index + count - 1) % count
     } else if (e.key === "ArrowRight") {
-      e.preventDefault()
-      newIndex = currentIndex < openDocuments.length - 1 ? currentIndex + 1 : 0
+      nextIndex = (index + 1) % count
     } else if (e.key === "Home") {
-      e.preventDefault()
-      newIndex = 0
+      nextIndex = 0
     } else if (e.key === "End") {
-      e.preventDefault()
-      newIndex = openDocuments.length - 1
+      nextIndex = count - 1
+    } else {
+      return
     }
-
-    if (newIndex !== currentIndex && openDocuments[newIndex]) {
-      setActiveDocument(openDocuments[newIndex].id)
-    }
-  }, [openDocuments, activeDocumentId, setActiveDocument])
+    e.preventDefault()
+    e.stopPropagation()
+    setActiveDocument(openDocuments[nextIndex].id)
+    tabsContainerRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus()
+  }
 
   // Don't render if no documents are open
   if (openDocuments.length === 0) {
@@ -170,15 +176,15 @@ export const DocumentTabBar: React.FC<{
         className="flex flex-1 items-stretch overflow-x-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-border"
         role="tablist"
         aria-label={t("option:documentWorkspace.openDocuments", "Open documents")}
-        onKeyDown={handleKeyDown}
       >
-        {openDocuments.map((doc) => (
+        {openDocuments.map((doc, index) => (
           <DocumentTab
             key={doc.id}
             document={doc}
             isActive={doc.id === activeDocumentId}
-            onSelect={() => handleSelectDocument(doc.id)}
-            onClose={(e) => handleCloseDocument(e, doc.id)}
+            onSelect={() => setActiveDocument(doc.id)}
+            onClose={() => handleCloseDocument(doc.id)}
+            onKeyDown={e => handleKeyDown(e, index)}
           />
         ))}
       </div>

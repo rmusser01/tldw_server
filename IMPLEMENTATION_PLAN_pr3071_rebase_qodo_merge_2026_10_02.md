@@ -5119,3 +5119,57 @@ publication. Inspect actual checks and jobs on the new head.
   Backlog ID and curated-doc checks passed. The latest integrated
   `11ec719d9f9ec3528ce0ba28117530a621ed7c23` delta is docs/Backlog only;
   no backend, migration, governing policy or workflow inputs changed.
+
+## Stage 78: Integrate Workspace and Connection Changes From Dev
+**Goal**: Resolve the three conflicts with `3aadcb028931c90f20110d968605c3e1779a00da`
+without losing current Workspace, send, or connection ownership.
+**Success Criteria**: Preserve both migration paths and their live test
+bindings, pass the owning regressions, type/build/budget gates and normal
+preflight, then publish to PR #3071 and inspect actual hosted checks.
+**Status**: In Progress
+
+- Preserve lazy Workspace details and distinct Project and Research links,
+  scoped service-prompt requests, and the shared auth connection revision.
+  Retain dev's removal of the obsolete comparison sender. No migration
+  inputs or repository gate policy changed.
+- Workspace callbacks now distinguish an account change from a directory
+  refresh. If a same-account write overlaps a refresh, a post-write read
+  supersedes the potentially stale list. Both response orders reproduced
+  the regression; late old-account writes stay fenced.
+- Retire OpenAPI path lookups at server/account boundaries, not only their
+  caches. Late schema and fallback results both reproduced the failure.
+  Current-server schema sharing and same-scope fallback remain intact.
+- The changed and owning UI selection passed 1,238 cases across 65 files
+  before these two follow-ups. The final focused selection passed 379 across
+  nine files, and the affected WebUI selection passed 205 across 14 files.
+  The seven retained migration inputs still match the successful isolated
+  PostgreSQL run. These selections overlap and are not native UAT.
+- ADR assessment: no new durable architecture rule; keep the existing
+  Workspace/account authority and persistence contracts, and ADR-059 for
+  task tracking.
+- The final scoped directory resolves the current principal profile first,
+  then binds both list and detail reads to that scope. The worker receives
+  cancellation for the exact retired request; the legacy identity-disabled
+  regression passes. The extension resolver fixture uses the real schema
+  method and a non-fallback shape match. Its three cases pass with the WXT
+  runtime alias; plain Bun hit the existing declaration-only alias.
+- The isolated final UI run passed 1,539 cases across 70 files. The earlier
+  68-file run failed on one Admin initial-render assertion; the unchanged
+  Admin suite passed all eight tests in isolation. No root-cause or
+  infrastructure claim is made. The unchanged migration bindings still
+  pass their source comparison, the incoming Billing scope passed 9
+  non-PostgreSQL and 1 live isolated PostgreSQL case, and OpenAPI schema
+  and path drift checks passed. Bandit reported test assertions only.
+
+## Stage 79: Reconcile Latest Research Workspace Undo Labels
+**Goal**: Carry the independently reviewed Undo-label and evidence changes
+from `3ef47515954d10e01cfba541ea7f2dedecb086e4` into the final candidate.
+**Success Criteria**: Keep both sides' behavior, pass affected Research
+Workspace tests and the final builds and preflight, and verify the exact
+published head and hosted checks before considering a merge.
+**Status**: In Progress
+
+- Dev's nine frontend paths change only Undo translation keys and their test.
+  The remaining incoming paths are other-owner recovery evidence and tasks.
+  No schema, migration, gate, or durable architecture rule changed.
+  Dev's historical recovery evidence is not native acceptance of PR #3071.

@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
@@ -77,6 +77,54 @@ describe("PrototypeWorkspaceSessionView", () => {
       error: null,
       mutateAsync: vi.fn()
     })
+  })
+
+  it("consumes one matching in-memory password across Strict Mode mount replay", async () => {
+    const sharingBase = "http://localhost/api/v1/sharing"
+    const verified = { token: "share-token", password: "verified-fixture", sharingBase }
+    usePrototypeWorkspaceStore.setState({ sharePasswordHandoff: verified })
+    const exchange = vi.fn().mockResolvedValue({ session_token: "session", shared_actor_id: "actor" })
+    hookState.usePrototypePrivateLinkExchange.mockReturnValue({ isPending: false, mutateAsync: exchange })
+
+    const route = <React.StrictMode><PrototypeWorkspaceSessionView shareToken="share-token" /></React.StrictMode>
+    const view = render(route)
+    expect(screen.getByLabelText("Password")).toHaveValue(verified.password)
+    expect(usePrototypeWorkspaceStore.getState().sharePasswordHandoff).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Exchange private link" }))
+    await waitFor(() => expect(exchange).toHaveBeenCalledWith({
+      token: verified.token, password: verified.password, display_name: "Stakeholder", sharingBase
+    }))
+    await waitFor(() => expect(screen.getByLabelText("Password")).toHaveValue(""))
+    view.unmount()
+    render(route)
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+  })
+
+  it("discards the password for a different share when opening a direct link", () => {
+    usePrototypeWorkspaceStore.setState({ sharePasswordHandoff: {
+      token: "old-token", password: "old-fixture", sharingBase: "http://localhost/api/v1/sharing"
+    } })
+    render(<PrototypeWorkspaceSessionView shareToken="other-token" />)
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+    expect(usePrototypeWorkspaceStore.getState().sharePasswordHandoff).toBeNull()
+  })
+
+  it("keeps a late exchange on the link that submitted it", async () => {
+    let finish!: (data: { session_token: string; shared_actor_id: string }) => void
+    const pending = new Promise(resolve => { finish = resolve })
+    const exchange = vi.fn(() => pending)
+    hookState.usePrototypePrivateLinkExchange.mockReturnValue({ isPending: false, mutateAsync: exchange })
+    const first = render(<PrototypeWorkspaceSessionView shareToken="first-token" />)
+    fireEvent.click(screen.getByRole("button", { name: "Exchange private link" }))
+    expect(exchange).toHaveBeenCalledOnce()
+    first.unmount()
+    render(<PrototypeWorkspaceSessionView shareToken="second-token" />)
+    act(() => usePrototypeWorkspaceStore.getState().setCollaboratorEntry({
+      collaboratorShareToken: "second-token", collaboratorSessionToken: "new-session"
+    }))
+    await act(async () => finish({ session_token: "old-session", shared_actor_id: "old-actor" }))
+    expect(usePrototypeWorkspaceStore.getState().collaboratorShareToken).toBe("second-token")
+    expect(usePrototypeWorkspaceStore.getState().collaboratorSessionToken).toBe("new-session")
   })
 
   it("does not load stale owner workspace or stale collaborator session for a new share-token entry", () => {

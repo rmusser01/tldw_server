@@ -1746,6 +1746,44 @@ describe("background proxy fallback safety", () => {
     expect(mocks.tldwRequest).not.toHaveBeenCalled()
   })
 
+  it.each(["list", "detail"] as const)("cancels a scoped Workspace %s read in the extension worker", async (kind) => {
+    const { expectedUserId, ...config } = declareManualScope("https://api.example.com", 7)
+    const controller = new AbortController()
+    const options = { requestScope: { config, userId: expectedUserId }, signal: controller.signal }
+    let finish!: (value: unknown) => void
+    mocks.sendMessage.mockImplementation((message: { type?: string }) =>
+      message.type === "tldw:cancel-request"
+        ? Promise.resolve({ ok: true, cancelled: true })
+        : new Promise(resolve => { finish = resolve })
+    )
+    const { workspaceApiMethods } = await import("@/services/tldw/domains/workspace-api")
+    const pending = kind === "list"
+      ? workspaceApiMethods.listWorkspaces(options)
+      : workspaceApiMethods.getWorkspaceContext("ws-1", options)
+    const rejection = expect(pending).rejects.toMatchObject({ name: "AbortError" })
+
+    await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled())
+    const request = mocks.sendMessage.mock.calls[0][0]
+    expect(request).toMatchObject({
+      type: "tldw:request",
+      payload: {
+        path: kind === "list" ? "/api/v1/workspaces/" : "/api/v1/workspaces/ws-1/context",
+        method: "GET",
+        servicePromptConfig: { ...config, expectedUserId: 7 },
+        requestId: expect.any(String)
+      }
+    })
+
+    controller.abort()
+    await rejection
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "tldw:cancel-request",
+      payload: { requestId: request.payload.requestId }
+    })
+    finish({ ok: true, status: 200, data: { items: [], total: 0 } })
+    expect(mocks.tldwRequest).not.toHaveBeenCalled()
+  })
+
   it("cancels a scoped worker request when its runtime response times out", async () => {
     vi.useFakeTimers()
     const servicePromptConfig = declareManualScope("https://api.example.com", 7)

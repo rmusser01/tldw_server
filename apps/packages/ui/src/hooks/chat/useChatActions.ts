@@ -3375,23 +3375,6 @@ export const useChatActions = ({
     [t]
   )
 
-  const buildCompareSplitTitle = React.useCallback(
-    (title: string) => {
-      const trimmed =
-        title?.trim() ||
-        t("common:untitled", { defaultValue: "Untitled" })
-      const suffix = t(
-        "playground:composer.compareHistorySuffix",
-        "(from compare)"
-      )
-      if (trimmed.includes(suffix)) {
-        return trimmed
-      }
-      return `${trimmed} ${suffix}`.trim()
-    },
-    [t]
-  )
-
   const buildHistoryFromMessages = React.useCallback(
     (items: Message[]): ChatHistory =>
       excludeLocalRagDiagnostics(items)
@@ -3437,46 +3420,6 @@ export const useChatActions = ({
   React.useEffect(() => {
     refreshHistoryFromMessages()
   }, [greetingEnabled, refreshHistoryFromMessages])
-
-  const getCompareBranchMessageIds = (
-    items: Message[],
-    clusterId: string,
-    modelId: string
-  ) => {
-    const userIndex = items.findIndex(
-      (message) =>
-        message.messageType === "compare:user" &&
-        message.clusterId === clusterId
-    )
-    if (userIndex === -1) {
-      return []
-    }
-
-    const messageIds = new Set<string>()
-    items.forEach((message, index) => {
-      if (!message.id) {
-        return
-      }
-      if (index < userIndex) {
-        if (shouldIncludeMessageForModel(message, modelId)) {
-          messageIds.add(message.id)
-        }
-        return
-      }
-      if (message.clusterId !== clusterId) {
-        return
-      }
-      if (message.messageType === "compare:user") {
-        messageIds.add(message.id)
-        return
-      }
-      if (shouldIncludeMessageForModel(message, modelId)) {
-        messageIds.add(message.id)
-      }
-    })
-
-    return Array.from(messageIds)
-  }
 
   const validateBeforeSubmitFn = () => {
     const effectiveSelectedModel = getEffectiveSelectedModel()

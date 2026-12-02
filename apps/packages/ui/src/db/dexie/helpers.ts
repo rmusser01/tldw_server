@@ -1200,56 +1200,24 @@ export const deleteHistoriesByDateRange = async (
   rangeLabel: string
 ): Promise<string[]> => {
   const db = new PageAssistDatabase()
-  const allHistories = await db.getChatHistories()
   const now = new Date()
   const today = new Date(now.setHours(0, 0, 0, 0))
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
   const lastWeek = new Date(today)
   lastWeek.setDate(lastWeek.getDate() - 7)
-  let historiesToDelete: HistoryInfo[] = []
-
-  switch (rangeLabel) {
-    case "today":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) >= today
-      )
-      break
-    case "yesterday":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= yesterday &&
-          new Date(item?.createdAt) < today
-      )
-      break
-    case "last7Days":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= lastWeek &&
-          new Date(item?.createdAt) < yesterday
-      )
-      break
-    case "older":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) < lastWeek
-      )
-      break
-    case "pinned":
-      historiesToDelete = allHistories.filter((item) => item.is_pinned)
-      break
-    default:
-      return []
-  }
-
-  const deletedIds: string[] = []
-  for (const history of historiesToDelete) {
-    await db.deleteChatHistory(history.id)
-    deletedIds.push(history.id)
-  }
-
-  return deletedIds
+  return db.deleteMatchingChatHistories(history => {
+    if (rangeLabel === "pinned") return Boolean(history.is_pinned)
+    if (history.is_pinned) return false
+    const created = new Date(history.createdAt)
+    switch (rangeLabel) {
+      case "today": return created >= today
+      case "yesterday": return created >= yesterday && created < today
+      case "last7Days": return created >= lastWeek && created < yesterday
+      case "older": return created < lastWeek
+      default: return false
+    }
+  })
 }
 
 // Session Files Helper Functions

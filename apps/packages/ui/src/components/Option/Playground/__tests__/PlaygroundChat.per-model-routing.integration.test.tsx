@@ -313,6 +313,29 @@ it("child receipt callback leaves comparison mode without changing source split 
   expect(useMessageOptionState.value.setCompareSplitChat).not.toHaveBeenCalled()
 })
 
+it("creates a silent child for each selected model and keeps the comparison open", async () => {
+  vi.clearAllMocks()
+  const actions = useMessageOptionState.value
+  actions.createCompareBranch.mockImplementation(async ({ modelId }) => ({
+    state: "committed",
+    child_id: `child-${modelId}`
+  }))
+  const user = userEvent.setup()
+  render(<PlaygroundChat />)
+
+  await user.click(await screen.findByRole("button", { name: "Open each selected answer as its own chat" }))
+
+  await waitFor(() => expect(actions.setCompareSplitChat).toHaveBeenCalledTimes(2))
+  for (const modelId of ["model-a", "model-b"]) {
+    expect(actions.createCompareBranch).toHaveBeenCalledWith({ clusterId: "cluster-1", modelId, open: false })
+    expect(actions.setCompareParentForHistory).toHaveBeenCalledWith(`child-${modelId}`, {
+      parentHistoryId: "history-1", clusterId: "cluster-1"
+    })
+    expect(actions.setCompareSplitChat).toHaveBeenCalledWith("cluster-1", modelId, `child-${modelId}`)
+  }
+  expect(actions.setCompareMode).not.toHaveBeenCalled()
+})
+
 
 it.each(["Compare these two answers", "Model A response", "Model B response"])(
   "message confirmation retains the pending Delete outcome for %s",

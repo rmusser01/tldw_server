@@ -18,7 +18,7 @@ type ProfileWithPreferences = {
   preferences?: Record<string, unknown> | null
 } | null
 
-let pendingRead: Promise<ProfileWithPreferences> | null = null
+let pendingRead: { promise: Promise<ProfileWithPreferences>; onActivation: boolean } | null = null
 let stopWatchingAccount: (() => void) | null = null
 
 /** Stop sharing the pending read; the next caller starts a fresh one. */
@@ -34,9 +34,11 @@ const watchAccountOnce = () => {
 }
 
 export const readComposerProfilePreferences =
-  (): Promise<ProfileWithPreferences> => {
+  (onActivation = false): Promise<ProfileWithPreferences> => {
     watchAccountOnce()
-    if (pendingRead) return pendingRead
+    // Returning to a surface may follow a change in a different storage origin.
+    // All mounted readers on that activation share a fresh profile snapshot.
+    if (pendingRead && (!onActivation || pendingRead.onActivation)) return pendingRead.promise
     let request: Promise<ProfileWithPreferences>
     try {
       request = Promise.resolve(
@@ -46,9 +48,9 @@ export const readComposerProfilePreferences =
       request = Promise.reject(error)
     }
     const read = request.finally(() => {
-      if (pendingRead === read) pendingRead = null
+      if (pendingRead?.promise === read) pendingRead = null
     })
-    pendingRead = read
+    pendingRead = { promise: read, onActivation }
     return read
   }
 

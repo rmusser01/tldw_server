@@ -15,13 +15,13 @@ export async function withLegacyChatStorageLock<T>(
   return navigator.locks.request("tldw:legacy-chat-storage", () => operation(new ChromeDB()))
 }
 
-export function withLegacyChatErasure(
-  operation: (storage: ChromeDB | undefined, waitForErase: (erasure: Promise<void>) => Promise<void>) => Promise<void>
-): Promise<void> {
+export function withLegacyChatErasure<T>(
+  operation: (storage: ChromeDB | undefined, waitForErase: (erasure: Promise<void>) => Promise<void>) => Promise<T>
+): Promise<T> {
   return withLegacyChatStorageLock(async (storage) => {
     let pending: Promise<void> | undefined
     try {
-      await operation(storage, (erasure) => {
+      return await operation(storage, (erasure) => {
         pending = erasure
         return Dexie.waitFor(erasure)
       })

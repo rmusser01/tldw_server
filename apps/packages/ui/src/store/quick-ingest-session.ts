@@ -639,13 +639,16 @@ const sanitizeSession = (
   const customBasePreset = isCustomBasePreset(session.customBasePreset)
     ? session.customBasePreset
     : DEFAULT_PRESET
+  // Older wizards let a running import persist an editable draft step.
+  const restoreProcessingStep = session.lifecycle === "processing" && session.tracking &&
+    session.processingState?.status === "running" && session.currentStep < 4
 
   return {
     id: session.id || generateSessionId(),
     authorityKey: session.authorityKey,
     visibility: session.visibility === "hidden" ? "hidden" : "visible",
     lifecycle: session.lifecycle || "draft",
-    currentStep: session.currentStep || 1,
+    currentStep: restoreProcessingStep ? 4 : session.currentStep || 1,
     queueItems: sanitizeQueueItems(session.queueItems),
     selectedPreset: session.selectedPreset || DEFAULT_PRESET,
     customBasePreset,
