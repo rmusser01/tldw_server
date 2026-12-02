@@ -1,10 +1,11 @@
 """Exercise the documented Persona cutover with durable legacy and destination stores."""
 
+import json
 import sqlite3
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB, Personalization_DB
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, SemanticMemory, UsageEvent
@@ -127,7 +128,7 @@ def test_partial_native_batch_retries_from_last_successful_checkpoint(legacy, ph
     assert getattr(result, f"inserted_{phase}") == getattr(result, f"skipped_{phase}") == 1  # nosec B101
     while not result.completed:
         result = backfill(batch_size=2, checkpoint=result.next_checkpoint)
-    assert result.next_checkpoint == {"semantic_offset": 5, "events_offset": 5}  # nosec B101
+    assert result.next_checkpoint["semantic_offset"] == result.next_checkpoint["events_offset"] == 5  # nosec B101
     with sqlite3.connect(path) as conn:
         assert dict(conn.execute("SELECT memory_type, COUNT(*) FROM persona_memory_entries GROUP BY memory_type")) == {  # nosec B101
             "legacy_semantic": 5,
@@ -149,6 +150,63 @@ def test_unavailable_destination_profile_cannot_finish_an_enabled_cutover(legacy
         with pytest.raises(RuntimeError, match="backfill"):
             backfill()
     assert backfill().inserted_semantic == 1  # nosec B101
+
+
+@pytest.mark.parametrize("source", ["semantic", "usage"])
+@pytest.mark.parametrize("old_checkpoint", [False, True], ids=["current", "offset-only"])
+def test_resume_after_deleting_a_processed_source_row(legacy, monkeypatch, source, old_checkpoint):
+    # Use the same historical timestamp spelling for every row, across several pages.
+    monkeypatch.setattr(Personalization_DB, "_utcnow_iso", lambda: "2025-06-01T12:00:00Z")
+    source_ids = {}
+    for n in range(5):
+        label = f"item {n}"
+        if source == "semantic":
+            source_ids[label] = legacy.add_semantic_memory(SemanticMemory(OWNER, label))
+        else:
+            source_ids[label] = legacy.insert_usage_event(UsageEvent(OWNER, "opened", label, tags=["reader"]))
+
+    def stored_labels(conn):
+        contents = conn.execute("SELECT content FROM persona_memory_entries WHERE user_id = ?", (OWNER,))
+        return [row[0] if source == "semantic" else json.loads(row[0])["resource_id"] for row in contents]
+
+    first = backfill(batch_size=2)
+    assert not first.completed  # nosec B101
+    checkpoint = json.loads(json.dumps(first.next_checkpoint))
+    cursor = checkpoint["semantic_after" if source == "semantic" else "events_after"]
+    assert cursor[0] == "2025-06-01T12:00:00Z"  # nosec B101
+    if old_checkpoint:
+        checkpoint = {key: value for key, value in checkpoint.items() if key.endswith("_offset")}
+    destination_path = DatabasePaths.get_chacha_db_path(OWNER)
+    with sqlite3.connect(destination_path) as conn:
+        copied = stored_labels(conn)
+        assert len(copied) == 2  # nosec B101
+        conn.execute("""CREATE TRIGGER fixture_storage_outage BEFORE INSERT ON persona_memory_entries
+            BEGIN SELECT RAISE(ABORT, 'fixture storage outage'); END""")
+
+    with pytest.raises(RuntimeError, match="backfill"):
+        backfill(batch_size=2, checkpoint=checkpoint)
+    removed_id = source_ids[copied[0]] if old_checkpoint else cursor[1]
+    if source == "semantic":
+        legacy.delete_memory(removed_id, OWNER)
+    else:
+        with sqlite3.connect(legacy.db_path) as conn:
+            conn.execute("DELETE FROM usage_events WHERE user_id = ? AND id = ?", (OWNER, removed_id))
+    with sqlite3.connect(destination_path) as conn:
+        conn.execute("DROP TRIGGER fixture_storage_outage")
+
+    inserted = skipped = 0
+    for _ in range(5):
+        result = backfill(batch_size=2, checkpoint=checkpoint)
+        inserted += result.inserted_semantic + result.inserted_usage_events
+        skipped += result.skipped_semantic + result.skipped_usage_events
+        if result.completed:
+            break
+        checkpoint = json.loads(json.dumps(result.next_checkpoint))
+    assert result.completed  # nosec B101
+    assert (inserted, skipped) == (3, int(old_checkpoint))  # nosec B101
+    with sqlite3.connect(destination_path) as conn:
+        # Even the deleted source row was already durably copied. Only new rows may be inserted.
+        assert sorted(stored_labels(conn)) == sorted(source_ids)  # nosec B101
 
 
 def test_hidden_empty_source_repairs_existing_copy_and_skips_an_empty_new_row(legacy, destination, monkeypatch):

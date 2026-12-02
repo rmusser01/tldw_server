@@ -62,7 +62,7 @@ class PersonaMemoryBackfillResult:
     processed_usage_events: int
     inserted_usage_events: int
     skipped_usage_events: int
-    next_checkpoint: dict[str, int]
+    next_checkpoint: dict[str, int | list[str]]
     completed: bool
 
 
@@ -596,18 +596,16 @@ def _insert_backfill_entry(db: CharactersRAGDB, entry: dict[str, Any]) -> bool:
     return True
 
 
-def _coerce_backfill_checkpoint(checkpoint: dict[str, Any] | None) -> tuple[int, int]:
-    if not isinstance(checkpoint, dict):
-        return 0, 0
+def _backfill_position(checkpoint: dict[str, Any], stream: str) -> tuple[int, tuple[str, str]]:
+    """Offset-only checkpoints predate stable ordering and must replay from the beginning."""
+    after = checkpoint.get(f"{stream}_after")
+    if not isinstance(after, (list, tuple)) or len(after) != 2 or not all(isinstance(v, str) for v in after):
+        return 0, ("", "")
     try:
-        semantic_offset = max(0, int(checkpoint.get("semantic_offset", 0)))
-    except (TypeError, ValueError):
-        semantic_offset = 0
-    try:
-        events_offset = max(0, int(checkpoint.get("events_offset", 0)))
-    except (TypeError, ValueError):
-        events_offset = 0
-    return semantic_offset, events_offset
+        count = max(0, int(checkpoint.get(f"{stream}_offset", 0)))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    return count, (after[0], after[1])
 
 
 def retrieve_top_memories(
@@ -794,7 +792,9 @@ def backfill_persona_memory_from_legacy(
         return empty_result
 
     safe_batch = max(1, min(int(batch_size), 1000))
-    semantic_offset, events_offset = _coerce_backfill_checkpoint(checkpoint)
+    saved = checkpoint if isinstance(checkpoint, dict) else {}
+    semantic_offset, semantic_after = _backfill_position(saved, "semantic")
+    events_offset, events_after = _backfill_position(saved, "events")
 
     chacha_db = None
     try:
@@ -809,12 +809,8 @@ def backfill_persona_memory_from_legacy(
         inserted_semantic = 0
         skipped_semantic = 0
 
-        semantic_items, _ = legacy_db.list_semantic_memories(
-            user_id=normalized_user_id,
-            q=None,
-            limit=safe_batch,
-            offset=semantic_offset,
-            include_hidden=True,
+        semantic_items = legacy_db.list_persona_backfill_page(
+            normalized_user_id, "semantic", after=semantic_after, limit=safe_batch
         )
         for item in semantic_items:
             processed_semantic += 1
@@ -851,10 +847,8 @@ def backfill_persona_memory_from_legacy(
         skipped_usage_events = 0
         usage_batch: list[dict[str, Any]] = []
         if include_usage_events and len(semantic_items) < safe_batch:
-            usage_batch = legacy_db.list_recent_events(
-                user_id=normalized_user_id,
-                limit=safe_batch,
-                offset=events_offset,
+            usage_batch = legacy_db.list_persona_backfill_page(
+                normalized_user_id, "events", after=events_after, limit=safe_batch
             )
             for event in usage_batch:
                 processed_usage_events += 1
@@ -886,10 +880,15 @@ def backfill_persona_memory_from_legacy(
                 else:
                     skipped_usage_events += 1
 
-        next_semantic_offset = semantic_offset + len(semantic_items)
-        next_events_offset = events_offset
-        if include_usage_events and len(semantic_items) < safe_batch:
-            next_events_offset = events_offset + len(usage_batch)
+        next_checkpoint: dict[str, int | list[str]] = {
+            "semantic_offset": semantic_offset + processed_semantic,
+            "events_offset": events_offset + processed_usage_events,
+        }
+        for stream, rows, prior in (("semantic", semantic_items, semantic_after), ("events", usage_batch, events_after)):
+            if rows:
+                next_checkpoint[f"{stream}_after"] = [rows[-1]["timestamp"], rows[-1]["id"]]
+            elif prior != ("", ""):
+                next_checkpoint[f"{stream}_after"] = list(prior)
         completed = (
             len(semantic_items) < safe_batch
             and (
@@ -904,10 +903,7 @@ def backfill_persona_memory_from_legacy(
             processed_usage_events=processed_usage_events,
             inserted_usage_events=inserted_usage_events,
             skipped_usage_events=skipped_usage_events,
-            next_checkpoint={
-                "semantic_offset": next_semantic_offset,
-                "events_offset": next_events_offset,
-            },
+            next_checkpoint=next_checkpoint,
             completed=completed,
         )
     except Exception as exc:
